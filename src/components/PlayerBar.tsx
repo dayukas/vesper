@@ -1,0 +1,344 @@
+import { useState } from 'react';
+import {
+  Heart,
+  ListMusic,
+  Mic2,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { EQSettings, RepeatMode, RightPanelTab, Track } from '../types/music';
+import { formatTime } from '../utils/formatters';
+import { Artwork } from './Artwork';
+import { SourceTag } from './SourceTag';
+import { EqualizerPopover } from './EqualizerPopover';
+
+interface PlayerBarProps {
+  currentTrack: Track | null;
+  isPlaying: boolean;
+  currentTimeSec: number;
+  durationSec: number;
+  volume: number;
+  muted: boolean;
+  smartShuffle: boolean;
+  repeatMode: RepeatMode;
+  isLiked: boolean;
+  rightPanelOpen: boolean;
+  rightPanelTab: RightPanelTab;
+  eq: EQSettings;
+  onTogglePlay: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onSeek: (sec: number) => void;
+  onVolumeChange: (vol: number) => void;
+  onToggleMute: () => void;
+  onToggleSmartShuffle: () => void;
+  onCycleRepeat: () => void;
+  onToggleLike: () => void;
+  onToggleRightPanel: (tab: RightPanelTab) => void;
+  onEqChange: (eq: EQSettings) => void;
+}
+
+export function PlayerBar({
+  currentTrack,
+  isPlaying,
+  currentTimeSec,
+  durationSec,
+  volume,
+  muted,
+  smartShuffle,
+  repeatMode,
+  isLiked,
+  rightPanelOpen,
+  rightPanelTab,
+  eq,
+  onTogglePlay,
+  onPrev,
+  onNext,
+  onSeek,
+  onVolumeChange,
+  onToggleMute,
+  onToggleSmartShuffle,
+  onCycleRepeat,
+  onToggleLike,
+  onToggleRightPanel,
+  onEqChange,
+}: PlayerBarProps) {
+  const [eqOpen, setEqOpen] = useState(false);
+
+  const isLive = Boolean(currentTrack?.isLive);
+  const progressPct = isLive
+    ? 100
+    : durationSec > 0
+    ? Math.min(100, Math.max(0, (currentTimeSec / durationSec) * 100))
+    : 0;
+  const volumePct = muted ? 0 : Math.round(volume * 100);
+
+  return (
+    <footer
+      className="relative grid h-[84px] shrink-0 grid-cols-[1fr_minmax(380px,540px)_1fr] items-center gap-4 border-t border-[#202024] bg-[#09090E] px-5"
+      aria-label="Audio transport controls"
+    >
+      {/* Left: Now Playing Info */}
+      <div className="flex min-w-0 items-center gap-3.5">
+        {currentTrack ? (
+          <>
+            <Artwork
+              artwork={currentTrack.artwork}
+              alt={`${currentTrack.album} cover`}
+              sizeClass="w-[52px] h-[52px]"
+              roundedClass="rounded-lg"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <p className="truncate font-display text-[14px] font-semibold text-[#FCFCFC]">
+                  {currentTrack.title}
+                </p>
+              </div>
+              <p className="truncate text-[12px] text-[#B8B8C0]">{currentTrack.artist}</p>
+              <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#707070]">
+                <SourceTag source={currentTrack.source} playable={currentTrack.playable} />
+                <span aria-hidden="true">·</span>
+                <span className="truncate">{currentTrack.formatLabel}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleLike}
+              aria-label={isLiked ? `Remove ${currentTrack.title} from Favorites` : `Add ${currentTrack.title} to Favorites`}
+              aria-pressed={isLiked}
+              className={`ml-1 shrink-0 rounded-full p-2 transition-colors ${
+                isLiked
+                  ? 'text-[#F06078] hover:bg-[#242428]'
+                  : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <Heart className={`h-4 w-4 ${isLiked ? 'fill-current' : ''}`} aria-hidden="true" />
+            </button>
+          </>
+        ) : (
+          <p className="text-[13px] text-[#707070]">Select a track or station to start listening.</p>
+        )}
+      </div>
+
+      {/* Center: Transport & Scrub Bar */}
+      <div className="flex flex-col items-center gap-1.5">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onToggleSmartShuffle}
+            aria-pressed={smartShuffle}
+            title={smartShuffle ? 'Smart Shuffle On (artist spacing & energy flow)' : 'Smart Shuffle Off'}
+            aria-label={smartShuffle ? 'Disable smart shuffle' : 'Enable smart shuffle'}
+            className={`relative rounded-full p-2 transition-colors ${
+              smartShuffle
+                ? 'text-[#F06078] hover:bg-[#242428]'
+                : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
+            }`}
+          >
+            <Shuffle className="h-4 w-4" aria-hidden="true" />
+            {smartShuffle && (
+              <span
+                className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#D01840]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onPrev}
+            disabled={!currentTrack}
+            aria-label="Previous track"
+            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35"
+          >
+            <SkipBack className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            disabled={!currentTrack}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-transform duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35"
+          >
+            {isPlaying ? (
+              <Pause className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
+            ) : (
+              <Play className="ml-0.5 h-[18px] w-[18px] fill-current" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onNext}
+            disabled={!currentTrack}
+            aria-label="Next track"
+            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35"
+          >
+            <SkipForward className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onCycleRepeat}
+            title={`Repeat: ${repeatMode}`}
+            aria-label={`Repeat mode ${repeatMode}`}
+            className={`relative rounded-full p-2 transition-colors ${
+              repeatMode !== 'off'
+                ? 'text-[#F06078] hover:bg-[#242428]'
+                : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
+            }`}
+          >
+            {repeatMode === 'one' ? (
+              <Repeat1 className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Repeat className="h-4 w-4" aria-hidden="true" />
+            )}
+            {repeatMode !== 'off' && (
+              <span
+                className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#D01840]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        </div>
+
+        {/* Progress / Scrub Bar */}
+        <div className="flex w-full items-center gap-2.5">
+          <span className="w-10 text-right font-mono text-[11px] text-[#707070] tabular-nums">
+            {isLive ? 'LIVE' : formatTime(currentTimeSec)}
+          </span>
+          <div className="group/range relative flex h-4 flex-1 items-center">
+            <div className="h-1 w-full overflow-hidden rounded-full bg-[#242428]">
+              <div
+                className="h-full rounded-full transition-[width] duration-150"
+                style={{
+                  width: `${progressPct}%`,
+                  background: isLive
+                    ? 'linear-gradient(90deg, #D01840, #F85038)'
+                    : 'linear-gradient(90deg, #D01840, #F06078)',
+                }}
+              />
+            </div>
+            {!isLive && (
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, durationSec)}
+                step={0.5}
+                value={Math.min(currentTimeSec, durationSec)}
+                onChange={(e) => onSeek(Number(e.target.value))}
+                aria-label="Seek track position"
+                className="vesper-range absolute inset-0 h-full w-full"
+              />
+            )}
+          </div>
+          <span className="w-10 font-mono text-[11px] text-[#707070] tabular-nums">
+            {isLive ? (
+              <span className="font-sans text-[11px] font-medium text-[#F85038]">On Air</span>
+            ) : (
+              formatTime(durationSec)
+            )}
+          </span>
+        </div>
+      </div>
+
+      {/* Right: Lyrics, Queue, EQ, Volume */}
+      <div className="relative flex items-center justify-end gap-1.5">
+        <button
+          type="button"
+          onClick={() => onToggleRightPanel('lyrics')}
+          aria-label="Show lyrics"
+          title="Synced lyrics"
+          className={`rounded-full p-2 transition-colors ${
+            rightPanelOpen && rightPanelTab === 'lyrics'
+              ? 'bg-[#242428] text-[#F06078]'
+              : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+          }`}
+        >
+          <Mic2 className="h-4 w-4" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onToggleRightPanel('queue')}
+          aria-label="Show queue"
+          title="Play queue"
+          className={`rounded-full p-2 transition-colors ${
+            rightPanelOpen && rightPanelTab === 'queue'
+              ? 'bg-[#242428] text-[#F06078]'
+              : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+          }`}
+        >
+          <ListMusic className="h-4 w-4" aria-hidden="true" />
+        </button>
+
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setEqOpen((o) => !o)}
+            aria-expanded={eqOpen}
+            aria-label="Open equalizer"
+            title="Equalizer"
+            className={`rounded-full p-2 transition-colors ${
+              eqOpen
+                ? 'bg-[#242428] text-[#F06078]'
+                : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+          </button>
+          {eqOpen && (
+            <EqualizerPopover
+              eq={eq}
+              onChange={onEqChange}
+              onClose={() => setEqOpen(false)}
+            />
+          )}
+        </div>
+
+        <div className="ml-1 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleMute}
+            aria-label={muted || volume === 0 ? 'Unmute audio' : 'Mute audio'}
+            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+          >
+            {muted || volume === 0 ? (
+              <VolumeX className="h-4 w-4 text-[#F85038]" aria-hidden="true" />
+            ) : (
+              <Volume2 className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+
+          <div className="group/range relative flex h-4 w-[96px] items-center">
+            <div className="h-1 w-full overflow-hidden rounded-full bg-[#242428]">
+              <div
+                className="h-full rounded-full bg-[#FCFCFC] transition-[width] duration-75 group-hover/range:bg-[#F06078]"
+                style={{ width: `${volumePct}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={muted ? 0 : volume}
+              onChange={(e) => onVolumeChange(Number(e.target.value))}
+              aria-label="Volume"
+              className="vesper-range absolute inset-0 h-full w-full"
+            />
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+}

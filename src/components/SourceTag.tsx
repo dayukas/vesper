@@ -1,0 +1,58 @@
+import { Cloud, ExternalLink, HardDrive, Radio } from 'lucide-react';
+import type { AudioSourceType } from '../types/music';
+import { getSourceLabel } from '../utils/formatters';
+
+interface SourceTagProps {
+  source: AudioSourceType;
+  playable?: boolean;
+  className?: string;
+}
+
+/**
+ * Clean unboxed source indicator pairing an icon with a label (never hue-only, never pill-boxed).
+ */
+export function SourceTag({ source, playable = true, className = '' }: SourceTagProps) {
+  const label = getSourceLabel(source, playable);
+
+  if (!playable && source === 'imported') {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0]/75 ${className}`}
+      >
+        <ExternalLink className="h-3.5 w-3.5 text-[#F85038]/85" aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  switch (source) {
+    case 'local':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
+          <HardDrive className="h-3.5 w-3.5 text-[#FCFCFC]/80" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
+    case 'audius':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#F06078] ${className}`}>
+          <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
+    case 'radio':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#F85038] ${className}`}>
+          <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
+    case 'imported':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
+          <ExternalLink className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
+  }
+}

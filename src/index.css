@@ -1,0 +1,169 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-obsidian: #070709;
+  --color-panel: #09090e;
+  --color-elevated: #242428;
+  --color-surface-border: #202024;
+  --color-surface-hover: #28282c;
+  --color-crimson: #d01840;
+  --color-rose-accent: #f06078;
+  --color-coral: #f85038;
+  --color-ink: #fcfcfc;
+  --color-ink-muted: #b8b8c0;
+  --color-ink-dim: #707070;
+
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Manrope", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #070709;
+    color: #fcfcfc;
+    font-family: var(--font-sans);
+    letter-spacing: 0.005em;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #f06078;
+    outline-offset: 2px;
+  }
+}
+
+/* Custom sleek obsidian scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #28282c transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: #242428;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: #3a3a42;
+}
+
+/* Range input styling for scrub bar & volume */
+input[type="range"].vesper-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].vesper-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+input[type="range"].vesper-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #fcfcfc;
+  margin-top: -4px;
+  opacity: 0;
+  transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.group\/range:hover input[type="range"].vesper-range::-webkit-slider-thumb,
+input[type="range"].vesper-range:focus-visible::-webkit-slider-thumb {
+  opacity: 1;
+}
+
+input[type="range"].vesper-range::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"].vesper-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: none;
+  border-radius: 9999px;
+  background: #fcfcfc;
+  opacity: 0;
+  transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.group\/range:hover input[type="range"].vesper-range::-moz-range-thumb,
+input[type="range"].vesper-range:focus-visible::-moz-range-thumb {
+  opacity: 1;
+}
+
+/* Equalizer playing bar animation (compositor transform only) */
+@keyframes vesper-eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar-1 {
+  transform-origin: bottom;
+  animation: vesper-eq-bar 0.72s ease-in-out infinite;
+}
+
+.eq-bar-2 {
+  transform-origin: bottom;
+  animation: vesper-eq-bar 0.9s ease-in-out 0.18s infinite;
+}
+
+.eq-bar-3 {
+  transform-origin: bottom;
+  animation: vesper-eq-bar 0.64s ease-in-out 0.34s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eq-bar-1,
+  .eq-bar-2,
+  .eq-bar-3 {
+    animation: none;
+    transform: scaleY(0.75);
+  }
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

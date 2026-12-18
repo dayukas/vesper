@@ -1,0 +1,335 @@
+import { useEffect, useRef } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ListMusic,
+  Mic2,
+  Play,
+  Shuffle,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { LyricLine, RightPanelTab, Track } from '../types/music';
+import { getActiveLyricIndex } from '../utils/lyrics';
+import { formatTime } from '../utils/formatters';
+import { Artwork } from './Artwork';
+import { SourceTag } from './SourceTag';
+
+interface RightPanelProps {
+  tab: RightPanelTab;
+  currentTrack: Track | null;
+  currentTimeSec: number;
+  lyrics: LyricLine[];
+  queueTracks: Track[];
+  smartShuffle: boolean;
+  onTabChange: (tab: RightPanelTab) => void;
+  onClose: () => void;
+  onSeek: (sec: number) => void;
+  onPlayFromQueue: (track: Track) => void;
+  onMoveQueueItem: (index: number, direction: 'up' | 'down') => void;
+  onRemoveQueueItem: (index: number) => void;
+  onClearQueue: () => void;
+  onToggleSmartShuffle: () => void;
+}
+
+export function RightPanel({
+  tab,
+  currentTrack,
+  currentTimeSec,
+  lyrics,
+  queueTracks,
+  smartShuffle,
+  onTabChange,
+  onClose,
+  onSeek,
+  onPlayFromQueue,
+  onMoveQueueItem,
+  onRemoveQueueItem,
+  onClearQueue,
+  onToggleSmartShuffle,
+}: RightPanelProps) {
+  const activeLyricIdx = getActiveLyricIndex(lyrics, currentTimeSec);
+  const activeLineRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (tab === 'lyrics' && activeLineRef.current) {
+      activeLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeLyricIdx, tab]);
+
+  const upNext = currentTrack
+    ? queueTracks.filter((t, i) => !(i === 0 && t.id === currentTrack.id))
+    : queueTracks;
+
+  return (
+    <aside
+      className="flex w-[308px] shrink-0 flex-col border-l border-[#202024] bg-[#09090E]"
+      aria-label={tab === 'lyrics' ? 'Synced lyrics panel' : 'Play queue panel'}
+    >
+      {/* Panel Header */}
+      <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#202024] px-4">
+        <div className="flex items-center gap-1 rounded-full bg-[#151519] p-1" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'lyrics'}
+            onClick={() => onTabChange('lyrics')}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+              tab === 'lyrics'
+                ? 'bg-[#242428] text-[#FCFCFC]'
+                : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+            }`}
+          >
+            <Mic2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Lyrics</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'queue'}
+            onClick={() => onTabChange('queue')}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+              tab === 'queue'
+                ? 'bg-[#242428] text-[#FCFCFC]'
+                : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+            }`}
+          >
+            <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Queue</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close side panel"
+          className="rounded-full p-1.5 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Lyrics View */}
+      {tab === 'lyrics' && (
+        <div className="flex-1 overflow-y-auto px-5 py-5">
+          {!currentTrack ? (
+            <p className="py-12 text-center text-[13px] text-[#707070]">
+              Play a track to view synced lyrics.
+            </p>
+          ) : lyrics.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 text-center">
+              <Artwork
+                artwork={currentTrack.artwork}
+                alt={currentTrack.album}
+                sizeClass="w-24 h-24"
+                roundedClass="rounded-xl"
+              />
+              <p className="mt-4 font-display text-[15px] font-semibold text-[#FCFCFC]">
+                {currentTrack.isLive ? 'Live Radio Broadcast' : 'Instrumental or no synced lyrics'}
+              </p>
+              <p className="mt-1.5 max-w-[230px] text-[12.5px] leading-relaxed text-[#707070]">
+                {currentTrack.isLive
+                  ? `${currentTrack.streamFrequency ?? 'Live stream'} · ${currentTrack.formatLabel}`
+                  : 'Time-coded LRC lyrics are not available for this track yet.'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="mb-4 border-b border-[#1c1c22] pb-3.5">
+                <p className="truncate font-display text-[15.5px] font-semibold text-[#FCFCFC]">
+                  {currentTrack.title}
+                </p>
+                <p className="mt-0.5 truncate text-[12px] text-[#707070]">
+                  {currentTrack.artist} · Click any line to seek
+                </p>
+              </div>
+
+              <div className="space-y-3 pb-20">
+                {lyrics.map((line, idx) => {
+                  const isActive = idx === activeLyricIdx;
+                  const isPast = activeLyricIdx !== -1 && idx < activeLyricIdx;
+                  return (
+                    <button
+                      key={`${line.timeSec}-${idx}`}
+                      ref={isActive ? activeLineRef : null}
+                      type="button"
+                      onClick={() => onSeek(line.timeSec)}
+                      className={`group flex w-full items-baseline justify-between gap-2.5 rounded-lg px-2 py-1 text-left transition-all duration-150 ${
+                        isActive
+                          ? 'bg-[#1a1216] text-[#FCFCFC]'
+                          : isPast
+                          ? 'text-[#707070] hover:bg-[#131318] hover:text-[#B8B8C0]'
+                          : 'text-[#B8B8C0]/80 hover:bg-[#131318] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      <span
+                        className={`font-display leading-snug ${
+                          isActive
+                            ? 'text-[17.5px] font-bold text-[#FCFCFC]'
+                            : 'text-[14.5px] font-medium'
+                        }`}
+                      >
+                        {line.text}
+                      </span>
+                      <span
+                        className={`shrink-0 font-mono text-[10.5px] tabular-nums transition-opacity ${
+                          isActive
+                            ? 'text-[#F06078] opacity-100'
+                            : 'text-[#707070] opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        {formatTime(line.timeSec)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Queue View */}
+      {tab === 'queue' && (
+        <div className="flex flex-1 flex-col overflow-hidden">
+          <div className="flex-1 overflow-y-auto px-4 py-4">
+            {/* Now Playing Card */}
+            {currentTrack && (
+              <div className="mb-6">
+                <p className="mb-2 text-[11.5px] font-semibold text-[#707070]">Now Playing</p>
+                <div className="flex items-center gap-3 rounded-xl border border-[#2c1b22] bg-[#161014] p-2.5">
+                  <Artwork
+                    artwork={currentTrack.artwork}
+                    alt={currentTrack.album}
+                    sizeClass="w-11 h-11"
+                    roundedClass="rounded-lg"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13.5px] font-semibold text-[#F06078]">
+                      {currentTrack.title}
+                    </p>
+                    <p className="truncate text-[12px] text-[#B8B8C0]">{currentTrack.artist}</p>
+                    <SourceTag source={currentTrack.source} playable={currentTrack.playable} className="mt-0.5" />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Smart Shuffle Controls */}
+            <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-[#202024] bg-[#121216] px-3 py-2.5">
+              <div className="min-w-0">
+                <p className="text-[12.5px] font-semibold text-[#FCFCFC]">Smart Shuffle</p>
+                <p className="truncate text-[11px] text-[#707070]">
+                  {smartShuffle ? 'Separates artists & blends energy' : 'Standard queue order'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onToggleSmartShuffle}
+                aria-pressed={smartShuffle}
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                  smartShuffle
+                    ? 'bg-[#D01840] text-[#FCFCFC]'
+                    : 'bg-[#242428] text-[#B8B8C0] hover:text-[#FCFCFC]'
+                }`}
+              >
+                <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{smartShuffle ? 'On' : 'Off'}</span>
+              </button>
+            </div>
+
+            {/* Up Next List */}
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-[11.5px] font-semibold text-[#707070]">
+                Up Next · <span className="font-mono tabular-nums">{upNext.length}</span>
+              </p>
+              {upNext.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearQueue}
+                  className="text-[11.5px] font-medium text-[#707070] transition-colors hover:text-[#F85038]"
+                >
+                  Clear queue
+                </button>
+              )}
+            </div>
+
+            {upNext.length === 0 ? (
+              <p className="py-10 text-center text-[13px] text-[#707070]">
+                Queue is empty. Play a playlist or click &ldquo;Play next&rdquo; on any track.
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {upNext.map((track, idx) => {
+                  const realIndex = currentTrack && queueTracks[0]?.id === currentTrack.id ? idx + 1 : idx;
+                  return (
+                    <div
+                      key={`${track.id}-${idx}`}
+                      className="group flex items-center gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-[#17171d]"
+                    >
+                      <Artwork
+                        artwork={track.artwork}
+                        alt={track.album}
+                        sizeClass="w-9 h-9"
+                        roundedClass="rounded-md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => onPlayFromQueue(track)}
+                          className="block w-full truncate text-left text-[13px] font-medium text-[#FCFCFC] hover:text-[#F06078]"
+                        >
+                          {track.title}
+                        </button>
+                        <p className="truncate text-[11.5px] text-[#707070]">
+                          {track.artist} · {track.isLive ? 'Live' : formatTime(track.durationSec)}
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        <button
+                          type="button"
+                          onClick={() => onPlayFromQueue(track)}
+                          aria-label={`Play ${track.title} now`}
+                          className="rounded-full p-1 text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]"
+                        >
+                          <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => onMoveQueueItem(realIndex, 'up')}
+                          aria-label={`Move ${track.title} up in queue`}
+                          className="rounded-full p-1 text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-25"
+                        >
+                          <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === upNext.length - 1}
+                          onClick={() => onMoveQueueItem(realIndex, 'down')}
+                          aria-label={`Move ${track.title} down in queue`}
+                          className="rounded-full p-1 text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-25"
+                        >
+                          <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveQueueItem(realIndex)}
+                          aria-label={`Remove ${track.title} from queue`}
+                          className="rounded-full p-1 text-[#B8B8C0] hover:bg-[#242428] hover:text-[#F85038]"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+}

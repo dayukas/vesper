@@ -1,0 +1,6 @@
+{
+  "name": "Vesper",
+  "description": "An obsidian-dark desktop music player unifying local audio files, Audius streams, live radio, and Exportify CSV playlists with synced lyrics and smart shuffle.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
