@@ -2,17 +2,23 @@ import { useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Cloud,
   Copy,
   ExternalLink,
   FileUp,
   FolderPlus,
+  HardDrive,
+  Link2,
+  Loader2,
   Search,
   Unlink,
   X,
 } from 'lucide-react';
 import { SAMPLE_EXPORTIFY_CSV } from '../data/mockCatalog';
-import type { ImportPreview, Track } from '../types/music';
-import { getSpotifyDeepUri, getSpotifyWebUrl } from '../utils/formatters';
+import type { ImportPreview, Track, UnmatchedLinkPayload } from '../types/music';
+import { formatTime, getSpotifyDeepUri, getSpotifyWebUrl } from '../utils/formatters';
+import { onlineStreamingService } from '../services/onlineStreamingService';
+import { Artwork } from './Artwork';
 
 interface ImportCsvModalProps {
   catalog: Track[];
@@ -500,12 +506,14 @@ export function AddLocalFilesModal({ onAddTracks, onClose }: AddLocalFilesModalP
 interface SpotifyHandoffModalProps {
   track: Track;
   onSearchAlternatives: (query: string) => void;
+  onLinkTrack?: (track: Track) => void;
   onClose: () => void;
 }
 
 export function SpotifyHandoffModal({
   track,
   onSearchAlternatives,
+  onLinkTrack,
   onClose,
 }: SpotifyHandoffModalProps) {
   const [copied, setCopied] = useState(false);
@@ -584,6 +592,19 @@ export function SpotifyHandoffModal({
               <ExternalLink className="h-4 w-4" aria-hidden="true" />
               <span>Open in Official Spotify</span>
             </a>
+            {onLinkTrack && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onLinkTrack(track);
+                }}
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[#28282C] bg-[#18181f] text-[13px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#242428]"
+              >
+                <Link2 className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+                <span>Search on Audius / Link Local File</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -596,6 +617,313 @@ export function SpotifyHandoffModal({
               <span>Search Vesper for &ldquo;{track.artist}&rdquo;</span>
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface LinkUnmatchedModalProps {
+  track: Track;
+  catalog: Track[];
+  findAudiusCandidates: (track: Track, catalog: Track[], filterQuery?: string) => Track[];
+  onLink: (trackId: string, payload: UnmatchedLinkPayload) => void;
+  onAddOnlineTracks?: (newTracks: Track[]) => void;
+  onOpenSpotify: (track: Track) => void;
+  onClose: () => void;
+}
+
+export function LinkUnmatchedModal({
+  track,
+  catalog,
+  findAudiusCandidates,
+  onLink,
+  onAddOnlineTracks,
+  onOpenSpotify,
+  onClose,
+}: LinkUnmatchedModalProps) {
+  const [mode, setMode] = useState<'local' | 'audius'>('audius');
+  const [audiusQuery, setAudiusQuery] = useState('');
+  const [liveCandidates, setLiveCandidates] = useState<Track[]>([]);
+  const [searchingAudius, setSearchingAudius] = useState(false);
+  const [audiusNote, setAudiusNote] = useState<string | null>(null);
+
+  const localTracks = catalog.filter((t) => t.source === 'local' && t.playable);
+  const catalogCandidates = findAudiusCandidates(track, catalog, audiusQuery);
+  const audiusCandidates = (() => {
+    const seen = new Set<string>();
+    const merged: Track[] = [];
+    for (const item of [...liveCandidates, ...catalogCandidates]) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      merged.push(item);
+    }
+    return merged;
+  })();
+
+  const handleLiveAudiusSearch = async () => {
+    const q = audiusQuery.trim() || `${track.artist} ${track.title}`.trim();
+    if (!q) return;
+    setSearchingAudius(true);
+    setAudiusNote(null);
+    const res = await onlineStreamingService.searchAudiusTracks(q, 12);
+    setSearchingAudius(false);
+    if (!res.online) {
+      setAudiusNote('Offline or Audius unreachable — showing local catalog candidates.');
+      return;
+    }
+    setLiveCandidates(res.tracks);
+    if (res.tracks.length === 0) {
+      setAudiusNote(`No live Audius tracks found for "${q}".`);
+    } else {
+      setAudiusNote(`Found ${res.tracks.length} live Audius streams for "${q}".`);
+    }
+  };
+
+  const handleLocalFilePick = (file: File | undefined) => {
+    if (!file) return;
+    const ext = file.name.split('.').pop()?.toUpperCase() || 'AUDIO';
+    onLink(track.id, {
+      mode: 'local',
+      filePath: file.name,
+      blobUrl: URL.createObjectURL(file),
+      formatLabel: `Local · ${ext}`,
+    });
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="link-unmatched-title"
+    >
+      <div className="flex max-h-[85vh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[#202024] px-6 py-4">
+          <div className="min-w-0">
+            <h2 id="link-unmatched-title" className="font-display text-[17px] font-bold text-[#FCFCFC]">
+              Link Local File / Match on Audius
+            </h2>
+            <p className="mt-0.5 truncate text-[12.5px] text-[#707070]">
+              {track.title} · {track.artist}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close link track dialog"
+            className="rounded-full p-1.5 text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Mode Switcher */}
+        <div className="flex items-center gap-2 border-b border-[#202024] px-6 py-3">
+          <div className="flex items-center gap-1 rounded-full border border-[#242428] bg-[#141418] p-1" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'audius'}
+              onClick={() => setMode('audius')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                mode === 'audius'
+                  ? 'bg-[#D01840] text-[#FCFCFC]'
+                  : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Match on Audius</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'local'}
+              onClick={() => setMode('local')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                mode === 'local'
+                  ? 'bg-[#D01840] text-[#FCFCFC]'
+                  : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Link Local File</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-6 py-4">
+          {mode === 'audius' ? (
+            <div className="space-y-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleLiveAudiusSearch();
+                }}
+                className="flex items-center gap-2"
+              >
+                <div className="relative flex-1">
+                  <label htmlFor="audius-match-search" className="sr-only">
+                    Search Audius tracks to match
+                  </label>
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-3.5 w-3.5 -translate-y-1/2 text-[#707070]"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="audius-match-search"
+                    type="search"
+                    value={audiusQuery}
+                    onChange={(e) => setAudiusQuery(e.target.value)}
+                    placeholder={`Search Audius (default: ${track.artist} ${track.title})`}
+                    className="h-9.5 w-full rounded-xl border border-[#28282C] bg-[#16161b] pr-3 pl-9.5 text-[12.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={searchingAudius}
+                  className="inline-flex h-9.5 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-3.5 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-50"
+                >
+                  {searchingAudius ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>Search API</span>
+                </button>
+              </form>
+
+              {audiusNote && (
+                <p className="text-[12px] text-[#B8B8C0]" role="status">
+                  {audiusNote}
+                </p>
+              )}
+
+              <div className="divide-y divide-[#1d1d24] rounded-xl border border-[#202024] bg-[#121216]">
+                {audiusCandidates.length === 0 ? (
+                  <p className="px-4 py-8 text-center text-[12.5px] text-[#707070]">
+                    No Audius tracks match your filter. Try Search API above.
+                  </p>
+                ) : (
+                  audiusCandidates.map((cand) => (
+                    <div
+                      key={cand.id}
+                      className="flex items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-[#18181f]"
+                    >
+                      <Artwork
+                        artwork={cand.artwork}
+                        alt={cand.album}
+                        sizeClass="w-9 h-9"
+                        roundedClass="rounded-md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13px] font-medium text-[#FCFCFC]">{cand.title}</p>
+                        <p className="truncate text-[11.5px] text-[#707070]">
+                          {cand.artist} · {cand.genre} · {formatTime(cand.durationSec)}
+                          {cand.id.startsWith('aud-live-') ? ' · Live' : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (cand.id.startsWith('aud-live-')) {
+                            onAddOnlineTracks?.([cand]);
+                          }
+                          onLink(track.id, { mode: 'audius', matchedTrack: cand });
+                          onClose();
+                        }}
+                        className="shrink-0 rounded-full bg-[#242428] px-3 py-1.5 text-[11.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#D01840]"
+                      >
+                        Match
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-[#34343c] bg-[#141418] px-6 py-6 text-center transition-colors hover:border-[#F06078]/60 hover:bg-[#1a1a20]">
+                <FolderPlus className="h-6 w-6 text-[#F06078]" aria-hidden="true" />
+                <span className="mt-2 text-[13px] font-semibold text-[#FCFCFC]">
+                  Pick a local audio file
+                </span>
+                <span className="mt-0.5 text-[11.5px] text-[#707070]">
+                  FLAC, WAV, ALAC, MP3, or M4A
+                </span>
+                <input
+                  type="file"
+                  accept="audio/*"
+                  className="sr-only"
+                  onChange={(e) => handleLocalFilePick(e.target.files?.[0])}
+                />
+              </label>
+
+              <div>
+                <p className="mb-2 text-[12px] font-medium text-[#B8B8C0]">
+                  Or link an existing track from your local vault
+                </p>
+                <div className="max-h-[210px] divide-y divide-[#1d1d24] overflow-y-auto rounded-xl border border-[#202024] bg-[#121216]">
+                  {localTracks.map((loc) => (
+                    <div
+                      key={loc.id}
+                      className="flex items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-[#18181f]"
+                    >
+                      <Artwork
+                        artwork={loc.artwork}
+                        alt={loc.album}
+                        sizeClass="w-8.5 h-8.5"
+                        roundedClass="rounded-md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[12.5px] font-medium text-[#FCFCFC]">{loc.title}</p>
+                        <p className="truncate text-[11px] text-[#707070]">
+                          {loc.artist} · {loc.formatLabel}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onLink(track.id, {
+                            mode: 'local',
+                            filePath: loc.filePath ?? `${loc.artist} - ${loc.title}.flac`,
+                            formatLabel: loc.formatLabel,
+                            matchedTrackId: loc.id,
+                          });
+                          onClose();
+                        }}
+                        className="shrink-0 rounded-full bg-[#242428] px-3 py-1.5 text-[11.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#D01840]"
+                      >
+                        Link
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-[#202024] px-6 py-3.5">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenSpotify(track);
+            }}
+            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:text-[#F85038]"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Open in Spotify instead</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full px-4 py-1.5 text-[12.5px] font-medium text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]"
+          >
+            Cancel
+          </button>
         </div>
       </div>
     </div>

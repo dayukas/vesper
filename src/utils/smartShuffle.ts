@@ -23,7 +23,7 @@ function mulberry32(seed: number): () => number {
  */
 export function computeSmartShuffleOrder(
   tracks: Track[],
-  options: { currentTrackId?: string; seed?: number } = {}
+  options: { currentTrackId?: string; seed?: number; fewerRepeats?: boolean } = {}
 ): SmartShuffleSummary {
   const playable = tracks.filter((t) => t.playable);
   if (playable.length <= 1) {
@@ -34,6 +34,7 @@ export function computeSmartShuffleOrder(
     };
   }
 
+  const fewerRepeats = options.fewerRepeats ?? true;
   const rand = mulberry32(options.seed ?? Date.now());
   const pool = [...playable];
   const ordered: Track[] = [];
@@ -53,7 +54,7 @@ export function computeSmartShuffleOrder(
   while (pool.length > 0) {
     const prev = ordered[ordered.length - 1];
     const recentArtists = new Set(
-      ordered.slice(-2).map((t) => t.artist.toLowerCase().trim())
+      ordered.slice(fewerRepeats ? -4 : -2).map((t) => t.artist.toLowerCase().trim())
     );
 
     let bestIdx = 0;
@@ -62,10 +63,10 @@ export function computeSmartShuffleOrder(
     for (let i = 0; i < pool.length; i++) {
       const candidate = pool[i];
       const sameArtistPenalty = candidate.artist.toLowerCase().trim() === prev.artist.toLowerCase().trim()
-        ? -4
+        ? (fewerRepeats ? -6 : -4)
         : recentArtists.has(candidate.artist.toLowerCase().trim())
-        ? -1.8
-        : 1.2;
+        ? (fewerRepeats ? -3.2 : -1.8)
+        : (fewerRepeats ? 1.6 : 1.2);
 
       const sameAlbumPenalty = candidate.album.toLowerCase() === prev.album.toLowerCase() ? -1.4 : 0.4;
       const sourceVarietyBonus = candidate.source !== prev.source ? 0.55 : 0;

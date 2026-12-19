@@ -28,16 +28,20 @@ export function formatTotalDuration(tracks: Array<Pick<Track, 'durationSec' | 'i
 
 /** Short human-readable label for each audio source. */
 export function getSourceLabel(source: AudioSourceType, playable = true): string {
-  if (!playable && source === 'imported') return 'Unmatched';
+  if (!playable && source === 'imported') return 'Metadata Only';
   switch (source) {
     case 'local':
       return 'Local';
     case 'audius':
       return 'Audius';
+    case 'jamendo':
+      return 'Jamendo';
+    case 'preview':
+      return 'Preview';
     case 'radio':
       return 'Radio';
     case 'imported':
-      return 'Imported';
+      return 'Metadata Only';
   }
 }
 

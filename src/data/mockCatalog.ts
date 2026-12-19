@@ -650,6 +650,51 @@ export const SEED_PLAYLISTS: Playlist[] = [
       monogram: 'DF',
     },
   },
+  {
+    id: 'pl-garage',
+    name: 'Midnight Garage Club',
+    description: 'High-energy UK garage, warehouse breaks, and live London club feeds.',
+    trackIds: ['aud-01', 'aud-06', 'rad-04', 'aud-03', 'loc-02'],
+    createdAt: '2026-12-05',
+    updatedAt: '2026-12-14',
+    origin: 'curated',
+    artwork: {
+      imageUrl: IMG_VELVET_PULSE,
+      palette: ['#18060d', '#4c1026', '#d01840'],
+      motif: 'bars',
+      monogram: 'MG',
+    },
+  },
+  {
+    id: 'pl-sunday-tape',
+    name: 'Sunday Tape Studies',
+    description: 'Slow lo-fi loops, warm analog pressings, and quiet nu-jazz vinyl cuts.',
+    trackIds: ['loc-06', 'loc-04', 'rad-02', 'loc-07', 'aud-04'],
+    createdAt: '2026-12-07',
+    updatedAt: '2026-12-13',
+    origin: 'user',
+    artwork: {
+      imageUrl: IMG_AMBER_TAPE,
+      palette: ['#18100a', '#3d281a', '#f85038'],
+      motif: 'waves',
+      monogram: 'ST',
+    },
+  },
+  {
+    id: 'pl-nocturne-radio',
+    name: 'Saved Broadcasts',
+    description: 'Bookmarked 24/7 independent radio streams across Berlin, Tokyo, and Reykjavik.',
+    trackIds: ['rad-01', 'rad-02', 'rad-03', 'rad-04', 'rad-05', 'rad-06'],
+    createdAt: '2026-12-08',
+    updatedAt: '2026-12-15',
+    origin: 'curated',
+    artwork: {
+      imageUrl: IMG_OBSIDIAN_VINYL,
+      palette: ['#0c0a0d', '#291a20', '#d01840'],
+      motif: 'rings',
+      monogram: 'SB',
+    },
+  },
 ];
 
 export const SEED_LYRICS: Record<string, LyricLine[]> = {

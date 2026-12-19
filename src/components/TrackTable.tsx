@@ -4,7 +4,9 @@ import {
   ArrowUp,
   ArrowUpDown,
   ExternalLink,
+  GripVertical,
   Heart,
+  Link2,
   ListPlus,
   Pause,
   Play,
@@ -31,8 +33,10 @@ interface TrackTableProps {
   onPlayNext: (trackId: string) => void;
   onAddToPlaylist: (trackId: string, playlistId: string) => void;
   onOpenSpotify: (track: Track) => void;
+  onLinkTrack?: (track: Track) => void;
   showPlaylistOrderControls?: boolean;
   onMoveTrack?: (index: number, direction: 'up' | 'down') => void;
+  onReorderTrack?: (fromIndex: number, toIndex: number) => void;
   onRemoveTrack?: (trackId: string) => void;
   emptyMessage?: string;
 }
@@ -52,12 +56,17 @@ export function TrackTable({
   onPlayNext,
   onAddToPlaylist,
   onOpenSpotify,
+  onLinkTrack,
   showPlaylistOrderControls = false,
   onMoveTrack,
+  onReorderTrack,
   onRemoveTrack,
   emptyMessage = 'No tracks match your current filter.',
 }: TrackTableProps) {
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
+  const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
+  const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
+  const canDragReorder = Boolean(showPlaylistOrderControls && onReorderTrack);
 
   if (tracks.length === 0) {
     return (
@@ -97,7 +106,7 @@ export function TrackTable({
       {/* Header Row */}
       <div
         role="row"
-        className="grid grid-cols-[36px_minmax(0,2.1fr)_minmax(0,1.15fr)_98px_60px_112px] items-center gap-2.5 border-b border-[#202024] px-2.5 py-2.5 text-[12px] font-medium text-[#707070]"
+        className="grid grid-cols-[36px_minmax(0,2.1fr)_minmax(0,1.1fr)_96px_58px_176px] items-center gap-2.5 border-b border-[#202024] px-2.5 py-2.5 text-[12px] font-medium text-[#707070]"
       >
         <div role="columnheader" className="text-center">#</div>
         <div role="columnheader">{renderSortButton('Title', 'title')}</div>
@@ -115,20 +124,76 @@ export function TrackTable({
           const liked = likedTrackIds.has(track.id);
           const isUnmatched = !track.playable;
 
+          const isDragging = draggedIdx === index;
+          const isDropTarget = dropTargetIdx === index && draggedIdx !== index;
+
           return (
             <div
               key={`${track.id}-${index}`}
               role="row"
-              className={`group grid min-h-[52px] grid-cols-[36px_minmax(0,2.1fr)_minmax(0,1.15fr)_98px_60px_112px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 transition-colors duration-150 ${
-                isCurrent
+              draggable={canDragReorder}
+              onDragStart={
+                canDragReorder
+                  ? (e) => {
+                      setDraggedIdx(index);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(index));
+                    }
+                  : undefined
+              }
+              onDragOver={
+                canDragReorder
+                  ? (e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dropTargetIdx !== index) setDropTargetIdx(index);
+                    }
+                  : undefined
+              }
+              onDrop={
+                canDragReorder
+                  ? (e) => {
+                      e.preventDefault();
+                      const raw = e.dataTransfer.getData('text/plain');
+                      const sourceIdx = draggedIdx ?? (raw ? Number(raw) : NaN);
+                      if (Number.isInteger(sourceIdx) && sourceIdx !== index) {
+                        onReorderTrack?.(sourceIdx, index);
+                      }
+                      setDraggedIdx(null);
+                      setDropTargetIdx(null);
+                    }
+                  : undefined
+              }
+              onDragEnd={
+                canDragReorder
+                  ? () => {
+                      setDraggedIdx(null);
+                      setDropTargetIdx(null);
+                    }
+                  : undefined
+              }
+              className={`group grid min-h-[52px] grid-cols-[36px_minmax(0,2.1fr)_minmax(0,1.1fr)_96px_58px_176px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 transition-colors duration-150 ${
+                isDragging
+                  ? 'bg-[#1a1418] opacity-45'
+                  : isCurrent
                   ? 'bg-[#1a1418]'
                   : 'hover:bg-[#141418]'
+              } ${
+                isDropTarget ? 'border-t-2 border-[#F06078]' : 'border-t-2 border-transparent'
               }`}
             >
-              {/* Index / Play control */}
+              {/* Index / Drag handle / Play control */}
               <div role="cell" className="flex items-center justify-center">
+                {canDragReorder && !isActivePlaying && (
+                  <span
+                    className="hidden cursor-grab text-[#707070] group-hover:hidden"
+                    aria-hidden="true"
+                  >
+                    <GripVertical className="h-3.5 w-3.5" />
+                  </span>
+                )}
                 {isUnmatched ? (
-                  <span className="font-mono text-[12px] text-[#707070] tabular-nums">
+                  <span className={`font-mono text-[12px] text-[#707070] tabular-nums ${canDragReorder ? 'cursor-grab' : ''}`}>
                     {index + 1}
                   </span>
                 ) : isActivePlaying ? (
@@ -225,15 +290,30 @@ export function TrackTable({
               {/* Actions */}
               <div role="cell" className="relative flex items-center justify-end gap-1">
                 {isUnmatched ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSpotify(track)}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#18181d] px-2.5 text-[11.5px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] whitespace-nowrap"
-                    aria-label={`Open ${track.title} in Spotify`}
-                  >
-                    <ExternalLink className="h-3 w-3 text-[#F85038]" aria-hidden="true" />
-                    <span>Spotify</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {onLinkTrack && (
+                      <button
+                        type="button"
+                        onClick={() => onLinkTrack(track)}
+                        className="inline-flex h-7 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2.5 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#242428] whitespace-nowrap"
+                        aria-label={`Link local file or match ${track.title} on Audius`}
+                        title="Link Local File / Match on Audius"
+                      >
+                        <Link2 className="h-3 w-3 text-[#F06078]" aria-hidden="true" />
+                        <span>Link</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenSpotify(track)}
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2.5 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] whitespace-nowrap"
+                      aria-label={`Open ${track.title} in Spotify`}
+                      title="Open in Spotify"
+                    >
+                      <ExternalLink className="h-3 w-3 text-[#F85038]" aria-hidden="true" />
+                      <span>Spotify</span>
+                    </button>
+                  </div>
                 ) : (
                   <>
                     <button

@@ -1,4 +1,4 @@
-import { Cloud, ExternalLink, HardDrive, Radio } from 'lucide-react';
+import { Cloud, Disc3, ExternalLink, HardDrive, PlayCircle, Radio } from 'lucide-react';
 import type { AudioSourceType } from '../types/music';
 import { getSourceLabel } from '../utils/formatters';
 
@@ -37,6 +37,20 @@ export function SourceTag({ source, playable = true, className = '' }: SourceTag
       return (
         <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#F06078] ${className}`}>
           <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
+    case 'jamendo':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#FCFCFC]/90 ${className}`}>
+          <Disc3 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
+    case 'preview':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
+          <PlayCircle className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
           <span>{label}</span>
         </span>
       );

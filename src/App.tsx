@@ -1,16 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AlbumSummary,
+  AppSettings,
   EQSettings,
   ImportPreview,
   LibrarySourceFilter,
+  LyricLine,
   NavRoute,
   Playlist,
   RepeatMode,
   RightPanelTab,
   Track,
+  UnmatchedLinkPayload,
 } from './types/music';
 import { SEED_TRACKS } from './data/mockCatalog';
-import { createMockMusicService, DEFAULT_EQ } from './services/musicService';
+import { createMockMusicService, DEFAULT_EQ, DEFAULT_SETTINGS } from './services/musicService';
+import { onlineStreamingService } from './services/onlineStreamingService';
+import { catalogSearchService } from './services/catalogSearchService';
+import { lyricsService } from './services/lyricsService';
 import { audioEngine } from './services/audioEngine';
 import { computeSmartShuffleOrder } from './utils/smartShuffle';
 import { Sidebar } from './components/Sidebar';
@@ -20,15 +27,20 @@ import { RightPanel } from './components/RightPanel';
 import { HomeView } from './components/HomeView';
 import { ExploreView } from './components/ExploreView';
 import { LibraryView } from './components/LibraryView';
+import { AlbumDetailView } from './components/AlbumDetailView';
+import { ArtistView } from './components/ArtistView';
 import { RadioView } from './components/RadioView';
 import { PlaylistView } from './components/PlaylistView';
 import { SearchView } from './components/SearchView';
+import { SettingsView } from './components/SettingsView';
 import {
   AddLocalFilesModal,
   CreatePlaylistModal,
   ImportCsvModal,
+  LinkUnmatchedModal,
   SpotifyHandoffModal,
 } from './components/Modals';
+import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 
 const musicService = createMockMusicService();
 const SEED_IDS = new Set(SEED_TRACKS.map((t) => t.id));
@@ -54,18 +66,29 @@ export default function App() {
   const [queueIds, setQueueIds] = useState<string[]>(['loc-01', 'aud-02', 'loc-02', 'aud-01', 'loc-03']);
   const [currentTrackId, setCurrentTrackId] = useState<string | null>('loc-01');
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTimeSec, setCurrentTimeSec] = useState(14);
+  const [currentTimeSec, setCurrentTimeSec] = useState(0);
+  const [liveStatus, setLiveStatus] = useState<'loading' | 'online' | 'offline'>('loading');
+  const hasUserInteractedPlaybackRef = useRef(false);
   const [volume, setVolume] = useState(0.72);
   const [muted, setMuted] = useState(false);
   const [smartShuffle, setSmartShuffle] = useState(true);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
   const [eq, setEq] = useState<EQSettings>(DEFAULT_EQ);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [cacheUsedMb, setCacheUsedMb] = useState(342);
 
   // Modals & toast feedback
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
   const [addLocalOpen, setAddLocalOpen] = useState(false);
   const [spotifyTrack, setSpotifyTrack] = useState<Track | null>(null);
+  const [linkTrackTarget, setLinkTrackTarget] = useState<Track | null>(null);
+  const [exploreSeedQuery, setExploreSeedQuery] = useState('');
+  const [onlineSearchAlbums, setOnlineSearchAlbums] = useState<AlbumSummary[]>([]);
+  const [onlineSearchLoading, setOnlineSearchLoading] = useState(false);
+  const [onlineSearchOffline, setOnlineSearchOffline] = useState(false);
+  const [remoteLyrics, setRemoteLyrics] = useState<Record<string, LyricLine[]>>({});
+  const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -88,16 +111,93 @@ export default function App() {
       setVolume(initial.volume);
       setSmartShuffle(initial.smartShuffle);
       setRepeatMode(initial.repeatMode);
+      setSettings(initial.settings);
       audioEngine.setEq(initial.eq);
       audioEngine.setVolume(initial.volume);
+      audioEngine.setCrossfadeSec(initial.settings.crossfadeSec);
+      audioEngine.setAudioOutput(initial.settings.audioOutputDevice, initial.settings.wasapiExclusive);
       setHydrated(true);
     });
   }, []);
 
-  // Persist changes back through MusicService
+  // Merge ephemeral online tracks without duplicating IDs
+  const handleAddOnlineTracks = useCallback((newTracks: Track[]) => {
+    if (newTracks.length === 0) return;
+    setTracks((prev) => {
+      const existingIds = new Set(prev.map((t) => t.id));
+      const unique = newTracks.filter((t) => !existingIds.has(t.id));
+      return unique.length > 0 ? [...prev, ...unique] : prev;
+    });
+  }, []);
+
+  // Fetch real live music on startup: Audius full 320kbps streams, Top Charts 30s previews, and Radio Browser HTTPS stations
   useEffect(() => {
     if (!hydrated) return;
-    const customTracks = tracks.filter((t) => !SEED_IDS.has(t.id));
+    const controller = new AbortController();
+    setLiveStatus('loading');
+
+    Promise.all([
+      onlineStreamingService.fetchAudiusTrending(24, controller.signal),
+      catalogSearchService.fetchTopCharts(16, controller.signal),
+      onlineStreamingService.searchRadioStations({ tag: 'electronic', limit: 6 }, controller.signal),
+    ])
+      .then(([audRes, chartsRes, radRes]) => {
+        if (controller.signal.aborted) return;
+        const incoming = [...audRes.tracks, ...chartsRes.tracks, ...radRes.stations];
+        if (incoming.length > 0) {
+          handleAddOnlineTracks(incoming);
+        }
+        const anyOnline =
+          (audRes.online && audRes.tracks.length > 0) ||
+          (chartsRes.online && chartsRes.tracks.length > 0) ||
+          (radRes.online && radRes.stations.length > 0);
+        setLiveStatus(anyOnline ? 'online' : 'offline');
+
+        // Auto-promote real full-length Audius tracks into the default player/queue before the user presses Play
+        if (!hasUserInteractedPlaybackRef.current) {
+          const defaultTracks = audRes.tracks.length > 0 ? audRes.tracks : chartsRes.tracks;
+          if (defaultTracks.length > 0) {
+            setCurrentTrackId((prev) => (prev === null || prev === 'loc-01' ? defaultTracks[0].id : prev));
+            setQueueIds((prev) =>
+              prev[0] === 'loc-01' ? defaultTracks.slice(0, 12).map((t) => t.id) : prev
+            );
+            setCurrentTimeSec(0);
+          }
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLiveStatus('offline');
+      });
+
+    return () => controller.abort();
+  }, [hydrated, handleAddOnlineTracks]);
+
+  // Persist changes back through MusicService (skip transient online tracks unless liked or in a playlist)
+  useEffect(() => {
+    if (!hydrated) return;
+    const seedById = new Map(SEED_TRACKS.map((t) => [t.id, t]));
+    const playlistTrackIds = new Set<string>();
+    playlists.forEach((pl) => pl.trackIds.forEach((id) => playlistTrackIds.add(id)));
+    const customTracks = tracks.filter((t) => {
+      if (!SEED_IDS.has(t.id)) {
+        const isEphemeralOnline =
+          t.id.startsWith('aud-live-') ||
+          t.id.startsWith('rad-live-') ||
+          t.id.startsWith('jam-') ||
+          t.id.startsWith('itv-');
+        if (isEphemeralOnline) {
+          return likedTrackIds.has(t.id) || playlistTrackIds.has(t.id);
+        }
+        return true;
+      }
+      const seed = seedById.get(t.id);
+      return Boolean(
+        seed &&
+          (seed.playable !== t.playable ||
+            seed.source !== t.source ||
+            seed.matchedTrackId !== t.matchedTrackId)
+      );
+    });
     musicService.saveState({
       customTracks,
       playlists,
@@ -107,15 +207,75 @@ export default function App() {
       volume,
       smartShuffle,
       repeatMode,
+      settings,
     });
-  }, [hydrated, tracks, playlists, likedTrackIds, recentIds, eq, volume, smartShuffle, repeatMode]);
+  }, [hydrated, tracks, playlists, likedTrackIds, recentIds, eq, volume, smartShuffle, repeatMode, settings]);
 
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
   const currentTrack = currentTrackId ? trackById.get(currentTrackId) ?? null : null;
-  const activeLyrics = useMemo(
-    () => (currentTrackId ? musicService.getLyrics(currentTrackId) : []),
-    [currentTrackId]
-  );
+
+  // Fetch real synced lyrics from LRCLIB when playing a track without seeded lyrics
+  useEffect(() => {
+    if (!currentTrack || currentTrack.isLive) return;
+    const localSeed = musicService.getLyrics(currentTrack.id, currentTrack.durationSec);
+    if (localSeed.length > 0 || remoteLyrics[currentTrack.id] !== undefined) return;
+
+    const controller = new AbortController();
+    lyricsService.fetchSyncedLyrics(currentTrack, controller.signal).then((lines) => {
+      if (controller.signal.aborted) return;
+      setRemoteLyrics((prev) => ({ ...prev, [currentTrack.id]: lines }));
+    });
+    return () => controller.abort();
+  }, [currentTrack, remoteLyrics]);
+
+  // Debounced unified online search across Audius, iTunes previews/albums, and Radio Browser
+  useEffect(() => {
+    if (currentRoute.view !== 'search') return;
+    const q = currentRoute.query.trim();
+    if (!q || q.length < 2) {
+      setOnlineSearchAlbums([]);
+      setOnlineSearchLoading(false);
+      setOnlineSearchOffline(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setOnlineSearchLoading(true);
+    setOnlineSearchOffline(false);
+
+    const timer = window.setTimeout(() => {
+      Promise.all([
+        onlineStreamingService.searchAudiusTracks(q, 10, controller.signal),
+        catalogSearchService.searchTracks(q, 12, controller.signal),
+        catalogSearchService.searchAlbums(q, 8, controller.signal),
+        onlineStreamingService.searchRadioStations({ query: q, limit: 6 }, controller.signal),
+      ])
+        .then(([audRes, itTracksRes, itAlbumsRes, radRes]) => {
+          if (controller.signal.aborted) return;
+          const newTracks = [...audRes.tracks, ...itTracksRes.tracks, ...radRes.stations];
+          if (newTracks.length > 0) handleAddOnlineTracks(newTracks);
+          setOnlineSearchAlbums(itAlbumsRes.albums);
+          setOnlineSearchOffline(
+            !audRes.online && !itTracksRes.online && !itAlbumsRes.online && !radRes.online
+          );
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setOnlineSearchLoading(false);
+        });
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [currentRoute, handleAddOnlineTracks]);
+
+  const activeLyrics = useMemo(() => {
+    if (!currentTrackId) return [];
+    const seeded = musicService.getLyrics(currentTrackId, currentTrack?.durationSec);
+    if (seeded.length > 0) return seeded;
+    return remoteLyrics[currentTrackId] ?? [];
+  }, [currentTrackId, currentTrack?.durationSec, remoteLyrics]);
 
   const queueTracks = useMemo(
     () => queueIds.map((id) => trackById.get(id)).filter((t): t is Track => Boolean(t)),
@@ -149,6 +309,8 @@ export default function App() {
       return;
     }
 
+    hasUserInteractedPlaybackRef.current = true;
+    hasUserInteractedPlaybackRef.current = true;
     setCurrentTrackId(track.id);
     setCurrentTimeSec(0);
     setIsPlaying(true);
@@ -159,7 +321,10 @@ export default function App() {
     if (contextTracks && contextTracks.length > 0) {
       const playableContext = contextTracks.filter((t) => t.playable);
       if (smartShuffle && !track.isLive && playableContext.length > 2) {
-        const shuffled = computeSmartShuffleOrder(playableContext, { currentTrackId: track.id });
+        const shuffled = computeSmartShuffleOrder(playableContext, {
+          currentTrackId: track.id,
+          fewerRepeats: settings.fewerRepeats,
+        });
         setQueueIds(shuffled.orderedTrackIds);
       } else {
         const rest = playableContext.filter((t) => t.id !== track.id).map((t) => t.id);
@@ -171,10 +336,11 @@ export default function App() {
         return [track.id, ...prev.filter((id) => id !== track.id)];
       });
     }
-  }, [smartShuffle]);
+  }, [smartShuffle, settings.fewerRepeats]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
+    hasUserInteractedPlaybackRef.current = true;
     if (isPlaying) {
       audioEngine.pause();
       setIsPlaying(false);
@@ -224,21 +390,44 @@ export default function App() {
     }
   }, [currentTimeSec, currentTrack, queueTracks, currentTrackId]);
 
-  // Smooth playback clock while playing
+  const handleNextRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    handleNextRef.current = handleNext;
+  }, [handleNext]);
+
+  // Wire real HTMLAudioElement error notifications and ended auto-advance
+  useEffect(() => {
+    audioEngine.setCallbacks({
+      onError: (msg) => showToast(msg),
+      onEnded: () => handleNextRef.current(),
+    });
+    return () => {
+      audioEngine.setCallbacks({});
+    };
+  }, [showToast]);
+
+  // Sync playback clock to real HTMLAudioElement position when streaming real audio; timer fallback for mock local samples
   useEffect(() => {
     if (!isPlaying || !currentTrack || currentTrack.isLive) return;
     const interval = window.setInterval(() => {
+      if (audioEngine.hasRealMedia()) {
+        const realTime = audioEngine.getCurrentTime();
+        if (realTime !== null) {
+          setCurrentTimeSec(Math.min(currentTrack.durationSec, realTime));
+        }
+        return;
+      }
       setCurrentTimeSec((prev) => {
-        const next = prev + 0.5;
+        const next = prev + 0.25;
         if (next >= currentTrack.durationSec) {
-          handleNext();
+          handleNextRef.current();
           return 0;
         }
         return next;
       });
-    }, 500);
+    }, 250);
     return () => window.clearInterval(interval);
-  }, [isPlaying, currentTrack, handleNext]);
+  }, [isPlaying, currentTrack]);
 
   // Global spacebar play/pause shortcut (ignores form inputs)
   useEffect(() => {
@@ -256,6 +445,43 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleTogglePlay]);
+
+  // Lock-screen & OS media key controls (Media Session API)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !currentTrack) {
+      return;
+    }
+    const ms = navigator.mediaSession;
+    try {
+      const artwork: MediaImage[] = currentTrack.artwork.imageUrl
+        ? [{ src: currentTrack.artwork.imageUrl, sizes: '512x512', type: 'image/jpeg' }]
+        : [];
+      ms.metadata = new MediaMetadata({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album,
+        artwork,
+      });
+      ms.playbackState = isPlaying ? 'playing' : 'paused';
+      ms.setActionHandler('play', () => {
+        if (!isPlaying) handleTogglePlay();
+      });
+      ms.setActionHandler('pause', () => {
+        if (isPlaying) handleTogglePlay();
+      });
+      ms.setActionHandler('previoustrack', () => handlePrev());
+      ms.setActionHandler('nexttrack', () => handleNext());
+      ms.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number' && !currentTrack.isLive) {
+          const clamped = Math.max(0, Math.min(currentTrack.durationSec, details.seekTime));
+          setCurrentTimeSec(clamped);
+          audioEngine.seek(clamped);
+        }
+      });
+    } catch {
+      // Ignore browsers with partial Media Session support
+    }
+  }, [currentTrack, isPlaying, handleTogglePlay, handlePrev, handleNext]);
 
   const handleSeek = (sec: number) => {
     if (!currentTrack || currentTrack.isLive) return;
@@ -286,7 +512,10 @@ export default function App() {
     setSmartShuffle((prev) => {
       const next = !prev;
       if (next && queueTracks.length > 2) {
-        const shuffled = computeSmartShuffleOrder(queueTracks, { currentTrackId: currentTrackId ?? undefined });
+        const shuffled = computeSmartShuffleOrder(queueTracks, {
+          currentTrackId: currentTrackId ?? undefined,
+          fewerRepeats: settings.fewerRepeats,
+        });
         setQueueIds(shuffled.orderedTrackIds);
         showToast('Smart Shuffle enabled — balanced artist spacing.');
       } else {
@@ -299,11 +528,14 @@ export default function App() {
   const handleSmartShufflePlay = (contextTracks: Track[]) => {
     const playable = contextTracks.filter((t) => t.playable);
     if (playable.length === 0) return;
-    const shuffled = computeSmartShuffleOrder(playable);
+    const shuffled = computeSmartShuffleOrder(playable, {
+      fewerRepeats: settings.fewerRepeats,
+    });
     setSmartShuffle(true);
     setQueueIds(shuffled.orderedTrackIds);
     const first = trackById.get(shuffled.orderedTrackIds[0]);
     if (first) {
+      hasUserInteractedPlaybackRef.current = true;
       setCurrentTrackId(first.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
@@ -343,13 +575,12 @@ export default function App() {
   };
 
   const handleMoveQueueItem = (index: number, direction: 'up' | 'down') => {
-    setQueueIds((prev) => {
-      const next = [...prev];
-      const target = direction === 'up' ? index - 1 : index + 1;
-      if (target < 0 || target >= next.length) return prev;
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
+    const target = direction === 'up' ? index - 1 : index + 1;
+    setQueueIds((prev) => musicService.reorderQueue(prev, index, target));
+  };
+
+  const handleReorderQueueItem = (fromIndex: number, toIndex: number) => {
+    setQueueIds((prev) => musicService.reorderQueue(prev, fromIndex, toIndex));
   };
 
   const handleRemoveQueueItem = (index: number) => {
@@ -416,9 +647,30 @@ export default function App() {
         const target = direction === 'up' ? index - 1 : index + 1;
         if (target < 0 || target >= ids.length) return pl;
         [ids[index], ids[target]] = [ids[target], ids[index]];
-        return { ...pl, trackIds: ids };
+        return { ...pl, trackIds: ids, updatedAt: new Date().toISOString().slice(0, 10) };
       })
     );
+  };
+
+  const handleReorderPlaylistTrack = (playlistId: string, fromIndex: number, toIndex: number) => {
+    setPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== playlistId) return pl;
+        const reordered = musicService.reorderQueue(pl.trackIds, fromIndex, toIndex);
+        return { ...pl, trackIds: reordered, updatedAt: new Date().toISOString().slice(0, 10) };
+      })
+    );
+  };
+
+  const handleUpdatePlaylist = (playlistId: string, patch: { name: string; description: string }) => {
+    setPlaylists((prev) =>
+      prev.map((pl) =>
+        pl.id === playlistId
+          ? { ...pl, name: patch.name, description: patch.description, updatedAt: new Date().toISOString().slice(0, 10) }
+          : pl
+      )
+    );
+    showToast(`Saved changes to "${patch.name}".`);
   };
 
   const handleRemovePlaylistTrack = (playlistId: string, trackId: string) => {
@@ -467,6 +719,46 @@ export default function App() {
     setTracks((prev) => [...newTracks, ...prev]);
     navigate({ view: 'library', sourceFilter: 'local' });
     showToast(`Indexed ${newTracks.length} local audio ${newTracks.length === 1 ? 'file' : 'files'}.`);
+  };
+
+  const handleLinkUnmatchedTrack = (trackId: string, payload: UnmatchedLinkPayload) => {
+    const target = trackById.get(trackId);
+    if (!target) return;
+    const updated = musicService.linkUnmatchedTrack(target, payload);
+    setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
+    showToast(
+      payload.mode === 'audius'
+        ? `Matched "${target.title}" on Audius.`
+        : `Linked "${target.title}" to a local file.`
+    );
+  };
+
+  const handleUpdateSettings = (patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (typeof patch.crossfadeSec === 'number') {
+        audioEngine.setCrossfadeSec(next.crossfadeSec);
+      }
+      if (typeof patch.audioOutputDevice === 'string' || typeof patch.wasapiExclusive === 'boolean') {
+        audioEngine.setAudioOutput(next.audioOutputDevice, next.wasapiExclusive);
+      }
+      if (typeof patch.fewerRepeats === 'boolean') {
+        setSmartShuffle(patch.fewerRepeats);
+      }
+      return next;
+    });
+  };
+
+  const handleScanFolder = async (folderPath: string) => {
+    const discovered = await musicService.scanLocalFolder(folderPath);
+    setTracks((prev) => [...discovered, ...prev]);
+    showToast(`Scanned ${folderPath} — added ${discovered.length} tracks.`);
+  };
+
+  const handleClearCache = async () => {
+    const res = await musicService.clearDiskCache();
+    setCacheUsedMb(0);
+    showToast(`Cleared ${res.freedMb} MB of cached audio & artwork.`);
   };
 
   const handleSearchChange = (q: string) => {
@@ -533,8 +825,10 @@ export default function App() {
                 tracks={tracks}
                 playlists={playlists}
                 recentIds={recentIds}
+                likedTrackIds={likedTrackIds}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
+                liveStatus={liveStatus}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
                 onSmartShufflePlay={handleSmartShufflePlay}
@@ -550,13 +844,17 @@ export default function App() {
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 likedTrackIds={likedTrackIds}
+                jamendoClientId={settings.jamendoClientId}
+                initialOnlineQuery={exploreSeedQuery}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
                 onSmartShufflePlay={handleSmartShufflePlay}
                 onToggleLike={handleToggleLike}
                 onPlayNext={handlePlayNext}
                 onAddToPlaylist={handleAddToPlaylist}
+                onAddOnlineTracks={handleAddOnlineTracks}
                 onOpenSpotify={setSpotifyTrack}
+                onLinkTrack={setLinkTrackTarget}
                 onNavigate={navigate}
               />
             )}
@@ -572,6 +870,7 @@ export default function App() {
                 onSourceFilterChange={(filter: LibrarySourceFilter) =>
                   navigate({ view: 'library', sourceFilter: filter })
                 }
+                onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
                 onSmartShufflePlay={handleSmartShufflePlay}
@@ -579,8 +878,49 @@ export default function App() {
                 onPlayNext={handlePlayNext}
                 onAddToPlaylist={handleAddToPlaylist}
                 onOpenSpotify={setSpotifyTrack}
+                onLinkTrack={setLinkTrackTarget}
                 onOpenImportCsv={() => setImportModalOpen(true)}
                 onOpenAddLocal={() => setAddLocalOpen(true)}
+              />
+            )}
+
+            {currentRoute.view === 'album' && (
+              <AlbumDetailView
+                album={currentRoute.album}
+                catalog={tracks}
+                currentTrackId={currentTrackId}
+                isPlaying={isPlaying}
+                onBack={() => navigate({ view: 'library', sourceFilter: 'albums' })}
+                onPlayTrack={playTrack}
+                onTogglePlay={handleTogglePlay}
+                onSmartShufflePlay={handleSmartShufflePlay}
+                onSearchAudius={(q) => {
+                  setExploreSeedQuery(q);
+                  navigate({ view: 'explore' });
+                }}
+                onAddOnlineTracks={handleAddOnlineTracks}
+              />
+            )}
+
+            {currentRoute.view === 'artist' && (
+              <ArtistView
+                artistName={currentRoute.artistName}
+                catalog={tracks}
+                playlists={playlists}
+                likedTrackIds={likedTrackIds}
+                currentTrackId={currentTrackId}
+                isPlaying={isPlaying}
+                onBack={goBack}
+                onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
+                onPlayTrack={playTrack}
+                onTogglePlay={handleTogglePlay}
+                onSmartShufflePlay={handleSmartShufflePlay}
+                onToggleLike={handleToggleLike}
+                onPlayNext={handlePlayNext}
+                onAddToPlaylist={handleAddToPlaylist}
+                onAddOnlineTracks={handleAddOnlineTracks}
+                onOpenSpotify={setSpotifyTrack}
+                onLinkTrack={setLinkTrackTarget}
               />
             )}
 
@@ -591,6 +931,7 @@ export default function App() {
                 isPlaying={isPlaying}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
+                onAddOnlineTracks={handleAddOnlineTracks}
               />
             )}
 
@@ -609,7 +950,10 @@ export default function App() {
                 onPlayNext={handlePlayNext}
                 onAddToPlaylist={handleAddToPlaylist}
                 onOpenSpotify={setSpotifyTrack}
+                onLinkTrack={setLinkTrackTarget}
                 onMoveTrack={handleMovePlaylistTrack}
+                onReorderTrack={handleReorderPlaylistTrack}
+                onUpdatePlaylist={handleUpdatePlaylist}
                 onRemoveTrack={handleRemovePlaylistTrack}
                 onDeletePlaylist={handleDeletePlaylist}
                 onExportCsv={handleExportCsv}
@@ -619,6 +963,9 @@ export default function App() {
             {currentRoute.view === 'search' && (
               <SearchView
                 results={searchResults}
+                onlineAlbums={onlineSearchAlbums}
+                onlineLoading={onlineSearchLoading}
+                onlineOffline={onlineSearchOffline}
                 playlists={playlists}
                 likedTrackIds={likedTrackIds}
                 currentTrackId={currentTrackId}
@@ -629,7 +976,19 @@ export default function App() {
                 onPlayNext={handlePlayNext}
                 onAddToPlaylist={handleAddToPlaylist}
                 onOpenSpotify={setSpotifyTrack}
+                onLinkTrack={setLinkTrackTarget}
+                onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
                 onNavigate={navigate}
+              />
+            )}
+
+            {currentRoute.view === 'settings' && (
+              <SettingsView
+                settings={settings}
+                cacheUsedMb={cacheUsedMb}
+                onUpdateSettings={handleUpdateSettings}
+                onScanFolder={handleScanFolder}
+                onClearCache={handleClearCache}
               />
             )}
           </main>
@@ -648,9 +1007,11 @@ export default function App() {
             onSeek={handleSeek}
             onPlayFromQueue={(t) => playTrack(t)}
             onMoveQueueItem={handleMoveQueueItem}
+            onReorderQueueItem={handleReorderQueueItem}
             onRemoveQueueItem={handleRemoveQueueItem}
             onClearQueue={handleClearQueue}
             onToggleSmartShuffle={handleToggleSmartShuffle}
+            onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
           />
         )}
       </div>
@@ -680,7 +1041,26 @@ export default function App() {
         onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
         onToggleRightPanel={handleToggleRightPanel}
         onEqChange={handleEqChange}
+        onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
       />
+
+      {/* Fullscreen Lyrics Overlay */}
+      {fullscreenLyricsOpen && currentTrack && (
+        <FullscreenLyricsModal
+          currentTrack={currentTrack}
+          isPlaying={isPlaying}
+          currentTimeSec={currentTimeSec}
+          lyrics={activeLyrics}
+          isLiked={likedTrackIds.has(currentTrack.id)}
+          onTogglePlay={handleTogglePlay}
+          onPrev={handlePrev}
+          onNext={handleNext}
+          onSeek={handleSeek}
+          onToggleLike={() => handleToggleLike(currentTrack.id)}
+          onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+          onClose={() => setFullscreenLyricsOpen(false)}
+        />
+      )}
 
       {/* Modals */}
       {importModalOpen && (
@@ -710,7 +1090,20 @@ export default function App() {
         <SpotifyHandoffModal
           track={spotifyTrack}
           onSearchAlternatives={(q) => handleSearchChange(q)}
+          onLinkTrack={setLinkTrackTarget}
           onClose={() => setSpotifyTrack(null)}
+        />
+      )}
+
+      {linkTrackTarget && (
+        <LinkUnmatchedModal
+          track={linkTrackTarget}
+          catalog={tracks}
+          findAudiusCandidates={musicService.findAudiusCandidates}
+          onLink={handleLinkUnmatchedTrack}
+          onAddOnlineTracks={handleAddOnlineTracks}
+          onOpenSpotify={setSpotifyTrack}
+          onClose={() => setLinkTrackTarget(null)}
         />
       )}
 

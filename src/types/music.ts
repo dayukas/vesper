@@ -1,6 +1,31 @@
-export type AudioSourceType = 'local' | 'audius' | 'radio' | 'imported';
+export type AudioSourceType = 'local' | 'audius' | 'radio' | 'jamendo' | 'preview' | 'imported';
 
 export type RepeatMode = 'off' | 'all' | 'one';
+
+export interface AlbumSummary {
+  id: string;
+  title: string;
+  artist: string;
+  year?: number;
+  coverUrl?: string;
+  palette: [string, string, string];
+  motif: ArtworkVariant['motif'];
+  monogram?: string;
+  source: 'local' | 'audius' | 'jamendo' | 'itunes' | 'musicbrainz';
+  trackCount?: number;
+  releaseGroupId?: string;
+  releaseId?: string;
+  genre?: string;
+  trackIds?: string[];
+}
+
+export interface AlbumTrackItem {
+  position: number;
+  title: string;
+  artist: string;
+  durationSec: number;
+  track?: Track;
+}
 
 export type NavRoute =
   | { view: 'home' }
@@ -8,9 +33,37 @@ export type NavRoute =
   | { view: 'library'; sourceFilter?: LibrarySourceFilter }
   | { view: 'radio' }
   | { view: 'playlist'; playlistId: string }
-  | { view: 'search'; query: string };
+  | { view: 'album'; album: AlbumSummary }
+  | { view: 'artist'; artistName: string }
+  | { view: 'search'; query: string }
+  | { view: 'settings' };
 
-export type LibrarySourceFilter = 'all' | 'local' | 'audius' | 'radio' | 'imported' | 'unmatched' | 'liked';
+export type DiskCacheLimitMb = 500 | 1024 | 2048;
+
+export interface AppSettings {
+  localFolders: string[];
+  diskCacheLimitMb: DiskCacheLimitMb;
+  jamendoClientId: string;
+  audioOutputDevice: string;
+  wasapiExclusive: boolean;
+  crossfadeSec: number;
+  fewerRepeats: boolean;
+}
+
+export type UnmatchedLinkPayload =
+  | {
+      mode: 'local';
+      filePath: string;
+      formatLabel: string;
+      blobUrl?: string;
+      matchedTrackId?: string;
+    }
+  | {
+      mode: 'audius';
+      matchedTrack: Track;
+    };
+
+export type LibrarySourceFilter = 'all' | 'albums' | 'local' | 'audius' | 'jamendo' | 'preview' | 'radio' | 'imported' | 'unmatched' | 'liked';
 
 export type SortField = 'title' | 'artist' | 'album' | 'duration' | 'source' | 'plays';
 
@@ -39,18 +92,22 @@ export interface Track {
   album: string;
   durationSec: number;
   source: AudioSourceType;
-  /** True when the track is playable natively in Vesper (local, audius, live radio, or matched import) */
+  /** True when the track is playable natively in Vesper (local, audius, jamendo, live radio, or matched import) */
   playable: boolean;
-  /** For imported tracks that matched a local or Audius track */
+  /** For imported tracks that matched a local, Audius, or Jamendo track */
   matchedTrackId?: string;
   /** Optional Spotify track URI or ID from Exportify CSV */
   spotifyUri?: string;
   /** Optional file path or stream descriptor (ready for Tauri v2 backend) */
   filePath?: string;
+  /** Direct HTTP(S) audio stream URL (Audius, Jamendo, Radio Browser) */
+  streamUrl?: string;
   /** Browser object URL when a user loads a local audio file directly */
   blobUrl?: string;
   formatLabel: string;
   genre: string;
+  country?: string;
+  tags?: string[];
   year?: number;
   bpm?: number;
   energy?: number; // 0..1 used by smart shuffle
@@ -58,15 +115,20 @@ export interface Track {
   addedAt: string;
   artwork: ArtworkVariant;
   isLive?: boolean;
+  /** True when audio stream is an official 30-second song preview */
+  isPreview?: boolean;
   listeners?: number;
   streamFrequency?: string;
-  /** Base synth frequency (Hz) used by the Web Audio preview engine when no real audio blob is present */
+  /** Base synth frequency (Hz) used by the Web Audio preview engine when no real audio blob or stream is present */
   synthRootHz?: number;
   featuredTag?: 'Trending' | 'Premiere' | 'Lossless' | 'Staff Pick';
   liked?: boolean;
   lyricsAvailable?: boolean;
   /** Optional custom description for radio stations or hero tracks */
   subtitle?: string;
+  /** Optional MusicBrainz IDs for album metadata linking */
+  releaseGroupId?: string;
+  mbid?: string;
 }
 
 export interface Playlist {
@@ -137,4 +199,5 @@ export interface PersistedLibraryState {
   volume: number;
   smartShuffle: boolean;
   repeatMode: RepeatMode;
+  settings: AppSettings;
 }

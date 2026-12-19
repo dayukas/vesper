@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Heart,
   ListMusic,
+  Maximize2,
   Mic2,
   Pause,
   Play,
@@ -44,6 +45,7 @@ interface PlayerBarProps {
   onToggleLike: () => void;
   onToggleRightPanel: (tab: RightPanelTab) => void;
   onEqChange: (eq: EQSettings) => void;
+  onOpenFullscreenLyrics?: () => void;
 }
 
 export function PlayerBar({
@@ -70,6 +72,7 @@ export function PlayerBar({
   onToggleLike,
   onToggleRightPanel,
   onEqChange,
+  onOpenFullscreenLyrics,
 }: PlayerBarProps) {
   const [eqOpen, setEqOpen] = useState(false);
 
@@ -90,12 +93,25 @@ export function PlayerBar({
       <div className="flex min-w-0 items-center gap-3.5">
         {currentTrack ? (
           <>
-            <Artwork
-              artwork={currentTrack.artwork}
-              alt={`${currentTrack.album} cover`}
-              sizeClass="w-[52px] h-[52px]"
-              roundedClass="rounded-lg"
-            />
+            <button
+              type="button"
+              onClick={() => onOpenFullscreenLyrics?.()}
+              aria-label="Open fullscreen lyrics"
+              title="Fullscreen Now Playing & Lyrics"
+              className="group relative shrink-0 overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
+            >
+              <Artwork
+                artwork={currentTrack.artwork}
+                alt={`${currentTrack.album} cover`}
+                sizeClass="w-[52px] h-[52px]"
+                roundedClass="rounded-lg"
+              />
+              {onOpenFullscreenLyrics && (
+                <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Maximize2 className="h-4 w-4 text-[#FCFCFC]" aria-hidden="true" />
+                </span>
+              )}
+            </button>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <p className="truncate font-display text-[14px] font-semibold text-[#FCFCFC]">

@@ -1,0 +1,393 @@
+import type { AlbumSummary, AlbumTrackItem, ArtworkVariant, Track } from '../types/music';
+import { normalizeText } from '../utils/formatters';
+
+const ITUNES_BASE = 'https://itunes.apple.com';
+const CACHE_KEY = 'vesper_itunes_cache_v1';
+const CACHE_TTL_MS = 1000 * 60 * 60; // 1 hour
+
+interface CacheEntry<T> {
+  ts: number;
+  data: T;
+}
+
+const memCache = new Map<string, CacheEntry<unknown>>();
+
+function readCache<T>(key: string): T | null {
+  const mem = memCache.get(key) as CacheEntry<T> | undefined;
+  if (mem && Date.now() - mem.ts < CACHE_TTL_MS) return mem.data;
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const all = JSON.parse(raw) as Record<string, CacheEntry<unknown>>;
+    const entry = all[key] as CacheEntry<T> | undefined;
+    if (entry && Date.now() - entry.ts < CACHE_TTL_MS) {
+      memCache.set(key, entry);
+      return entry.data;
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return null;
+}
+
+function writeCache<T>(key: string, data: T): void {
+  const entry: CacheEntry<T> = { ts: Date.now(), data };
+  memCache.set(key, entry);
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    const all = raw ? (JSON.parse(raw) as Record<string, CacheEntry<unknown>>) : {};
+    all[key] = entry;
+    const keys = Object.keys(all);
+    if (keys.length > 50) {
+      keys
+        .sort((a, b) => all[a].ts - all[b].ts)
+        .slice(0, keys.length - 50)
+        .forEach((k) => delete all[k]);
+    }
+    localStorage.setItem(CACHE_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+const MOTIFS: ArtworkVariant['motif'][] = ['rings', 'waves', 'grid', 'horizon', 'bars', 'prism'];
+
+function deterministicMotif(seed: string): ArtworkVariant['motif'] {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) {
+    h = (h * 33 + seed.charCodeAt(i)) >>> 0;
+  }
+  return MOTIFS[h % MOTIFS.length];
+}
+
+function upgradeArtworkUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  return url.replace(/\/\d+x\d+bb\./, '/600x600bb.');
+}
+
+interface ItunesSongRaw {
+  trackId: number;
+  collectionId?: number;
+  trackName?: string;
+  artistName?: string;
+  collectionName?: string;
+  artworkUrl100?: string;
+  artworkUrl60?: string;
+  previewUrl?: string;
+  trackTimeMillis?: number;
+  releaseDate?: string;
+  primaryGenreName?: string;
+  trackNumber?: number;
+}
+
+interface ItunesAlbumRaw {
+  collectionId: number;
+  collectionName?: string;
+  artistName?: string;
+  artworkUrl100?: string;
+  releaseDate?: string;
+  primaryGenreName?: string;
+  trackCount?: number;
+}
+
+function mapItunesSong(raw: ItunesSongRaw): Track {
+  const yearMatch = raw.releaseDate?.match(/\d{4}/);
+  const title = raw.trackName?.trim() || 'Untitled';
+  const artist = raw.artistName?.trim() || 'Unknown Artist';
+  const cover = upgradeArtworkUrl(raw.artworkUrl100 || raw.artworkUrl60);
+  const now = new Date().toISOString().slice(0, 10);
+
+  return {
+    id: `itv-${raw.trackId}`,
+    title,
+    artist,
+    album: raw.collectionName?.trim() || 'Single',
+    // Official iTunes previews are ~30 seconds; matching duration keeps progress bar & seek accurate.
+    durationSec: 30,
+    source: 'preview',
+    playable: Boolean(raw.previewUrl),
+    isPreview: true,
+    streamUrl: raw.previewUrl,
+    formatLabel: 'Preview · 30s',
+    genre: raw.primaryGenreName || 'Pop',
+    year: yearMatch ? Number(yearMatch[0]) : undefined,
+    energy: 0.62,
+    plays: 0,
+    addedAt: now,
+    synthRootHz: 146.83,
+    subtitle: raw.trackTimeMillis
+      ? `Official 30s preview (full length ${Math.floor(raw.trackTimeMillis / 60000)}:${String(
+          Math.floor((raw.trackTimeMillis % 60000) / 1000)
+        ).padStart(2, '0')})`
+      : 'Official 30s preview',
+    artwork: {
+      imageUrl: cover,
+      palette: ['#130b10', '#351520', '#f06078'],
+      motif: deterministicMotif(String(raw.trackId)),
+      monogram: title.slice(0, 2).toUpperCase(),
+    },
+  };
+}
+
+function mapItunesAlbum(raw: ItunesAlbumRaw): AlbumSummary {
+  const yearMatch = raw.releaseDate?.match(/\d{4}/);
+  const title = raw.collectionName?.trim() || 'Untitled Album';
+  const artist = raw.artistName?.trim() || 'Unknown Artist';
+  const cover = upgradeArtworkUrl(raw.artworkUrl100);
+
+  return {
+    id: `itunes-alb-${raw.collectionId}`,
+    title,
+    artist,
+    year: yearMatch ? Number(yearMatch[0]) : undefined,
+    coverUrl: cover,
+    palette: ['#140a10', '#3a1624', '#f06078'],
+    motif: deterministicMotif(String(raw.collectionId)),
+    monogram: title.slice(0, 2).toUpperCase(),
+    source: 'itunes',
+    trackCount: raw.trackCount,
+    genre: raw.primaryGenreName,
+    releaseId: String(raw.collectionId),
+  };
+}
+
+export interface CatalogSearchService {
+  fetchTopCharts(limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
+  searchTracks(query: string, limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
+  searchAlbums(query: string, limit?: number, signal?: AbortSignal): Promise<{ albums: AlbumSummary[]; online: boolean }>;
+  fetchArtistCatalog(
+    artistName: string,
+    signal?: AbortSignal
+  ): Promise<{ tracks: Track[]; albums: AlbumSummary[]; online: boolean }>;
+  fetchItunesAlbumTracks(
+    collectionId: string,
+    signal?: AbortSignal
+  ): Promise<{ tracks: AlbumTrackItem[]; coverUrl?: string; year?: number; online: boolean }>;
+  clearCache(): void;
+}
+
+/**
+ * Public iTunes Search API client for mainstream artist/album discovery and official 30s previews.
+ * Requires no API key and runs cleanly inside src/services/ for easy Tauri v2 proxying later.
+ */
+export function createCatalogSearchService(): CatalogSearchService {
+  return {
+    async fetchTopCharts(limit = 16, signal?: AbortSignal) {
+      const cacheKey = `charts:${limit}`;
+      const cached = readCache<Track[]>(cacheKey);
+      if (cached) return { tracks: cached, online: true };
+
+      try {
+        const res = await fetch(
+          `${ITUNES_BASE}/us/rss/topsongs/limit=${Math.min(50, Math.max(5, limit))}/json`,
+          { signal }
+        );
+        if (!res.ok) throw new Error(`iTunes Charts HTTP ${res.status}`);
+        const json = (await res.json()) as {
+          feed?: {
+            entry?: Array<{
+              id?: { attributes?: { 'im:id'?: string } };
+              'im:name'?: { label?: string };
+              'im:artist'?: { label?: string };
+              'im:collection'?: { 'im:name'?: { label?: string } };
+              'im:image'?: Array<{ label?: string }>;
+              'im:releaseDate'?: { label?: string };
+              category?: { attributes?: { label?: string } };
+              link?: Array<{ attributes?: { type?: string; href?: string } }>;
+            }>;
+          };
+        };
+
+        const now = new Date().toISOString().slice(0, 10);
+        const tracks: Track[] = [];
+        for (const e of json.feed?.entry ?? []) {
+          const id = e.id?.attributes?.['im:id'];
+          const title = e['im:name']?.label?.trim();
+          const artist = e['im:artist']?.label?.trim();
+          const previewLink = e.link?.find((l) => l.attributes?.type?.startsWith('audio/'))?.attributes?.href;
+          if (!id || !title || !artist || !previewLink) continue;
+
+          const images = e['im:image'] ?? [];
+          const rawImg = images[images.length - 1]?.label;
+          const cover = rawImg ? rawImg.replace(/\/\d+x\d+bb\./, '/600x600bb.') : undefined;
+          const yearMatch = e['im:releaseDate']?.label?.match(/\d{4}/);
+
+          tracks.push({
+            id: `itv-chart-${id}`,
+            title,
+            artist,
+            album: e['im:collection']?.['im:name']?.label?.trim() || 'Top Charts',
+            durationSec: 30,
+            source: 'preview',
+            playable: true,
+            isPreview: true,
+            streamUrl: previewLink,
+            formatLabel: 'Preview · 30s',
+            genre: e.category?.attributes?.label || 'Pop',
+            year: yearMatch ? Number(yearMatch[0]) : undefined,
+            energy: 0.68,
+            plays: 0,
+            addedAt: now,
+            featuredTag: 'Trending',
+            subtitle: 'Official 30s chart preview',
+            artwork: {
+              imageUrl: cover,
+              palette: ['#18080e', '#3c1423', '#f06078'],
+              motif: deterministicMotif(id),
+              monogram: title.slice(0, 2).toUpperCase(),
+            },
+          });
+        }
+
+        if (tracks.length > 0) writeCache(cacheKey, tracks);
+        return { tracks, online: true };
+      } catch {
+        return { tracks: [], online: false };
+      }
+    },
+
+    async searchTracks(query: string, limit = 14, signal?: AbortSignal) {
+      const clean = query.trim();
+      if (!clean) return { tracks: [], online: true };
+
+      const cacheKey = `tracks:${normalizeText(clean)}:${limit}`;
+      const cached = readCache<Track[]>(cacheKey);
+      if (cached) return { tracks: cached, online: true };
+
+      try {
+        const params = new URLSearchParams({
+          term: clean,
+          entity: 'song',
+          limit: String(limit),
+        });
+        const res = await fetch(`${ITUNES_BASE}/search?${params.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) throw new Error(`iTunes HTTP ${res.status}`);
+        const json = (await res.json()) as { results?: ItunesSongRaw[] };
+        const tracks = (json.results ?? [])
+          .filter((r) => r && r.trackId && r.trackName && r.previewUrl)
+          .map(mapItunesSong);
+        writeCache(cacheKey, tracks);
+        return { tracks, online: true };
+      } catch {
+        return { tracks: [], online: false };
+      }
+    },
+
+    async searchAlbums(query: string, limit = 8, signal?: AbortSignal) {
+      const clean = query.trim();
+      if (!clean) return { albums: [], online: true };
+
+      const cacheKey = `albums:${normalizeText(clean)}:${limit}`;
+      const cached = readCache<AlbumSummary[]>(cacheKey);
+      if (cached) return { albums: cached, online: true };
+
+      try {
+        const params = new URLSearchParams({
+          term: clean,
+          entity: 'album',
+          limit: String(limit),
+        });
+        const res = await fetch(`${ITUNES_BASE}/search?${params.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) throw new Error(`iTunes HTTP ${res.status}`);
+        const json = (await res.json()) as { results?: ItunesAlbumRaw[] };
+        const albums = (json.results ?? [])
+          .filter((r) => r && r.collectionId && r.collectionName)
+          .map(mapItunesAlbum);
+        writeCache(cacheKey, albums);
+        return { albums, online: true };
+      } catch {
+        return { albums: [], online: false };
+      }
+    },
+
+    async fetchArtistCatalog(artistName: string, signal?: AbortSignal) {
+      const clean = artistName.trim();
+      if (!clean) return { tracks: [], albums: [], online: true };
+
+      const cacheKey = `artist:${normalizeText(clean)}`;
+      const cached = readCache<{ tracks: Track[]; albums: AlbumSummary[] }>(cacheKey);
+      if (cached) return { ...cached, online: true };
+
+      const [tracksRes, albumsRes] = await Promise.all([
+        this.searchTracks(clean, 15, signal),
+        this.searchAlbums(clean, 8, signal),
+      ]);
+
+      const normArtist = normalizeText(clean);
+      const tracks = tracksRes.tracks.filter(
+        (t) => normalizeText(t.artist).includes(normArtist) || normArtist.includes(normalizeText(t.artist))
+      );
+      const albums = albumsRes.albums.filter(
+        (a) => normalizeText(a.artist).includes(normArtist) || normArtist.includes(normalizeText(a.artist))
+      );
+
+      const finalTracks = tracks.length > 0 ? tracks : tracksRes.tracks;
+      const finalAlbums = albums.length > 0 ? albums : albumsRes.albums;
+      const online = tracksRes.online || albumsRes.online;
+      if (online && (finalTracks.length > 0 || finalAlbums.length > 0)) {
+        writeCache(cacheKey, { tracks: finalTracks, albums: finalAlbums });
+      }
+      return { tracks: finalTracks, albums: finalAlbums, online };
+    },
+
+    async fetchItunesAlbumTracks(collectionId: string, signal?: AbortSignal) {
+      const cleanId = collectionId.trim();
+      if (!cleanId) return { tracks: [], online: false };
+
+      const cacheKey = `lookup:${cleanId}`;
+      const cached = readCache<{ tracks: AlbumTrackItem[]; coverUrl?: string; year?: number }>(cacheKey);
+      if (cached) return { ...cached, online: true };
+
+      try {
+        const res = await fetch(
+          `${ITUNES_BASE}/lookup?id=${encodeURIComponent(cleanId)}&entity=song`,
+          { signal, headers: { Accept: 'application/json' } }
+        );
+        if (!res.ok) throw new Error(`iTunes HTTP ${res.status}`);
+        const json = (await res.json()) as { results?: Array<ItunesSongRaw & { wrapperType?: string }> };
+        const items = json.results ?? [];
+        const collection = items.find((i) => i.wrapperType === 'collection');
+        const songs = items.filter((i) => i.wrapperType === 'track' && i.trackName);
+
+        const mapped: AlbumTrackItem[] = songs.map((s, idx) => {
+          const track = s.previewUrl ? mapItunesSong(s) : undefined;
+          return {
+            position: s.trackNumber ?? idx + 1,
+            title: s.trackName || 'Untitled',
+            artist: s.artistName || 'Unknown Artist',
+            durationSec: track ? 30 : Math.round((s.trackTimeMillis ?? 210000) / 1000),
+            track,
+          };
+        });
+
+        const yearMatch = collection?.releaseDate?.match(/\d{4}/);
+        const payload = {
+          tracks: mapped,
+          coverUrl: upgradeArtworkUrl(collection?.artworkUrl100),
+          year: yearMatch ? Number(yearMatch[0]) : undefined,
+        };
+        if (mapped.length > 0) writeCache(cacheKey, payload);
+        return { ...payload, online: true };
+      } catch {
+        return { tracks: [], online: false };
+      }
+    },
+
+    clearCache() {
+      memCache.clear();
+      try {
+        localStorage.removeItem(CACHE_KEY);
+      } catch {
+        // noop
+      }
+    },
+  };
+}
+
+export const catalogSearchService = createCatalogSearchService();

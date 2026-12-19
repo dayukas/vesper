@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTime, formatTotalDuration, getSpotifyDeepUri, getSpotifyWebUrl, normalizeText } from './formatters';
+import { formatTime, formatTotalDuration, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl, normalizeText } from './formatters';
 import { parseCsvLine, parseExportifyCsv, serializeTracksToCsv } from './exportifyParser';
 import { buildImportPreview, matchRowToCatalog } from './trackMatcher';
 import { computeSmartShuffleOrder } from './smartShuffle';
-import { getActiveLyricIndex } from './lyrics';
+import { getActiveLyricIndex, sanitizeLyricsForDuration } from './lyrics';
+import { buildLibraryAlbums } from '../services/musicService';
+import { parseLrcLyrics } from '../services/lyricsService';
+import { buildDailyMixes, filterTracksByMood } from './mixGenerator';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -150,3 +153,79 @@ test('getActiveLyricIndex resolves correct line with binary search', () => {
   assert.equal(getActiveLyricIndex(lines, 12), 1);
   assert.equal(getActiveLyricIndex(lines, 99), 2);
 });
+
+test('sanitizeLyricsForDuration rescales timestamps exceeding track duration', () => {
+  const mismatched = [
+    { timeSec: 0, text: 'Intro' },
+    { timeSec: 246, text: 'Chorus' },
+    { timeSec: 492, text: 'Outro at 8:12' }, // 8:12 on a 3:58 (238s) track
+  ];
+  const fixed = sanitizeLyricsForDuration(mismatched, 238);
+  assert.equal(fixed.length, 3);
+  assert.equal(fixed[0].timeSec, 0);
+  assert.ok(fixed[1].timeSec > fixed[0].timeSec);
+  assert.ok(fixed[2].timeSec <= 236);
+  assert.ok(fixed[2].timeSec > fixed[1].timeSec);
+
+  const valid = [
+    { timeSec: 0, text: 'Line 1' },
+    { timeSec: 190, text: 'Line 2' },
+  ];
+  assert.deepEqual(sanitizeLyricsForDuration(valid, 238), valid);
+});
+
+test('getSourceLabel returns exact user-facing badges including Jamendo, Preview, and Metadata Only', () => {
+  assert.equal(getSourceLabel('local', true), 'Local');
+  assert.equal(getSourceLabel('audius', true), 'Audius');
+  assert.equal(getSourceLabel('jamendo', true), 'Jamendo');
+  assert.equal(getSourceLabel('preview', true), 'Preview');
+  assert.equal(getSourceLabel('radio', true), 'Radio');
+  assert.equal(getSourceLabel('imported', false), 'Metadata Only');
+});
+
+test('parseLrcLyrics parses synced LRC lines and sorts chronologically', () => {
+  const sample = '[01:05.50] Chorus line\n[00:12.20] Opening line\n[00:30.00]';
+  const parsed = parseLrcLyrics(sample);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].text, 'Opening line');
+  assert.equal(parsed[0].timeSec, 12.2);
+  assert.equal(parsed[1].text, 'Chorus line');
+  assert.equal(parsed[1].timeSec, 65.5);
+});
+
+test('buildLibraryAlbums groups playable non-radio tracks into sorted albums', () => {
+  const albums = buildLibraryAlbums([
+    makeTrack({ id: 't1', album: 'Obsidian Tape', artist: 'Kora Lin', year: 2025, source: 'local' }),
+    makeTrack({ id: 't2', album: 'Obsidian Tape', artist: 'Kora Lin', year: 2025, source: 'local' }),
+    makeTrack({ id: 't3', album: 'Cloud Drop', artist: 'Sable', year: 2026, source: 'audius' }),
+    makeTrack({ id: 'r1', album: 'Live FM', artist: 'Radio', isLive: true, source: 'radio' }),
+    makeTrack({ id: 'p1', album: 'Preview Single', artist: 'Mainstream', isPreview: true, source: 'preview' }),
+    makeTrack({ id: 'u1', album: 'Ghost LP', artist: 'Ghost', playable: false, source: 'imported' }),
+  ]);
+  assert.equal(albums.length, 2);
+  const obsidian = albums.find((a) => a.title === 'Obsidian Tape');
+  assert.ok(obsidian);
+  assert.equal(obsidian.trackCount, 2);
+  assert.equal(obsidian.source, 'local');
+  assert.ok(albums.find((a) => a.title === 'Cloud Drop' && a.source === 'audius'));
+});
+
+test('buildDailyMixes and filterTracksByMood organize playable tracks into mood shelves', () => {
+  const catalog = [
+    makeTrack({ id: 'a1', title: 'Dawn Drone', genre: 'Ambient', energy: 0.25, source: 'local' }),
+    makeTrack({ id: 'a2', title: 'Midnight Drive', genre: 'Synthwave', energy: 0.5, source: 'audius' }),
+    makeTrack({ id: 'aud-live-1', title: 'Club Pulse', genre: 'House', energy: 0.85, source: 'audius' }),
+    makeTrack({ id: 'rad-1', title: 'Live FM', genre: 'Radio', isLive: true, source: 'radio' }),
+  ];
+
+  const focus = filterTracksByMood(catalog, 'focus');
+  assert.ok(focus.some((t) => t.id === 'a1'));
+  assert.equal(focus.some((t) => t.id === 'rad-1'), false);
+
+  const mixes = buildDailyMixes(catalog, new Set(['a1']));
+  assert.equal(mixes.length, 4);
+  assert.equal(mixes[0].accentLabel, 'Live Audius');
+  assert.equal(mixes[0].tracks[0].id, 'aud-live-1');
+});
+
+

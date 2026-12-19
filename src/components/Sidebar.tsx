@@ -9,6 +9,7 @@ import {
   Library,
   Plus,
   Radio,
+  Settings,
   Unlink,
 } from 'lucide-react';
 import type { LibrarySourceFilter, NavRoute, Playlist, Track } from '../types/music';
@@ -63,7 +64,7 @@ export function Sidebar({
 
   return (
     <aside
-      className="flex w-[224px] shrink-0 flex-col border-r border-[#202024] bg-[#09090E] select-none"
+      className="flex min-h-0 w-[224px] shrink-0 flex-col border-r border-[#202024] bg-[#09090E] select-none"
       aria-label="Primary Sidebar"
     >
       {/* Brand Lockup */}
@@ -88,8 +89,8 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Scrollable Navigation Content */}
-      <div className="flex-1 overflow-y-auto px-3 pb-4">
+      {/* Main Nav & Sources (anchored) */}
+      <div className="shrink-0 px-3">
         <nav aria-label="Main navigation" className="space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -126,7 +127,7 @@ export function Sidebar({
         </nav>
 
         {/* Sources */}
-        <div className="mt-7">
+        <div className="mt-6">
           <div className="mb-2 flex items-center justify-between px-3.5">
             <h2 className="font-sans text-[12px] font-semibold tracking-wide text-[#707070]">
               Sources
@@ -179,37 +180,46 @@ export function Sidebar({
             })}
           </div>
         </div>
+      </div>
 
-        {/* Playlists */}
-        <div className="mt-7">
-          <div className="mb-2 flex items-center justify-between px-3.5">
-            <h2 className="font-sans text-[12px] font-semibold tracking-wide text-[#707070]">
-              Playlists
-            </h2>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={onOpenImportCsv}
-                title="Import Exportify CSV"
-                aria-label="Import Exportify CSV playlist"
-                className="rounded-full p-1 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
-              >
-                <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={onOpenCreatePlaylist}
-                title="Create playlist"
-                aria-label="Create new playlist"
-                className="rounded-full p-1 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
+      {/* Playlists (independently scrollable above footer) */}
+      <div className="mt-6 flex min-h-0 flex-1 flex-col px-3">
+        <div className="mb-2 flex shrink-0 items-center justify-between px-3.5">
+          <h2 className="font-sans text-[12px] font-semibold tracking-wide text-[#707070]">
+            Playlists
+          </h2>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onOpenImportCsv}
+              title="Import Exportify CSV"
+              aria-label="Import Exportify CSV playlist"
+              className="rounded-full p-1 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+            >
+              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCreatePlaylist}
+              title="Create playlist"
+              aria-label="Create new playlist"
+              className="rounded-full p-1 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
+        </div>
 
-          <div className="space-y-0.5">
-            {playlists.map((pl) => {
+        <div
+          className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pb-3 pr-0.5"
+          aria-label="Playlists"
+        >
+          {playlists.length === 0 ? (
+            <p className="px-3.5 py-2 text-[12px] text-[#707070]">
+              No playlists yet.
+            </p>
+          ) : (
+            playlists.map((pl) => {
               const active = route.view === 'playlist' && route.playlistId === pl.id;
               const missingInPlaylist = pl.trackIds.filter((id) => {
                 const t = trackById.get(id);
@@ -245,13 +255,30 @@ export function Sidebar({
                   </span>
                 </button>
               );
-            })}
-          </div>
+            })
+          )}
         </div>
       </div>
 
-      {/* Bottom Action */}
-      <div className="shrink-0 border-t border-[#202024] p-3">
+      {/* Bottom Anchored Actions */}
+      <div className="shrink-0 space-y-2 border-t border-[#202024] p-3">
+        <button
+          type="button"
+          onClick={() => onNavigate({ view: 'settings' })}
+          aria-current={route.view === 'settings' ? 'page' : undefined}
+          className={`flex w-full items-center gap-2.5 rounded-full px-3.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap ${
+            route.view === 'settings'
+              ? 'bg-[#242428] text-[#FCFCFC]'
+              : 'text-[#B8B8C0] hover:bg-[#17171b] hover:text-[#FCFCFC]'
+          }`}
+        >
+          <Settings
+            className={`h-4 w-4 shrink-0 ${route.view === 'settings' ? 'text-[#F06078]' : 'text-[#707070]'}`}
+            aria-hidden="true"
+          />
+          <span>Settings</span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenImportCsv}

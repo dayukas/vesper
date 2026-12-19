@@ -1,8 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  GripVertical,
   ListMusic,
+  Maximize2,
   Mic2,
   Play,
   Shuffle,
@@ -10,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { LyricLine, RightPanelTab, Track } from '../types/music';
-import { getActiveLyricIndex } from '../utils/lyrics';
+import { getActiveLyricIndex, sanitizeLyricsForDuration } from '../utils/lyrics';
 import { formatTime } from '../utils/formatters';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
@@ -27,9 +29,11 @@ interface RightPanelProps {
   onSeek: (sec: number) => void;
   onPlayFromQueue: (track: Track) => void;
   onMoveQueueItem: (index: number, direction: 'up' | 'down') => void;
+  onReorderQueueItem: (fromIndex: number, toIndex: number) => void;
   onRemoveQueueItem: (index: number) => void;
   onClearQueue: () => void;
   onToggleSmartShuffle: () => void;
+  onOpenFullscreenLyrics?: () => void;
 }
 
 export function RightPanel({
@@ -44,26 +48,69 @@ export function RightPanel({
   onSeek,
   onPlayFromQueue,
   onMoveQueueItem,
+  onReorderQueueItem,
   onRemoveQueueItem,
   onClearQueue,
   onToggleSmartShuffle,
+  onOpenFullscreenLyrics,
 }: RightPanelProps) {
-  const activeLyricIdx = getActiveLyricIndex(lyrics, currentTimeSec);
+  const safeLyrics = useMemo(
+    () => sanitizeLyricsForDuration(lyrics, currentTrack?.durationSec),
+    [lyrics, currentTrack?.durationSec]
+  );
+
+  const activeLyricIdx = getActiveLyricIndex(safeLyrics, currentTimeSec);
+  const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => {
-    if (tab === 'lyrics' && activeLineRef.current) {
-      activeLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [activeLyricIdx, tab]);
+  const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
+  const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
 
-  const upNext = currentTrack
-    ? queueTracks.filter((t, i) => !(i === 0 && t.id === currentTrack.id))
-    : queueTracks;
+  useEffect(() => {
+    if (tab !== 'lyrics' || !activeLineRef.current || !lyricsScrollRef.current) return;
+    const container = lyricsScrollRef.current;
+    const el = activeLineRef.current;
+    const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+    container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+  }, [activeLyricIdx, tab, currentTrack?.id]);
+
+  const currentPinnedAtTop = Boolean(currentTrack && queueTracks[0]?.id === currentTrack.id);
+  const upNext = currentPinnedAtTop ? queueTracks.slice(1) : queueTracks;
+  const realOffset = currentPinnedAtTop ? 1 : 0;
+
+  const handleDragStart = (e: React.DragEvent, realIndex: number) => {
+    setDraggedIdx(realIndex);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(realIndex));
+  };
+
+  const handleDragOver = (e: React.DragEvent, realIndex: number) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dropTargetIdx !== realIndex) {
+      setDropTargetIdx(realIndex);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent, targetRealIndex: number) => {
+    e.preventDefault();
+    const raw = e.dataTransfer.getData('text/plain');
+    const sourceRealIndex = draggedIdx ?? (raw ? Number(raw) : NaN);
+    if (Number.isInteger(sourceRealIndex) && sourceRealIndex !== targetRealIndex) {
+      onReorderQueueItem(sourceRealIndex, targetRealIndex);
+    }
+    setDraggedIdx(null);
+    setDropTargetIdx(null);
+  };
+
+  const handleDragEnd = () => {
+    setDraggedIdx(null);
+    setDropTargetIdx(null);
+  };
 
   return (
     <aside
-      className="flex w-[308px] shrink-0 flex-col border-l border-[#202024] bg-[#09090E]"
+      className="flex w-[312px] shrink-0 flex-col border-l border-[#202024] bg-[#09090E]"
       aria-label={tab === 'lyrics' ? 'Synced lyrics panel' : 'Play queue panel'}
     >
       {/* Panel Header */}
@@ -99,24 +146,37 @@ export function RightPanel({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close side panel"
-          className="rounded-full p-1.5 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-0.5">
+          {onOpenFullscreenLyrics && currentTrack && (
+            <button
+              type="button"
+              onClick={onOpenFullscreenLyrics}
+              aria-label="Open fullscreen lyrics"
+              title="Fullscreen lyrics"
+              className="rounded-full p-1.5 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+            >
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close side panel"
+            className="rounded-full p-1.5 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {/* Lyrics View */}
       {tab === 'lyrics' && (
-        <div className="flex-1 overflow-y-auto px-5 py-5">
+        <div ref={lyricsScrollRef} className="relative flex-1 overflow-y-auto px-5 py-5">
           {!currentTrack ? (
             <p className="py-12 text-center text-[13px] text-[#707070]">
               Play a track to view synced lyrics.
             </p>
-          ) : lyrics.length === 0 ? (
+          ) : safeLyrics.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <Artwork
                 artwork={currentTrack.artwork}
@@ -139,13 +199,20 @@ export function RightPanel({
                 <p className="truncate font-display text-[15.5px] font-semibold text-[#FCFCFC]">
                   {currentTrack.title}
                 </p>
-                <p className="mt-0.5 truncate text-[12px] text-[#707070]">
-                  {currentTrack.artist} · Click any line to seek
+                <p className="mt-0.5 flex items-center gap-1.5 truncate text-[12px] text-[#707070]">
+                  <span className="truncate">{currentTrack.artist}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0 font-mono tabular-nums">
+                    {formatTime(currentTrack.durationSec)}
+                  </span>
+                </p>
+                <p className="mt-1 text-[11px] text-[#707070]">
+                  Click any lyric line to seek
                 </p>
               </div>
 
-              <div className="space-y-3 pb-20">
-                {lyrics.map((line, idx) => {
+              <div className="space-y-2.5 pb-20">
+                {safeLyrics.map((line, idx) => {
                   const isActive = idx === activeLyricIdx;
                   const isPast = activeLyricIdx !== -1 && idx < activeLyricIdx;
                   return (
@@ -154,19 +221,19 @@ export function RightPanel({
                       ref={isActive ? activeLineRef : null}
                       type="button"
                       onClick={() => onSeek(line.timeSec)}
-                      className={`group flex w-full items-baseline justify-between gap-2.5 rounded-lg px-2 py-1 text-left transition-all duration-150 ${
+                      className={`group flex w-full items-baseline justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
                         isActive
                           ? 'bg-[#1a1216] text-[#FCFCFC]'
                           : isPast
                           ? 'text-[#707070] hover:bg-[#131318] hover:text-[#B8B8C0]'
-                          : 'text-[#B8B8C0]/80 hover:bg-[#131318] hover:text-[#FCFCFC]'
+                          : 'text-[#B8B8C0]/85 hover:bg-[#131318] hover:text-[#FCFCFC]'
                       }`}
                     >
                       <span
                         className={`font-display leading-snug ${
                           isActive
-                            ? 'text-[17.5px] font-bold text-[#FCFCFC]'
-                            : 'text-[14.5px] font-medium'
+                            ? 'text-[17px] font-bold text-[#FCFCFC]'
+                            : 'text-[14px] font-medium'
                         }`}
                       >
                         {line.text}
@@ -175,7 +242,7 @@ export function RightPanel({
                         className={`shrink-0 font-mono text-[10.5px] tabular-nums transition-opacity ${
                           isActive
                             ? 'text-[#F06078] opacity-100'
-                            : 'text-[#707070] opacity-0 group-hover:opacity-100'
+                            : 'text-[#707070] opacity-65 group-hover:opacity-100'
                         }`}
                       >
                         {formatTime(line.timeSec)}
@@ -195,7 +262,7 @@ export function RightPanel({
           <div className="flex-1 overflow-y-auto px-4 py-4">
             {/* Now Playing Card */}
             {currentTrack && (
-              <div className="mb-6">
+              <div className="mb-5">
                 <p className="mb-2 text-[11.5px] font-semibold text-[#707070]">Now Playing</p>
                 <div className="flex items-center gap-3 rounded-xl border border-[#2c1b22] bg-[#161014] p-2.5">
                   <Artwork
@@ -261,32 +328,53 @@ export function RightPanel({
             ) : (
               <div className="space-y-1">
                 {upNext.map((track, idx) => {
-                  const realIndex = currentTrack && queueTracks[0]?.id === currentTrack.id ? idx + 1 : idx;
+                  const realIndex = idx + realOffset;
+                  const isDragging = draggedIdx === realIndex;
+                  const isDropTarget = dropTargetIdx === realIndex && draggedIdx !== realIndex;
                   return (
                     <div
                       key={`${track.id}-${idx}`}
-                      className="group flex items-center gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-[#17171d]"
+                      draggable
+                      onDragStart={(e) => handleDragStart(e, realIndex)}
+                      onDragOver={(e) => handleDragOver(e, realIndex)}
+                      onDrop={(e) => handleDrop(e, realIndex)}
+                      onDragEnd={handleDragEnd}
+                      className={`group flex items-center gap-2 rounded-xl px-1.5 py-2 transition-colors ${
+                        isDragging
+                          ? 'bg-[#1a1418] opacity-45'
+                          : 'hover:bg-[#17171d]'
+                      } ${
+                        isDropTarget ? 'border-t-2 border-[#F06078]' : 'border-t-2 border-transparent'
+                      }`}
                     >
+                      <span
+                        className="shrink-0 cursor-grab text-[#707070] opacity-45 transition-opacity active:cursor-grabbing group-hover:opacity-100"
+                        title="Drag to reorder"
+                        aria-hidden="true"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </span>
+
                       <Artwork
                         artwork={track.artwork}
                         alt={track.album}
-                        sizeClass="w-9 h-9"
+                        sizeClass="w-8.5 h-8.5"
                         roundedClass="rounded-md"
                       />
                       <div className="min-w-0 flex-1">
                         <button
                           type="button"
                           onClick={() => onPlayFromQueue(track)}
-                          className="block w-full truncate text-left text-[13px] font-medium text-[#FCFCFC] hover:text-[#F06078]"
+                          className="block w-full truncate text-left text-[12.5px] font-medium text-[#FCFCFC] hover:text-[#F06078]"
                         >
                           {track.title}
                         </button>
-                        <p className="truncate text-[11.5px] text-[#707070]">
+                        <p className="truncate text-[11px] text-[#707070]">
                           {track.artist} · {track.isLive ? 'Live' : formatTime(track.durationSec)}
                         </p>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                      <div className="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                         <button
                           type="button"
                           onClick={() => onPlayFromQueue(track)}

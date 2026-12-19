@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, Play, Shuffle, Trash2 } from 'lucide-react';
+import { Check, Download, Pencil, Play, Shuffle, Trash2, X } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
 import { formatTotalDuration } from '../utils/formatters';
 import { Artwork } from './Artwork';
@@ -19,7 +19,10 @@ interface PlaylistViewProps {
   onPlayNext: (trackId: string) => void;
   onAddToPlaylist: (trackId: string, playlistId: string) => void;
   onOpenSpotify: (track: Track) => void;
+  onLinkTrack: (track: Track) => void;
   onMoveTrack: (playlistId: string, index: number, direction: 'up' | 'down') => void;
+  onReorderTrack?: (playlistId: string, fromIndex: number, toIndex: number) => void;
+  onUpdatePlaylist?: (playlistId: string, patch: { name: string; description: string }) => void;
   onRemoveTrack: (playlistId: string, trackId: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onExportCsv: (playlist: Playlist) => void;
@@ -39,12 +42,35 @@ export function PlaylistView({
   onPlayNext,
   onAddToPlaylist,
   onOpenSpotify,
+  onLinkTrack,
   onMoveTrack,
+  onReorderTrack,
+  onUpdatePlaylist,
   onRemoveTrack,
   onDeletePlaylist,
   onExportCsv,
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftName, setDraftName] = useState(playlist.name);
+  const [draftDesc, setDraftDesc] = useState(playlist.description);
+
+  const openEditor = () => {
+    setDraftName(playlist.name);
+    setDraftDesc(playlist.description);
+    setIsEditing(true);
+  };
+
+  const handleSaveDetails = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = draftName.trim();
+    if (!cleanName) return;
+    onUpdatePlaylist?.(playlist.id, {
+      name: cleanName,
+      description: draftDesc.trim() || 'Playlist edited in Vesper.',
+    });
+    setIsEditing(false);
+  };
 
   const trackById = useMemo(() => new Map(allTracks.map((t) => [t.id, t])), [allTracks]);
 
@@ -86,12 +112,53 @@ export function PlaylistView({
               ? 'Curated Playlist'
               : 'Personal Playlist'}
           </p>
-          <h1 className="mt-1.5 text-balance font-display text-[36px] leading-tight font-bold tracking-tight text-[#FCFCFC]">
-            {playlist.name}
-          </h1>
-          <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[#B8B8C0]">
-            {playlist.description}
-          </p>
+          {isEditing ? (
+            <form onSubmit={handleSaveDetails} className="mt-2 max-w-xl space-y-2.5">
+              <input
+                type="text"
+                autoFocus
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                aria-label="Playlist name"
+                placeholder="Playlist name"
+                className="h-10 w-full rounded-xl border border-[#34343c] bg-[#16161b] px-3.5 font-display text-[18px] font-bold text-[#FCFCFC] focus:border-[#F06078] focus:outline-none"
+              />
+              <textarea
+                rows={2}
+                value={draftDesc}
+                onChange={(e) => setDraftDesc(e.target.value)}
+                aria-label="Playlist notes and description"
+                placeholder="Add notes, mood, or session details..."
+                className="w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 py-2 text-[13.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Save</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsEditing(false)}
+                  className="inline-flex h-8.5 items-center gap-1 rounded-full border border-[#28282C] bg-[#141418] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <h1 className="mt-1.5 text-balance font-display text-[36px] leading-tight font-bold tracking-tight text-[#FCFCFC]">
+                {playlist.name}
+              </h1>
+              <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[#B8B8C0]">
+                {playlist.description}
+              </p>
+            </>
+          )}
 
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-[#707070] tabular-nums">
             <span>{orderedTracks.length} tracks</span>
@@ -131,6 +198,17 @@ export function PlaylistView({
               <Shuffle className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
               <span>Smart Shuffle</span>
             </button>
+
+            {onUpdatePlaylist && !isEditing && (
+              <button
+                type="button"
+                onClick={openEditor}
+                className="inline-flex h-10 items-center gap-2 rounded-full border border-[#28282C] bg-[#141418] px-4 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Edit details</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -183,7 +261,7 @@ export function PlaylistView({
             ))}
           </div>
           <p className="text-[12.5px] text-[#707070]">
-            Unmatched tracks can be opened directly in Spotify.
+            Unmatched tracks can be linked locally, matched on Audius, or opened in Spotify.
           </p>
         </div>
       )}
@@ -201,8 +279,12 @@ export function PlaylistView({
         onPlayNext={onPlayNext}
         onAddToPlaylist={onAddToPlaylist}
         onOpenSpotify={onOpenSpotify}
+        onLinkTrack={onLinkTrack}
         showPlaylistOrderControls={filterMode === 'all'}
         onMoveTrack={(idx, dir) => onMoveTrack(playlist.id, idx, dir)}
+        onReorderTrack={
+          onReorderTrack ? (fromIdx, toIdx) => onReorderTrack(playlist.id, fromIdx, toIdx) : undefined
+        }
         onRemoveTrack={(trackId) => onRemoveTrack(playlist.id, trackId)}
         emptyMessage="This playlist is empty. Add tracks from your Library or import an Exportify CSV."
       />

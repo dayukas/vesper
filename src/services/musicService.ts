@@ -1,4 +1,6 @@
 import type {
+  AlbumSummary,
+  AppSettings,
   EQSettings,
   ImportPreview,
   LyricLine,
@@ -7,11 +9,17 @@ import type {
   RepeatMode,
   SearchResults,
   Track,
+  UnmatchedLinkPayload,
 } from '../types/music';
 import { SEED_LIKED_IDS, SEED_LYRICS, SEED_PLAYLISTS, SEED_RECENT_IDS, SEED_TRACKS } from '../data/mockCatalog';
 import { parseExportifyCsv } from '../utils/exportifyParser';
 import { buildImportPreview } from '../utils/trackMatcher';
 import { normalizeText } from '../utils/formatters';
+import { sanitizeLyricsForDuration } from '../utils/lyrics';
+import { musicBrainzService } from './musicBrainzService';
+import { onlineStreamingService } from './onlineStreamingService';
+import { catalogSearchService } from './catalogSearchService';
+import { lyricsService } from './lyricsService';
 
 const STORAGE_KEY = 'vesper_library_state_v1';
 
@@ -21,6 +29,23 @@ export const DEFAULT_EQ: EQSettings = {
   bassDb: 2,
   midDb: 0,
   trebleDb: 1.5,
+};
+
+export const AUDIO_OUTPUT_DEVICES = [
+  'System Default Output',
+  'Speakers (Realtek High Definition Audio)',
+  'USB DAC / Studio Interface (24-bit)',
+  'Headphones (Balanced Output)',
+] as const;
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  localFolders: ['~/Music/FLAC', '~/Music/WAV'],
+  diskCacheLimitMb: 1024,
+  jamendoClientId: '',
+  audioOutputDevice: AUDIO_OUTPUT_DEVICES[0],
+  wasapiExclusive: false,
+  crossfadeSec: 3,
+  fewerRepeats: true,
 };
 
 /**
@@ -37,10 +62,11 @@ export interface MusicService {
     volume: number;
     smartShuffle: boolean;
     repeatMode: RepeatMode;
+    settings: AppSettings;
   }>;
   saveState(state: PersistedLibraryState): void;
   search(query: string, tracks: Track[], playlists: Playlist[]): SearchResults;
-  getLyrics(trackId: string): LyricLine[];
+  getLyrics(trackId: string, durationSec?: number): LyricLine[];
   previewExportifyImport(playlistName: string, csvText: string, catalog: Track[]): {
     preview: ImportPreview | null;
     error?: string;
@@ -50,6 +76,11 @@ export interface MusicService {
     existingTracks: Track[]
   ): { playlist: Playlist; newTracks: Track[] };
   exportPlaylistCsv(playlist: Playlist, tracks: Track[]): string;
+  findAudiusCandidates(track: Track, catalog: Track[], filterQuery?: string): Track[];
+  linkUnmatchedTrack(track: Track, payload: UnmatchedLinkPayload): Track;
+  scanLocalFolder(folderPath: string): Promise<Track[]>;
+  reorderQueue(queueIds: string[], fromIndex: number, toIndex: number): string[];
+  clearDiskCache(): Promise<{ freedMb: number }>;
 }
 
 function readPersistedState(): Partial<PersistedLibraryState> | null {
@@ -62,6 +93,41 @@ function readPersistedState(): Partial<PersistedLibraryState> | null {
   } catch {
     return null;
   }
+}
+
+function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
+  const validLimits = new Set([500, 1024, 2048]);
+  const limit = saved?.diskCacheLimitMb && validLimits.has(saved.diskCacheLimitMb)
+    ? saved.diskCacheLimitMb
+    : DEFAULT_SETTINGS.diskCacheLimitMb;
+
+  return {
+    localFolders:
+      Array.isArray(saved?.localFolders) && saved.localFolders.every((f) => typeof f === 'string')
+        ? saved.localFolders
+        : DEFAULT_SETTINGS.localFolders,
+    diskCacheLimitMb: limit,
+    jamendoClientId:
+      typeof saved?.jamendoClientId === 'string'
+        ? saved.jamendoClientId.trim()
+        : DEFAULT_SETTINGS.jamendoClientId,
+    audioOutputDevice:
+      typeof saved?.audioOutputDevice === 'string' && saved.audioOutputDevice.trim()
+        ? saved.audioOutputDevice
+        : DEFAULT_SETTINGS.audioOutputDevice,
+    wasapiExclusive:
+      typeof saved?.wasapiExclusive === 'boolean'
+        ? saved.wasapiExclusive
+        : DEFAULT_SETTINGS.wasapiExclusive,
+    crossfadeSec:
+      typeof saved?.crossfadeSec === 'number' && Number.isFinite(saved.crossfadeSec)
+        ? Math.max(0, Math.min(12, saved.crossfadeSec))
+        : DEFAULT_SETTINGS.crossfadeSec,
+    fewerRepeats:
+      typeof saved?.fewerRepeats === 'boolean'
+        ? saved.fewerRepeats
+        : DEFAULT_SETTINGS.fewerRepeats,
+  };
 }
 
 export function createMockMusicService(): MusicService {
@@ -78,7 +144,10 @@ export function createMockMusicService(): MusicService {
 
       const seedIds = new Set(SEED_TRACKS.map((t) => t.id));
       const mergedTracks = [
-        ...SEED_TRACKS,
+        ...SEED_TRACKS.map((seed) => {
+          const override = customTracks.find((c) => c && c.id === seed.id);
+          return override ? { ...seed, ...override, blobUrl: undefined } : seed;
+        }),
         ...customTracks.filter((t) => t && t.id && !seedIds.has(t.id)),
       ];
 
@@ -94,6 +163,8 @@ export function createMockMusicService(): MusicService {
         ? saved.recentlyPlayedIds
         : SEED_RECENT_IDS;
 
+      const settings = mergeSettings(saved?.settings);
+
       return {
         tracks: mergedTracks,
         playlists,
@@ -101,8 +172,9 @@ export function createMockMusicService(): MusicService {
         recentlyPlayedIds,
         eq: saved?.eq ?? DEFAULT_EQ,
         volume: typeof saved?.volume === 'number' ? Math.max(0, Math.min(1, saved.volume)) : 0.72,
-        smartShuffle: typeof saved?.smartShuffle === 'boolean' ? saved.smartShuffle : true,
+        smartShuffle: typeof saved?.smartShuffle === 'boolean' ? saved.smartShuffle : settings.fewerRepeats,
         repeatMode: saved?.repeatMode ?? 'off',
+        settings,
       };
     },
 
@@ -142,8 +214,9 @@ export function createMockMusicService(): MusicService {
       };
     },
 
-    getLyrics(trackId: string): LyricLine[] {
-      return SEED_LYRICS[trackId] ?? [];
+    getLyrics(trackId: string, durationSec?: number): LyricLine[] {
+      const raw = SEED_LYRICS[trackId] ?? [];
+      return sanitizeLyricsForDuration(raw, durationSec);
     },
 
     previewExportifyImport(playlistName: string, csvText: string, catalog: Track[]) {
@@ -236,5 +309,174 @@ export function createMockMusicService(): MusicService {
       );
       return [header, ...rows].join('\n');
     },
+
+    findAudiusCandidates(track: Track, catalog: Track[], filterQuery = ''): Track[] {
+      const audiusTracks = catalog.filter((t) => t.source === 'audius' && t.playable);
+      const q = normalizeText(filterQuery);
+      const targetGenre = normalizeText(track.genre);
+      const targetTokens = new Set(normalizeText(`${track.title} ${track.artist}`).split(' ').filter(Boolean));
+
+      const scored = audiusTracks
+        .filter((candidate) => {
+          if (!q) return true;
+          return normalizeText(`${candidate.title} ${candidate.artist} ${candidate.album} ${candidate.genre}`).includes(q);
+        })
+        .map((candidate) => {
+          const candTokens = normalizeText(`${candidate.title} ${candidate.artist} ${candidate.genre}`).split(' ');
+          let score = 0;
+          for (const tok of candTokens) {
+            if (targetTokens.has(tok)) score += 3;
+          }
+          if (targetGenre && normalizeText(candidate.genre) === targetGenre) score += 2;
+          const durDiff = Math.abs(candidate.durationSec - track.durationSec);
+          if (durDiff <= 30) score += 1.5;
+          else if (durDiff <= 60) score += 0.75;
+          return { candidate, score };
+        });
+
+      return scored.sort((a, b) => b.score - a.score).map((item) => item.candidate);
+    },
+
+    linkUnmatchedTrack(track: Track, payload: UnmatchedLinkPayload): Track {
+      if (payload.mode === 'audius') {
+        return {
+          ...track,
+          source: 'audius',
+          playable: true,
+          matchedTrackId: payload.matchedTrack.id,
+          streamUrl: payload.matchedTrack.streamUrl,
+          formatLabel: payload.matchedTrack.formatLabel,
+          synthRootHz: payload.matchedTrack.synthRootHz ?? 146.83,
+          artwork: payload.matchedTrack.artwork,
+        };
+      }
+
+      return {
+        ...track,
+        source: 'local',
+        playable: true,
+        matchedTrackId: payload.matchedTrackId,
+        filePath: payload.filePath,
+        blobUrl: payload.blobUrl,
+        formatLabel: payload.formatLabel,
+        synthRootHz: track.synthRootHz ?? 138.59,
+        artwork:
+          track.artwork.imageUrl
+            ? track.artwork
+            : {
+                ...track.artwork,
+                palette: ['#180a10', '#3c1624', '#f06078'],
+              },
+      };
+    },
+
+    async scanLocalFolder(folderPath: string): Promise<Track[]> {
+      const cleanFolder = folderPath.trim().replace(/\/+$/, '') || '~/Music';
+      const now = new Date().toISOString().slice(0, 10);
+      const stamp = Date.now().toString(36);
+      const label = cleanFolder.split(/[\\/]/).filter(Boolean).pop() || 'Folder';
+      return [
+        {
+          id: `scan-${stamp}-1`,
+          title: 'Rain on Studio Skylight',
+          artist: 'Kora Lin',
+          album: `${label} Scan`,
+          durationSec: 217,
+          source: 'local',
+          playable: true,
+          filePath: `${cleanFolder}/01 - Rain on Studio Skylight.flac`,
+          formatLabel: 'FLAC · 24-bit',
+          genre: 'Ambient',
+          year: 2026,
+          energy: 0.35,
+          plays: 0,
+          addedAt: now,
+          synthRootHz: 116.54,
+          artwork: {
+            palette: ['#100b14', '#2c1830', '#f06078'],
+            motif: 'horizon',
+            monogram: 'RL',
+          },
+        },
+        {
+          id: `scan-${stamp}-2`,
+          title: 'Low Tide Oscillator',
+          artist: 'Kora Lin',
+          album: `${label} Scan`,
+          durationSec: 244,
+          source: 'local',
+          playable: true,
+          filePath: `${cleanFolder}/02 - Low Tide Oscillator.flac`,
+          formatLabel: 'FLAC · 24-bit',
+          genre: 'Electronic',
+          year: 2026,
+          energy: 0.58,
+          plays: 0,
+          addedAt: now,
+          synthRootHz: 146.83,
+          artwork: {
+            palette: ['#14090c', '#3d141d', '#f85038'],
+            motif: 'rings',
+            monogram: 'LO',
+          },
+        },
+      ];
+    },
+
+    reorderQueue(queueIds: string[], fromIndex: number, toIndex: number): string[] {
+      if (
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= queueIds.length ||
+        toIndex >= queueIds.length
+      ) {
+        return queueIds;
+      }
+      const next = [...queueIds];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    },
+
+    async clearDiskCache(): Promise<{ freedMb: number }> {
+      musicBrainzService.clearCache();
+      onlineStreamingService.clearCache();
+      catalogSearchService.clearCache();
+      lyricsService.clearCache();
+      return { freedMb: 342 };
+    },
   };
+}
+
+/** Group playable non-radio catalog tracks into clean AlbumSummary cards. */
+export function buildLibraryAlbums(tracks: Track[]): AlbumSummary[] {
+  const map = new Map<string, AlbumSummary>();
+  for (const t of tracks) {
+    if (t.source === 'radio' || t.source === 'imported' || t.source === 'preview') continue;
+    const key = `${normalizeText(t.album)}::${normalizeText(t.artist)}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.trackCount = (existing.trackCount ?? 0) + 1;
+      existing.trackIds = [...(existing.trackIds ?? []), t.id];
+      if (!existing.coverUrl && t.artwork.imageUrl) existing.coverUrl = t.artwork.imageUrl;
+      if (!existing.year && t.year) existing.year = t.year;
+    } else {
+      map.set(key, {
+        id: `alb-${t.id}`,
+        title: t.album,
+        artist: t.artist,
+        year: t.year,
+        coverUrl: t.artwork.imageUrl,
+        palette: t.artwork.palette,
+        motif: t.artwork.motif,
+        monogram: t.artwork.monogram ?? t.album.slice(0, 2).toUpperCase(),
+        source: t.source === 'audius' ? 'audius' : t.source === 'jamendo' ? 'jamendo' : 'local',
+        trackCount: 1,
+        genre: t.genre,
+        trackIds: [t.id],
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.title.localeCompare(b.title));
 }
