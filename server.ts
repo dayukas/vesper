@@ -3,6 +3,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -15,6 +16,15 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
 const JAMENDO_API_BASE = 'https://api.jamendo.com/v3.0';
 const DEEZER_API_BASE = 'https://api.deezer.com';
+const AUDIODB_API_BASE = 'https://www.theaudiodb.com/api/v1/json';
+const ARCHIVE_API_BASE = 'https://archive.org';
+const MUSICBRAINZ_API_BASE = 'https://musicbrainz.org/ws/2';
+const RADIO_BROWSER_FALLBACK_HOSTS = [
+  'de1.api.radio-browser.info',
+  'nl1.api.radio-browser.info',
+  'at1.api.radio-browser.info',
+] as const;
+const VESPER_USER_AGENT = 'VesperMusicPlayer/1.0 (+https://vesper.local)';
 
 const UPSTREAM_TIMEOUT_MS = 8000;
 
@@ -62,6 +72,68 @@ const youtubeCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 6, 2
 // 30-minute cache for Jamendo & Deezer metadata
 const jamendoCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200);
 const deezerCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 250);
+// 30-minute cache for public Spotify metadata (never stores audio previews)
+const spotifyCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 150);
+// 24-hour cache for TheAudioDB artist profiles & MusicBrainz metadata
+const audioDbCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 24, 250);
+const musicBrainzCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 24, 250);
+// 30-minute cache for Internet Archive & Radio Browser
+const archiveCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200);
+const radioCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 15, 100);
+
+let radioHostsCache: { expiresAt: number; hosts: string[] } = { expiresAt: 0, hosts: [] };
+let mbQueue: Promise<void> = Promise.resolve();
+let mbLastRequestAt = 0;
+
+async function getRadioBrowserHosts(): Promise<string[]> {
+  if (Date.now() < radioHostsCache.expiresAt && radioHostsCache.hosts.length > 0) {
+    return radioHostsCache.hosts;
+  }
+  const discovered: string[] = [];
+  try {
+    const records = await dns.resolveSrv('_api._tcp.radio-browser.info');
+    for (const rec of records) {
+      const host = String(rec.name || '').trim().toLowerCase().replace(/\.$/, '');
+      if (/^[a-z0-9-]+\.api\.radio-browser\.info$/.test(host) && !discovered.includes(host)) {
+        discovered.push(host);
+      }
+    }
+  } catch {
+    // Fallback to static mirrors below
+  }
+  for (const fallback of RADIO_BROWSER_FALLBACK_HOSTS) {
+    if (!discovered.includes(fallback)) discovered.push(fallback);
+  }
+  radioHostsCache = { expiresAt: Date.now() + 1000 * 60 * 60, hosts: discovered };
+  return discovered;
+}
+
+async function fetchMusicBrainzJson(url: string): Promise<{ ok: boolean; status: number; data: unknown }> {
+  let release!: () => void;
+  const prev = mbQueue;
+  mbQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    const waitMs = Math.max(0, 1050 - (Date.now() - mbLastRequestAt));
+    if (waitMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+    mbLastRequestAt = Date.now();
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': VESPER_USER_AGENT,
+      },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    });
+    if (!res.ok) return { ok: false, status: res.status, data: null };
+    return { ok: true, status: res.status, data: await res.json() };
+  } finally {
+    release();
+  }
+}
 
 function getSecret(name: string): string {
   const val = process.env[name];
@@ -178,6 +250,149 @@ async function fetchJsonWithTimeout(url: string): Promise<{ ok: boolean; status:
   }
   const data = await res.json();
   return { ok: true, status: res.status, data };
+}
+
+async function fetchTextWithTimeout(url: string): Promise<{ ok: boolean; status: number; text: string }> {
+  const res = await fetch(url, {
+    headers: {
+      Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+      'User-Agent': 'VesperMusicPlayer/1.0 (+https://vesper.local)',
+    },
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    return { ok: false, status: res.status, text: '' };
+  }
+  const text = await res.text();
+  return { ok: true, status: res.status, text };
+}
+
+type SpotifyResourceKind = 'track' | 'album' | 'playlist';
+
+interface ParsedSpotifyLink {
+  kind: SpotifyResourceKind;
+  id: string;
+  canonicalUrl: string;
+}
+
+const SPOTIFY_ID_RE = /^[A-Za-z0-9]{15,30}$/;
+const SPOTIFY_KINDS = new Set<string>(['track', 'album', 'playlist']);
+
+function parseSpotifyPublicLink(raw: string): ParsedSpotifyLink | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return null;
+
+  // Handle spotify:(track|album|playlist):<id> URIs
+  const uriMatch = trimmed.match(/^spotify:(track|album|playlist):([A-Za-z0-9]{15,30})$/);
+  if (uriMatch) {
+    const kind = uriMatch[1] as SpotifyResourceKind;
+    const id = uriMatch[2];
+    return {
+      kind,
+      id,
+      canonicalUrl: `https://open.spotify.com/${kind}/${id}`,
+    };
+  }
+
+  // Allow users to omit https:// only for exact open.spotify.com/ prefix
+  const candidate = trimmed.startsWith('open.spotify.com/') ? `https://${trimmed}` : trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'open.spotify.com') {
+    return null;
+  }
+
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  let idx = 0;
+  if (segments[idx] && /^intl-[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[idx])) {
+    idx += 1;
+  }
+  if (segments[idx] === 'embed') {
+    idx += 1;
+  }
+
+  const rawKind = segments[idx]?.toLowerCase();
+  const rawId = segments[idx + 1];
+  if (!rawKind || !rawId || !SPOTIFY_KINDS.has(rawKind) || !SPOTIFY_ID_RE.test(rawId)) {
+    return null;
+  }
+
+  const kind = rawKind as SpotifyResourceKind;
+  return {
+    kind,
+    id: rawId,
+    canonicalUrl: `https://open.spotify.com/${kind}/${rawId}`,
+  };
+}
+
+function cleanSpotifyText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractReleaseDateString(raw: unknown): string | undefined {
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.trim().slice(0, 10);
+  }
+  if (raw && typeof raw === 'object') {
+    const iso = (raw as { isoString?: unknown }).isoString;
+    if (typeof iso === 'string' && iso.trim()) {
+      return iso.trim().slice(0, 10);
+    }
+  }
+  return undefined;
+}
+
+function pickSpotifyCoverUrl(entity: Record<string, unknown>, fallbackUrl?: string): string | undefined {
+  const visual = entity.visualIdentity as { image?: Array<{ url?: string; maxWidth?: number }> } | undefined;
+  if (Array.isArray(visual?.image) && visual.image.length > 0) {
+    const valid = visual.image
+      .map((img) => ({ url: safeHttpsUrl(img?.url), w: Number(img?.maxWidth || 0) }))
+      .filter((img): img is { url: string; w: number } => Boolean(img.url))
+      .sort((a, b) => b.w - a.w);
+    if (valid.length > 0) return valid[0].url;
+  }
+
+  const coverArt = entity.coverArt as { sources?: Array<{ url?: string; width?: number }> } | undefined;
+  if (Array.isArray(coverArt?.sources) && coverArt.sources.length > 0) {
+    const valid = coverArt.sources
+      .map((src) => ({ url: safeHttpsUrl(src?.url), w: Number(src?.width || 0) }))
+      .filter((src): src is { url: string; w: number } => Boolean(src.url))
+      .sort((a, b) => b.w - a.w);
+    if (valid.length > 0) return valid[0].url;
+  }
+
+  return safeHttpsUrl(fallbackUrl);
+}
+
+interface SpotifyExtractedTrack {
+  spotifyUri?: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+  coverUrl?: string;
+  releaseDate?: string;
+}
+
+function extractSpotifyEmbedEntity(html: string): Record<string, unknown> | null {
+  const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+  if (!match || !match[1]) return null;
+  try {
+    const parsed = JSON.parse(match[1]) as {
+      props?: { pageProps?: { state?: { data?: { entity?: Record<string, unknown> } } } };
+    };
+    const entity = parsed?.props?.pageProps?.state?.data?.entity;
+    return entity && typeof entity === 'object' ? entity : null;
+  } catch {
+    return null;
+  }
 }
 
 interface YouTubeSearchItem {
@@ -410,7 +625,13 @@ async function createApp() {
       jamendo: Boolean(getSecret('JAMENDO_CLIENT_ID')),
       audius: true,
       radioBrowser: true,
+      internetArchive: true,
       deezer: true,
+      itunes: true,
+      musicBrainz: true,
+      coverArtArchive: true,
+      theAudioDb: true,
+      lrclib: true,
     });
   });
 
@@ -796,6 +1017,587 @@ async function createApp() {
       res.json(payload);
     } catch {
       res.status(502).json({ tracks: [], online: false });
+    }
+  });
+
+  // ── 7. Spotify public metadata-only parser (never streams or returns audio previews) ─
+  app.get('/api/spotify/metadata', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const parsed = parseSpotifyPublicLink(rawUrl);
+    if (!parsed) {
+      res.status(400).json({
+        error: 'Paste a valid public Spotify track, album, or playlist link (open.spotify.com/...).',
+      });
+      return;
+    }
+
+    const cacheKey = `${parsed.kind}:${parsed.id}`;
+    const cached = spotifyCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const canonicalOembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(parsed.canonicalUrl)}`;
+    const canonicalEmbedUrl = `https://open.spotify.com/embed/${parsed.kind}/${parsed.id}`;
+
+    try {
+      const [oembedResult, embedResult] = await Promise.allSettled([
+        fetchJsonWithTimeout(canonicalOembedUrl),
+        fetchTextWithTimeout(canonicalEmbedUrl),
+      ]);
+
+      const oembedResp = oembedResult.status === 'fulfilled' ? oembedResult.value : null;
+      const embedResp = embedResult.status === 'fulfilled' ? embedResult.value : null;
+
+      // Surface rate-limit or private/removed states clearly
+      if (oembedResp?.status === 429 || embedResp?.status === 429) {
+        res.status(429).json({
+          error: 'Spotify rate-limited metadata requests. Please wait a moment or use Exportify CSV import.',
+        });
+        return;
+      }
+
+      const oembedData =
+        oembedResp?.ok && oembedResp.data && typeof oembedResp.data === 'object'
+          ? (oembedResp.data as { title?: unknown; thumbnail_url?: unknown })
+          : null;
+
+      const entity = embedResp?.ok ? extractSpotifyEmbedEntity(embedResp.text) : null;
+
+      if (!oembedData && !entity) {
+        const isNotFound = oembedResp?.status === 404 || embedResp?.status === 404;
+        if (isNotFound) {
+          res.status(404).json({
+            error: 'This Spotify link appears to be private, removed, or unavailable.',
+          });
+          return;
+        }
+        res.status(502).json({
+          error: 'Could not reach Spotify right now. Try again shortly or use Exportify CSV import.',
+        });
+        return;
+      }
+
+      const oembedTitle = cleanSpotifyText(oembedData?.title);
+      const oembedThumb = safeHttpsUrl(oembedData?.thumbnail_url);
+
+      // Build strictly metadata-only response (explicitly omit audioPreview / preview_url)
+      if (entity) {
+        const name = cleanSpotifyText(entity.name) || cleanSpotifyText(entity.title) || oembedTitle || 'Spotify Import';
+        const subtitle = cleanSpotifyText(entity.subtitle);
+        const releaseDate = extractReleaseDateString(entity.releaseDate);
+        const coverUrl = pickSpotifyCoverUrl(entity, oembedThumb);
+        const tracks: SpotifyExtractedTrack[] = [];
+
+        if (parsed.kind === 'track') {
+          const artistsRaw = Array.isArray(entity.artists) ? entity.artists : [];
+          const artistNames = artistsRaw
+            .map((a) => cleanSpotifyText((a as { name?: unknown })?.name))
+            .filter(Boolean)
+            .join(', ');
+          const rawDuration = Number(entity.duration);
+          const durationMs = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : 0;
+
+          tracks.push({
+            spotifyUri: `spotify:track:${parsed.id}`,
+            title: name,
+            artist: artistNames || subtitle || 'Unknown Artist',
+            album: name,
+            durationMs,
+            coverUrl,
+            releaseDate,
+          });
+        } else {
+          const rawList = Array.isArray(entity.trackList) ? entity.trackList : [];
+          for (const item of rawList) {
+            if (!item || typeof item !== 'object') continue;
+            const entry = item as Record<string, unknown>;
+            const entryType = cleanSpotifyText(entry.entityType).toLowerCase();
+            if (entryType && entryType !== 'track') continue;
+            const title = cleanSpotifyText(entry.title);
+            if (!title) continue;
+            const rawUri = cleanSpotifyText(entry.uri);
+            const validUri = /^spotify:track:[A-Za-z0-9]{15,30}$/.test(rawUri) ? rawUri : undefined;
+            const artist = cleanSpotifyText(entry.subtitle) || (parsed.kind === 'album' ? subtitle : '') || 'Unknown Artist';
+            const rawDuration = Number(entry.duration);
+            const durationMs = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : 0;
+
+            tracks.push({
+              spotifyUri: validUri,
+              title,
+              artist,
+              album: parsed.kind === 'album' ? name : 'Spotify Playlist',
+              durationMs,
+              coverUrl,
+              releaseDate: parsed.kind === 'album' ? releaseDate : undefined,
+            });
+          }
+        }
+
+        const truncated = parsed.kind === 'playlist' && tracks.length >= 100;
+        const partial = tracks.length === 0 && Boolean(oembedTitle);
+
+        const payload: Record<string, unknown> = {
+          kind: parsed.kind,
+          spotifyId: parsed.id,
+          spotifyUrl: parsed.canonicalUrl,
+          name,
+          subtitle,
+          coverUrl,
+          releaseDate,
+          partial,
+          truncated,
+          totalReportedTracks: tracks.length,
+          tracks: partial
+            ? [
+                {
+                  spotifyUri: parsed.kind === 'track' ? `spotify:track:${parsed.id}` : undefined,
+                  title: oembedTitle,
+                  artist: subtitle || 'Unknown Artist',
+                  album: oembedTitle,
+                  durationMs: 0,
+                  coverUrl,
+                  releaseDate,
+                },
+              ]
+            : tracks,
+          ...(truncated
+            ? {
+                note: 'Public Spotify embeds include up to 100 tracks without ISRC. Use Exportify CSV for full large playlists.',
+              }
+            : partial
+            ? {
+                note: 'Only summary metadata was available from Spotify. Use Exportify CSV to import the full tracklist.',
+              }
+            : {}),
+        };
+
+        spotifyCache.set(cacheKey, payload);
+        res.json(payload);
+        return;
+      }
+
+      // Graceful oEmbed-only fallback when embed page cannot be parsed
+      const fallbackPayload: Record<string, unknown> = {
+        kind: parsed.kind,
+        spotifyId: parsed.id,
+        spotifyUrl: parsed.canonicalUrl,
+        name: oembedTitle || 'Spotify Import',
+        subtitle: '',
+        coverUrl: oembedThumb,
+        partial: true,
+        truncated: false,
+        totalReportedTracks: parsed.kind === 'track' ? 1 : 0,
+        tracks: oembedTitle
+          ? [
+              {
+                spotifyUri: parsed.kind === 'track' ? `spotify:track:${parsed.id}` : undefined,
+                title: oembedTitle,
+                artist: 'Spotify Metadata',
+                album: oembedTitle,
+                durationMs: 0,
+                coverUrl: oembedThumb,
+              },
+            ]
+          : [],
+        note: 'Spotify only returned basic oEmbed metadata for this link. For full tracklists with ISRC, import an Exportify CSV.',
+      };
+      spotifyCache.set(cacheKey, fallbackPayload);
+      res.json(fallbackPayload);
+    } catch {
+      res.status(502).json({
+        error: 'Could not reach Spotify right now. Try again shortly or use Exportify CSV import.',
+      });
+    }
+  });
+
+  // ── 8. TheAudioDB v1 (artist photos, banners, logos, and bio) ────────────────
+  app.get('/api/audiodb/artist', async (req: Request, res: Response) => {
+    const name = sanitizeQuery(req.query.name);
+    if (!name) {
+      res.json({ artist: null, online: true });
+      return;
+    }
+    const cacheKey = `artist:${name.toLowerCase()}`;
+    const cached = audioDbCache.get(cacheKey);
+    if (cached) {
+      res.json({ ...cached, cached: true });
+      return;
+    }
+
+    const key = getSecret('THEAUDIODB_KEY') || '123';
+    try {
+      const url = `${AUDIODB_API_BASE}/${encodeURIComponent(key)}/search.php?s=${encodeURIComponent(name)}`;
+      const resp = await fetchJsonWithTimeout(url);
+      if (!resp.ok) {
+        res.status(502).json({ artist: null, online: false });
+        return;
+      }
+      const raw = (resp.data as { artists?: Array<Record<string, unknown>> | null })?.artists?.[0];
+      if (!raw || typeof raw !== 'object') {
+        const empty = { artist: null, online: true };
+        audioDbCache.set(cacheKey, empty);
+        res.json(empty);
+        return;
+      }
+      const cleanStr = (val: unknown): string | undefined =>
+        typeof val === 'string' && val.trim() ? val.trim() : undefined;
+      const yearNum = Number(raw.intFormedYear);
+      const profile = {
+        id: cleanStr(raw.idArtist),
+        name: cleanStr(raw.strArtist) || name,
+        thumbUrl: safeHttpsUrl(raw.strArtistThumb),
+        bannerUrl: safeHttpsUrl(raw.strArtistBanner),
+        fanartUrl: safeHttpsUrl(raw.strArtistFanart),
+        logoUrl: safeHttpsUrl(raw.strArtistLogo),
+        bio: cleanStr(raw.strBiographyEN),
+        genre: cleanStr(raw.strGenre),
+        style: cleanStr(raw.strStyle),
+        mood: cleanStr(raw.strMood),
+        country: cleanStr(raw.strCountry),
+        formedYear: Number.isFinite(yearNum) && yearNum > 1800 ? yearNum : undefined,
+        website: safeHttpsUrl(raw.strWebsite ? (String(raw.strWebsite).startsWith('http') ? raw.strWebsite : `https://${raw.strWebsite}`) : undefined),
+      };
+      const payload = { artist: profile, online: true };
+      audioDbCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ artist: null, online: false });
+    }
+  });
+
+  // ── 9. Radio Browser with dynamic _api._tcp SRV mirror discovery ─────────────
+  app.get('/api/radio/stations', async (req: Request, res: Response) => {
+    const name = sanitizeQuery(req.query.q);
+    const tag = sanitizeQuery(req.query.tag);
+    const country = sanitizeQuery(req.query.country);
+    const limit = clampLimit(req.query.limit, 18, 40);
+
+    const cacheKey = `radio:${name.toLowerCase()}:${tag.toLowerCase()}:${country.toLowerCase()}:${limit}`;
+    const cached = radioCache.get(cacheKey);
+    if (cached) {
+      res.json({ ...cached, cached: true });
+      return;
+    }
+
+    const params = new URLSearchParams({
+      limit: String(limit),
+      hidebroken: 'true',
+      lastcheckok: '1',
+      order: 'clickcount',
+      reverse: 'true',
+    });
+    if (name) params.set('name', name);
+    if (tag) params.set('tag', tag);
+    if (country) params.set('country', country);
+
+    const hosts = await getRadioBrowserHosts();
+    for (const host of hosts.slice(0, 3)) {
+      try {
+        const resp = await fetchJsonWithTimeout(`https://${host}/json/stations/search?${params.toString()}`);
+        if (!resp.ok || !Array.isArray(resp.data)) continue;
+        const stations = resp.data
+          .filter((s: Record<string, unknown>) => s && s.stationuuid && (s.url_resolved || s.url))
+          .map((s: Record<string, unknown>) => {
+            const rawUrl = String(s.url_resolved || s.url || '');
+            const streamUrl = safeHttpsUrl(rawUrl) || (rawUrl.startsWith('http://') ? rawUrl : undefined);
+            if (!streamUrl) return null;
+            const tags = String(s.tags || '')
+              .split(',')
+              .map((t) => t.trim())
+              .filter(Boolean)
+              .slice(0, 4);
+            const primaryGenre = tags[0] ? tags[0].charAt(0).toUpperCase() + tags[0].slice(1) : 'Radio';
+            const codec = String(s.codec || 'MP3').toUpperCase();
+            const bitrate = Number(s.bitrate || 0);
+            const countryLabel = String(s.country || s.countrycode || 'Global');
+            const stationId = String(s.stationuuid);
+            const title = String(s.name || 'Live Radio Station').trim();
+            return {
+              id: `rad-live-${stationId}`,
+              title,
+              artist: `${countryLabel} · ${primaryGenre}`,
+              album: 'Radio Browser Live',
+              durationSec: 0,
+              source: 'radio',
+              playable: true,
+              isLive: true,
+              streamUrl,
+              listeners: Number(s.clickcount ?? s.votes ?? 0),
+              streamFrequency: String(s.countrycode || 'WEB'),
+              formatLabel: `Live · ${codec} ${bitrate > 0 ? `${bitrate} kbps` : 'Live'}`,
+              genre: primaryGenre,
+              country: countryLabel,
+              tags,
+              energy: 0.55,
+              plays: Number(s.clickcount ?? 0),
+              addedAt: new Date().toISOString().slice(0, 10),
+              synthRootHz: 123.47,
+              subtitle: tags.length > 0 ? `Tags: ${tags.join(', ')}` : `Live internet radio from ${countryLabel}.`,
+              artwork: {
+                imageUrl: safeHttpsUrl(s.favicon),
+                palette: ['#1b060b', '#4d0f1d', '#f85038'],
+                motif: deterministicMotif(stationId),
+                monogram: title.slice(0, 2).toUpperCase(),
+              },
+            };
+          })
+          .filter(Boolean)
+          .sort((a, b) => {
+            const aHttps = (a?.streamUrl ?? '').startsWith('https://') ? 1 : 0;
+            const bHttps = (b?.streamUrl ?? '').startsWith('https://') ? 1 : 0;
+            if (aHttps !== bHttps) return bHttps - aHttps;
+            return (b?.plays ?? 0) - (a?.plays ?? 0);
+          });
+
+        const payload = { stations, mirror: host, online: true };
+        if (stations.length > 0) radioCache.set(cacheKey, payload);
+        res.json(payload);
+        return;
+      } catch {
+        // Try next discovered mirror
+      }
+    }
+
+    res.status(502).json({ stations: [], online: false });
+  });
+
+  // ── 10. Internet Archive free audio & live concerts (FLAC/OGG/MP3) ───────────
+  app.get('/api/archive/search', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 6, 12);
+    if (!q) {
+      res.json({ tracks: [], online: true });
+      return;
+    }
+
+    const cacheKey = `search:${q.toLowerCase()}:${limit}`;
+    const cached = archiveCache.get(cacheKey);
+    if (cached) {
+      res.json({ ...cached, cached: true });
+      return;
+    }
+
+    const safeToken = q.replace(/["\\():\[\]{}^~*?!&|]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!safeToken) {
+      res.json({ tracks: [], online: true });
+      return;
+    }
+
+    try {
+      const lucene = `mediatype:audio AND (title:(${safeToken}) OR creator:(${safeToken}) OR (${safeToken}))`;
+      const searchUrl =
+        `${ARCHIVE_API_BASE}/advancedsearch.php?q=${encodeURIComponent(lucene)}` +
+        `&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=year&fl[]=downloads&sort[]=downloads+desc&rows=${Math.min(limit * 2, 16)}&output=json`;
+      const resp = await fetchJsonWithTimeout(searchUrl);
+      if (!resp.ok) {
+        res.status(502).json({ tracks: [], online: false });
+        return;
+      }
+      const docs = ((resp.data as { response?: { docs?: Array<Record<string, unknown>> } })?.response?.docs ?? []).slice(0, limit);
+      const tracks: Record<string, unknown>[] = [];
+
+      const resolved = await Promise.allSettled(
+        docs.map(async (doc) => {
+          const id = typeof doc.identifier === 'string' ? doc.identifier.trim() : '';
+          if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) return null;
+          const metaResp = await fetchJsonWithTimeout(`${ARCHIVE_API_BASE}/metadata/${encodeURIComponent(id)}`);
+          if (!metaResp.ok) return null;
+          const meta = metaResp.data as {
+            files?: Array<{ name?: string; length?: string | number }>;
+            metadata?: { title?: string; creator?: string | string[] };
+          };
+          const files = Array.isArray(meta?.files) ? meta.files : [];
+          // Prefer MP3 for universal browser playback, then OGG, then FLAC
+          const pick =
+            files.find((f) => typeof f.name === 'string' && f.name.toLowerCase().endsWith('.mp3')) ||
+            files.find((f) => typeof f.name === 'string' && f.name.toLowerCase().endsWith('.ogg')) ||
+            files.find((f) => typeof f.name === 'string' && f.name.toLowerCase().endsWith('.flac'));
+          if (!pick?.name) return null;
+          const encodedFile = pick.name
+            .split('/')
+            .map((seg) => encodeURIComponent(seg))
+            .join('/');
+          const streamUrl = safeHttpsUrl(`${ARCHIVE_API_BASE}/download/${encodeURIComponent(id)}/${encodedFile}`);
+          if (!streamUrl) return null;
+
+          const rawTitle = typeof doc.title === 'string' ? doc.title.trim() : String(meta?.metadata?.title || id);
+          const creatorRaw = Array.isArray(doc.creator) ? doc.creator.join(', ') : doc.creator;
+          const artist = typeof creatorRaw === 'string' && creatorRaw.trim() ? creatorRaw.trim() : 'Internet Archive';
+          const lenNum = Number(pick.length);
+          const yearNum = Number(doc.year);
+          const ext = pick.name.split('.').pop()?.toUpperCase() || 'MP3';
+
+          return {
+            id: `arc-${id}`,
+            title: rawTitle.slice(0, 120),
+            artist: artist.slice(0, 100),
+            album: 'Internet Archive',
+            durationSec: Number.isFinite(lenNum) && lenNum > 0 ? Math.round(lenNum) : 0,
+            source: 'archive',
+            playable: true,
+            streamUrl,
+            formatLabel: `Archive · ${ext}`,
+            genre: 'Archive',
+            year: Number.isFinite(yearNum) && yearNum > 1880 ? yearNum : undefined,
+            plays: Number(doc.downloads || 0),
+            addedAt: new Date().toISOString().slice(0, 10),
+            artwork: {
+              palette: ['#121016', '#2a2232', '#F06078'],
+              motif: deterministicMotif(id),
+              monogram: rawTitle.slice(0, 2).toUpperCase(),
+            },
+          };
+        })
+      );
+
+      for (const r of resolved) {
+        if (r.status === 'fulfilled' && r.value) tracks.push(r.value);
+      }
+
+      const payload = { tracks, online: true };
+      if (tracks.length > 0) archiveCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ tracks: [], online: false });
+    }
+  });
+
+  app.get('/api/archive/metadata/:id', async (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) {
+      res.status(400).json({ error: 'Invalid Internet Archive identifier.' });
+      return;
+    }
+    const cacheKey = `meta:${id}`;
+    const cached = archiveCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+    try {
+      const resp = await fetchJsonWithTimeout(`${ARCHIVE_API_BASE}/metadata/${encodeURIComponent(id)}`);
+      if (!resp.ok) {
+        res.status(resp.status === 404 ? 404 : 502).json({ error: 'Archive metadata unavailable.' });
+        return;
+      }
+      const raw = resp.data as {
+        metadata?: { title?: string; creator?: string | string[]; date?: string };
+        files?: Array<{ name?: string; length?: string | number; format?: string }>;
+      };
+      const files = (Array.isArray(raw.files) ? raw.files : [])
+        .filter((f) => {
+          const n = typeof f.name === 'string' ? f.name.toLowerCase() : '';
+          return n.endsWith('.mp3') || n.endsWith('.ogg') || n.endsWith('.flac');
+        })
+        .slice(0, 50)
+        .map((f) => ({
+          name: f.name,
+          format: f.format,
+          length: f.length,
+          url: safeHttpsUrl(
+            `${ARCHIVE_API_BASE}/download/${encodeURIComponent(id)}/${String(f.name)
+              .split('/')
+              .map((seg) => encodeURIComponent(seg))
+              .join('/')}`
+          ),
+        }));
+      const payload = {
+        identifier: id,
+        metadata: {
+          title: raw.metadata?.title,
+          creator: raw.metadata?.creator,
+          date: raw.metadata?.date,
+        },
+        files,
+      };
+      archiveCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ error: 'Could not reach Internet Archive.' });
+    }
+  });
+
+  // ── 11. MusicBrainz rate-limited proxy (<=1 req/s + proper User-Agent) ───────
+  app.get('/api/musicbrainz/release-groups', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 12, 20);
+    if (!q) {
+      res.json({ 'release-groups': [] });
+      return;
+    }
+    const cacheKey = `rg-search:${q.toLowerCase()}:${limit}`;
+    const cached = musicBrainzCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+    try {
+      const url = `${MUSICBRAINZ_API_BASE}/release-group/?query=${encodeURIComponent(q)}&limit=${limit}&fmt=json`;
+      const resp = await fetchMusicBrainzJson(url);
+      if (!resp.ok || !resp.data || typeof resp.data !== 'object') {
+        res.status(502).json({ 'release-groups': [] });
+        return;
+      }
+      musicBrainzCache.set(cacheKey, resp.data as Record<string, unknown>);
+      res.json(resp.data);
+    } catch {
+      res.status(502).json({ 'release-groups': [] });
+    }
+  });
+
+  app.get('/api/musicbrainz/release-group/:id', async (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    if (!/^[0-9a-f-]{32,40}$/i.test(id)) {
+      res.status(400).json({ error: 'Invalid MusicBrainz release-group ID.' });
+      return;
+    }
+    const cacheKey = `rg:${id}`;
+    const cached = musicBrainzCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+    try {
+      const resp = await fetchMusicBrainzJson(
+        `${MUSICBRAINZ_API_BASE}/release-group/${encodeURIComponent(id)}?inc=releases&fmt=json`
+      );
+      if (!resp.ok || !resp.data || typeof resp.data !== 'object') {
+        res.status(502).json({ releases: [] });
+        return;
+      }
+      musicBrainzCache.set(cacheKey, resp.data as Record<string, unknown>);
+      res.json(resp.data);
+    } catch {
+      res.status(502).json({ releases: [] });
+    }
+  });
+
+  app.get('/api/musicbrainz/release/:id', async (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    if (!/^[0-9a-f-]{32,40}$/i.test(id)) {
+      res.status(400).json({ error: 'Invalid MusicBrainz release ID.' });
+      return;
+    }
+    const cacheKey = `rel:${id}`;
+    const cached = musicBrainzCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+    try {
+      const resp = await fetchMusicBrainzJson(
+        `${MUSICBRAINZ_API_BASE}/release/${encodeURIComponent(id)}?inc=recordings+artist-credits&fmt=json`
+      );
+      if (!resp.ok || !resp.data || typeof resp.data !== 'object') {
+        res.status(502).json({ media: [] });
+        return;
+      }
+      musicBrainzCache.set(cacheKey, resp.data as Record<string, unknown>);
+      res.json(resp.data);
+    } catch {
+      res.status(502).json({ media: [] });
     }
   });
 

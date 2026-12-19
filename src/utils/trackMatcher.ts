@@ -27,9 +27,25 @@ function normalizeIsrc(raw?: string): string {
  *  4. Normalized title + primary artist (duration tolerance ±12s)
  *  5. Token Jaccard fuzzy score (strict duration guard ±20s)
  */
-export function matchRowToCatalog(row: ExportifyRow, catalog: Track[]): MatchCandidateResult {
+export interface MatchOptions {
+  /** When true, also consider YouTube, Deezer, and preview sources during manual Auto-Match All. */
+  includeExtendedSources?: boolean;
+}
+
+export function matchRowToCatalog(
+  row: ExportifyRow,
+  catalog: Track[],
+  options: MatchOptions = {}
+): MatchCandidateResult {
   const playableCatalog = catalog.filter(
-    (t) => t.playable && (t.source === 'local' || t.source === 'audius' || t.source === 'jamendo')
+    (t) =>
+      t.playable &&
+      (options.includeExtendedSources
+        ? t.source !== 'radio' && t.source !== 'imported'
+        : t.source === 'local' ||
+          t.source === 'audius' ||
+          t.source === 'archive' ||
+          t.source === 'jamendo')
   );
 
   const rowIsrc = normalizeIsrc(row.isrc);

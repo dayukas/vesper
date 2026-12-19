@@ -2,6 +2,8 @@ import type { ArtworkVariant, Playlist, Track } from '../types/music';
 import { normalizeText } from '../utils/formatters';
 import { youtubeService } from './youtubeService';
 import { deezerService } from './deezerService';
+import { internetArchiveService } from './internetArchiveService';
+import { catalogSearchService } from './catalogSearchService';
 
 const AUDIUS_BASE = 'https://api.audius.co/v1';
 const AUDIUS_APP_NAME = 'vesper';
@@ -15,6 +17,8 @@ interface CacheEntry<T> {
 }
 
 const memCache = new Map<string, CacheEntry<unknown>>();
+// Jamendo v3 is live-stream only — never write Jamendo responses to localStorage disk cache.
+const jamendoMemCache = new Map<string, CacheEntry<Track[]>>();
 
 function readCache<T>(key: string): T | null {
   const mem = memCache.get(key) as CacheEntry<T> | undefined;
@@ -201,7 +205,7 @@ export interface RadioSearchParams {
   limit?: number;
 }
 
-export type FallbackSource = 'youtube' | 'audius' | 'jamendo' | 'deezer' | null;
+export type FallbackSource = 'youtube' | 'audius' | 'jamendo' | 'archive' | 'deezer' | 'itunes' | null;
 
 export interface OnlineStreamingService {
   fetchAudiusTrending(limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
@@ -232,12 +236,14 @@ export interface OnlineStreamingService {
 }
 
 /**
- * Clean typed client for Vesper's online streaming providers:
- * - YouTube Data API v3 (via `/api/youtube/*`, server-side secret, cached 6h)
- * - Audius v1 (direct keyless 320 kbps audio)
- * - Jamendo v3 (via `/api/jamendo/*`, server-side secret, key-scrubbed stream URLs)
- * - Radio Browser (direct keyless live HTTPS stations)
- * - Deezer Public API (via `/api/deezer/*`, graceful fallback for covers/charts/30s previews)
+ * Clean typed client for Vesper's online streaming providers (Main → Fallback priority):
+ * 1. YouTube Data API v3 (full songs via `/api/youtube/*`, server-side secret, cached 6h)
+ * 2. Audius v1 (direct keyless 320 kbps full streams)
+ * 3. Jamendo v3 (CC full tracks via `/api/jamendo/*`, live-stream only — NO disk cache)
+ * 4. Internet Archive (free FLAC/OGG/MP3 live concerts & audio via `/api/archive/*`)
+ * 5. Deezer Public API (via `/api/deezer/*`, charts, 1000px covers & 30s previews)
+ * 6. iTunes Search (fast cover art & 30s preview fallback)
+ * - Live Radio: Radio Browser with dynamic `_api._tcp.radio-browser.info` SRV mirror discovery
  *
  * Ready to swap 1:1 with Tauri v2 Rust `invoke(...)` HTTP proxy commands.
  */
@@ -341,6 +347,27 @@ export function createOnlineStreamingService(): OnlineStreamingService {
       const cached = readCache<Track[]>(cacheKey);
       if (cached) return { stations: cached, online: true };
 
+      // 1. Prefer server proxy with dynamic _api._tcp.radio-browser.info SRV mirror discovery
+      try {
+        const proxyParams = new URLSearchParams({ limit: String(limit) });
+        if (query.trim()) proxyParams.set('q', query.trim());
+        if (tag.trim()) proxyParams.set('tag', tag.trim());
+        if (country.trim()) proxyParams.set('country', country.trim());
+        const proxyRes = await fetch(`/api/radio/stations?${proxyParams.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (proxyRes.ok) {
+          const json = (await proxyRes.json()) as { stations?: Track[]; online?: boolean };
+          if (Array.isArray(json.stations) && json.stations.length > 0) {
+            writeCache(cacheKey, json.stations);
+            return { stations: json.stations, online: true };
+          }
+        }
+      } catch {
+        // Fall through to direct mirror lookup
+      }
+
       try {
         const search = new URLSearchParams({
           limit: String(limit),
@@ -378,8 +405,11 @@ export function createOnlineStreamingService(): OnlineStreamingService {
     async searchJamendoTracks(query: string, limit = 16, signal?: AbortSignal) {
       const cleanQuery = query.trim();
       const cacheKey = `jamendo:${cleanQuery ? normalizeText(cleanQuery) : '__popular__'}:${limit}`;
-      const cached = readCache<Track[]>(cacheKey);
-      if (cached) return { tracks: cached, configured: true, online: true };
+      // In-memory only — honor Jamendo live-stream-only rule (never persist to localStorage disk cache)
+      const mem = jamendoMemCache.get(cacheKey);
+      if (mem && Date.now() - mem.ts < CACHE_TTL_MS) {
+        return { tracks: mem.data, configured: true, online: true };
+      }
 
       try {
         const params = new URLSearchParams({ limit: String(limit) });
@@ -397,7 +427,9 @@ export function createOnlineStreamingService(): OnlineStreamingService {
         const tracks = Array.isArray(json.tracks) ? json.tracks : [];
         const configured = json.configured !== false;
         const online = json.online !== false;
-        if (configured && online && tracks.length > 0) writeCache(cacheKey, tracks);
+        if (configured && online && tracks.length > 0) {
+          jamendoMemCache.set(cacheKey, { ts: Date.now(), data: tracks });
+        }
         return { tracks, configured, online };
       } catch {
         return { tracks: [], configured: true, online: false };
@@ -449,11 +481,21 @@ export function createOnlineStreamingService(): OnlineStreamingService {
         };
       }
 
+      const itv = await catalogSearchService.fetchTopCharts(limit, signal);
+      if (itv.online && itv.tracks.length > 0) {
+        return {
+          tracks: itv.tracks,
+          playlists: audPlaylists.playlists,
+          source: 'itunes' as const,
+          online: true,
+        };
+      }
+
       return {
         tracks: [],
         playlists: [],
         source: null,
-        online: yt.online || audTracks.online || jam.online || dzr.online,
+        online: yt.online || audTracks.online || jam.online || dzr.online || itv.online,
       };
     },
 
@@ -464,7 +506,8 @@ export function createOnlineStreamingService(): OnlineStreamingService {
         return { tracks: res.tracks, source: res.source, online: res.online };
       }
 
-      // Prefer full mainstream songs from YouTube if configured on the server
+      // Main → Fallback: Full streams first (YouTube -> Audius -> Jamendo -> Internet Archive),
+      // then official 30s previews (Deezer -> iTunes Search)
       const yt = await youtubeService.searchTracks(clean, limit, signal);
       if (yt.configured && yt.online && yt.tracks.length > 0) {
         return { tracks: yt.tracks, source: 'youtube' as const, online: true };
@@ -480,16 +523,31 @@ export function createOnlineStreamingService(): OnlineStreamingService {
         return { tracks: jam.tracks, source: 'jamendo' as const, online: true };
       }
 
+      const arc = await internetArchiveService.searchTracks(clean, Math.min(limit, 8), signal);
+      if (arc.online && arc.tracks.length > 0) {
+        return { tracks: arc.tracks, source: 'archive' as const, online: true };
+      }
+
       const dzr = await deezerService.searchTracks(clean, limit, signal);
       if (dzr.online && dzr.tracks.length > 0) {
         return { tracks: dzr.tracks, source: 'deezer' as const, online: true };
       }
 
-      return { tracks: [], source: null, online: yt.online || aud.online || jam.online || dzr.online };
+      const itv = await catalogSearchService.searchTracks(clean, limit, signal);
+      if (itv.online && itv.tracks.length > 0) {
+        return { tracks: itv.tracks, source: 'itunes' as const, online: true };
+      }
+
+      return {
+        tracks: [],
+        source: null,
+        online: yt.online || aud.online || jam.online || arc.online || dzr.online || itv.online,
+      };
     },
 
     clearCache() {
       memCache.clear();
+      jamendoMemCache.clear();
       try {
         localStorage.removeItem(CACHE_KEY);
       } catch {

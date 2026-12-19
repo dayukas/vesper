@@ -172,12 +172,12 @@ export function TrackTable({
                     }
                   : undefined
               }
-              className={`group grid min-h-[54px] grid-cols-[32px_minmax(0,1fr)_88px_52px_108px] items-center gap-2 rounded-lg border-l-2 px-2.5 py-1.5 transition-colors duration-150 @2xl:grid-cols-[32px_minmax(0,2.7fr)_minmax(0,1fr)_96px_50px_136px] @2xl:gap-2.5 ${
+              className={`group grid min-h-[54px] grid-cols-[32px_minmax(0,1fr)_88px_52px_108px] items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-150 @2xl:grid-cols-[32px_minmax(0,2.7fr)_minmax(0,1fr)_96px_50px_136px] @2xl:gap-2.5 ${
                 isDragging
-                  ? 'border-l-transparent bg-[#1a1418] opacity-45'
+                  ? 'bg-[#1a1418] opacity-45'
                   : isCurrent
-                  ? 'border-l-[#D01840] bg-gradient-to-r from-[#241319] via-[#171115] to-transparent'
-                  : 'border-l-transparent hover:bg-[#14141a]'
+                  ? 'bg-[#1d1217]'
+                  : 'hover:bg-[#14141a]'
               } ${
                 isDropTarget ? 'border-t-2 border-t-[#F06078]' : 'border-t-2 border-t-transparent'
               }`}
@@ -273,8 +273,13 @@ export function TrackTable({
                 {track.album}
               </div>
 
-              {/* Source */}
-              <div role="cell" className="min-w-0 overflow-hidden">
+              {/* Source (shown subtly on hover for playable tracks) */}
+              <div
+                role="cell"
+                className={`min-w-0 overflow-hidden transition-opacity duration-150 ${
+                  isUnmatched ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                }`}
+              >
                 <SourceTag source={track.source} playable={track.playable} />
               </div>
 

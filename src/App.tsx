@@ -26,6 +26,7 @@ import { youtubeService } from './services/youtubeService';
 import { deezerService } from './services/deezerService';
 import { fetchProviderStatus } from './services/providerConfigService';
 import { youtubePlayerController } from './services/youtubePlayerService';
+import { autoMatchUnmatchedTracks } from './services/autoMatchService';
 import { audioEngine } from './services/audioEngine';
 import { computeSmartShuffleOrder } from './utils/smartShuffle';
 import { formatCacheSize } from './utils/cacheSharding';
@@ -75,10 +76,16 @@ export default function App() {
 
   // Playback state
   const [queueIds, setQueueIds] = useState<string[]>(['loc-01', 'aud-02', 'loc-02', 'aud-01', 'loc-03']);
+  const [queueContextLabel, setQueueContextLabel] = useState<string>('Your Library');
   const [currentTrackId, setCurrentTrackId] = useState<string | null>('loc-01');
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [liveStatus, setLiveStatus] = useState<'loading' | 'online' | 'offline'>('loading');
+  const [autoMatchProgress, setAutoMatchProgress] = useState<{ running: boolean; done: number; total: number }>({
+    running: false,
+    done: 0,
+    total: 0,
+  });
   const hasUserInteractedPlaybackRef = useRef(false);
   const [volume, setVolume] = useState(0.72);
   const [muted, setMuted] = useState(false);
@@ -103,7 +110,7 @@ export default function App() {
   });
 
   // Modals & toast feedback
-  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importModalTab, setImportModalTab] = useState<'link' | 'csv' | null>(null);
   const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
   const [addLocalOpen, setAddLocalOpen] = useState(false);
   const [spotifyTrack, setSpotifyTrack] = useState<Track | null>(null);
@@ -349,6 +356,14 @@ export default function App() {
     [queueIds, trackById]
   );
 
+  const recentTracks = useMemo(
+    () =>
+      recentIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is Track => Boolean(t)),
+    [recentIds, trackById]
+  );
+
   // Navigation helpers
   const navigate = useCallback((nextRoute: NavRoute) => {
     setHistory((prev) => {
@@ -381,7 +396,7 @@ export default function App() {
   }, []);
 
   // Playback helpers
-  const playTrack = useCallback((track: Track, contextTracks?: Track[]) => {
+  const playTrack = useCallback((track: Track, contextTracks?: Track[], contextLabel?: string) => {
     if (!track.playable) {
       setSpotifyTrack(track);
       return;
@@ -393,28 +408,42 @@ export default function App() {
     setIsPlaying(true);
     startEngineForTrack(track, 0);
 
-    setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 12));
+    setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 24));
 
     if (contextTracks && contextTracks.length > 0) {
       const playableContext = contextTracks.filter((t) => t.playable);
-      if (smartShuffle && !track.isLive && playableContext.length > 2) {
-        const shuffled = computeSmartShuffleOrder(playableContext, {
-          currentTrackId: track.id,
-          fewerRepeats: settings.fewerRepeats,
-          recentlyPlayedIds: recentIds,
-        });
-        setQueueIds(shuffled.orderedTrackIds);
+      // Ensure any just-fetched tracks exist in global state so Queue never drops them
+      setTracks((prev) => {
+        const existing = new Set(prev.map((t) => t.id));
+        const additions = [track, ...playableContext].filter((t) => !existing.has(t.id));
+        return additions.length > 0 ? [...prev, ...additions] : prev;
+      });
+
+      const clickedIdx = playableContext.findIndex((t) => t.id === track.id);
+      const orderedIds =
+        clickedIdx >= 0
+          ? [
+              ...playableContext.slice(clickedIdx).map((t) => t.id),
+              ...playableContext.slice(0, clickedIdx).map((t) => t.id),
+            ]
+          : [track.id, ...playableContext.filter((t) => t.id !== track.id).map((t) => t.id)];
+
+      setQueueIds(orderedIds);
+      if (contextLabel) {
+        setQueueContextLabel(contextLabel);
       } else {
-        const rest = playableContext.filter((t) => t.id !== track.id).map((t) => t.id);
-        setQueueIds([track.id, ...rest]);
+        setQueueContextLabel(track.artist);
       }
     } else {
       setQueueIds((prev) => {
-        if (prev[0] === track.id) return prev;
-        return [track.id, ...prev.filter((id) => id !== track.id)];
+        const idx = prev.indexOf(track.id);
+        if (idx >= 0) {
+          return [...prev.slice(idx), ...prev.slice(0, idx)];
+        }
+        return [track.id, ...prev];
       });
     }
-  }, [smartShuffle, settings.fewerRepeats, recentIds, startEngineForTrack]);
+  }, [startEngineForTrack]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -698,7 +727,7 @@ export default function App() {
     });
   };
 
-  const handleSmartShufflePlay = (contextTracks: Track[]) => {
+  const handleSmartShufflePlay = (contextTracks: Track[], contextLabel?: string) => {
     const playable = contextTracks.filter((t) => t.playable);
     if (playable.length === 0) return;
     const shuffled = computeSmartShuffleOrder(playable, {
@@ -707,14 +736,15 @@ export default function App() {
     });
     setSmartShuffle(true);
     setQueueIds(shuffled.orderedTrackIds);
-    const first = trackById.get(shuffled.orderedTrackIds[0]);
+    if (contextLabel) setQueueContextLabel(contextLabel);
+    const first = trackById.get(shuffled.orderedTrackIds[0]) ?? playable.find((t) => t.id === shuffled.orderedTrackIds[0]);
     if (first) {
       hasUserInteractedPlaybackRef.current = true;
       setCurrentTrackId(first.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
       startEngineForTrack(first, 0);
-      setRecentIds((prev) => [first.id, ...prev.filter((id) => id !== first.id)].slice(0, 12));
+      setRecentIds((prev) => [first.id, ...prev.filter((id) => id !== first.id)].slice(0, 24));
     }
     showToast(`Smart Shuffling ${shuffled.orderedTrackIds.length} tracks.`);
   };
@@ -876,13 +906,20 @@ export default function App() {
     showToast(`Exported "${playlist.name}.csv".`);
   };
 
-  const handleConfirmImport = (preview: ImportPreview) => {
-    const { playlist, newTracks } = musicService.materializeImport(preview, tracks);
-    if (newTracks.length > 0) {
-      setTracks((prev) => [...prev, ...newTracks]);
+  const handleConfirmImport = (preview: ImportPreview, matchedNewTracks: Track[] = []) => {
+    const existingIds = new Set(tracks.map((t) => t.id));
+    const additions = matchedNewTracks.filter((t) => !existingIds.has(t.id));
+    const baseTracks = additions.length > 0 ? [...tracks, ...additions] : tracks;
+    const { playlist, newTracks } = musicService.materializeImport(preview, baseTracks);
+    if (additions.length > 0 || newTracks.length > 0) {
+      setTracks((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const toAppend = [...additions, ...newTracks].filter((t) => !seen.has(t.id));
+        return toAppend.length > 0 ? [...prev, ...toAppend] : prev;
+      });
     }
     setPlaylists((prev) => [playlist, ...prev]);
-    setImportModalOpen(false);
+    setImportModalTab(null);
     navigate({ view: 'playlist', playlistId: playlist.id });
     showToast(
       `Imported "${playlist.name}" (${preview.matchedCount} matched, ${preview.unmatchedCount} unmatched).`
@@ -902,9 +939,42 @@ export default function App() {
     setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
     showToast(
       payload.mode === 'audius'
-        ? `Matched "${target.title}" on Audius.`
+        ? `Matched "${target.title}" to a playable stream.`
         : `Linked "${target.title}" to a local file.`
     );
+  };
+
+  const handleAutoMatchAll = async () => {
+    if (autoMatchProgress.running) return;
+    const unmatched = tracks.filter((t) => !t.playable && t.source === 'imported');
+    if (unmatched.length === 0) {
+      showToast('All imported tracks are already matched.');
+      return;
+    }
+
+    setAutoMatchProgress({ running: true, done: 0, total: unmatched.length });
+    try {
+      const summary = await autoMatchUnmatchedTracks(unmatched, tracks, {
+        onProgress: (done, total) => setAutoMatchProgress({ running: true, done, total }),
+      });
+
+      if (summary.matches.length > 0) {
+        const matchMap = new Map(summary.matches.map((m) => [m.unmatchedId, m.matchedTrack]));
+        setTracks((prev) =>
+          prev.map((t) => {
+            const found = matchMap.get(t.id);
+            return found ? musicService.linkUnmatchedTrack(t, { mode: 'audius', matchedTrack: found }) : t;
+          })
+        );
+        showToast(
+          `Matched ${summary.matchedCount} of ${unmatched.length} unmatched ${unmatched.length === 1 ? 'track' : 'tracks'}.`
+        );
+      } else {
+        showToast('No automatic matches found. Try linking files or searching manually.');
+      }
+    } finally {
+      setAutoMatchProgress({ running: false, done: 0, total: 0 });
+    }
   };
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
@@ -989,7 +1059,8 @@ export default function App() {
           playlists={playlists}
           likedCount={likedTrackIds.size}
           onNavigate={navigate}
-          onOpenImportCsv={() => setImportModalOpen(true)}
+          onOpenImportCsv={() => setImportModalTab('csv')}
+          onOpenPasteSpotifyLink={() => setImportModalTab('link')}
           onOpenCreatePlaylist={() => setCreatePlaylistOpen(true)}
           onOpenAddLocal={() => setAddLocalOpen(true)}
         />
@@ -1019,6 +1090,8 @@ export default function App() {
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 liveStatus={liveStatus}
+                autoMatchProgress={autoMatchProgress}
+                onAutoMatchAll={handleAutoMatchAll}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
                 onSmartShufflePlay={handleSmartShufflePlay}
@@ -1051,11 +1124,14 @@ export default function App() {
             {currentRoute.view === 'library' && (
               <LibraryView
                 tracks={tracks}
+                recentIds={recentIds}
                 playlists={playlists}
                 likedTrackIds={likedTrackIds}
                 sourceFilter={currentRoute.sourceFilter ?? 'all'}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
+                autoMatchProgress={autoMatchProgress}
+                onAutoMatchAll={handleAutoMatchAll}
                 onSourceFilterChange={(filter: LibrarySourceFilter) =>
                   navigate({ view: 'library', sourceFilter: filter })
                 }
@@ -1068,7 +1144,8 @@ export default function App() {
                 onAddToPlaylist={handleAddToPlaylist}
                 onOpenSpotify={setSpotifyTrack}
                 onLinkTrack={setLinkTrackTarget}
-                onOpenImportCsv={() => setImportModalOpen(true)}
+                onOpenImportCsv={() => setImportModalTab('csv')}
+                onOpenPasteSpotifyLink={() => setImportModalTab('link')}
                 onOpenAddLocal={() => setAddLocalOpen(true)}
               />
             )}
@@ -1186,11 +1263,14 @@ export default function App() {
               currentTimeSec={currentTimeSec}
               lyrics={activeLyrics}
               queueTracks={queueTracks}
+              recentTracks={recentTracks}
+              queueContextLabel={queueContextLabel}
               smartShuffle={smartShuffle}
               onTabChange={setRightPanelTab}
               onClose={() => setRightPanelOpen(false)}
               onSeek={handleSeek}
               onPlayFromQueue={(t) => playTrack(t)}
+              onPlayRecent={(t) => playTrack(t, recentTracks, 'Recently played')}
               onMoveQueueItem={handleMoveQueueItem}
               onReorderQueueItem={handleReorderQueueItem}
               onRemoveQueueItem={handleRemoveQueueItem}
@@ -1292,12 +1372,13 @@ export default function App() {
       )}
 
       {/* Modals */}
-      {importModalOpen && (
+      {importModalTab && (
         <ImportCsvModal
           catalog={tracks}
+          initialTab={importModalTab}
           previewFn={musicService.previewExportifyImport}
           onConfirmImport={handleConfirmImport}
-          onClose={() => setImportModalOpen(false)}
+          onClose={() => setImportModalTab(null)}
         />
       )}
 

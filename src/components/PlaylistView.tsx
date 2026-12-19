@@ -108,6 +108,8 @@ export function PlaylistView({
           <p className="text-[12.5px] font-medium text-[#F06078]">
             {playlist.origin === 'exportify'
               ? 'Exportify CSV Playlist'
+              : playlist.origin === 'spotify_link'
+              ? 'Spotify Link Import'
               : playlist.origin === 'curated'
               ? 'Curated Playlist'
               : 'Personal Playlist'}

@@ -1,11 +1,9 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, ExternalLink, Pause, Play, Shuffle } from 'lucide-react';
+import { ArrowRight, Loader2, Pause, Play, Shuffle, Sparkles } from 'lucide-react';
 import { HERO_BANNER_IMAGE } from '../data/mockCatalog';
 import type { NavRoute, Playlist, Track } from '../types/music';
-import { formatCount } from '../utils/formatters';
 import { buildDailyMixes, filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
 import { Artwork } from './Artwork';
-import { SourceTag } from './SourceTag';
 
 const POPULAR_ARTISTS = [
   'The Weeknd',
@@ -18,6 +16,12 @@ const POPULAR_ARTISTS = [
   'Drake',
 ];
 
+export interface AutoMatchProgress {
+  running: boolean;
+  done: number;
+  total: number;
+}
+
 interface HomeViewProps {
   tracks: Track[];
   playlists: Playlist[];
@@ -26,11 +30,19 @@ interface HomeViewProps {
   currentTrackId: string | null;
   isPlaying: boolean;
   liveStatus?: 'loading' | 'online' | 'offline';
+  autoMatchProgress?: AutoMatchProgress;
+  onAutoMatchAll?: () => void;
   onPlayTrack: (track: Track, contextTracks: Track[]) => void;
   onTogglePlay: () => void;
   onSmartShufflePlay: (contextTracks: Track[]) => void;
   onNavigate: (route: NavRoute) => void;
   onOpenSpotify: (track: Track) => void;
+}
+
+function getArtistInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return name.slice(0, 2).toUpperCase();
 }
 
 export function HomeView({
@@ -41,151 +53,133 @@ export function HomeView({
   currentTrackId,
   isPlaying,
   liveStatus = 'loading',
+  autoMatchProgress,
+  onAutoMatchAll,
   onPlayTrack,
   onTogglePlay,
   onSmartShufflePlay,
   onNavigate,
-  onOpenSpotify,
 }: HomeViewProps) {
   const [selectedMood, setSelectedMood] = useState<MoodId>('all');
 
-  const liveYouTubeTracks = useMemo(
-    () => tracks.filter((t) => t.source === 'youtube' && t.playable && Boolean(t.youtubeVideoId)),
-    [tracks]
-  );
-  const liveAudiusTracks = useMemo(
-    () => tracks.filter((t) => t.id.startsWith('aud-live-') && t.streamUrl),
-    [tracks]
-  );
-  const topChartTracks = useMemo(
-    () => tracks.filter((t) => t.id.startsWith('itv-chart-') && t.streamUrl).slice(0, 6),
-    [tracks]
-  );
-
-  const liveJamendoTracks = useMemo(
-    () => tracks.filter((t) => t.source === 'jamendo' && t.playable && t.streamUrl),
-    [tracks]
-  );
-
-  // Showcase the top trending full-length YouTube Music song when live,
-  // falling back cleanly to the curated studio session offline.
-  const heroTrack =
-    liveYouTubeTracks[0] ??
-    tracks.find((t) => t.id === 'loc-01') ??
-    tracks.find((t) => t.source === 'local' && t.playable) ??
-    liveJamendoTracks[0] ??
-    liveAudiusTracks[0] ??
-    tracks[0];
-  const heroActive = currentTrackId === heroTrack?.id && isPlaying;
-  const heroIsYouTube = Boolean(heroTrack?.source === 'youtube' && heroTrack.youtubeVideoId);
-  const heroIsLiveAudius = Boolean(heroTrack?.id.startsWith('aud-live-') && heroTrack.streamUrl);
-  const heroIsPreview = Boolean(heroTrack?.isPreview);
-
-  const trackById = new Map(tracks.map((t) => [t.id, t]));
-  const recentTracks = recentIds
-    .map((id) => trackById.get(id))
-    .filter((t): t is Track => Boolean(t));
-  const quickPicks = (
-    recentTracks.length > 0
-      ? recentTracks
-      : [...liveYouTubeTracks.slice(0, 4), ...liveJamendoTracks.slice(0, 2), ...liveAudiusTracks.slice(0, 2)]
-  ).slice(0, 6);
-
-  const dailyMixes = useMemo(() => buildDailyMixes(tracks, likedTrackIds), [tracks, likedTrackIds]);
-  const moodTracks = useMemo(() => filterTracksByMood(tracks, selectedMood).slice(0, 8), [tracks, selectedMood]);
-
-  const audiusTrending = [
-    ...tracks.filter((t) => t.source === 'audius' && !t.id.startsWith('aud-live-')),
-    ...liveAudiusTracks,
-  ].slice(0, 6);
-  const unmatchedTracks = tracks.filter((t) => !t.playable && t.source === 'imported').slice(0, 4);
+  // Unified prioritized playable pool (never exposing provider names on Home)
   const playableCatalog = useMemo(() => {
     const ytFull = tracks.filter((t) => t.playable && t.source === 'youtube' && Boolean(t.youtubeVideoId));
-    const fullReal = tracks.filter((t) => t.playable && t.source !== 'youtube' && (t.streamUrl || t.blobUrl) && !t.isPreview && !t.isLive);
-    const localCurated = tracks.filter((t) => t.playable && t.source !== 'youtube' && !t.streamUrl && !t.blobUrl && !t.isLive);
-    const previews = tracks.filter((t) => t.playable && t.streamUrl && t.isPreview);
-    return [...ytFull, ...fullReal, ...localCurated, ...previews];
+    const fullStreams = tracks.filter(
+      (t) =>
+        t.playable &&
+        (t.source === 'audius' || t.source === 'jamendo' || t.source === 'archive') &&
+        Boolean(t.streamUrl)
+    );
+    const localPlayable = tracks.filter((t) => t.playable && t.source === 'local');
+    const previews = tracks.filter((t) => t.playable && Boolean(t.streamUrl) && (t.isPreview || t.source === 'deezer'));
+    return [...ytFull, ...fullStreams, ...localPlayable, ...previews];
   }, [tracks]);
 
-  const heroImageUrl = (heroIsYouTube && heroTrack?.artwork.imageUrl) ? heroTrack.artwork.imageUrl : HERO_BANNER_IMAGE;
-  const heroBadge = heroIsYouTube
-    ? 'YouTube Music · Full Song'
-    : heroIsLiveAudius
-    ? 'Live · 320 kbps'
-    : heroIsPreview
-    ? 'Chart Preview · 30s'
-    : 'Featured';
+  const heroTrack = playableCatalog[0] ?? tracks.find((t) => t.playable) ?? tracks[0];
+  const heroActive = currentTrackId === heroTrack?.id && isPlaying;
+  const heroImageUrl = heroTrack?.artwork.imageUrl ? heroTrack.artwork.imageUrl : HERO_BANNER_IMAGE;
+
+  const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
+
+  const recentTracks = useMemo(
+    () =>
+      recentIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is Track => Boolean(t && t.playable))
+        .slice(0, 6),
+    [recentIds, trackById]
+  );
+
+  const dailyMixes = useMemo(() => buildDailyMixes(tracks, likedTrackIds), [tracks, likedTrackIds]);
+
+  // Unified "Trending Now" shelf blending top available full tracks and chart releases
+  const trendingTracks = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    for (const t of playableCatalog) {
+      if (t.id === heroTrack?.id || seen.has(t.id)) continue;
+      seen.add(t.id);
+      out.push(t);
+      if (out.length >= 8) break;
+    }
+    return out;
+  }, [playableCatalog, heroTrack?.id]);
+
+  const moodTracks = useMemo(() => filterTracksByMood(tracks, selectedMood).slice(0, 8), [tracks, selectedMood]);
+
+  const unmatchedTracks = useMemo(
+    () => tracks.filter((t) => !t.playable && t.source === 'imported'),
+    [tracks]
+  );
+
+  const matchingBusy = Boolean(autoMatchProgress?.running);
 
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-8 px-5 py-6 pb-12 xl:px-6">
-      {/* Hero Banner */}
+    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-10 px-5 py-6 pb-14 xl:px-6">
+      {/* 1. Compact Featured Hero */}
       {heroTrack && (
         <section
-          aria-label="Featured session"
-          className="group relative min-h-[252px] overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0c0c10] shadow-[0_24px_60px_-24px_rgba(0,0,0,0.9)]"
+          aria-label="Featured track"
+          className="group relative min-h-[212px] overflow-hidden rounded-2xl bg-[#0e0e13] shadow-[0_24px_60px_-28px_rgba(0,0,0,0.95)]"
         >
           <img
             src={heroImageUrl}
-            alt={heroTrack.artwork.imageUrl ? `${heroTrack.title} cover art` : 'Analog studio synthesizer console lit in deep crimson'}
+            alt={heroTrack.artwork.imageUrl ? `${heroTrack.title} cover art` : 'Dark obsidian studio console lit in deep crimson'}
             referrerPolicy="no-referrer"
-            className="absolute inset-0 h-full w-full object-cover object-center opacity-80 transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+            className="absolute inset-0 h-full w-full object-cover object-center opacity-75 transition-transform duration-700 ease-out group-hover:scale-[1.03]"
           />
           <div
-            className="vesper-hero-glow pointer-events-none absolute -top-24 right-8 h-72 w-72 rounded-full bg-[#D01840]/22 blur-3xl"
+            className="vesper-hero-glow pointer-events-none absolute -top-24 right-10 h-64 w-64 rounded-full bg-[#D01840]/20 blur-3xl"
             aria-hidden="true"
           />
           <div
             className="absolute inset-0"
             style={{
               background:
-                'linear-gradient(95deg, rgba(7,7,9,0.97) 0%, rgba(7,7,9,0.85) 45%, rgba(7,7,9,0.34) 80%, rgba(7,7,9,0.6) 100%)',
+                'linear-gradient(96deg, rgba(7,7,9,0.96) 0%, rgba(7,7,9,0.84) 48%, rgba(7,7,9,0.3) 82%, rgba(7,7,9,0.58) 100%)',
             }}
             aria-hidden="true"
           />
-          <div className="relative z-10 flex h-full min-h-[252px] flex-col justify-end p-6 lg:p-8">
+          <div className="relative z-10 flex h-full min-h-[212px] flex-col justify-end p-6 lg:p-7">
             <div className="max-w-xl">
-              <div className="mb-3 flex flex-wrap items-center gap-2 text-[12.5px]">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F85038]/30 bg-[#F85038]/10 px-2.5 py-0.5 font-semibold text-[#F85038]">
-                  <span className="vesper-live-dot h-1.5 w-1.5 rounded-full bg-[#F85038]" aria-hidden="true" />
-                  <span>{heroBadge}</span>
-                </span>
-                <span className="text-[#707070]" aria-hidden="true">·</span>
-                <span className="text-[#B8B8C0]">{heroTrack.formatLabel}</span>
+              <p className="mb-2 flex flex-wrap items-center gap-2 text-[12px] font-medium text-[#B8B8C0]">
+                <span className="text-[#F06078]">Featured</span>
                 {heroTrack.year && (
                   <>
-                    <span className="text-[#707070]" aria-hidden="true">·</span>
-                    <span className="text-[#B8B8C0]">{heroTrack.year}</span>
+                    <span className="text-[#565660]" aria-hidden="true">·</span>
+                    <span className="tabular-nums">{heroTrack.year}</span>
+                  </>
+                )}
+                {heroTrack.genre && (
+                  <>
+                    <span className="text-[#565660]" aria-hidden="true">·</span>
+                    <span>{heroTrack.genre}</span>
                   </>
                 )}
                 {liveStatus === 'loading' && (
                   <>
-                    <span className="text-[#707070]" aria-hidden="true">·</span>
-                    <span className="text-[#707070]">Loading live streams…</span>
+                    <span className="text-[#565660]" aria-hidden="true">·</span>
+                    <span className="text-[#80808a]">Refreshing…</span>
                   </>
                 )}
                 {liveStatus === 'offline' && (
                   <>
-                    <span className="text-[#707070]" aria-hidden="true">·</span>
-                    <span className="text-[#707070]">Offline — local library</span>
+                    <span className="text-[#565660]" aria-hidden="true">·</span>
+                    <span className="text-[#80808a]">Offline library</span>
                   </>
                 )}
-              </div>
-
-              <h1 className="text-balance font-display text-[32px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC] lg:text-[38px]">
-                {heroTrack.title}
-              </h1>
-              <p className="mt-2.5 max-w-lg text-[14.5px] leading-relaxed text-[#B8B8C0]">
-                {heroTrack.artist} —{' '}
-                {heroIsYouTube
-                  ? 'Trending full-length song streaming live via YouTube Music with synced transport controls.'
-                  : heroIsLiveAudius
-                  ? 'Full-length stream from Audius, playable instantly with real-time EQ.'
-                  : heroIsPreview
-                  ? 'Trending chart release with an official 30-second preview stream.'
-                  : heroTrack.subtitle ?? 'Lossless nocturnal synth session indexed from your local vault.'}
               </p>
 
-              <div className="mt-6 flex flex-wrap items-center gap-3">
+              <h1 className="text-balance font-display text-[30px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC] lg:text-[36px]">
+                {heroTrack.title}
+              </h1>
+              <p className="mt-1.5 truncate text-[14.5px] text-[#B8B8C0]">
+                {heroTrack.artist}
+                {heroTrack.album ? ` · ${heroTrack.album}` : ''}
+              </p>
+
+              <div className="mt-5 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={() =>
@@ -193,23 +187,23 @@ export function HomeView({
                       ? onTogglePlay()
                       : onPlayTrack(heroTrack, playableCatalog)
                   }
-                  className="vesper-crimson-glow inline-flex h-11 items-center gap-2.5 rounded-full bg-[#D01840] px-6 text-[14px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
+                  className="vesper-crimson-glow inline-flex h-10 items-center gap-2 rounded-full bg-[#D01840] px-5.5 text-[13.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
                 >
                   {heroActive ? (
                     <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
                   ) : (
                     <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                   )}
-                  <span>{heroActive ? 'Pause Session' : 'Play Now'}</span>
+                  <span>{heroActive ? 'Pause' : 'Play Now'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => onSmartShufflePlay(playableCatalog)}
-                  className="inline-flex h-11 items-center gap-2 rounded-full border border-white/[0.12] bg-[#1d1d24]/80 px-5 text-[14px] font-medium text-[#FCFCFC] backdrop-blur-md transition-colors hover:border-white/[0.2] hover:bg-[#2a2a33] whitespace-nowrap"
+                  className="inline-flex h-10 items-center gap-2 rounded-full bg-[#1a1a22]/85 px-4.5 text-[13.5px] font-medium text-[#FCFCFC] backdrop-blur-md transition-colors hover:bg-[#272731] whitespace-nowrap"
                 >
                   <Shuffle className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
-                  <span>Smart Shuffle</span>
+                  <span>Shuffle</span>
                 </button>
               </div>
             </div>
@@ -217,82 +211,77 @@ export function HomeView({
         </section>
       )}
 
-
-      {/* Trending on YouTube Music (Primary Full-Length Source) */}
-      {liveYouTubeTracks.length > 0 && (
-        <section aria-labelledby="heading-youtube-trending">
-          <div className="mb-4 flex items-end justify-between">
-            <div>
-              <h2 id="heading-youtube-trending" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-                Trending on YouTube Music
-              </h2>
-              <p className="mt-0.5 text-[13px] text-[#707070]">
-                Full-length official mainstream tracks streaming live right inside Vesper
-              </p>
-            </div>
+      {/* 2. Recently Played */}
+      {recentTracks.length > 0 && (
+        <section aria-labelledby="heading-recently-played">
+          <div className="mb-3.5 flex items-end justify-between">
+            <h2 id="heading-recently-played" className="font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+              Recently Played
+            </h2>
             <button
               type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'youtube' })}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+              onClick={() => onNavigate({ view: 'library', sourceFilter: 'recent' })}
+              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#9898a2] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <span>All YouTube</span>
+              <span>See all</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {liveYouTubeTracks.slice(0, 8).map((track) => {
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {recentTracks.map((track) => {
               const isCurrent = currentTrackId === track.id;
               const active = isCurrent && isPlaying;
               return (
                 <div
                   key={track.id}
-                  className="vesper-card-lift group flex flex-col rounded-2xl border border-white/[0.06] bg-[#0f0f14] p-3.5 hover:border-[#D01840]/35 hover:bg-[#16161e]"
+                  className={`group flex items-center gap-3 overflow-hidden rounded-xl pr-3 transition-colors duration-150 ${
+                    isCurrent
+                      ? 'bg-[#1f1318]'
+                      : 'bg-[#111116] hover:bg-[#191921]'
+                  }`}
                 >
-                  <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-[#16161b]">
-                    <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.04]">
-                      <Artwork
-                        artwork={track.artwork}
-                        alt={track.title}
-                        sizeClass="w-full h-full"
-                        roundedClass="rounded-xl"
-                      />
-                    </div>
+                  <div className="relative h-14 w-14 shrink-0 overflow-hidden bg-[#181820]">
+                    <Artwork
+                      artwork={track.artwork}
+                      alt={track.title}
+                      sizeClass="w-14 h-14"
+                      roundedClass="rounded-none"
+                    />
                     <button
                       type="button"
-                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, liveYouTubeTracks))}
+                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, recentTracks))}
                       aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
-                      className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 ${
+                      className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
                         active
-                          ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
-                          : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                       }`}
                     >
                       {active ? (
-                        <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                        <Pause className="h-4 w-4 fill-current text-[#F06078]" aria-hidden="true" />
                       ) : (
                         <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                       )}
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, liveYouTubeTracks))}
-                    className={`mt-3 truncate text-left font-display text-[14px] font-semibold hover:text-[#F06078] ${
-                      isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
-                    }`}
-                  >
-                    {track.title}
-                  </button>
-                  <div className="mt-1 flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1 py-1.5">
+                    <button
+                      type="button"
+                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, recentTracks))}
+                      className={`block w-full truncate text-left text-[13.5px] font-semibold transition-colors ${
+                        isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
+                      }`}
+                    >
+                      {track.title}
+                    </button>
                     <button
                       type="button"
                       onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                      className="min-w-0 truncate text-left text-[12px] text-[#707070] hover:text-[#B8B8C0]"
+                      className="block max-w-full truncate text-left text-[12px] text-[#7e7e88] hover:text-[#B8B8C0]"
                     >
                       {track.artist}
                     </button>
-                    <SourceTag source={track.source} playable={track.playable} />
                   </div>
                 </div>
               );
@@ -301,26 +290,23 @@ export function HomeView({
         </section>
       )}
 
-      {/* Daily Mixes Shelf */}
+      {/* 3. Made For You (Daily Mixes) */}
       {dailyMixes.length > 0 && (
-        <section aria-labelledby="heading-daily-mixes">
+        <section aria-labelledby="heading-made-for-you">
           <div className="mb-4 flex items-end justify-between">
-            <div>
-              <h2 id="heading-daily-mixes" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-                Daily Mixes
-              </h2>
-              <p className="mt-0.5 text-[13px] text-[#707070]">
-                Full-length YouTube Music hits blended with live streams, favorites, and your library
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'explore' })}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <span>Discover more</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            <h2 id="heading-made-for-you" className="font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+              Made For You
+            </h2>
+            {playlists.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigate({ view: 'playlist', playlistId: playlists[0].id })}
+                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#9898a2] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <span className="max-w-[180px] truncate">{playlists[0].name}</span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -330,20 +316,17 @@ export function HomeView({
               return (
                 <div
                   key={mix.id}
-                  className="vesper-card-lift group flex flex-col rounded-2xl border border-white/[0.06] bg-[#0f0f14] p-3.5 hover:border-white/[0.12] hover:bg-[#16161e]"
+                  className="vesper-card-lift group flex flex-col rounded-xl bg-[#0e0e13] p-3 transition-colors hover:bg-[#17171f]"
                 >
-                  <div className="relative aspect-square w-full overflow-hidden rounded-xl">
-                    <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.04]">
+                  <div className="relative aspect-square w-full overflow-hidden rounded-lg">
+                    <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]">
                       <Artwork
                         artwork={mix.artwork}
                         alt={mix.title}
                         sizeClass="w-full h-full"
-                        roundedClass="rounded-xl"
+                        roundedClass="rounded-lg"
                       />
                     </div>
-                    <span className="absolute top-2.5 left-2.5 rounded-full border border-white/[0.1] bg-black/65 px-2.5 py-0.5 text-[11px] font-semibold text-[#FCFCFC] backdrop-blur-sm">
-                      {mix.accentLabel}
-                    </span>
                     <button
                       type="button"
                       onClick={() => {
@@ -351,7 +334,7 @@ export function HomeView({
                         else onPlayTrack(mix.tracks[0], mix.tracks);
                       }}
                       aria-label={active ? `Pause ${mix.title}` : `Play ${mix.title}`}
-                      className={`vesper-crimson-glow absolute right-3 bottom-3 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
+                      className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
                         active
                           ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
                           : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
@@ -367,11 +350,11 @@ export function HomeView({
                   <button
                     type="button"
                     onClick={() => onPlayTrack(mix.tracks[0], mix.tracks)}
-                    className="mt-3 truncate text-left font-display text-[15px] font-semibold text-[#FCFCFC] hover:text-[#F06078]"
+                    className="mt-3 truncate text-left font-display text-[14.5px] font-semibold text-[#FCFCFC] hover:text-[#F06078]"
                   >
                     {mix.title}
                   </button>
-                  <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-[#707070]">
+                  <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-[#7e7e88]">
                     {mix.subtitle}
                   </p>
                 </div>
@@ -381,347 +364,46 @@ export function HomeView({
         </section>
       )}
 
-      {/* Top Charts Now (Real Mainstream 30s Previews) */}
-      {topChartTracks.length > 0 && (
-        <section aria-labelledby="heading-top-charts">
+      {/* 4. Trending Now (Single Unified Shelf) */}
+      {trendingTracks.length > 0 && (
+        <section aria-labelledby="heading-trending-now">
           <div className="mb-4 flex items-end justify-between">
-            <div>
-              <h2 id="heading-top-charts" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-                Top Charts Now
-              </h2>
-              <p className="mt-0.5 text-[13px] text-[#707070]">
-                Live mainstream chart hits with official 30-second audio previews — no login required
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'preview' })}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <span>All Previews</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {topChartTracks.map((track, idx) => {
-              const isCurrent = currentTrackId === track.id;
-              const active = isCurrent && isPlaying;
-              return (
-                <div
-                  key={track.id}
-                  className={`group flex items-center gap-3 rounded-xl border p-2.5 transition-colors ${
-                    isCurrent
-                      ? 'border-[#3a2028] bg-[#1a1216]'
-                      : 'border-[#202024] bg-[#0f0f14] hover:border-[#2e2e36] hover:bg-[#17171f]'
-                  }`}
-                >
-                  <span className="w-4 shrink-0 text-center font-mono text-[12px] text-[#707070] tabular-nums">
-                    {idx + 1}
-                  </span>
-                  <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg">
-                    <Artwork
-                      artwork={track.artwork}
-                      alt={track.title}
-                      sizeClass="w-12 h-12"
-                      roundedClass="rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, topChartTracks))}
-                      aria-label={active ? `Pause ${track.title}` : `Play preview of ${track.title}`}
-                      className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
-                        active
-                          ? 'opacity-100'
-                          : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                      }`}
-                    >
-                      {active ? (
-                        <Pause className="h-4 w-4 fill-current text-[#F06078]" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, topChartTracks))}
-                      className={`block w-full truncate text-left text-[13.5px] font-semibold ${
-                        isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
-                      }`}
-                    >
-                      {track.title}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                      className="block max-w-full truncate text-left text-[12px] text-[#707070] hover:text-[#B8B8C0]"
-                    >
-                      {track.artist}
-                    </button>
-                  </div>
-                  <SourceTag source={track.source} playable={track.playable} />
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Mood Shelves */}
-      <section aria-labelledby="heading-mood-shelves">
-        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 id="heading-mood-shelves" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-              Mood Shelves
+            <h2 id="heading-trending-now" className="font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+              Trending Now
             </h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter tracks by mood">
-            {MOOD_TABS.map((mood) => {
-              const active = selectedMood === mood.id;
-              return (
-                <button
-                  key={mood.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setSelectedMood(mood.id)}
-                  className={`rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-[#FCFCFC] text-[#070709]'
-                      : 'border border-[#242428] bg-[#111115] text-[#B8B8C0] hover:border-[#34343c] hover:text-[#FCFCFC]'
-                  }`}
-                >
-                  {mood.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {moodTracks.map((track) => {
-            const isCurrent = currentTrackId === track.id;
-            const active = isCurrent && isPlaying;
-            return (
-              <div
-                key={track.id}
-                className={`group flex items-center gap-3 rounded-xl border p-2.5 transition-colors ${
-                  isCurrent
-                    ? 'border-[#3a2028] bg-[#1a1216]'
-                    : 'border-[#202024] bg-[#101015] hover:border-[#2d2d34] hover:bg-[#17171f]'
-                }`}
-              >
-                <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg">
-                  <Artwork
-                    artwork={track.artwork}
-                    alt={track.title}
-                    sizeClass="w-12 h-12"
-                    roundedClass="rounded-lg"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, moodTracks))}
-                    aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
-                    className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
-                      active
-                        ? 'opacity-100'
-                        : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                    }`}
-                  >
-                    {active ? (
-                      <Pause className="h-4 w-4 fill-current text-[#F06078]" aria-hidden="true" />
-                    ) : (
-                      <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <button
-                    type="button"
-                    onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, moodTracks))}
-                    className={`block w-full truncate text-left text-[13px] font-semibold ${
-                      isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
-                    }`}
-                  >
-                    {track.title}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                    className="block max-w-full truncate text-left text-[11.5px] text-[#707070] hover:text-[#B8B8C0]"
-                  >
-                    {track.artist}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Quick Picks Compact Grid */}
-      {quickPicks.length > 0 && (
-        <section aria-labelledby="heading-quick-picks">
-          <div className="mb-3.5 flex items-end justify-between">
-            <div>
-              <h2 id="heading-quick-picks" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-                Jump back in
-              </h2>
-            </div>
             <button
               type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'all' })}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+              onClick={() => onNavigate({ view: 'explore' })}
+              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#9898a2] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <span>Open Library</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {quickPicks.map((track) => {
-              const isCurrent = currentTrackId === track.id;
-              const active = isCurrent && isPlaying;
-              return (
-                <div
-                  key={track.id}
-                  className={`group flex items-center gap-3 rounded-xl border p-2 transition-colors duration-150 ${
-                    isCurrent
-                      ? 'border-[#3a2028] bg-[#1a1216]'
-                      : 'border-[#202024] bg-[#111115] hover:border-[#2d2d34] hover:bg-[#19191f]'
-                  }`}
-                >
-                  <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg">
-                    <Artwork
-                      artwork={track.artwork}
-                      alt={track.title}
-                      sizeClass="w-12 h-12"
-                      roundedClass="rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, quickPicks))}
-                      aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
-                      className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
-                        active
-                          ? 'opacity-100'
-                          : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                      }`}
-                    >
-                      {active ? (
-                        <Pause className="h-4 w-4 fill-current text-[#F06078]" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                  <div className="min-w-0 flex-1 pr-1">
-                    <button
-                      type="button"
-                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, quickPicks))}
-                      className={`block w-full truncate text-left text-[13.5px] font-semibold transition-colors ${
-                        isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
-                      }`}
-                    >
-                      {track.title}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                      className="mt-0.5 block max-w-full truncate text-left text-[12px] text-[#707070] hover:text-[#B8B8C0]"
-                    >
-                      {track.artist}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Popular Artists */}
-      <section aria-labelledby="heading-popular-artists">
-        <div className="mb-3 flex items-end justify-between">
-          <div>
-            <h2 id="heading-popular-artists" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-              Explore Artists
-            </h2>
-            <p className="mt-0.5 text-[13px] text-[#707070]">
-              Jump into real albums, covers, synced lyrics, and free streams or 30s previews — no subscription needed
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate({ view: 'explore' })}
-            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-          >
-            <span>Explore All</span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {POPULAR_ARTISTS.map((name) => (
-            <button
-              key={name}
-              type="button"
-              onClick={() => onNavigate({ view: 'artist', artistName: name })}
-              className="rounded-full border border-[#242428] bg-[#111115] px-4 py-2 text-[13px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#1a1317] hover:text-[#F06078]"
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* Popular on Jamendo (Full-length Creative Commons MP3s) */}
-      {liveJamendoTracks.length > 0 && (
-        <section aria-labelledby="heading-jamendo-popular">
-          <div className="mb-4 flex items-end justify-between">
-            <div>
-              <h2 id="heading-jamendo-popular" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-                Popular on Jamendo
-              </h2>
-              <p className="mt-0.5 text-[13px] text-[#707070]">
-                Full-length Creative Commons MP3 streams — built in for everyone
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'jamendo' })}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <span>All Jamendo</span>
+              <span>Explore all</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {liveJamendoTracks.slice(0, 4).map((track) => {
+            {trendingTracks.map((track) => {
               const isCurrent = currentTrackId === track.id;
               const active = isCurrent && isPlaying;
               return (
                 <div
                   key={track.id}
-                  className="vesper-card-lift group flex flex-col rounded-2xl border border-white/[0.06] bg-[#0f0f14] p-3.5 hover:border-white/[0.12] hover:bg-[#16161e]"
+                  className="vesper-card-lift group flex flex-col rounded-xl bg-[#0e0e13] p-3 transition-colors hover:bg-[#17171f]"
                 >
-                  <div className="relative aspect-square w-full overflow-hidden rounded-xl">
-                    <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.04]">
+                  <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#16161c]">
+                    <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]">
                       <Artwork
                         artwork={track.artwork}
                         alt={track.title}
                         sizeClass="w-full h-full"
-                        roundedClass="rounded-xl"
+                        roundedClass="rounded-lg"
                       />
                     </div>
                     <button
                       type="button"
-                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, liveJamendoTracks))}
+                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, trendingTracks))}
                       aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
-                      className={`vesper-crimson-glow absolute right-3 bottom-3 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
+                      className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
                         active
                           ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
                           : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
@@ -736,8 +418,8 @@ export function HomeView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, liveJamendoTracks))}
-                    className={`mt-3 truncate text-left font-display text-[14.5px] font-semibold hover:text-[#F06078] ${
+                    onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, trendingTracks))}
+                    className={`mt-3 truncate text-left font-display text-[14px] font-semibold transition-colors hover:text-[#F06078] ${
                       isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                     }`}
                   >
@@ -746,7 +428,7 @@ export function HomeView({
                   <button
                     type="button"
                     onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                    className="mt-0.5 truncate text-left text-[12px] text-[#707070] hover:text-[#B8B8C0]"
+                    className="mt-0.5 truncate text-left text-[12px] text-[#7e7e88] hover:text-[#B8B8C0]"
                   >
                     {track.artist}
                   </button>
@@ -757,57 +439,80 @@ export function HomeView({
         </section>
       )}
 
-      {/* Split Lower Row: Trending on Audius + Playlists & Unmatched Imported */}
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1.35fr_1fr]">
-        <section aria-labelledby="heading-audius-trending">
-          <div className="mb-3 flex items-end justify-between">
-            <h2 id="heading-audius-trending" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-              Live Audius Drops
+      {/* 5. Browse by Mood & Popular Artists */}
+      <section aria-labelledby="heading-mood-browse" className="space-y-8">
+        <div>
+          <div className="mb-4 flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06]">
+            <h2 id="heading-mood-browse" className="pb-2.5 font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+              Moods
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'audius' })}
-              className="text-[13px] font-medium text-[#B8B8C0] hover:text-[#FCFCFC]"
-            >
-              See all
-            </button>
+            <div className="no-scrollbar flex items-center gap-5 overflow-x-auto" role="tablist" aria-label="Filter tracks by mood">
+              {MOOD_TABS.map((mood) => {
+                const active = selectedMood === mood.id;
+                return (
+                  <button
+                    key={mood.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSelectedMood(mood.id)}
+                    className={`relative shrink-0 pb-2.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
+                      active ? 'text-[#FCFCFC]' : 'text-[#80808a] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {mood.label}
+                    {active && (
+                      <span
+                        className="absolute right-0 bottom-[-1px] left-0 h-[2px] rounded-full bg-[#D01840]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="divide-y divide-[#1a1a20] rounded-2xl border border-[#202024] bg-[#0d0d12] px-2 py-1">
-            {audiusTrending.map((track, idx) => {
+          <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-4">
+            {moodTracks.map((track) => {
               const isCurrent = currentTrackId === track.id;
               const active = isCurrent && isPlaying;
               return (
                 <div
                   key={track.id}
-                  className="group flex items-center gap-3.5 rounded-xl px-2.5 py-2.5 transition-colors hover:bg-[#16161d]"
+                  className={`group flex items-center gap-3 rounded-lg p-2 transition-colors ${
+                    isCurrent ? 'bg-[#1f1318]' : 'hover:bg-[#14141b]'
+                  }`}
                 >
-                  <div className="flex w-5 shrink-0 items-center justify-center">
-                    {active ? (
-                      <div className="flex h-3.5 items-end gap-[2px]" aria-label="Playing">
-                        <span className="eq-bar-1 h-full w-[2px] rounded-full bg-[#D01840]" />
-                        <span className="eq-bar-2 h-full w-[2px] rounded-full bg-[#F06078]" />
-                        <span className="eq-bar-3 h-full w-[2px] rounded-full bg-[#D01840]" />
-                      </div>
-                    ) : (
-                      <span className="font-mono text-[12px] text-[#707070] tabular-nums">
-                        {idx + 1}
-                      </span>
-                    )}
+                  <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md">
+                    <Artwork
+                      artwork={track.artwork}
+                      alt={track.title}
+                      sizeClass="w-11 h-11"
+                      roundedClass="rounded-md"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, moodTracks))}
+                      aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
+                      className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
+                        active
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                      }`}
+                    >
+                      {active ? (
+                        <Pause className="h-3.5 w-3.5 fill-current text-[#F06078]" aria-hidden="true" />
+                      ) : (
+                        <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                      )}
+                    </button>
                   </div>
-                  <Artwork
-                    artwork={track.artwork}
-                    alt={track.album}
-                    sizeClass="w-10 h-10"
-                    roundedClass="rounded-lg"
-                  />
                   <div className="min-w-0 flex-1">
                     <button
                       type="button"
-                      onClick={() =>
-                        isCurrent ? onTogglePlay() : onPlayTrack(track, audiusTrending)
-                      }
-                      className={`block w-full truncate text-left text-[13.5px] font-medium ${
+                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, moodTracks))}
+                      className={`block w-full truncate text-left text-[13px] font-medium ${
                         isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                       }`}
                     >
@@ -816,103 +521,97 @@ export function HomeView({
                     <button
                       type="button"
                       onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                      className="block max-w-full truncate text-left text-[12px] text-[#707070] hover:text-[#B8B8C0]"
+                      className="block max-w-full truncate text-left text-[11.5px] text-[#7e7e88] hover:text-[#B8B8C0]"
                     >
-                      {track.artist} · {formatCount(track.plays)} streams
+                      {track.artist}
                     </button>
                   </div>
-                  <SourceTag source={track.source} playable={track.playable} />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      isCurrent ? onTogglePlay() : onPlayTrack(track, audiusTrending)
-                    }
-                    aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
-                      active
-                        ? 'bg-[#D01840] text-[#FCFCFC]'
-                        : 'bg-[#242428] text-[#FCFCFC] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#D01840]'
-                    }`}
-                  >
-                    {active ? (
-                      <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                    ) : (
-                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                    )}
-                  </button>
                 </div>
               );
             })}
           </div>
-        </section>
+        </div>
 
-        <section aria-labelledby="heading-unmatched">
-          <div className="mb-3 flex items-end justify-between">
-            <h2 id="heading-unmatched" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-              Spotify handoff queue
-            </h2>
+        {/* Popular Artists row */}
+        <div className="pt-2">
+          <h2 className="mb-4 font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+            Popular Artists
+          </h2>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+            {POPULAR_ARTISTS.map((name, idx) => {
+              const hues = [
+                'from-[#3a1220] to-[#170c12]',
+                'from-[#241432] to-[#100c18]',
+                'from-[#1c2330] to-[#0e1118]',
+                'from-[#381818] to-[#160e0e]',
+              ];
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => onNavigate({ view: 'artist', artistName: name })}
+                  className="group flex flex-col items-center rounded-xl p-2.5 text-center transition-colors hover:bg-[#14141b]"
+                >
+                  <span
+                    className={`flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br ${hues[idx % hues.length]} font-display text-[17px] font-semibold tracking-wide text-[#FCFCFC] transition-transform duration-200 group-hover:scale-105 group-hover:text-[#F06078]`}
+                    aria-hidden="true"
+                  >
+                    {getArtistInitials(name)}
+                  </span>
+                  <span className="mt-2.5 w-full truncate text-[12.5px] font-medium text-[#D8D8E0] group-hover:text-[#FCFCFC]">
+                    {name}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Quiet single-line Unmatched banner (only when unmatched tracks exist) */}
+      {unmatchedTracks.length > 0 && (
+        <section
+          aria-label="Unmatched tracks"
+          className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.06] pt-6"
+        >
+          <div className="min-w-0">
+            <p className="text-[14px] font-medium text-[#FCFCFC]">
+              {unmatchedTracks.length} imported {unmatchedTracks.length === 1 ? 'track needs' : 'tracks need'} a playable match
+            </p>
+            <p className="mt-0.5 text-[12.5px] text-[#7e7e88]">
+              Match them automatically against playable streams or review them manually in Library.
+            </p>
+          </div>
+          <div className="flex items-center gap-2.5">
+            {onAutoMatchAll && (
+              <button
+                type="button"
+                disabled={matchingBusy}
+                onClick={onAutoMatchAll}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-60 whitespace-nowrap"
+              >
+                {matchingBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {matchingBusy
+                    ? `Matching ${autoMatchProgress?.done ?? 0}/${autoMatchProgress?.total ?? unmatchedTracks.length}…`
+                    : 'Auto-Match All'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate({ view: 'library', sourceFilter: 'unmatched' })}
-              className="text-[13px] font-medium text-[#B8B8C0] hover:text-[#FCFCFC]"
+              className="inline-flex h-9 items-center rounded-full bg-[#16161d] px-4 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-[#23232c] hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              Manage
+              Review
             </button>
           </div>
-
-          <div className="divide-y divide-[#1a1a20] rounded-2xl border border-[#202024] bg-[#0d0d12] px-3 py-1">
-            {unmatchedTracks.length === 0 ? (
-              <div className="px-2 py-8 text-center text-[13px] text-[#707070]">
-                All imported tracks are matched to playable audio sources.
-              </div>
-            ) : (
-              unmatchedTracks.map((track) => (
-                <div key={track.id} className="flex items-center gap-3 py-3">
-                  <Artwork
-                    artwork={track.artwork}
-                    alt={track.album}
-                    sizeClass="w-10 h-10 opacity-60 grayscale"
-                    roundedClass="rounded-lg"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13.5px] font-medium text-[#FCFCFC]">
-                      {track.title}
-                    </p>
-                    <p className="truncate text-[12px] text-[#707070]">
-                      {track.artist}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenSpotify(track)}
-                    aria-label={`Open ${track.title} in Spotify`}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1a1a20] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] whitespace-nowrap"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5 text-[#F85038]" aria-hidden="true" />
-                    <span>Open</span>
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-
-          {playlists.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'playlist', playlistId: playlists[0].id })}
-              className="mt-4 flex w-full items-center justify-between rounded-2xl border border-[#202024] bg-[#111115] px-4 py-3 text-left transition-colors hover:border-[#2e2e36] hover:bg-[#191920]"
-            >
-              <div className="min-w-0">
-                <p className="text-[11.5px] font-medium text-[#F06078]">Featured Playlist</p>
-                <p className="truncate font-display text-[15px] font-semibold text-[#FCFCFC]">
-                  {playlists[0].name}
-                </p>
-              </div>
-              <ArrowRight className="h-4 w-4 shrink-0 text-[#707070]" aria-hidden="true" />
-            </button>
-          )}
         </section>
-      </div>
+      )}
     </div>
   );
 }

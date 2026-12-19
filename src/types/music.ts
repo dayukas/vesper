@@ -1,4 +1,4 @@
-export type AudioSourceType = 'local' | 'youtube' | 'audius' | 'radio' | 'jamendo' | 'deezer' | 'preview' | 'imported';
+export type AudioSourceType = 'local' | 'youtube' | 'audius' | 'radio' | 'jamendo' | 'archive' | 'deezer' | 'preview' | 'imported';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -7,7 +7,29 @@ export interface ProviderStatus {
   jamendo: boolean;
   audius: boolean;
   radioBrowser: boolean;
+  internetArchive?: boolean;
   deezer: boolean;
+  itunes?: boolean;
+  musicBrainz?: boolean;
+  coverArtArchive?: boolean;
+  theAudioDb?: boolean;
+  lrclib?: boolean;
+}
+
+export interface ArtistProfile {
+  id?: string;
+  name: string;
+  thumbUrl?: string;
+  bannerUrl?: string;
+  fanartUrl?: string;
+  logoUrl?: string;
+  bio?: string;
+  genre?: string;
+  style?: string;
+  mood?: string;
+  country?: string;
+  formedYear?: number;
+  website?: string;
 }
 
 export interface AlbumSummary {
@@ -77,9 +99,11 @@ export type UnmatchedLinkPayload =
 
 export type LibrarySourceFilter =
   | 'all'
+  | 'recent'
   | 'youtube'
   | 'audius'
   | 'jamendo'
+  | 'archive'
   | 'deezer'
   | 'albums'
   | 'preview'
@@ -165,7 +189,7 @@ export interface Playlist {
   trackIds: string[];
   createdAt: string;
   updatedAt: string;
-  origin: 'curated' | 'user' | 'exportify';
+  origin: 'curated' | 'user' | 'exportify' | 'spotify_link';
   artwork: ArtworkVariant;
   pinned?: boolean;
 }
@@ -187,6 +211,7 @@ export interface ExportifyRow {
   durationMs: number;
   releaseDate?: string;
   genres?: string;
+  coverUrl?: string;
 }
 
 export interface MatchCandidateResult {
@@ -211,6 +236,8 @@ export interface ImportPreview {
   unmatchedCount: number;
   skippedRows: number;
   results: MatchCandidateResult[];
+  origin?: 'exportify' | 'spotify_link';
+  coverUrl?: string;
 }
 
 export interface SearchResults {

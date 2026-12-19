@@ -9,6 +9,7 @@ export const CACHE_STORAGE_KEYS = [
   'vesper_mb_cache_v1',
   'vesper_itunes_cache_v1',
   'vesper_lyrics_cache_v1',
+  'vesper_audiodb_cache_v1',
 ] as const;
 
 export const TOTAL_CACHE_BUCKETS = 256;

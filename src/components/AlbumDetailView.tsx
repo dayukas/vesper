@@ -88,11 +88,24 @@ export function AlbumDetailView({
     } else {
       musicBrainzService
         .fetchAlbumTracks(album, catalog, controller.signal)
-        .then((res) => {
+        .then(async (res) => {
           if (controller.signal.aborted) return;
           setTracks(res.tracks);
           if (res.coverUrl) setCoverUrl(res.coverUrl);
           if (res.year) setYear(res.year);
+          // Fallback cover lookup: Cover Art Archive -> Deezer (1000px) -> iTunes (600px)
+          if (!res.coverUrl && !album.coverUrl) {
+            const q = `${album.artist} ${album.title}`.trim();
+            const dz = await deezerService.searchAlbums(q, 1, controller.signal);
+            if (!controller.signal.aborted && dz.albums[0]?.coverUrl) {
+              setCoverUrl(dz.albums[0].coverUrl);
+              return;
+            }
+            const it = await catalogSearchService.searchAlbums(q, 1, controller.signal);
+            if (!controller.signal.aborted && it.albums[0]?.coverUrl) {
+              setCoverUrl(it.albums[0].coverUrl);
+            }
+          }
         })
         .finally(() => {
           if (!controller.signal.aborted) setLoading(false);
@@ -332,6 +345,8 @@ export function AlbumDetailView({
                             ? 'YouTube'
                             : item.track.source === 'audius'
                             ? 'Audius'
+                            : item.track.source === 'archive'
+                            ? 'Internet Archive'
                             : item.track.source === 'deezer'
                             ? 'Deezer'
                             : item.track.source === 'preview'

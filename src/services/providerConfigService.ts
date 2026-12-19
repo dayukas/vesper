@@ -5,7 +5,13 @@ const DEFAULT_STATUS: ProviderStatus = {
   jamendo: false,
   audius: true,
   radioBrowser: true,
+  internetArchive: true,
   deezer: true,
+  itunes: true,
+  musicBrainz: true,
+  coverArtArchive: true,
+  theAudioDb: true,
+  lrclib: true,
 };
 
 /**
@@ -25,7 +31,13 @@ export async function fetchProviderStatus(signal?: AbortSignal): Promise<Provide
       jamendo: Boolean(data.jamendo),
       audius: data.audius !== false,
       radioBrowser: data.radioBrowser !== false,
+      internetArchive: data.internetArchive !== false,
       deezer: data.deezer !== false,
+      itunes: data.itunes !== false,
+      musicBrainz: data.musicBrainz !== false,
+      coverArtArchive: data.coverArtArchive !== false,
+      theAudioDb: data.theAudioDb !== false,
+      lrclib: data.lrclib !== false,
     };
   } catch {
     return DEFAULT_STATUS;

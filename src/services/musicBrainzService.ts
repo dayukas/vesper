@@ -187,8 +187,22 @@ export function createMusicBrainzService(): MusicBrainzService {
       if (cached) return cached;
 
       try {
-        const url = `${MB_BASE}/release-group/?query=${encodeURIComponent(clean)}&limit=${limit}&fmt=json`;
-        const json = await rateLimitedFetchJson<MbReleaseGroupSearchResponse>(url, signal);
+        let json: MbReleaseGroupSearchResponse | null = null;
+        try {
+          const proxyRes = await fetch(
+            `/api/musicbrainz/release-groups?q=${encodeURIComponent(clean)}&limit=${limit}`,
+            { signal, headers: { Accept: 'application/json' } }
+          );
+          if (proxyRes.ok) {
+            json = (await proxyRes.json()) as MbReleaseGroupSearchResponse;
+          }
+        } catch {
+          // Fall back to direct browser request below
+        }
+        if (!json) {
+          const url = `${MB_BASE}/release-group/?query=${encodeURIComponent(clean)}&limit=${limit}&fmt=json`;
+          json = await rateLimitedFetchJson<MbReleaseGroupSearchResponse>(url, signal);
+        }
         const groups = (json['release-groups'] ?? []).filter((rg) => {
           const wantsLive = /\b(live|bootleg|concert|session)\b/i.test(clean);
           if (wantsLive) return true;
@@ -294,8 +308,20 @@ export function createMusicBrainzService(): MusicBrainzService {
       try {
         let releaseId = album.releaseId;
         if (!releaseId) {
-          const rgUrl = `${MB_BASE}/release-group/${encodeURIComponent(rgId)}?inc=releases&fmt=json`;
-          const rgData = await rateLimitedFetchJson<MbReleaseLookupResponse>(rgUrl, signal);
+          let rgData: MbReleaseLookupResponse | null = null;
+          try {
+            const pRes = await fetch(`/api/musicbrainz/release-group/${encodeURIComponent(rgId)}`, {
+              signal,
+              headers: { Accept: 'application/json' },
+            });
+            if (pRes.ok) rgData = (await pRes.json()) as MbReleaseLookupResponse;
+          } catch {
+            // Fall back to direct fetch
+          }
+          if (!rgData) {
+            const rgUrl = `${MB_BASE}/release-group/${encodeURIComponent(rgId)}?inc=releases&fmt=json`;
+            rgData = await rateLimitedFetchJson<MbReleaseLookupResponse>(rgUrl, signal);
+          }
           const releases = rgData.releases ?? [];
           const official =
             releases.find((r) => r.status === 'Official') ?? releases[0];
@@ -306,8 +332,20 @@ export function createMusicBrainzService(): MusicBrainzService {
           return { tracks: [], year: album.year, coverUrl: album.coverUrl };
         }
 
-        const relUrl = `${MB_BASE}/release/${encodeURIComponent(releaseId)}?inc=recordings+artist-credits&fmt=json`;
-        const relData = await rateLimitedFetchJson<MbReleaseDetailResponse>(relUrl, signal);
+        let relData: MbReleaseDetailResponse | null = null;
+        try {
+          const pRes = await fetch(`/api/musicbrainz/release/${encodeURIComponent(releaseId)}`, {
+            signal,
+            headers: { Accept: 'application/json' },
+          });
+          if (pRes.ok) relData = (await pRes.json()) as MbReleaseDetailResponse;
+        } catch {
+          // Fall back to direct fetch
+        }
+        if (!relData) {
+          const relUrl = `${MB_BASE}/release/${encodeURIComponent(releaseId)}?inc=recordings+artist-credits&fmt=json`;
+          relData = await rateLimitedFetchJson<MbReleaseDetailResponse>(relUrl, signal);
+        }
         const yearMatch = relData.date?.match(/\d{4}/);
         const artistFallback =
           relData['artist-credit']

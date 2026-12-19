@@ -149,21 +149,12 @@ export function buildDailyMixes(tracks: Track[], likedTrackIds: Set<string>): Da
       title: 'Daily Mix 1',
       subtitle:
         youtubeTracks.length > 0
-          ? 'Full-length YouTube Music trending hits'
-          : jamendoTracks.length > 0
-          ? 'Creative Commons & independent live streams'
-          : liveAudius.length > 0
-          ? 'Full-length live Audius 320 kbps streams'
-          : 'Independent Audius rotation',
+          ? 'Popular full-length tracks tailored for today'
+          : jamendoTracks.length > 0 || liveAudius.length > 0
+          ? 'Full-length independent & trending streams'
+          : 'Curated rotation from your library',
       tracks: mix1Tracks,
-      accentLabel:
-        youtubeTracks.length > 0
-          ? 'YouTube Music'
-          : jamendoTracks.length > 0
-          ? 'Jamendo & Live'
-          : liveAudius.length > 0
-          ? 'Live Audius'
-          : 'Audius Mix',
+      accentLabel: 'Top Rotation',
       artwork: makeArt(mix1Tracks, ['#1c0910', '#4f1224', '#f06078'], 'waves', '01'),
     },
     {
@@ -171,17 +162,12 @@ export function buildDailyMixes(tracks: Track[], likedTrackIds: Set<string>): Da
       title: 'Daily Mix 2',
       subtitle:
         youtubeTracks.length > 4 && (jamendoTracks.length > 0 || allAudius.length > 0)
-          ? 'Full-length Jamendo & Audius streams'
+          ? 'Fresh independent cuts & deep discoveries'
           : chartPreviews.length > 0
-          ? 'Top chart hits right now (30s previews)'
+          ? 'Charting releases right now'
           : 'Nocturnal synthwave & midnight cuts',
       tracks: mix2Tracks,
-      accentLabel:
-        youtubeTracks.length > 4 && (jamendoTracks.length > 0 || allAudius.length > 0)
-          ? 'Indie Streams'
-          : chartPreviews.length > 0
-          ? 'Top Charts'
-          : 'Late Night',
+      accentLabel: chartPreviews.length > 0 && youtubeTracks.length <= 4 ? 'Top Charts' : 'Fresh Finds',
       artwork: makeArt(mix2Tracks, ['#120b18', '#33153a', '#d01840'], 'horizon', '02'),
     },
     {
@@ -195,9 +181,9 @@ export function buildDailyMixes(tracks: Track[], likedTrackIds: Set<string>): Da
     {
       id: 'mix-favorites',
       title: 'Daily Mix 4',
-      subtitle: liked.length > 0 ? 'Built from your liked tracks & top plays' : 'Late night grooves & deep cuts',
+      subtitle: liked.length > 0 ? 'Built from your favorites & most played' : 'Late night grooves & deep cuts',
       tracks: mix4Tracks,
-      accentLabel: liked.length > 0 ? 'Your Likes' : 'Late Night',
+      accentLabel: liked.length > 0 ? 'Favorites' : 'Late Night',
       artwork: makeArt(mix4Tracks, ['#1a0c0a', '#4a1814', '#f85038'], 'prism', '04'),
     },
   ];

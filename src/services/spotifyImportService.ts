@@ -1,0 +1,362 @@
+import type { ExportifyRow, ImportPreview, Track } from '../types/music';
+import { buildImportPreview, matchRowToCatalog } from '../utils/trackMatcher';
+import { onlineStreamingService } from './onlineStreamingService';
+import { internetArchiveService } from './internetArchiveService';
+
+export type SpotifyLinkKind = 'track' | 'album' | 'playlist';
+
+export interface ParsedSpotifyUrl {
+  kind: SpotifyLinkKind;
+  id: string;
+  canonicalUrl: string;
+}
+
+export interface SpotifyMetadataResponse {
+  kind: SpotifyLinkKind;
+  spotifyId: string;
+  spotifyUrl: string;
+  name: string;
+  subtitle: string;
+  coverUrl?: string;
+  releaseDate?: string;
+  partial: boolean;
+  truncated: boolean;
+  totalReportedTracks: number;
+  tracks: ExportifyRow[];
+  note?: string;
+}
+
+export interface SpotifyLinkImportResult {
+  metadata: SpotifyMetadataResponse | null;
+  preview: ImportPreview | null;
+  matchedNewTracks: Track[];
+  note?: string;
+  error?: string;
+}
+
+const SPOTIFY_ID_RE = /^[A-Za-z0-9]{15,30}$/;
+const SPOTIFY_KINDS = new Set<string>(['track', 'album', 'playlist']);
+const CACHE_TTL_MS = 1000 * 60 * 15;
+const MAX_LIVE_MATCH_ROWS = 8;
+const LIVE_MATCH_CONCURRENCY = 3;
+
+const metadataCache = new Map<string, { expiresAt: number; data: SpotifyMetadataResponse }>();
+
+function safeHttpsImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Pure validator for public Spotify track, album, or playlist links and URIs.
+ * Designed to match the server route parser 1:1 (and swap easily to Tauri v2 Rust).
+ */
+export function parseSpotifyUrl(rawUrl: string): ParsedSpotifyUrl | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 500) return null;
+
+  const uriMatch = trimmed.match(/^spotify:(track|album|playlist):([A-Za-z0-9]{15,30})$/);
+  if (uriMatch) {
+    const kind = uriMatch[1] as SpotifyLinkKind;
+    const id = uriMatch[2];
+    return {
+      kind,
+      id,
+      canonicalUrl: `https://open.spotify.com/${kind}/${id}`,
+    };
+  }
+
+  const candidate = trimmed.startsWith('open.spotify.com/') ? `https://${trimmed}` : trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'open.spotify.com') {
+    return null;
+  }
+
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  let idx = 0;
+  if (segments[idx] && /^intl-[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[idx])) {
+    idx += 1;
+  }
+  if (segments[idx] === 'embed') {
+    idx += 1;
+  }
+
+  const rawKind = segments[idx]?.toLowerCase();
+  const rawId = segments[idx + 1];
+  if (!rawKind || !rawId || !SPOTIFY_KINDS.has(rawKind) || !SPOTIFY_ID_RE.test(rawId)) {
+    return null;
+  }
+
+  const kind = rawKind as SpotifyLinkKind;
+  return {
+    kind,
+    id: rawId,
+    canonicalUrl: `https://open.spotify.com/${kind}/${rawId}`,
+  };
+}
+
+interface RawServerSpotifyTrack {
+  spotifyUri?: unknown;
+  title?: unknown;
+  artist?: unknown;
+  album?: unknown;
+  durationMs?: unknown;
+  coverUrl?: unknown;
+  releaseDate?: unknown;
+}
+
+/**
+ * Fetch strictly public metadata (title, artist, album, cover art, duration)
+ * via Vesper's server proxy. Never requests or exposes Spotify audio streams.
+ */
+export async function fetchSpotifyMetadata(
+  rawUrl: string,
+  signal?: AbortSignal
+): Promise<{ metadata: SpotifyMetadataResponse | null; error?: string }> {
+  const parsed = parseSpotifyUrl(rawUrl);
+  if (!parsed) {
+    return {
+      metadata: null,
+      error: 'Paste a valid public Spotify track, album, or playlist URL (open.spotify.com/...).',
+    };
+  }
+
+  const cacheKey = `${parsed.kind}:${parsed.id}`;
+  const cached = metadataCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return { metadata: cached.data };
+  }
+
+  try {
+    const resp = await fetch(`/api/spotify/metadata?url=${encodeURIComponent(parsed.canonicalUrl)}`, {
+      headers: { Accept: 'application/json' },
+      signal,
+    });
+
+    const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+
+    if (!resp.ok) {
+      const serverErr = typeof body?.error === 'string' ? body.error : '';
+      if (resp.status === 404) {
+        return {
+          metadata: null,
+          error: serverErr || 'This Spotify link appears to be private, removed, or unavailable.',
+        };
+      }
+      if (resp.status === 429) {
+        return {
+          metadata: null,
+          error: serverErr || 'Spotify rate-limited metadata requests. Try again shortly or use Exportify CSV.',
+        };
+      }
+      if (resp.status === 400) {
+        return {
+          metadata: null,
+          error: serverErr || 'Invalid Spotify link. Use a public track, album, or playlist URL.',
+        };
+      }
+      return {
+        metadata: null,
+        error: serverErr || 'Could not fetch Spotify metadata right now. Try Exportify CSV instead.',
+      };
+    }
+
+    if (!body || typeof body !== 'object') {
+      return { metadata: null, error: 'Received an empty response from the metadata service.' };
+    }
+
+    const rawTracks = Array.isArray(body.tracks) ? (body.tracks as RawServerSpotifyTrack[]) : [];
+    const coverUrl = safeHttpsImageUrl(body.coverUrl);
+
+    const rows: ExportifyRow[] = rawTracks
+      .map((item) => {
+        const trackName = typeof item.title === 'string' ? item.title.trim() : '';
+        if (!trackName) return null;
+        const artistNames = typeof item.artist === 'string' && item.artist.trim() ? item.artist.trim() : 'Unknown Artist';
+        const albumName = typeof item.album === 'string' && item.album.trim() ? item.album.trim() : String(body.name || 'Spotify Import');
+        const durationMs = typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) && item.durationMs > 0
+          ? Math.round(item.durationMs)
+          : 0;
+        const row: ExportifyRow = {
+          trackUri: typeof item.spotifyUri === 'string' ? item.spotifyUri : undefined,
+          trackName,
+          artistNames,
+          albumName,
+          durationMs,
+          releaseDate: typeof item.releaseDate === 'string' ? item.releaseDate : undefined,
+          coverUrl: safeHttpsImageUrl(item.coverUrl) ?? coverUrl,
+        };
+        return row;
+      })
+      .filter((r): r is ExportifyRow => r !== null);
+
+    const normalized: SpotifyMetadataResponse = {
+      kind: parsed.kind,
+      spotifyId: parsed.id,
+      spotifyUrl: parsed.canonicalUrl,
+      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Spotify Import',
+      subtitle: typeof body.subtitle === 'string' ? body.subtitle.trim() : '',
+      coverUrl,
+      releaseDate: typeof body.releaseDate === 'string' ? body.releaseDate : undefined,
+      partial: Boolean(body.partial),
+      truncated: Boolean(body.truncated),
+      totalReportedTracks:
+        typeof body.totalReportedTracks === 'number' && Number.isFinite(body.totalReportedTracks)
+          ? body.totalReportedTracks
+          : rows.length,
+      tracks: rows,
+      note: typeof body.note === 'string' ? body.note : undefined,
+    };
+
+    metadataCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, data: normalized });
+    return { metadata: normalized };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { metadata: null, error: 'Metadata lookup cancelled.' };
+    }
+    return {
+      metadata: null,
+      error: 'Could not reach the Spotify metadata endpoint. Try again or use Exportify CSV.',
+    };
+  }
+}
+
+/**
+ * Search the public Internet Archive audio catalog for a playable HTTPS MP3/OGG/FLAC stream.
+ * Delegates to the shared internetArchiveService (server proxy + direct fallback).
+ */
+export async function searchInternetArchiveTrack(
+  title: string,
+  artist: string,
+  signal?: AbortSignal
+): Promise<Track | null> {
+  return internetArchiveService.findBestTrack(title, artist, signal);
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  const queue = [...items];
+  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (next === undefined) return;
+      await worker(next);
+    }
+  });
+  await Promise.all(workers);
+}
+
+/**
+ * Full "Paste Spotify Link" workflow:
+ * 1. Extract public metadata only via /api/spotify/metadata.
+ * 2. Match all tracks against the existing legal catalog (Local, Audius, Internet Archive, Jamendo).
+ * 3. For the first few unmatched tracks, run bounded live lookups against Audius, Jamendo & Internet Archive.
+ * 4. Return a standard ImportPreview ready for Vesper's existing materializeImport().
+ */
+export async function importFromSpotifyUrl(
+  rawUrl: string,
+  catalog: Track[],
+  signal?: AbortSignal
+): Promise<SpotifyLinkImportResult> {
+  const { metadata, error } = await fetchSpotifyMetadata(rawUrl, signal);
+  if (error || !metadata) {
+    return { metadata: null, preview: null, matchedNewTracks: [], error };
+  }
+
+  if (metadata.tracks.length === 0) {
+    return {
+      metadata,
+      preview: null,
+      matchedNewTracks: [],
+      note: metadata.note,
+      error: metadata.note || 'No tracks were found for this Spotify link. Try Exportify CSV import.',
+    };
+  }
+
+  // Initial pass against already-loaded legal sources
+  const unmatchedRows: ExportifyRow[] = [];
+  for (const row of metadata.tracks) {
+    const localMatch = matchRowToCatalog(row, catalog);
+    if (!localMatch.matchedTrack) {
+      unmatchedRows.push(row);
+    }
+  }
+
+  // Bounded live search across enabled legal sources (Audius, Jamendo, Internet Archive)
+  const candidatePool = new Map<string, Track>();
+  const rowsToLookup = unmatchedRows.slice(0, MAX_LIVE_MATCH_ROWS);
+
+  await runWithConcurrency(rowsToLookup, LIVE_MATCH_CONCURRENCY, async (row) => {
+    if (signal?.aborted) return;
+    const primaryArtist = row.artistNames.split(',')[0]?.trim() || row.artistNames;
+    const query = `${primaryArtist} ${row.trackName}`.trim();
+
+    const [audRes, jamRes, arcTrack] = await Promise.allSettled([
+      onlineStreamingService.searchAudiusTracks(query, 4, signal),
+      onlineStreamingService.searchJamendoTracks(query, 4, signal),
+      searchInternetArchiveTrack(row.trackName, primaryArtist, signal),
+    ]);
+
+    if (audRes.status === 'fulfilled') {
+      for (const t of audRes.value.tracks) candidatePool.set(t.id, t);
+    }
+    if (jamRes.status === 'fulfilled') {
+      for (const t of jamRes.value.tracks) candidatePool.set(t.id, t);
+    }
+    if (arcTrack.status === 'fulfilled' && arcTrack.value) {
+      candidatePool.set(arcTrack.value.id, arcTrack.value);
+    }
+  });
+
+  const existingIds = new Set(catalog.map((t) => t.id));
+  const mergedCatalog = [...catalog, ...Array.from(candidatePool.values()).filter((t) => !existingIds.has(t.id))];
+
+  const preview = buildImportPreview(metadata.name, metadata.tracks, 0, mergedCatalog);
+  preview.origin = 'spotify_link';
+  preview.coverUrl = metadata.coverUrl;
+
+  // Keep only newly discovered tracks that actually matched a row in the preview
+  const matchedNewById = new Map<string, Track>();
+  for (const res of preview.results) {
+    if (res.matchedTrack && !existingIds.has(res.matchedTrack.id)) {
+      matchedNewById.set(res.matchedTrack.id, res.matchedTrack);
+    }
+  }
+
+  let note = metadata.note;
+  if (!note && unmatchedRows.length > MAX_LIVE_MATCH_ROWS) {
+    note = `Checked live online sources for the first ${MAX_LIVE_MATCH_ROWS} unmatched tracks; all ${metadata.tracks.length} rows were matched against your loaded library. Use Exportify CSV for large playlists with ISRC.`;
+  }
+
+  return {
+    metadata,
+    preview,
+    matchedNewTracks: Array.from(matchedNewById.values()),
+    note,
+  };
+}
+
+export const spotifyImportService = {
+  parseSpotifyUrl,
+  fetchSpotifyMetadata,
+  searchInternetArchiveTrack,
+  importFromSpotifyUrl,
+  clearCache() {
+    metadataCache.clear();
+  },
+};

@@ -160,7 +160,7 @@ export function ExploreView({
             Explore
           </h1>
           <p className="mt-1 text-[13.5px] text-[#B8B8C0]">
-            Stream full-length YouTube Music songs first, with automatic Audius, Jamendo, and Deezer fallback
+            Prioritizes full streams (YouTube, Audius, Jamendo, Internet Archive) before Deezer &amp; iTunes previews
           </p>
         </div>
 
@@ -188,7 +188,7 @@ export function ExploreView({
             YouTube Music &amp; Live Discovery
           </h2>
           <p className="mt-0.5 text-[12.5px] text-[#707070]">
-            Full-length songs powered by YouTube Music — automatically falls back to Audius, Jamendo, or Deezer if unavailable
+            Full-length songs first — automatically cascades Audius, Jamendo, Internet Archive, Deezer, and iTunes as fallbacks
           </p>
         </div>
 

@@ -28,6 +28,9 @@ import { catalogSearchService } from './catalogSearchService';
 import { lyricsService } from './lyricsService';
 import { youtubeService } from './youtubeService';
 import { deezerService } from './deezerService';
+import { spotifyImportService } from './spotifyImportService';
+import { theAudioDbService } from './theAudioDbService';
+import { internetArchiveService } from './internetArchiveService';
 
 const STORAGE_KEY = 'vesper_library_state_v1';
 
@@ -250,6 +253,8 @@ export function createMockMusicService(): MusicService {
       const trackIds: string[] = [];
       const existingById = new Set(existingTracks.map((t) => t.id));
 
+      const isSpotifyLink = preview.origin === 'spotify_link';
+
       preview.results.forEach((result, idx) => {
         if (result.matchedTrack && existingById.has(result.matchedTrack.id)) {
           trackIds.push(result.matchedTrack.id);
@@ -268,12 +273,13 @@ export function createMockMusicService(): MusicService {
           playable: false,
           spotifyUri: result.row.trackUri,
           isrc: result.row.isrc,
-          formatLabel: 'Exportify CSV',
+          formatLabel: isSpotifyLink ? 'Spotify Link' : 'Exportify CSV',
           genre: result.row.genres?.split(',')[0]?.trim() || 'Imported',
           year: yearMatch ? Number(yearMatch[0]) : undefined,
           plays: 0,
           addedAt: now,
           artwork: {
+            imageUrl: result.row.coverUrl,
             palette: ['#18181c', '#26262c', '#707070'],
             motif: (['grid', 'bars', 'prism', 'waves'] as const)[idx % 4],
             monogram: result.row.trackName.slice(0, 2).toUpperCase(),
@@ -286,12 +292,15 @@ export function createMockMusicService(): MusicService {
       const playlist: Playlist = {
         id: `pl-imp-${stamp}`,
         name: preview.playlistName,
-        description: `Imported from Exportify CSV on ${now} (${preview.matchedCount} matched, ${preview.unmatchedCount} unmatched).`,
+        description: isSpotifyLink
+          ? `Imported metadata from Spotify link on ${now} (${preview.matchedCount} matched, ${preview.unmatchedCount} unmatched).`
+          : `Imported from Exportify CSV on ${now} (${preview.matchedCount} matched, ${preview.unmatchedCount} unmatched).`,
         trackIds,
         createdAt: now,
         updatedAt: now,
-        origin: 'exportify',
+        origin: isSpotifyLink ? 'spotify_link' : 'exportify',
         artwork: {
+          imageUrl: preview.coverUrl,
           palette: ['#18080e', '#3c1423', '#d01840'],
           motif: 'rings',
           monogram: preview.playlistName.slice(0, 2).toUpperCase(),
@@ -311,7 +320,7 @@ export function createMockMusicService(): MusicService {
 
     findAudiusCandidates(track: Track, catalog: Track[], filterQuery = ''): Track[] {
       const streamTracks = catalog.filter(
-        (t) => (t.source === 'audius' || t.source === 'jamendo') && t.playable
+        (t) => (t.source === 'audius' || t.source === 'jamendo' || t.source === 'archive') && t.playable
       );
       const q = normalizeText(filterQuery);
       const targetGenre = normalizeText(track.genre);
@@ -340,15 +349,21 @@ export function createMockMusicService(): MusicService {
 
     linkUnmatchedTrack(track: Track, payload: UnmatchedLinkPayload): Track {
       if (payload.mode === 'audius') {
+        const m = payload.matchedTrack;
         return {
           ...track,
-          source: payload.matchedTrack.source === 'jamendo' ? 'jamendo' : 'audius',
+          source: m.source,
           playable: true,
-          matchedTrackId: payload.matchedTrack.id,
-          streamUrl: payload.matchedTrack.streamUrl,
-          formatLabel: payload.matchedTrack.formatLabel,
-          synthRootHz: payload.matchedTrack.synthRootHz ?? 146.83,
-          artwork: payload.matchedTrack.artwork,
+          matchedTrackId: m.id,
+          streamUrl: m.streamUrl,
+          blobUrl: m.blobUrl,
+          filePath: m.filePath,
+          youtubeVideoId: m.youtubeVideoId,
+          isPreview: m.isPreview,
+          durationSec: track.durationSec || m.durationSec,
+          formatLabel: m.formatLabel,
+          synthRootHz: m.synthRootHz ?? 146.83,
+          artwork: m.artwork.imageUrl ? m.artwork : track.artwork.imageUrl ? track.artwork : m.artwork,
         };
       }
 
@@ -452,6 +467,9 @@ export function createMockMusicService(): MusicService {
       lyricsService.clearCache();
       youtubeService.clearCache();
       deezerService.clearCache();
+      spotifyImportService.clearCache();
+      theAudioDbService.clearCache();
+      internetArchiveService.clearCache();
       return { freedBytes: before.usedBytes, freedMb: before.usedMb };
     },
   };

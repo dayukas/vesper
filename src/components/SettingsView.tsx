@@ -542,36 +542,76 @@ export function SettingsView({
           </span>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-3">
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {[
             {
               name: 'YouTube Music',
+              role: 'Main (Full)',
               desc: 'Official mainstream full-song streaming via the YouTube IFrame Player API',
               active: providerStatus.youtube,
               badge: providerStatus.youtube ? 'Active' : 'Server key pending',
             },
             {
-              name: 'Audius',
-              desc: 'Keyless direct 320 kbps independent streams and trending playlists',
+              name: 'Audius v1',
+              role: 'Main Free (Full)',
+              desc: 'Keyless direct 320 kbps independent streams, search, and trending playlists',
               active: providerStatus.audius,
               badge: 'Ready',
             },
             {
-              name: 'Jamendo',
-              desc: 'Creative Commons MP3 catalog served cleanly through the backend proxy',
+              name: 'Jamendo v3',
+              role: 'Fallback 1 (Full)',
+              desc: 'Creative Commons MP3 catalog via server proxy — live stream only, no disk cache',
               active: providerStatus.jamendo,
               badge: providerStatus.jamendo ? 'Active' : 'Server key pending',
             },
             {
-              name: 'Deezer',
-              desc: 'Album metadata, high-res covers, charts, and 30s previews',
+              name: 'Internet Archive',
+              role: 'Fallback 2 (Full)',
+              desc: 'Free public concerts and audio archives (MP3 / OGG / FLAC)',
+              active: providerStatus.internetArchive !== false,
+              badge: 'Ready',
+            },
+            {
+              name: 'Deezer Public',
+              role: 'Fallback 3 (30s)',
+              desc: 'Server-proxied charts, 1000px covers, and 30s previews (no browser CORS)',
               active: providerStatus.deezer,
               badge: 'Ready',
             },
             {
+              name: 'iTunes Search',
+              role: 'Fallback 4 (30s)',
+              desc: 'Fast album cover lookup and 30s official track previews',
+              active: providerStatus.itunes !== false,
+              badge: 'Ready',
+            },
+            {
+              name: 'Radio Browser',
+              role: 'Live Radio',
+              desc: '30,000+ live stations with automatic _api._tcp mirror discovery',
+              active: providerStatus.radioBrowser,
+              badge: 'Ready',
+            },
+            {
               name: 'MusicBrainz & Cover Art',
-              desc: 'Release metadata, discographies, and high-res artwork lookup',
-              active: true,
+              role: 'Albums & Covers',
+              desc: 'Canonical discographies (≤1 req/s with User-Agent) & high-res Cover Art Archive',
+              active: providerStatus.musicBrainz !== false && providerStatus.coverArtArchive !== false,
+              badge: 'Ready',
+            },
+            {
+              name: 'TheAudioDB v1',
+              role: 'Artist Bio & Art',
+              desc: 'Artist photos, banners, logos, genres, and biographies (cached 24h)',
+              active: providerStatus.theAudioDb !== false,
+              badge: 'Ready',
+            },
+            {
+              name: 'LRCLIB',
+              role: 'Synced Lyrics',
+              desc: 'Exact timestamped lyrics lookup with validated search fallback',
+              active: providerStatus.lrclib !== false,
               badge: 'Ready',
             },
           ].map((provider) => (
@@ -580,8 +620,9 @@ export function SettingsView({
               className="flex items-start justify-between gap-3 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3"
             >
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <p className="text-[13.5px] font-medium text-[#FCFCFC]">{provider.name}</p>
+                  <span className="font-mono text-[10px] text-[#707070]">{provider.role}</span>
                   <span
                     className={`text-[10.5px] font-medium ${
                       provider.active ? 'text-[#F06078]' : 'text-[#707070]'

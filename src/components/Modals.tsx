@@ -16,39 +16,55 @@ import {
 } from 'lucide-react';
 import { SAMPLE_EXPORTIFY_CSV } from '../data/mockCatalog';
 import type { ImportPreview, Track, UnmatchedLinkPayload } from '../types/music';
-import { formatTime, getSpotifyDeepUri, getSpotifyWebUrl } from '../utils/formatters';
+import { formatTime, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl } from '../utils/formatters';
 import { onlineStreamingService } from '../services/onlineStreamingService';
+import { spotifyImportService, type SpotifyMetadataResponse } from '../services/spotifyImportService';
 import { Artwork } from './Artwork';
 
 interface ImportCsvModalProps {
   catalog: Track[];
+  initialTab?: 'link' | 'csv';
   previewFn: (playlistName: string, csvText: string, catalog: Track[]) => {
     preview: ImportPreview | null;
     error?: string;
   };
-  onConfirmImport: (preview: ImportPreview) => void;
+  onConfirmImport: (preview: ImportPreview, matchedNewTracks?: Track[]) => void;
   onClose: () => void;
 }
 
 export function ImportCsvModal({
   catalog,
+  initialTab = 'link',
   previewFn,
   onConfirmImport,
   onClose,
 }: ImportCsvModalProps) {
+  const [activeTab, setActiveTab] = useState<'link' | 'csv'>(initialTab);
+
+  // Exportify CSV state
   const [playlistName, setPlaylistName] = useState('Exportify Late Session');
   const [csvText, setCsvText] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const [csvPreview, setCsvPreview] = useState<ImportPreview | null>(null);
+
+  // Paste Spotify Link state
+  const [spotifyUrl, setSpotifyUrl] = useState('');
+  const [linkPlaylistName, setLinkPlaylistName] = useState('');
+  const [linkLoading, setLinkLoading] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkNote, setLinkNote] = useState<string | null>(null);
+  const [linkMeta, setLinkMeta] = useState<SpotifyMetadataResponse | null>(null);
+  const [linkPreview, setLinkPreview] = useState<ImportPreview | null>(null);
+  const [linkNewTracks, setLinkNewTracks] = useState<Track[]>([]);
 
   const runPreview = (name: string, text: string) => {
-    setError(null);
+    setCsvError(null);
     const res = previewFn(name, text, catalog);
     if (res.error) {
-      setError(res.error);
-      setPreview(null);
+      setCsvError(res.error);
+      setCsvPreview(null);
     } else {
-      setPreview(res.preview);
+      setCsvPreview(res.preview);
     }
   };
 
@@ -65,21 +81,53 @@ export function ImportCsvModal({
     reader.readAsText(file);
   };
 
+  const handleFetchSpotifyLink = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const cleaned = spotifyUrl.trim();
+    if (!cleaned) {
+      setLinkError('Paste a public Spotify track, album, or playlist URL.');
+      return;
+    }
+
+    setLinkLoading(true);
+    setLinkError(null);
+    setLinkNote(null);
+    setLinkMeta(null);
+    setLinkPreview(null);
+    setLinkNewTracks([]);
+
+    const res = await spotifyImportService.importFromSpotifyUrl(cleaned, catalog);
+    setLinkLoading(false);
+
+    if (res.error || !res.preview) {
+      setLinkError(res.error || 'Could not import metadata from that Spotify link.');
+      if (res.metadata) setLinkMeta(res.metadata);
+      return;
+    }
+
+    setLinkMeta(res.metadata);
+    setLinkPreview(res.preview);
+    setLinkNewTracks(res.matchedNewTracks);
+    setLinkPlaylistName(res.preview.playlistName);
+    setLinkNote(res.note ?? null);
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="import-csv-title"
+      aria-labelledby="import-modal-title"
     >
       <div className="flex max-h-[86vh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+        {/* Header */}
         <div className="flex items-center justify-between border-b border-[#202024] px-6 py-4">
           <div>
-            <h2 id="import-csv-title" className="font-display text-[18px] font-bold text-[#FCFCFC]">
-              Import Exportify CSV
+            <h2 id="import-modal-title" className="font-display text-[18px] font-bold text-[#FCFCFC]">
+              Import from Spotify
             </h2>
             <p className="mt-0.5 text-[12.5px] text-[#707070]">
-              Matches by ISRC first, then title, artist, and duration across Local, Jamendo &amp; Audius. Unmatched tracks link to Spotify.
+              Matches public metadata across Local, Audius, Internet Archive &amp; Jamendo. Never streams Spotify audio or requires Premium.
             </p>
           </div>
           <button
@@ -92,111 +140,337 @@ export function ImportCsvModal({
           </button>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
-          <div>
-            <label htmlFor="csv-playlist-name" className="mb-1.5 block text-[12.5px] font-medium text-[#B8B8C0]">
-              Playlist name
-            </label>
-            <input
-              id="csv-playlist-name"
-              type="text"
-              value={playlistName}
-              onChange={(e) => setPlaylistName(e.target.value)}
-              placeholder="e.g., Night Drive 2026"
-              className="h-10 w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 text-[13.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#28282C] bg-[#18181e] px-4 py-2 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#242428]">
-              <FileUp className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
-              <span>Choose .csv file</span>
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                className="sr-only"
-                onChange={(e) => handleFileUpload(e.target.files?.[0])}
-              />
-            </label>
-
+        {/* Tab Switcher */}
+        <div className="flex items-center gap-2 border-b border-[#202024] bg-[#0b0b10] px-6 py-3">
+          <div className="flex items-center gap-1 rounded-full border border-[#242428] bg-[#141418] p-1" role="tablist" aria-label="Spotify import method">
             <button
               type="button"
-              onClick={() => {
-                setCsvText(SAMPLE_EXPORTIFY_CSV);
-                runPreview(playlistName, SAMPLE_EXPORTIFY_CSV);
-              }}
-              className="rounded-full bg-[#242428] px-4 py-2 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#2f2f37]"
+              role="tab"
+              aria-selected={activeTab === 'link'}
+              onClick={() => setActiveTab('link')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'link'
+                  ? 'bg-[#D01840] text-[#FCFCFC]'
+                  : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+              }`}
             >
-              Load Sample Exportify CSV
+              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Paste Spotify Link</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'csv'}
+              onClick={() => setActiveTab('csv')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'csv'
+                  ? 'bg-[#D01840] text-[#FCFCFC]'
+                  : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Exportify CSV</span>
             </button>
           </div>
-
-          <div>
-            <label htmlFor="csv-paste-area" className="mb-1.5 block text-[12.5px] font-medium text-[#B8B8C0]">
-              Or paste Exportify CSV content
-            </label>
-            <textarea
-              id="csv-paste-area"
-              rows={5}
-              value={csvText}
-              onChange={(e) => setCsvText(e.target.value)}
-              placeholder="Track URI,Track Name,Artist Name(s),Album Name,Duration (ms)..."
-              className="w-full rounded-xl border border-[#28282C] bg-[#16161b] p-3 font-mono text-[11.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
-            />
-          </div>
-
-          {error && (
-            <p className="rounded-xl border border-[#F85038]/35 bg-[#2a1414] px-3.5 py-2.5 text-[12.5px] text-[#F85038]" role="alert">
-              {error}
-            </p>
+          {activeTab === 'link' && (
+            <span className="ml-auto hidden text-[11.5px] text-[#707070] sm:inline">
+              Best for quick tracks &amp; albums
+            </span>
           )}
-
-          {preview && (
-            <div className="rounded-xl border border-[#242428] bg-[#121216] p-4">
-              <div className="mb-3 flex items-center justify-between text-[13px]">
-                <span className="font-semibold text-[#FCFCFC]">Match preview</span>
-                <div className="flex items-center gap-2 font-mono text-[12px] tabular-nums">
-                  <span className="text-[#F06078]">{preview.matchedCount} matched</span>
-                  <span className="text-[#707070]" aria-hidden="true">·</span>
-                  <span className="text-[#F85038]">{preview.unmatchedCount} unmatched</span>
-                  {preview.skippedRows > 0 && (
-                    <>
-                      <span className="text-[#707070]" aria-hidden="true">·</span>
-                      <span className="text-[#707070]">{preview.skippedRows} skipped</span>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="max-h-[190px] divide-y divide-[#1e1e24] overflow-y-auto">
-                {preview.results.map((r, i) => (
-                  <div key={`${r.row.trackName}-${i}`} className="flex items-center justify-between gap-3 py-2 text-[12.5px]">
-                    <div className="min-w-0">
-                      <p className="truncate font-medium text-[#FCFCFC]">{r.row.trackName}</p>
-                      <p className="truncate text-[11.5px] text-[#707070]">{r.row.artistNames}</p>
-                    </div>
-                    {r.matchedTrack ? (
-                      <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[#F06078]">
-                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>
-                          {r.matchReason === 'isrc'
-                            ? `ISRC (${r.matchedTrack.source})`
-                            : `Matched (${r.matchedTrack.source})`}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[#F85038]">
-                        <Unlink className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Spotify fallback</span>
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
+          {activeTab === 'csv' && (
+            <span className="ml-auto hidden text-[11.5px] text-[#F06078] sm:inline">
+              Recommended for large playlists + ISRC
+            </span>
           )}
         </div>
 
+        {/* Body */}
+        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+          {activeTab === 'link' ? (
+            <>
+              <form onSubmit={(e) => void handleFetchSpotifyLink(e)} className="space-y-2.5">
+                <label htmlFor="spotify-link-input" className="block text-[12.5px] font-medium text-[#B8B8C0]">
+                  Public Spotify track, album, or playlist URL
+                </label>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Link2
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-3.5 w-3.5 -translate-y-1/2 text-[#707070]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="spotify-link-input"
+                      type="text"
+                      value={spotifyUrl}
+                      onChange={(e) => {
+                        setSpotifyUrl(e.target.value);
+                        if (linkError) setLinkError(null);
+                      }}
+                      placeholder="https://open.spotify.com/album/... or /track/... or /playlist/..."
+                      className="h-10 w-full rounded-xl border border-[#28282C] bg-[#16161b] pr-3 pl-9.5 text-[13px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={linkLoading || !spotifyUrl.trim()}
+                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-45"
+                  >
+                    {linkLoading ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        <span>Matching...</span>
+                      </>
+                    ) : (
+                      <span>Fetch &amp; Match</span>
+                    )}
+                  </button>
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-[#707070]">
+                  Reads public metadata only (title, artist, album, cover art, duration) with no API key or login. For full large playlists with ISRC accuracy, use{' '}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('csv')}
+                    className="font-medium text-[#F06078] underline-offset-2 hover:underline"
+                  >
+                    Exportify CSV import
+                  </button>
+                  .
+                </p>
+              </form>
+
+              {linkError && (
+                <div
+                  className="rounded-xl border border-[#F85038]/35 bg-[#2a1414] px-3.5 py-2.5 text-[12.5px] text-[#F85038]"
+                  role="alert"
+                >
+                  <p>{linkError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('csv')}
+                    className="mt-1.5 inline-flex items-center gap-1 text-[12px] font-medium text-[#FCFCFC] underline underline-offset-2 hover:text-[#F06078]"
+                  >
+                    Switch to Exportify CSV instead
+                  </button>
+                </div>
+              )}
+
+              {linkMeta && linkPreview && (
+                <div className="space-y-3 rounded-xl border border-[#242428] bg-[#121216] p-4">
+                  <div className="flex items-center gap-3.5">
+                    <Artwork
+                      artwork={{
+                        imageUrl: linkMeta.coverUrl,
+                        palette: ['#18080e', '#3c1423', '#d01840'],
+                        motif: 'rings',
+                        monogram: linkMeta.name.slice(0, 2).toUpperCase(),
+                      }}
+                      alt={linkMeta.name}
+                      sizeClass="w-14 h-14"
+                      roundedClass="rounded-lg"
+                      className="shrink-0 border border-[#28282C]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <label htmlFor="spotify-link-pl-name" className="sr-only">
+                        Imported playlist name
+                      </label>
+                      <input
+                        id="spotify-link-pl-name"
+                        type="text"
+                        value={linkPlaylistName}
+                        onChange={(e) => setLinkPlaylistName(e.target.value)}
+                        className="w-full rounded-lg border border-transparent bg-transparent px-1 py-0.5 font-display text-[15px] font-bold text-[#FCFCFC] hover:border-[#28282C] focus:border-[#F06078] focus:bg-[#16161b] focus:outline-none"
+                      />
+                      <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] text-[#707070] tabular-nums">
+                        <span className="capitalize">{linkMeta.kind}</span>
+                        {linkMeta.subtitle && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{linkMeta.subtitle}</span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#F06078]">{linkPreview.matchedCount} matched</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#F85038]">{linkPreview.unmatchedCount} unmatched</span>
+                      </p>
+                    </div>
+                    <a
+                      href={linkMeta.spotifyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#18181e] px-3 py-1.5 text-[11.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F06078]/50 hover:text-[#FCFCFC]"
+                    >
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      <span>Spotify</span>
+                    </a>
+                  </div>
+
+                  {linkNote && (
+                    <p className="rounded-lg border border-[#342a22] bg-[#181412] px-3 py-2 text-[11.5px] text-[#B8B8C0]">
+                      {linkNote}
+                    </p>
+                  )}
+
+                  <div className="max-h-[215px] divide-y divide-[#1e1e24] overflow-y-auto">
+                    {linkPreview.results.map((r, i) => {
+                      const spotifyRowUrl = getSpotifyWebUrl({
+                        spotifyUri: r.row.trackUri,
+                        title: r.row.trackName,
+                        artist: r.row.artistNames,
+                      });
+                      return (
+                        <div
+                          key={`${r.row.trackUri ?? r.row.trackName}-${i}`}
+                          className="flex items-center justify-between gap-3 py-2 text-[12.5px]"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-[#FCFCFC]">{r.row.trackName}</p>
+                            <p className="truncate text-[11.5px] text-[#707070]">
+                              {r.row.artistNames}
+                              {r.row.durationMs > 0 ? ` · ${formatTime(r.row.durationMs / 1000)}` : ''}
+                            </p>
+                          </div>
+                          {r.matchedTrack ? (
+                            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[#F06078]">
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{getSourceLabel(r.matchedTrack.source, true)}</span>
+                            </span>
+                          ) : (
+                            <a
+                              href={spotifyRowUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#3c2222] bg-[#241616] px-2.5 py-1 text-[11px] font-medium text-[#F85038] transition-colors hover:border-[#F85038]/60 hover:bg-[#301b1b]"
+                            >
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              <span>Open in Spotify</span>
+                            </a>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div>
+                <label htmlFor="csv-playlist-name" className="mb-1.5 block text-[12.5px] font-medium text-[#B8B8C0]">
+                  Playlist name
+                </label>
+                <input
+                  id="csv-playlist-name"
+                  type="text"
+                  value={playlistName}
+                  onChange={(e) => setPlaylistName(e.target.value)}
+                  placeholder="e.g., Night Drive 2026"
+                  className="h-10 w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 text-[13.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#28282C] bg-[#18181e] px-4 py-2 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#242428]">
+                  <FileUp className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+                  <span>Choose .csv file</span>
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    className="sr-only"
+                    onChange={(e) => handleFileUpload(e.target.files?.[0])}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCsvText(SAMPLE_EXPORTIFY_CSV);
+                    runPreview(playlistName, SAMPLE_EXPORTIFY_CSV);
+                  }}
+                  className="rounded-full bg-[#242428] px-4 py-2 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#2f2f37]"
+                >
+                  Load Sample Exportify CSV
+                </button>
+              </div>
+
+              <div>
+                <label htmlFor="csv-paste-area" className="mb-1.5 block text-[12.5px] font-medium text-[#B8B8C0]">
+                  Or paste Exportify CSV content
+                </label>
+                <textarea
+                  id="csv-paste-area"
+                  rows={5}
+                  value={csvText}
+                  onChange={(e) => setCsvText(e.target.value)}
+                  placeholder="Track URI,Track Name,Artist Name(s),Album Name,Duration (ms)..."
+                  className="w-full rounded-xl border border-[#28282C] bg-[#16161b] p-3 font-mono text-[11.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+                />
+              </div>
+
+              {csvError && (
+                <p className="rounded-xl border border-[#F85038]/35 bg-[#2a1414] px-3.5 py-2.5 text-[12.5px] text-[#F85038]" role="alert">
+                  {csvError}
+                </p>
+              )}
+
+              {csvPreview && (
+                <div className="rounded-xl border border-[#242428] bg-[#121216] p-4">
+                  <div className="mb-3 flex items-center justify-between text-[13px]">
+                    <span className="font-semibold text-[#FCFCFC]">Match preview</span>
+                    <div className="flex items-center gap-2 font-mono text-[12px] tabular-nums">
+                      <span className="text-[#F06078]">{csvPreview.matchedCount} matched</span>
+                      <span className="text-[#707070]" aria-hidden="true">·</span>
+                      <span className="text-[#F85038]">{csvPreview.unmatchedCount} unmatched</span>
+                      {csvPreview.skippedRows > 0 && (
+                        <>
+                          <span className="text-[#707070]" aria-hidden="true">·</span>
+                          <span className="text-[#707070]">{csvPreview.skippedRows} skipped</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="max-h-[190px] divide-y divide-[#1e1e24] overflow-y-auto">
+                    {csvPreview.results.map((r, i) => (
+                      <div key={`${r.row.trackName}-${i}`} className="flex items-center justify-between gap-3 py-2 text-[12.5px]">
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-[#FCFCFC]">{r.row.trackName}</p>
+                          <p className="truncate text-[11.5px] text-[#707070]">{r.row.artistNames}</p>
+                        </div>
+                        {r.matchedTrack ? (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[#F06078]">
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {r.matchReason === 'isrc'
+                                ? `ISRC (${getSourceLabel(r.matchedTrack.source, true)})`
+                                : `Matched (${getSourceLabel(r.matchedTrack.source, true)})`}
+                            </span>
+                          </span>
+                        ) : (
+                          <a
+                            href={getSpotifyWebUrl({
+                              spotifyUri: r.row.trackUri,
+                              title: r.row.trackName,
+                              artist: r.row.artistNames,
+                            })}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-[#F85038] hover:underline"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Open in Spotify</span>
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
         <div className="flex items-center justify-end gap-2.5 border-t border-[#202024] px-6 py-4">
           <button
             type="button"
@@ -206,7 +480,25 @@ export function ImportCsvModal({
             Cancel
           </button>
 
-          {!preview ? (
+          {activeTab === 'link' ? (
+            linkPreview && (
+              <button
+                type="button"
+                onClick={() =>
+                  onConfirmImport(
+                    {
+                      ...linkPreview,
+                      playlistName: linkPlaylistName.trim() || linkPreview.playlistName,
+                    },
+                    linkNewTracks
+                  )
+                }
+                className="rounded-full bg-[#D01840] px-5 py-2 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+              >
+                Import Playlist ({linkPreview.totalRows})
+              </button>
+            )
+          ) : !csvPreview ? (
             <button
               type="button"
               onClick={() => runPreview(playlistName, csvText)}
@@ -218,10 +510,15 @@ export function ImportCsvModal({
           ) : (
             <button
               type="button"
-              onClick={() => onConfirmImport({ ...preview, playlistName: playlistName.trim() || preview.playlistName })}
+              onClick={() =>
+                onConfirmImport({
+                  ...csvPreview,
+                  playlistName: playlistName.trim() || csvPreview.playlistName,
+                })
+              }
               className="rounded-full bg-[#D01840] px-5 py-2 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
             >
-              Import Playlist ({preview.totalRows})
+              Import Playlist ({csvPreview.totalRows})
             </button>
           )}
         </div>

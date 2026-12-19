@@ -5,7 +5,8 @@ import { parseCsvLine, parseExportifyCsv, serializeTracksToCsv } from './exporti
 import { buildImportPreview, matchRowToCatalog } from './trackMatcher';
 import { computeSmartShuffleOrder } from './smartShuffle';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from './lyrics';
-import { buildLibraryAlbums } from '../services/musicService';
+import { buildLibraryAlbums, createMockMusicService } from '../services/musicService';
+import { autoMatchUnmatchedTracks } from '../services/autoMatchService';
 import { createOnlineStreamingService } from '../services/onlineStreamingService';
 import { parseYouTubeDurationSec, splitYouTubeTitle, youtubeService } from '../services/youtubeService';
 import { deezerService } from '../services/deezerService';
@@ -20,6 +21,9 @@ import {
   normalizeMiniPlayerCorner,
   normalizeYouTubeMiniPlayerMode,
 } from './miniPlayer';
+import { fetchSpotifyMetadata, parseSpotifyUrl, spotifyImportService } from '../services/spotifyImportService';
+import { theAudioDbService } from '../services/theAudioDbService';
+import { internetArchiveService } from '../services/internetArchiveService';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -238,7 +242,7 @@ test('buildDailyMixes and filterTracksByMood organize playable tracks into mood 
 
   const mixes = buildDailyMixes(catalog, new Set(['a1']));
   assert.equal(mixes.length, 4);
-  assert.equal(mixes[0].accentLabel, 'Live Audius');
+  assert.equal(mixes[0].accentLabel, 'Top Rotation');
   assert.equal(mixes[0].tracks[0].id, 'aud-live-1');
 });
 
@@ -536,7 +540,7 @@ test('YouTube Music is prioritized first in buildDailyMixes and fetchTrendingWit
   ];
 
   const mixes = buildDailyMixes(catalog, new Set(['loc-1']));
-  assert.equal(mixes[0].accentLabel, 'YouTube Music');
+  assert.equal(mixes[0].accentLabel, 'Top Rotation');
   assert.equal(mixes[0].tracks[0].id, 'yt-1');
 
   const service = createOnlineStreamingService();
@@ -624,3 +628,487 @@ test('buildYouTubePlayerVars suppresses cluttered native controls and validates 
   assert.equal(badOrigin.origin, undefined);
 });
 
+test('parseSpotifyUrl accepts public track/album/playlist links and URIs and rejects unsafe URLs', () => {
+  const track = parseSpotifyUrl('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=abc');
+  assert.deepEqual(track, {
+    kind: 'track',
+    id: '4uLU6hMCjMI75M1A2tKUQC',
+    canonicalUrl: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC',
+  });
+
+  const intlAlbum = parseSpotifyUrl('https://open.spotify.com/intl-de/album/4yP0hdKOZPNshxUOjY0cZj');
+  assert.equal(intlAlbum?.kind, 'album');
+  assert.equal(intlAlbum?.id, '4yP0hdKOZPNshxUOjY0cZj');
+
+  const playlistUri = parseSpotifyUrl('spotify:playlist:37i9dQZF1DXcBWIGoYBM5M');
+  assert.equal(playlistUri?.kind, 'playlist');
+  assert.equal(playlistUri?.canonicalUrl, 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M');
+
+  const bareHost = parseSpotifyUrl('open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
+  assert.equal(bareHost?.kind, 'track');
+
+  assert.equal(parseSpotifyUrl('https://evil.example.com/track/4uLU6hMCjMI75M1A2tKUQC'), null);
+  assert.equal(parseSpotifyUrl('javascript:alert(1)'), null);
+  assert.equal(parseSpotifyUrl('https://open.spotify.com/user/someuser'), null);
+  assert.equal(parseSpotifyUrl('https://open.spotify.com/track/short'), null);
+});
+
+test('getSourceLabel and matchRowToCatalog support Internet Archive tracks', () => {
+  assert.equal(getSourceLabel('archive', true), 'Internet Archive');
+
+  const catalog: Track[] = [
+    makeTrack({
+      id: 'arc-night',
+      title: 'Midnight Signal (Remastered)',
+      artist: 'Archive Quartet',
+      durationSec: 215,
+      source: 'archive',
+      streamUrl: 'https://archive.org/download/test/signal.mp3',
+    }),
+  ];
+
+  const match = matchRowToCatalog(
+    {
+      trackName: 'Midnight Signal',
+      artistNames: 'Archive Quartet',
+      albumName: 'Public Sessions',
+      durationMs: 216000,
+    },
+    catalog
+  );
+  assert.equal(match.matchedTrack?.id, 'arc-night');
+  assert.equal(match.matchedTrack?.source, 'archive');
+  assert.equal(match.matchReason, 'normalized');
+
+  const wrongDuration = matchRowToCatalog(
+    {
+      trackName: 'Midnight Signal',
+      artistNames: 'Archive Quartet',
+      albumName: 'Public Sessions',
+      durationMs: 60000,
+    },
+    catalog
+  );
+  assert.equal(wrongDuration.matchedTrack, null);
+});
+
+test('fetchSpotifyMetadata handles metadata-only mapping, private 404s, and rate limits cleanly', async () => {
+  spotifyImportService.clearCache();
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    if (url.includes('4yP0hdKOZPNshxUOjY0cZj')) {
+      return new Response(
+        JSON.stringify({
+          kind: 'album',
+          spotifyId: '4yP0hdKOZPNshxUOjY0cZj',
+          spotifyUrl: 'https://open.spotify.com/album/4yP0hdKOZPNshxUOjY0cZj',
+          name: 'After Hours',
+          subtitle: 'The Weeknd',
+          coverUrl: 'https://i.scdn.co/image/cover123',
+          partial: false,
+          truncated: false,
+          totalReportedTracks: 1,
+          tracks: [
+            {
+              spotifyUri: 'spotify:track:0VjIjW4GlUZAMYd2vXMi3b',
+              title: 'Blinding Lights',
+              artist: 'The Weeknd',
+              album: 'After Hours',
+              durationMs: 200040,
+              audioPreview: 'https://p.scdn.co/mp3-preview/should-be-ignored',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('1111111111111111111111')) {
+      return new Response(JSON.stringify({ error: 'Private playlist' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: 'Rate limited' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const ok = await fetchSpotifyMetadata('https://open.spotify.com/album/4yP0hdKOZPNshxUOjY0cZj');
+    assert.equal(ok.error, undefined);
+    assert.equal(ok.metadata?.tracks.length, 1);
+    assert.equal(ok.metadata?.tracks[0].trackName, 'Blinding Lights');
+    assert.equal(ok.metadata?.tracks[0].coverUrl, 'https://i.scdn.co/image/cover123');
+    // Ensure unexpected audioPreview field is never retained
+    assert.equal('audioPreview' in (ok.metadata?.tracks[0] ?? {}), false);
+
+    const notFound = await fetchSpotifyMetadata('https://open.spotify.com/playlist/1111111111111111111111');
+    assert.equal(notFound.metadata, null);
+    assert.match(notFound.error ?? '', /private/i);
+
+    const rateLimited = await fetchSpotifyMetadata('https://open.spotify.com/playlist/2222222222222222222222');
+    assert.equal(rateLimited.metadata, null);
+    assert.match(rateLimited.error ?? '', /rate/i);
+  } finally {
+    globalThis.fetch = origFetch;
+    spotifyImportService.clearCache();
+  }
+});
+
+test('theAudioDbService proxies /api/audiodb/artist, strips non-HTTPS URLs, and caches results', async () => {
+  theAudioDbService.clearCache();
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    calls += 1;
+    assert.match(String(input), /^\/api\/audiodb\/artist\?name=Daft%20Punk$/);
+    return new Response(
+      JSON.stringify({
+        online: true,
+        artist: {
+          id: '111258',
+          name: 'Daft Punk',
+          thumbUrl: 'https://www.theaudiodb.com/images/media/artist/thumb/dp.jpg',
+          bannerUrl: 'http://insecure.example.com/banner.jpg',
+          logoUrl: 'javascript:alert(1)',
+          bio: 'French electronic duo.',
+          genre: 'House',
+          country: 'France',
+          formedYear: '1992',
+          website: 'https://daftpunk.com',
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const first = await theAudioDbService.fetchArtistProfile('Daft Punk');
+    assert.equal(first.online, true);
+    assert.equal(first.artist?.name, 'Daft Punk');
+    assert.equal(first.artist?.thumbUrl, 'https://www.theaudiodb.com/images/media/artist/thumb/dp.jpg');
+    assert.equal(first.artist?.bannerUrl, undefined);
+    assert.equal(first.artist?.logoUrl, undefined);
+    assert.equal(first.artist?.website, 'https://daftpunk.com/');
+    assert.equal(calls, 1);
+
+    const cached = await theAudioDbService.fetchArtistProfile('Daft Punk');
+    assert.equal(cached.artist?.name, 'Daft Punk');
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    theAudioDbService.clearCache();
+  }
+});
+
+test('searchJamendoTracks never writes Jamendo results to localStorage disk cache', async () => {
+  const service = createOnlineStreamingService();
+  service.clearCache();
+  const origFetch = globalThis.fetch;
+  const origStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const writes: string[] = [];
+
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    get length() {
+      return 0;
+    },
+    clear() {},
+    getItem() {
+      return null;
+    },
+    key() {
+      return null;
+    },
+    removeItem() {},
+    setItem(key: string) {
+      writes.push(key);
+    },
+  };
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        configured: true,
+        online: true,
+        tracks: [
+          makeTrack({
+            id: 'jam-nocache-1',
+            title: 'Stream Only CC',
+            source: 'jamendo',
+            streamUrl: '/api/jamendo/stream/999',
+          }),
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const res = await service.searchJamendoTracks('cc-only');
+    assert.equal(res.tracks.length, 1);
+    assert.equal(
+      writes.some((k) => k.toLowerCase().includes('jamendo')),
+      false
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origStorage === undefined) {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as { localStorage?: Storage }).localStorage = origStorage;
+    }
+    service.clearCache();
+  }
+});
+
+test('internetArchiveService prefers proxy and falls back directly to archive.org on 502', async () => {
+  internetArchiveService.clearCache();
+  const origFetch = globalThis.fetch;
+  const urls: string[] = [];
+
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.startsWith('/api/archive/search')) {
+      return new Response('bad gateway', { status: 502 });
+    }
+    if (url.includes('archive.org/advancedsearch.php')) {
+      return new Response(
+        JSON.stringify({
+          response: {
+            docs: [{ identifier: 'live-session-1', title: 'Live Session', creator: 'Open Trio', year: '2022' }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('archive.org/metadata/live-session-1')) {
+      return new Response(
+        JSON.stringify({
+          files: [
+            { name: 'track01.flac', length: '240' },
+            { name: 'track01.mp3', length: '240' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await internetArchiveService.searchTracks('Open Trio', 2);
+    assert.equal(res.online, true);
+    assert.equal(res.tracks.length, 1);
+    assert.equal(res.tracks[0].source, 'archive');
+    assert.equal(res.tracks[0].streamUrl, 'https://archive.org/download/live-session-1/track01.mp3');
+    assert.equal(res.tracks[0].durationSec, 240);
+    assert.ok(urls.some((u) => u.startsWith('/api/archive/search')));
+    assert.ok(urls.some((u) => u.includes('archive.org/advancedsearch.php')));
+  } finally {
+    globalThis.fetch = origFetch;
+    internetArchiveService.clearCache();
+  }
+});
+
+test('searchWithFallback cascades all the way to Internet Archive and iTunes when earlier sources fail', async () => {
+  const service = createOnlineStreamingService();
+  service.clearCache();
+  youtubeService.clearCache();
+  deezerService.clearCache();
+  internetArchiveService.clearCache();
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    if (url.startsWith('/api/youtube/search')) {
+      return new Response(JSON.stringify({ tracks: [], configured: false, online: true }), { status: 200 });
+    }
+    if (url.includes('api.audius.co')) {
+      return new Response('down', { status: 503 });
+    }
+    if (url.startsWith('/api/jamendo/tracks')) {
+      return new Response(JSON.stringify({ tracks: [], configured: false, online: true }), { status: 200 });
+    }
+    if (url.startsWith('/api/archive/search')) {
+      return new Response(
+        JSON.stringify({
+          online: true,
+          tracks: [
+            makeTrack({
+              id: 'arc-fb-1',
+              title: 'Archive Cascade',
+              source: 'archive',
+              streamUrl: 'https://archive.org/download/demo/a.mp3',
+            }),
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('/api/deezer/search')) {
+      return new Response(JSON.stringify({ tracks: [], online: false }), { status: 502 });
+    }
+    if (url.includes('itunes.apple.com/search')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              trackId: 9001,
+              trackName: 'iTunes Fallback',
+              artistName: 'Pop Star',
+              collectionName: 'Hits',
+              trackTimeMillis: 190000,
+              previewUrl: 'https://audio-ssl.itunes.apple.com/sample.m4a',
+              artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const viaArchive = await service.searchWithFallback('archive-test');
+    assert.equal(viaArchive.source, 'archive');
+    assert.equal(viaArchive.tracks[0].id, 'arc-fb-1');
+  } finally {
+    globalThis.fetch = origFetch;
+    service.clearCache();
+    youtubeService.clearCache();
+    deezerService.clearCache();
+    internetArchiveService.clearCache();
+  }
+
+  // Also verify iTunes final fallback when Archive & Deezer return nothing
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    if (url.startsWith('/api/youtube/search')) {
+      return new Response(JSON.stringify({ tracks: [], configured: false, online: true }), { status: 200 });
+    }
+    if (url.includes('api.audius.co')) {
+      return new Response('down', { status: 503 });
+    }
+    if (url.startsWith('/api/jamendo/tracks')) {
+      return new Response(JSON.stringify({ tracks: [], configured: false, online: true }), { status: 200 });
+    }
+    if (url.startsWith('/api/archive/search')) {
+      return new Response(JSON.stringify({ tracks: [], online: true }), { status: 200 });
+    }
+    if (url.startsWith('/api/deezer/search')) {
+      return new Response(JSON.stringify({ tracks: [], online: false }), { status: 502 });
+    }
+    if (url.includes('itunes.apple.com/search')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              trackId: 9001,
+              trackName: 'iTunes Fallback',
+              artistName: 'Pop Star',
+              collectionName: 'Hits',
+              trackTimeMillis: 190000,
+              previewUrl: 'https://audio-ssl.itunes.apple.com/sample.m4a',
+              artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const viaItunes = await service.searchWithFallback('itunes-test');
+    assert.equal(viaItunes.source, 'itunes');
+    assert.equal(viaItunes.tracks[0].title, 'iTunes Fallback');
+  } finally {
+    globalThis.fetch = origFetch;
+    service.clearCache();
+    youtubeService.clearCache();
+    deezerService.clearCache();
+    internetArchiveService.clearCache();
+  }
+});
+
+test('autoMatchUnmatchedTracks matches local library first, falls back online, rejects wrong durations, and preserves youtubeVideoId', async () => {
+  const unmatchedLocalHit = makeTrack({
+    id: 'imp-1',
+    title: 'Night Glass',
+    artist: 'Sable Drive',
+    durationSec: 210,
+    source: 'imported',
+    playable: false,
+  });
+  const unmatchedLiveHit = makeTrack({
+    id: 'imp-2',
+    title: 'Blinding Lights',
+    artist: 'The Weeknd',
+    durationSec: 200,
+    source: 'imported',
+    playable: false,
+  });
+  const unmatchedBadDur = makeTrack({
+    id: 'imp-3',
+    title: 'Midnight Echo',
+    artist: 'Ghost Duo',
+    durationSec: 200,
+    source: 'imported',
+    playable: false,
+  });
+
+  const catalog: Track[] = [
+    unmatchedLocalHit,
+    unmatchedLiveHit,
+    unmatchedBadDur,
+    makeTrack({ id: 'loc-hit', title: 'Night Glass', artist: 'Sable Drive', durationSec: 211, source: 'local', playable: true }),
+  ];
+
+  const progressSteps: number[] = [];
+  const summary = await autoMatchUnmatchedTracks([unmatchedLocalHit, unmatchedLiveHit, unmatchedBadDur], catalog, {
+    onProgress: (done) => progressSteps.push(done),
+    lookupCandidates: async (_q, title) => {
+      if (title.includes('Blinding')) {
+        return [
+          makeTrack({
+            id: 'yt-bl',
+            title: 'Blinding Lights',
+            artist: 'The Weeknd',
+            durationSec: 200,
+            source: 'youtube',
+            youtubeVideoId: '4NRXx6U8ABQ',
+            playable: true,
+          }),
+        ];
+      }
+      return [
+        makeTrack({
+          id: 'bad-dur',
+          title: 'Midnight Echo',
+          artist: 'Ghost Duo',
+          durationSec: 650,
+          source: 'audius',
+          playable: true,
+        }),
+      ];
+    },
+  });
+
+  assert.equal(summary.checked, 3);
+  assert.equal(summary.matchedCount, 2);
+  assert.ok(progressSteps.includes(3));
+
+  const ytMatch = summary.matches.find((m) => m.unmatchedId === 'imp-2');
+  assert.ok(ytMatch);
+  const service = createMockMusicService();
+  const linked = service.linkUnmatchedTrack(unmatchedLiveHit, { mode: 'audius', matchedTrack: ytMatch.matchedTrack });
+  assert.equal(linked.playable, true);
+  assert.equal(linked.source, 'youtube');
+  assert.equal(linked.youtubeVideoId, '4NRXx6U8ABQ');
+});
