@@ -2,24 +2,33 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AlbumSummary,
   AppSettings,
+  CacheStats,
   EQSettings,
   ImportPreview,
   LibrarySourceFilter,
   LyricLine,
+  MiniPlayerCorner,
   NavRoute,
   Playlist,
+  ProviderStatus,
   RepeatMode,
   RightPanelTab,
   Track,
   UnmatchedLinkPayload,
+  YouTubeMiniPlayerMode,
 } from './types/music';
 import { SEED_TRACKS } from './data/mockCatalog';
 import { createMockMusicService, DEFAULT_EQ, DEFAULT_SETTINGS } from './services/musicService';
 import { onlineStreamingService } from './services/onlineStreamingService';
 import { catalogSearchService } from './services/catalogSearchService';
 import { lyricsService } from './services/lyricsService';
+import { youtubeService } from './services/youtubeService';
+import { deezerService } from './services/deezerService';
+import { fetchProviderStatus } from './services/providerConfigService';
+import { youtubePlayerController } from './services/youtubePlayerService';
 import { audioEngine } from './services/audioEngine';
 import { computeSmartShuffleOrder } from './utils/smartShuffle';
+import { formatCacheSize } from './utils/cacheSharding';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { PlayerBar } from './components/PlayerBar';
@@ -29,7 +38,6 @@ import { ExploreView } from './components/ExploreView';
 import { LibraryView } from './components/LibraryView';
 import { AlbumDetailView } from './components/AlbumDetailView';
 import { ArtistView } from './components/ArtistView';
-import { RadioView } from './components/RadioView';
 import { PlaylistView } from './components/PlaylistView';
 import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
@@ -41,6 +49,7 @@ import {
   SpotifyHandoffModal,
 } from './components/Modals';
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
+import { YouTubeMiniDock } from './components/YouTubeMiniDock';
 
 const musicService = createMockMusicService();
 const SEED_IDS = new Set(SEED_TRACKS.map((t) => t.id));
@@ -58,8 +67,10 @@ export default function App() {
   const currentRoute = history[historyIndex];
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Right dock panel
-  const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  // Right dock panel (docked open by default on wide desktops; drawer closed by default on <1280px)
+  const [rightPanelOpen, setRightPanelOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+  );
   const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('lyrics');
 
   // Playback state
@@ -75,7 +86,21 @@ export default function App() {
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
   const [eq, setEq] = useState<EQSettings>(DEFAULT_EQ);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [cacheUsedMb, setCacheUsedMb] = useState(342);
+  const [providerStatus, setProviderStatus] = useState<ProviderStatus>({
+    youtube: false,
+    jamendo: false,
+    audius: true,
+    radioBrowser: true,
+    deezer: true,
+  });
+  const lastVideoSizeRef = useRef<'compact' | 'expanded'>('compact');
+  const [cacheStats, setCacheStats] = useState<CacheStats>({
+    entries: 0,
+    usedBytes: 0,
+    usedMb: 0,
+    activeBuckets: 0,
+    totalBuckets: 256,
+  });
 
   // Modals & toast feedback
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -91,6 +116,25 @@ export default function App() {
   const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const mainScrollRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
+  }, [currentRoute]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      if (!e.matches) {
+        setRightPanelOpen(false);
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -116,6 +160,7 @@ export default function App() {
       audioEngine.setVolume(initial.volume);
       audioEngine.setCrossfadeSec(initial.settings.crossfadeSec);
       audioEngine.setAudioOutput(initial.settings.audioOutputDevice, initial.settings.wasapiExclusive);
+      setCacheStats(musicService.getCacheStats());
       setHydrated(true);
     });
   }, []);
@@ -130,40 +175,43 @@ export default function App() {
     });
   }, []);
 
-  // Fetch real live music on startup: Audius full 320kbps streams, Top Charts 30s previews, and Radio Browser HTTPS stations
+  // Fetch real live music on startup: YouTube trending, Audius 320kbps, Jamendo proxy, Deezer charts, iTunes previews
   useEffect(() => {
     if (!hydrated) return;
     const controller = new AbortController();
     setLiveStatus('loading');
 
+    fetchProviderStatus(controller.signal).then((status) => {
+      if (!controller.signal.aborted) setProviderStatus(status);
+    });
+
     Promise.all([
+      youtubeService.fetchTrendingMusic(12, controller.signal),
       onlineStreamingService.fetchAudiusTrending(24, controller.signal),
+      onlineStreamingService.searchJamendoTracks('', 16, controller.signal),
+      deezerService.fetchCharts(12, controller.signal),
       catalogSearchService.fetchTopCharts(16, controller.signal),
-      onlineStreamingService.searchRadioStations({ tag: 'electronic', limit: 6 }, controller.signal),
     ])
-      .then(([audRes, chartsRes, radRes]) => {
+      .then(([ytRes, audRes, jamRes, dzrRes, chartsRes]) => {
         if (controller.signal.aborted) return;
-        const incoming = [...audRes.tracks, ...chartsRes.tracks, ...radRes.stations];
+        const incoming = [
+          ...ytRes.tracks,
+          ...audRes.tracks,
+          ...jamRes.tracks,
+          ...dzrRes.tracks,
+          ...chartsRes.tracks,
+        ];
         if (incoming.length > 0) {
           handleAddOnlineTracks(incoming);
         }
         const anyOnline =
+          (ytRes.online && ytRes.tracks.length > 0) ||
           (audRes.online && audRes.tracks.length > 0) ||
-          (chartsRes.online && chartsRes.tracks.length > 0) ||
-          (radRes.online && radRes.stations.length > 0);
+          (jamRes.online && jamRes.tracks.length > 0) ||
+          (dzrRes.online && dzrRes.tracks.length > 0) ||
+          (chartsRes.online && chartsRes.tracks.length > 0);
         setLiveStatus(anyOnline ? 'online' : 'offline');
-
-        // Auto-promote real full-length Audius tracks into the default player/queue before the user presses Play
-        if (!hasUserInteractedPlaybackRef.current) {
-          const defaultTracks = audRes.tracks.length > 0 ? audRes.tracks : chartsRes.tracks;
-          if (defaultTracks.length > 0) {
-            setCurrentTrackId((prev) => (prev === null || prev === 'loc-01' ? defaultTracks[0].id : prev));
-            setQueueIds((prev) =>
-              prev[0] === 'loc-01' ? defaultTracks.slice(0, 12).map((t) => t.id) : prev
-            );
-            setCurrentTimeSec(0);
-          }
-        }
+        setCacheStats(musicService.getCacheStats());
       })
       .catch(() => {
         if (!controller.signal.aborted) setLiveStatus('offline');
@@ -181,6 +229,8 @@ export default function App() {
     const customTracks = tracks.filter((t) => {
       if (!SEED_IDS.has(t.id)) {
         const isEphemeralOnline =
+          t.id.startsWith('yt-') ||
+          t.id.startsWith('dzr-') ||
           t.id.startsWith('aud-live-') ||
           t.id.startsWith('rad-live-') ||
           t.id.startsWith('jam-') ||
@@ -228,7 +278,7 @@ export default function App() {
     return () => controller.abort();
   }, [currentTrack, remoteLyrics]);
 
-  // Debounced unified online search across Audius, iTunes previews/albums, and Radio Browser
+  // Debounced unified online search across YouTube, Audius, Jamendo, Deezer, and iTunes previews/albums
   useEffect(() => {
     if (currentRoute.view !== 'search') return;
     const q = currentRoute.query.trim();
@@ -245,18 +295,35 @@ export default function App() {
 
     const timer = window.setTimeout(() => {
       Promise.all([
+        youtubeService.searchTracks(q, 10, controller.signal),
         onlineStreamingService.searchAudiusTracks(q, 10, controller.signal),
-        catalogSearchService.searchTracks(q, 12, controller.signal),
-        catalogSearchService.searchAlbums(q, 8, controller.signal),
-        onlineStreamingService.searchRadioStations({ query: q, limit: 6 }, controller.signal),
+        onlineStreamingService.searchJamendoTracks(q, 8, controller.signal),
+        deezerService.searchTracks(q, 10, controller.signal),
+        deezerService.searchAlbums(q, 6, controller.signal),
+        catalogSearchService.searchTracks(q, 8, controller.signal),
+        catalogSearchService.searchAlbums(q, 6, controller.signal),
       ])
-        .then(([audRes, itTracksRes, itAlbumsRes, radRes]) => {
+        .then(([ytRes, audRes, jamRes, dzrTracksRes, dzrAlbumsRes, itTracksRes, itAlbumsRes]) => {
           if (controller.signal.aborted) return;
-          const newTracks = [...audRes.tracks, ...itTracksRes.tracks, ...radRes.stations];
+          const newTracks = [
+            ...ytRes.tracks,
+            ...audRes.tracks,
+            ...jamRes.tracks,
+            ...dzrTracksRes.tracks,
+            ...itTracksRes.tracks,
+          ];
           if (newTracks.length > 0) handleAddOnlineTracks(newTracks);
-          setOnlineSearchAlbums(itAlbumsRes.albums);
+
+          const combinedAlbums = [...dzrAlbumsRes.albums, ...itAlbumsRes.albums];
+          setOnlineSearchAlbums(combinedAlbums);
           setOnlineSearchOffline(
-            !audRes.online && !itTracksRes.online && !itAlbumsRes.online && !radRes.online
+            !ytRes.online &&
+              !audRes.online &&
+              !jamRes.online &&
+              !dzrTracksRes.online &&
+              !dzrAlbumsRes.online &&
+              !itTracksRes.online &&
+              !itAlbumsRes.online
           );
         })
         .finally(() => {
@@ -302,6 +369,17 @@ export default function App() {
     if (historyIndex < history.length - 1) setHistoryIndex((i) => i + 1);
   };
 
+  // Helper to route playback to either YouTube IFrame Player or internal VesperAudioEngine
+  const startEngineForTrack = useCallback((track: Track, startSec = 0) => {
+    if (track.source === 'youtube' && track.youtubeVideoId) {
+      audioEngine.suspendForExternalPlayer();
+      youtubePlayerController.loadAndPlay(track.youtubeVideoId, startSec);
+    } else {
+      youtubePlayerController.pause();
+      audioEngine.play(track, startSec);
+    }
+  }, []);
+
   // Playback helpers
   const playTrack = useCallback((track: Track, contextTracks?: Track[]) => {
     if (!track.playable) {
@@ -310,11 +388,10 @@ export default function App() {
     }
 
     hasUserInteractedPlaybackRef.current = true;
-    hasUserInteractedPlaybackRef.current = true;
     setCurrentTrackId(track.id);
     setCurrentTimeSec(0);
     setIsPlaying(true);
-    audioEngine.play(track, 0);
+    startEngineForTrack(track, 0);
 
     setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 12));
 
@@ -324,6 +401,7 @@ export default function App() {
         const shuffled = computeSmartShuffleOrder(playableContext, {
           currentTrackId: track.id,
           fewerRepeats: settings.fewerRepeats,
+          recentlyPlayedIds: recentIds,
         });
         setQueueIds(shuffled.orderedTrackIds);
       } else {
@@ -336,25 +414,29 @@ export default function App() {
         return [track.id, ...prev.filter((id) => id !== track.id)];
       });
     }
-  }, [smartShuffle, settings.fewerRepeats]);
+  }, [smartShuffle, settings.fewerRepeats, recentIds, startEngineForTrack]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
     hasUserInteractedPlaybackRef.current = true;
     if (isPlaying) {
-      audioEngine.pause();
+      if (currentTrack.source === 'youtube') {
+        youtubePlayerController.pause();
+      } else {
+        audioEngine.pause();
+      }
       setIsPlaying(false);
     } else {
-      audioEngine.play(currentTrack, currentTimeSec);
+      startEngineForTrack(currentTrack, currentTimeSec);
       setIsPlaying(true);
     }
-  }, [currentTrack, isPlaying, currentTimeSec]);
+  }, [currentTrack, isPlaying, currentTimeSec, startEngineForTrack]);
 
   const handleNext = useCallback(() => {
     if (queueTracks.length === 0) return;
     if (repeatMode === 'one' && currentTrack) {
       setCurrentTimeSec(0);
-      audioEngine.play(currentTrack, 0);
+      startEngineForTrack(currentTrack, 0);
       setIsPlaying(true);
       return;
     }
@@ -364,19 +446,21 @@ export default function App() {
       setCurrentTrackId(nextTrack.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
-      audioEngine.play(nextTrack, 0);
+      startEngineForTrack(nextTrack, 0);
       setRecentIds((prev) => [nextTrack.id, ...prev.filter((id) => id !== nextTrack.id)].slice(0, 12));
     } else {
+      youtubePlayerController.pause();
       audioEngine.pause();
       setIsPlaying(false);
       setCurrentTimeSec(0);
     }
-  }, [queueTracks, repeatMode, currentTrack, currentTrackId]);
+  }, [queueTracks, repeatMode, currentTrack, currentTrackId, startEngineForTrack]);
 
   const handlePrev = useCallback(() => {
     if (currentTimeSec > 4 && currentTrack) {
       setCurrentTimeSec(0);
-      audioEngine.seek(0);
+      if (currentTrack.source === 'youtube') youtubePlayerController.seek(0);
+      else audioEngine.seek(0);
       return;
     }
     if (queueTracks.length === 0) return;
@@ -386,9 +470,9 @@ export default function App() {
       setCurrentTrackId(prevTrack.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
-      audioEngine.play(prevTrack, 0);
+      startEngineForTrack(prevTrack, 0);
     }
-  }, [currentTimeSec, currentTrack, queueTracks, currentTrackId]);
+  }, [currentTimeSec, currentTrack, queueTracks, currentTrackId, startEngineForTrack]);
 
   const handleNextRef = useRef<() => void>(() => {});
   useEffect(() => {
@@ -406,10 +490,17 @@ export default function App() {
     };
   }, [showToast]);
 
-  // Sync playback clock to real HTMLAudioElement position when streaming real audio; timer fallback for mock local samples
+  // Sync playback clock to real YouTube IFrame / HTMLAudioElement position when streaming; timer fallback for mock local samples
   useEffect(() => {
     if (!isPlaying || !currentTrack || currentTrack.isLive) return;
     const interval = window.setInterval(() => {
+      if (currentTrack.source === 'youtube') {
+        const ytTime = youtubePlayerController.getCurrentTime();
+        if (ytTime !== null) {
+          setCurrentTimeSec(Math.min(currentTrack.durationSec, ytTime));
+        }
+        return;
+      }
       if (audioEngine.hasRealMedia()) {
         const realTime = audioEngine.getCurrentTime();
         if (realTime !== null) {
@@ -429,7 +520,19 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [isPlaying, currentTrack]);
 
-  // Global spacebar play/pause shortcut (ignores form inputs)
+  // Prefetch next queued track ~20s before current track ends for gapless transitions
+  useEffect(() => {
+    if (!isPlaying || !currentTrack || currentTrack.isLive || currentTrack.durationSec <= 0) return;
+    if (currentTrack.durationSec - currentTimeSec > 20) return;
+    const idx = queueTracks.findIndex((t) => t.id === currentTrack.id);
+    const nextTrack =
+      queueTracks[idx + 1] ?? (repeatMode === 'all' ? queueTracks[0] : null);
+    if (nextTrack && nextTrack.id !== currentTrack.id) {
+      audioEngine.prefetch(nextTrack);
+    }
+  }, [isPlaying, currentTrack, currentTimeSec, queueTracks, repeatMode]);
+
+  // Global desktop keyboard shortcuts (ignores form inputs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -440,11 +543,45 @@ export default function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
+      } else if (e.key === 'ArrowRight' && e.shiftKey) {
+        e.preventDefault();
+        handleNext();
+      } else if (e.key === 'ArrowLeft' && e.shiftKey) {
+        e.preventDefault();
+        handlePrev();
+      } else if (e.key === 'ArrowRight' && !e.metaKey && !e.ctrlKey && currentTrack && !currentTrack.isLive) {
+        e.preventDefault();
+        const clamped = Math.max(0, Math.min(currentTrack.durationSec, currentTimeSec + 5));
+        setCurrentTimeSec(clamped);
+        if (currentTrack.source === 'youtube') youtubePlayerController.seek(clamped);
+        else audioEngine.seek(clamped);
+      } else if (e.key === 'ArrowLeft' && !e.metaKey && !e.ctrlKey && currentTrack && !currentTrack.isLive) {
+        e.preventDefault();
+        const clamped = Math.max(0, Math.min(currentTrack.durationSec, currentTimeSec - 5));
+        setCurrentTimeSec(clamped);
+        if (currentTrack.source === 'youtube') youtubePlayerController.seek(clamped);
+        else audioEngine.seek(clamped);
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'm') {
+          setMuted((prev) => {
+            const next = !prev;
+            audioEngine.setMuted(next);
+            youtubePlayerController.setMuted(next);
+            return next;
+          });
+        } else if (lower === 'l') {
+          setRightPanelTab('lyrics');
+          setRightPanelOpen((prev) => (rightPanelTab === 'lyrics' ? !prev : true));
+        } else if (lower === 'q') {
+          setRightPanelTab('queue');
+          setRightPanelOpen((prev) => (rightPanelTab === 'queue' ? !prev : true));
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay]);
+  }, [handleTogglePlay, handleNext, handlePrev, currentTrack, currentTimeSec, rightPanelTab]);
 
   // Lock-screen & OS media key controls (Media Session API)
   useEffect(() => {
@@ -475,7 +612,8 @@ export default function App() {
         if (typeof details.seekTime === 'number' && !currentTrack.isLive) {
           const clamped = Math.max(0, Math.min(currentTrack.durationSec, details.seekTime));
           setCurrentTimeSec(clamped);
-          audioEngine.seek(clamped);
+          if (currentTrack.source === 'youtube') youtubePlayerController.seek(clamped);
+          else audioEngine.seek(clamped);
         }
       });
     } catch {
@@ -483,11 +621,38 @@ export default function App() {
     }
   }, [currentTrack, isPlaying, handleTogglePlay, handlePrev, handleNext]);
 
+  // Keep OS media overlay progress bar synced
+  useEffect(() => {
+    if (
+      typeof navigator === 'undefined' ||
+      !('mediaSession' in navigator) ||
+      typeof navigator.mediaSession.setPositionState !== 'function' ||
+      !currentTrack ||
+      currentTrack.isLive ||
+      currentTrack.durationSec <= 0
+    ) {
+      return;
+    }
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: currentTrack.durationSec,
+        playbackRate: isPlaying ? 1 : 0,
+        position: Math.max(0, Math.min(currentTrack.durationSec, currentTimeSec)),
+      });
+    } catch {
+      // Ignore browsers rejecting position state updates
+    }
+  }, [currentTrack, isPlaying, Math.floor(currentTimeSec)]);
+
   const handleSeek = (sec: number) => {
     if (!currentTrack || currentTrack.isLive) return;
     const clamped = Math.max(0, Math.min(currentTrack.durationSec, sec));
     setCurrentTimeSec(clamped);
-    audioEngine.seek(clamped);
+    if (currentTrack.source === 'youtube') {
+      youtubePlayerController.seek(clamped);
+    } else {
+      audioEngine.seek(clamped);
+    }
   };
 
   const handleVolumeChange = (vol: number) => {
@@ -495,12 +660,15 @@ export default function App() {
     setMuted(vol === 0);
     audioEngine.setVolume(vol);
     audioEngine.setMuted(vol === 0);
+    youtubePlayerController.setVolume(vol);
+    youtubePlayerController.setMuted(vol === 0);
   };
 
   const handleToggleMute = () => {
     const nextMuted = !muted;
     setMuted(nextMuted);
     audioEngine.setMuted(nextMuted);
+    youtubePlayerController.setMuted(nextMuted);
   };
 
   const handleEqChange = (nextEq: EQSettings) => {
@@ -515,9 +683,14 @@ export default function App() {
         const shuffled = computeSmartShuffleOrder(queueTracks, {
           currentTrackId: currentTrackId ?? undefined,
           fewerRepeats: settings.fewerRepeats,
+          recentlyPlayedIds: recentIds,
         });
         setQueueIds(shuffled.orderedTrackIds);
-        showToast('Smart Shuffle enabled — balanced artist spacing.');
+        showToast(
+          settings.fewerRepeats
+            ? 'Smart Shuffle enabled — Fewer Repeats active.'
+            : 'Smart Shuffle enabled — balanced artist spacing.'
+        );
       } else {
         showToast(next ? 'Smart Shuffle enabled.' : 'Smart Shuffle off.');
       }
@@ -530,6 +703,7 @@ export default function App() {
     if (playable.length === 0) return;
     const shuffled = computeSmartShuffleOrder(playable, {
       fewerRepeats: settings.fewerRepeats,
+      recentlyPlayedIds: recentIds,
     });
     setSmartShuffle(true);
     setQueueIds(shuffled.orderedTrackIds);
@@ -539,7 +713,7 @@ export default function App() {
       setCurrentTrackId(first.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
-      audioEngine.play(first, 0);
+      startEngineForTrack(first, 0);
       setRecentIds((prev) => [first.id, ...prev.filter((id) => id !== first.id)].slice(0, 12));
     }
     showToast(`Smart Shuffling ${shuffled.orderedTrackIds.length} tracks.`);
@@ -745,8 +919,17 @@ export default function App() {
       if (typeof patch.fewerRepeats === 'boolean') {
         setSmartShuffle(patch.fewerRepeats);
       }
+      if (patch.youtubeMiniPlayerMode === 'compact' || patch.youtubeMiniPlayerMode === 'expanded') {
+        lastVideoSizeRef.current = patch.youtubeMiniPlayerMode;
+      }
       return next;
     });
+  };
+
+  const handleToggleVideoMiniPlayer = () => {
+    const nextMode: YouTubeMiniPlayerMode =
+      settings.youtubeMiniPlayerMode === 'audio' ? lastVideoSizeRef.current : 'audio';
+    handleUpdateSettings({ youtubeMiniPlayerMode: nextMode });
   };
 
   const handleScanFolder = async (folderPath: string) => {
@@ -757,8 +940,15 @@ export default function App() {
 
   const handleClearCache = async () => {
     const res = await musicService.clearDiskCache();
-    setCacheUsedMb(0);
-    showToast(`Cleared ${res.freedMb} MB of cached audio & artwork.`);
+    setCacheStats(musicService.getCacheStats());
+    const freedLabel = formatCacheSize({
+      entries: 0,
+      usedBytes: res.freedBytes,
+      usedMb: res.freedMb,
+      activeBuckets: 0,
+      totalBuckets: 256,
+    });
+    showToast(`Cleared ${freedLabel} of cached metadata, lyrics & API responses.`);
   };
 
   const handleSearchChange = (q: string) => {
@@ -819,7 +1009,7 @@ export default function App() {
             onOpenAddLocal={() => setAddLocalOpen(true)}
           />
 
-          <main className="min-h-0 flex-1 overflow-y-auto bg-[#070709]">
+          <main ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto bg-[#070709]">
             {currentRoute.view === 'home' && (
               <HomeView
                 tracks={tracks}
@@ -844,7 +1034,6 @@ export default function App() {
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 likedTrackIds={likedTrackIds}
-                jamendoClientId={settings.jamendoClientId}
                 initialOnlineQuery={exploreSeedQuery}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
@@ -924,17 +1113,6 @@ export default function App() {
               />
             )}
 
-            {currentRoute.view === 'radio' && (
-              <RadioView
-                tracks={tracks}
-                currentTrackId={currentTrackId}
-                isPlaying={isPlaying}
-                onPlayTrack={playTrack}
-                onTogglePlay={handleTogglePlay}
-                onAddOnlineTracks={handleAddOnlineTracks}
-              />
-            )}
-
             {currentRoute.view === 'playlist' && activePlaylist && (
               <PlaylistView
                 playlist={activePlaylist}
@@ -985,7 +1163,8 @@ export default function App() {
             {currentRoute.view === 'settings' && (
               <SettingsView
                 settings={settings}
-                cacheUsedMb={cacheUsedMb}
+                cacheStats={cacheStats}
+                providerStatus={providerStatus}
                 onUpdateSettings={handleUpdateSettings}
                 onScanFolder={handleScanFolder}
                 onClearCache={handleClearCache}
@@ -995,24 +1174,31 @@ export default function App() {
         </div>
 
         {rightPanelOpen && (
-          <RightPanel
-            tab={rightPanelTab}
-            currentTrack={currentTrack}
-            currentTimeSec={currentTimeSec}
-            lyrics={activeLyrics}
-            queueTracks={queueTracks}
-            smartShuffle={smartShuffle}
-            onTabChange={setRightPanelTab}
-            onClose={() => setRightPanelOpen(false)}
-            onSeek={handleSeek}
-            onPlayFromQueue={(t) => playTrack(t)}
-            onMoveQueueItem={handleMoveQueueItem}
-            onReorderQueueItem={handleReorderQueueItem}
-            onRemoveQueueItem={handleRemoveQueueItem}
-            onClearQueue={handleClearQueue}
-            onToggleSmartShuffle={handleToggleSmartShuffle}
-            onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
-          />
+          <>
+            <div
+              className="fixed inset-x-0 top-0 bottom-[84px] z-30 bg-black/55 backdrop-blur-[2px] xl:hidden"
+              aria-hidden="true"
+              onClick={() => setRightPanelOpen(false)}
+            />
+            <RightPanel
+              tab={rightPanelTab}
+              currentTrack={currentTrack}
+              currentTimeSec={currentTimeSec}
+              lyrics={activeLyrics}
+              queueTracks={queueTracks}
+              smartShuffle={smartShuffle}
+              onTabChange={setRightPanelTab}
+              onClose={() => setRightPanelOpen(false)}
+              onSeek={handleSeek}
+              onPlayFromQueue={(t) => playTrack(t)}
+              onMoveQueueItem={handleMoveQueueItem}
+              onReorderQueueItem={handleReorderQueueItem}
+              onRemoveQueueItem={handleRemoveQueueItem}
+              onClearQueue={handleClearQueue}
+              onToggleSmartShuffle={handleToggleSmartShuffle}
+              onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
+            />
+          </>
         )}
       </div>
 
@@ -1042,7 +1228,50 @@ export default function App() {
         onToggleRightPanel={handleToggleRightPanel}
         onEqChange={handleEqChange}
         onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
+        videoMiniPlayerOpen={settings.youtubeMiniPlayerMode !== 'audio'}
+        onToggleVideoMiniPlayer={handleToggleVideoMiniPlayer}
       />
+
+      {/* Persistent YouTube IFrame Host & Optional Draggable Mini-Player */}
+      {currentTrack &&
+        currentTrack.source === 'youtube' &&
+        currentTrack.youtubeVideoId && (
+          <YouTubeMiniDock
+            track={currentTrack}
+            isPlaying={isPlaying}
+            currentTimeSec={currentTimeSec}
+            durationSec={currentTrack.durationSec}
+            volume={volume}
+            muted={muted}
+            rightPanelOpen={rightPanelOpen}
+            mode={settings.youtubeMiniPlayerMode}
+            corner={settings.youtubeMiniPlayerCorner}
+            onStateChange={(state) => {
+              if (state === 'playing') setIsPlaying(true);
+              else if (state === 'paused') setIsPlaying(false);
+              else if (state === 'ended') handleNextRef.current();
+            }}
+            onError={(msg) => showToast(msg)}
+            onDuration={(dur) => {
+              setTracks((prev) =>
+                prev.map((t) =>
+                  t.id === currentTrack.id && t.durationSec !== dur
+                    ? { ...t, durationSec: dur }
+                    : t
+                )
+              );
+            }}
+            onTogglePlay={handleTogglePlay}
+            onSeek={handleSeek}
+            onToggleMute={handleToggleMute}
+            onModeChange={(nextMode: YouTubeMiniPlayerMode) =>
+              handleUpdateSettings({ youtubeMiniPlayerMode: nextMode })
+            }
+            onCornerChange={(nextCorner: MiniPlayerCorner) =>
+              handleUpdateSettings({ youtubeMiniPlayerCorner: nextCorner })
+            }
+          />
+        )}
 
       {/* Fullscreen Lyrics Overlay */}
       {fullscreenLyricsOpen && currentTrack && (

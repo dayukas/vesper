@@ -1,0 +1,208 @@
+import type { AlbumSummary, AlbumTrackItem, Track } from '../types/music';
+import { normalizeText } from '../utils/formatters';
+
+const CACHE_KEY = 'vesper_deezer_cache_v1';
+const CACHE_TTL_MS = 1000 * 60 * 30; // 30 minutes
+
+interface CacheEntry<T> {
+  ts: number;
+  data: T;
+}
+
+const memCache = new Map<string, CacheEntry<unknown>>();
+
+function readCache<T>(key: string): T | null {
+  const mem = memCache.get(key) as CacheEntry<T> | undefined;
+  if (mem && Date.now() - mem.ts < CACHE_TTL_MS) return mem.data;
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const all = JSON.parse(raw) as Record<string, CacheEntry<unknown>>;
+    const entry = all[key] as CacheEntry<T> | undefined;
+    if (entry && Date.now() - entry.ts < CACHE_TTL_MS) {
+      memCache.set(key, entry);
+      return entry.data;
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return null;
+}
+
+function writeCache<T>(key: string, data: T): void {
+  const entry: CacheEntry<T> = { ts: Date.now(), data };
+  memCache.set(key, entry);
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    const all = raw ? (JSON.parse(raw) as Record<string, CacheEntry<unknown>>) : {};
+    all[key] = entry;
+    const keys = Object.keys(all);
+    if (keys.length > 40) {
+      keys
+        .sort((a, b) => all[a].ts - all[b].ts)
+        .slice(0, keys.length - 40)
+        .forEach((k) => delete all[k]);
+    }
+    localStorage.setItem(CACHE_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export interface DeezerService {
+  fetchCharts(limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
+  searchTracks(query: string, limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
+  searchAlbums(query: string, limit?: number, signal?: AbortSignal): Promise<{ albums: AlbumSummary[]; online: boolean }>;
+  fetchAlbumTracks(
+    albumId: string,
+    signal?: AbortSignal
+  ): Promise<{ tracks: AlbumTrackItem[]; coverUrl?: string; year?: number; online: boolean }>;
+  fetchArtistCatalog(
+    artistName: string,
+    signal?: AbortSignal
+  ): Promise<{ tracks: Track[]; albums: AlbumSummary[]; online: boolean }>;
+  clearCache(): void;
+}
+
+/**
+ * Typed Deezer Public API adapter (album metadata, covers, charts, and 30s previews).
+ * Routes through `/api/deezer/*` to avoid browser CORS blocks and fails gracefully when unavailable.
+ * Ready to swap 1:1 with direct Rust/Tauri `reqwest` commands later.
+ */
+export function createDeezerService(): DeezerService {
+  return {
+    async fetchCharts(limit = 16, signal?: AbortSignal) {
+      const cacheKey = `dzr:charts:${limit}`;
+      const cached = readCache<Track[]>(cacheKey);
+      if (cached) return { tracks: cached, online: true };
+
+      try {
+        const res = await fetch(`/api/deezer/charts?limit=${encodeURIComponent(String(limit))}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return { tracks: [], online: false };
+        const json = (await res.json()) as { tracks?: Track[]; online?: boolean };
+        const tracks = Array.isArray(json.tracks) ? json.tracks : [];
+        if (tracks.length > 0) writeCache(cacheKey, tracks);
+        return { tracks, online: json.online !== false };
+      } catch {
+        return { tracks: [], online: false };
+      }
+    },
+
+    async searchTracks(query: string, limit = 12, signal?: AbortSignal) {
+      const clean = query.trim();
+      if (!clean) return { tracks: [], online: true };
+
+      const cacheKey = `dzr:tracks:${normalizeText(clean)}:${limit}`;
+      const cached = readCache<Track[]>(cacheKey);
+      if (cached) return { tracks: cached, online: true };
+
+      try {
+        const params = new URLSearchParams({ q: clean, limit: String(limit) });
+        const res = await fetch(`/api/deezer/search/tracks?${params.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return { tracks: [], online: false };
+        const json = (await res.json()) as { tracks?: Track[]; online?: boolean };
+        const tracks = Array.isArray(json.tracks) ? json.tracks : [];
+        if (tracks.length > 0) writeCache(cacheKey, tracks);
+        return { tracks, online: json.online !== false };
+      } catch {
+        return { tracks: [], online: false };
+      }
+    },
+
+    async searchAlbums(query: string, limit = 8, signal?: AbortSignal) {
+      const clean = query.trim();
+      if (!clean) return { albums: [], online: true };
+
+      const cacheKey = `dzr:albums:${normalizeText(clean)}:${limit}`;
+      const cached = readCache<AlbumSummary[]>(cacheKey);
+      if (cached) return { albums: cached, online: true };
+
+      try {
+        const params = new URLSearchParams({ q: clean, limit: String(limit) });
+        const res = await fetch(`/api/deezer/search/albums?${params.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return { albums: [], online: false };
+        const json = (await res.json()) as { albums?: AlbumSummary[]; online?: boolean };
+        const albums = Array.isArray(json.albums) ? json.albums : [];
+        if (albums.length > 0) writeCache(cacheKey, albums);
+        return { albums, online: json.online !== false };
+      } catch {
+        return { albums: [], online: false };
+      }
+    },
+
+    async fetchAlbumTracks(albumId: string, signal?: AbortSignal) {
+      const cleanId = albumId.trim();
+      if (!/^\d{1,15}$/.test(cleanId)) return { tracks: [], online: false };
+
+      const cacheKey = `dzr:album:${cleanId}`;
+      const cached = readCache<{ tracks: AlbumTrackItem[]; coverUrl?: string; year?: number }>(cacheKey);
+      if (cached) return { ...cached, online: true };
+
+      try {
+        const res = await fetch(`/api/deezer/album/${encodeURIComponent(cleanId)}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return { tracks: [], online: false };
+        const json = (await res.json()) as {
+          tracks?: AlbumTrackItem[];
+          coverUrl?: string;
+          year?: number;
+          online?: boolean;
+        };
+        const payload = {
+          tracks: Array.isArray(json.tracks) ? json.tracks : [],
+          coverUrl: json.coverUrl,
+          year: json.year,
+        };
+        if (payload.tracks.length > 0) writeCache(cacheKey, payload);
+        return { ...payload, online: json.online !== false };
+      } catch {
+        return { tracks: [], online: false };
+      }
+    },
+
+    async fetchArtistCatalog(artistName: string, signal?: AbortSignal) {
+      const clean = artistName.trim();
+      if (!clean) return { tracks: [], albums: [], online: true };
+
+      const [tracksRes, albumsRes] = await Promise.all([
+        this.searchTracks(clean, 12, signal),
+        this.searchAlbums(clean, 8, signal),
+      ]);
+      const norm = normalizeText(clean);
+      const filteredTracks = tracksRes.tracks.filter(
+        (t) => normalizeText(t.artist).includes(norm) || norm.includes(normalizeText(t.artist))
+      );
+      const filteredAlbums = albumsRes.albums.filter(
+        (a) => normalizeText(a.artist).includes(norm) || norm.includes(normalizeText(a.artist))
+      );
+
+      return {
+        tracks: filteredTracks.length > 0 ? filteredTracks : tracksRes.tracks,
+        albums: filteredAlbums.length > 0 ? filteredAlbums : albumsRes.albums,
+        online: tracksRes.online || albumsRes.online,
+      };
+    },
+
+    clearCache() {
+      memCache.clear();
+      try {
+        localStorage.removeItem(CACHE_KEY);
+      } catch {
+        // noop
+      }
+    },
+  };
+}
+
+export const deezerService = createDeezerService();

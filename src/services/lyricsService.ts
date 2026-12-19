@@ -76,8 +76,59 @@ export function parseLrcLyrics(lrc: string): LyricLine[] {
 }
 
 interface LrcLibResponse {
+  trackName?: string;
+  artistName?: string;
+  albumName?: string;
+  duration?: number;
   syncedLyrics?: string | null;
   plainLyrics?: string | null;
+}
+
+/**
+ * Strictly pick the best LRCLIB candidate from a fuzzy `/api/search` response.
+ * Prevents B-sides, covers, or wrong-length live recordings from hijacking synced lyrics.
+ */
+export function pickBestLrcMatch(
+  candidates: LrcLibResponse[],
+  track: { title: string; artist: string; durationSec: number; isPreview?: boolean }
+): LrcLibResponse | null {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const targetTitle = normalizeText(track.title);
+  const targetArtist = normalizeText(track.artist.split(',')[0] ?? track.artist);
+  if (!targetTitle || !targetArtist) return null;
+
+  const valid = candidates.filter((item) => {
+    if (!item || (!item.syncedLyrics && !item.plainLyrics)) return false;
+    const itemTitle = item.trackName ? normalizeText(item.trackName) : '';
+    const itemArtist = item.artistName ? normalizeText(item.artistName.split(',')[0] ?? item.artistName) : '';
+    if (!itemTitle || !itemArtist) return false;
+
+    const titleMatches = itemTitle === targetTitle;
+    const artistMatches =
+      itemArtist === targetArtist ||
+      itemArtist.includes(targetArtist) ||
+      targetArtist.includes(itemArtist);
+    if (!titleMatches || !artistMatches) return false;
+
+    if (!track.isPreview && track.durationSec > 0 && typeof item.duration === 'number' && item.duration > 0) {
+      return Math.abs(item.duration - track.durationSec) <= 5;
+    }
+    return true;
+  });
+
+  if (valid.length === 0) return null;
+  // Prefer synced lyrics and closest duration match
+  valid.sort((a, b) => {
+    const syncDiff = (b.syncedLyrics ? 1 : 0) - (a.syncedLyrics ? 1 : 0);
+    if (syncDiff !== 0) return syncDiff;
+    if (track.durationSec > 0 && !track.isPreview) {
+      const da = typeof a.duration === 'number' ? Math.abs(a.duration - track.durationSec) : 99;
+      const db = typeof b.duration === 'number' ? Math.abs(b.duration - track.durationSec) : 99;
+      return da - db;
+    }
+    return 0;
+  });
+  return valid[0];
 }
 
 export interface LyricsService {
@@ -87,14 +138,15 @@ export interface LyricsService {
 
 /**
  * Free, key-free synced lyrics service powered by LRCLIB.
- * Safely caches results and falls back to an empty list when unavailable.
+ * Uses exact `/api/get` lookup first, with strictly validated `/api/search` fallback.
  */
 export function createLyricsService(): LyricsService {
   return {
     async fetchSyncedLyrics(track: Track, signal?: AbortSignal): Promise<LyricLine[]> {
       if (track.isLive || !track.title.trim() || !track.artist.trim()) return [];
 
-      const cacheKey = `${normalizeText(track.artist)}::${normalizeText(track.title)}`;
+      const durBucket = track.isPreview ? 'prev' : String(Math.round(track.durationSec || 0));
+      const cacheKey = `${normalizeText(track.artist)}::${normalizeText(track.title)}::${durBucket}`;
       const cached = readCache(cacheKey);
       if (cached) {
         return sanitizeLyricsForDuration(cached, track.durationSec);
@@ -118,10 +170,11 @@ export function createLyricsService(): LyricsService {
         let data: LrcLibResponse | null = null;
         if (res.ok) {
           data = (await res.json()) as LrcLibResponse;
-        } else {
-          // Fallback fuzzy search when exact album/duration differs
+        } else if (res.status === 404) {
+          // Strict fallback when album tag differs slightly — never blindly accept results[0]
           const searchParams = new URLSearchParams({
-            q: `${track.artist} ${track.title}`.trim(),
+            track_name: track.title,
+            artist_name: track.artist,
           });
           const sRes = await fetch(`${LRCLIB_BASE}/search?${searchParams.toString()}`, {
             signal,
@@ -129,12 +182,12 @@ export function createLyricsService(): LyricsService {
           });
           if (sRes.ok) {
             const arr = (await sRes.json()) as LrcLibResponse[];
-            data = arr.find((item) => item.syncedLyrics) ?? arr[0] ?? null;
+            data = pickBestLrcMatch(arr, track);
           }
         }
 
         if (!data) {
-          writeCache(cacheKey, []);
+          if (res.status === 404) writeCache(cacheKey, []);
           return [];
         }
 

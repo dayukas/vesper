@@ -28,6 +28,8 @@ class VesperAudioEngine {
   private outputDevice = 'System Default Output';
   private wasapiExclusive = false;
   private activeSourceUrl: string | null = null;
+  private prefetchAudio: HTMLAudioElement | null = null;
+  private prefetchedUrl: string | null = null;
   private usingCorsBypass = false;
   private fadeTimer: number | null = null;
   private errorHandler: ((message: string) => void) | null = null;
@@ -344,6 +346,13 @@ class VesperAudioEngine {
     if (this.fallbackAudio) this.fallbackAudio.pause();
   }
 
+  /** Halt internal HTMLAudio/WebAudio playback when handing off to the official YouTube IFrame Player. */
+  public suspendForExternalPlayer() {
+    this.pause();
+    this.activeSourceUrl = null;
+    this.usingCorsBypass = false;
+  }
+
   public seek(sec: number) {
     if (!this.activeSourceUrl || this.currentTrack?.isLive) return;
     const targetEl = this.usingCorsBypass ? this.fallbackAudio : this.htmlAudio;
@@ -366,6 +375,32 @@ class VesperAudioEngine {
 
   public hasRealMedia(): boolean {
     return Boolean(this.activeSourceUrl);
+  }
+
+  /**
+   * Warm the next queued track's HTTP stream ~15–20s before the current track finishes
+   * so advancing feels instant (mirrors the planned Rust byte-range prefetcher).
+   */
+  public prefetch(track: Track | null) {
+    if (typeof window === 'undefined' || !track || track.isLive || !track.playable) return;
+    const mediaUrl = track.blobUrl || track.streamUrl || null;
+    if (!mediaUrl || mediaUrl === this.activeSourceUrl || mediaUrl === this.prefetchedUrl) return;
+    try {
+      if (!this.prefetchAudio) {
+        this.prefetchAudio = new Audio();
+        this.prefetchAudio.preload = 'auto';
+        this.prefetchAudio.muted = true;
+      }
+      this.prefetchedUrl = mediaUrl;
+      this.prefetchAudio.src = mediaUrl;
+      this.prefetchAudio.load();
+    } catch {
+      // Ignore prefetch errors silently
+    }
+  }
+
+  public getPrefetchedUrl(): string | null {
+    return this.prefetchedUrl;
   }
 
   public setVolume(vol: number) {

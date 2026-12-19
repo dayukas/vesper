@@ -1,6 +1,7 @@
 import type {
   AlbumSummary,
   AppSettings,
+  CacheStats,
   EQSettings,
   ImportPreview,
   LyricLine,
@@ -12,14 +13,21 @@ import type {
   UnmatchedLinkPayload,
 } from '../types/music';
 import { SEED_LIKED_IDS, SEED_LYRICS, SEED_PLAYLISTS, SEED_RECENT_IDS, SEED_TRACKS } from '../data/mockCatalog';
-import { parseExportifyCsv } from '../utils/exportifyParser';
+import { parseExportifyCsv, serializeTracksToCsv } from '../utils/exportifyParser';
 import { buildImportPreview } from '../utils/trackMatcher';
 import { normalizeText } from '../utils/formatters';
 import { sanitizeLyricsForDuration } from '../utils/lyrics';
+import { computeLocalCacheStats } from '../utils/cacheSharding';
+import {
+  normalizeMiniPlayerCorner,
+  normalizeYouTubeMiniPlayerMode,
+} from '../utils/miniPlayer';
 import { musicBrainzService } from './musicBrainzService';
 import { onlineStreamingService } from './onlineStreamingService';
 import { catalogSearchService } from './catalogSearchService';
 import { lyricsService } from './lyricsService';
+import { youtubeService } from './youtubeService';
+import { deezerService } from './deezerService';
 
 const STORAGE_KEY = 'vesper_library_state_v1';
 
@@ -41,16 +49,17 @@ export const AUDIO_OUTPUT_DEVICES = [
 export const DEFAULT_SETTINGS: AppSettings = {
   localFolders: ['~/Music/FLAC', '~/Music/WAV'],
   diskCacheLimitMb: 1024,
-  jamendoClientId: '',
   audioOutputDevice: AUDIO_OUTPUT_DEVICES[0],
   wasapiExclusive: false,
   crossfadeSec: 3,
   fewerRepeats: true,
+  youtubeMiniPlayerMode: 'audio',
+  youtubeMiniPlayerCorner: 'bottom-right',
 };
 
 /**
  * Clean service contract designed to swap 1:1 with Tauri v2 `invoke(...)` commands
- * backed by a Rust library indexer, SQLite cache, and Audius/radio HTTP client.
+ * backed by a Rust library indexer, SQLite cache, and HTTP proxy clients.
  */
 export interface MusicService {
   loadInitialState(): Promise<{
@@ -80,7 +89,8 @@ export interface MusicService {
   linkUnmatchedTrack(track: Track, payload: UnmatchedLinkPayload): Track;
   scanLocalFolder(folderPath: string): Promise<Track[]>;
   reorderQueue(queueIds: string[], fromIndex: number, toIndex: number): string[];
-  clearDiskCache(): Promise<{ freedMb: number }>;
+  getCacheStats(): CacheStats;
+  clearDiskCache(): Promise<{ freedBytes: number; freedMb: number }>;
 }
 
 function readPersistedState(): Partial<PersistedLibraryState> | null {
@@ -107,10 +117,6 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
         ? saved.localFolders
         : DEFAULT_SETTINGS.localFolders,
     diskCacheLimitMb: limit,
-    jamendoClientId:
-      typeof saved?.jamendoClientId === 'string'
-        ? saved.jamendoClientId.trim()
-        : DEFAULT_SETTINGS.jamendoClientId,
     audioOutputDevice:
       typeof saved?.audioOutputDevice === 'string' && saved.audioOutputDevice.trim()
         ? saved.audioOutputDevice
@@ -127,6 +133,8 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
       typeof saved?.fewerRepeats === 'boolean'
         ? saved.fewerRepeats
         : DEFAULT_SETTINGS.fewerRepeats,
+    youtubeMiniPlayerMode: normalizeYouTubeMiniPlayerMode(saved?.youtubeMiniPlayerMode),
+    youtubeMiniPlayerCorner: normalizeMiniPlayerCorner(saved?.youtubeMiniPlayerCorner),
   };
 }
 
@@ -148,20 +156,24 @@ export function createMockMusicService(): MusicService {
           const override = customTracks.find((c) => c && c.id === seed.id);
           return override ? { ...seed, ...override, blobUrl: undefined } : seed;
         }),
-        ...customTracks.filter((t) => t && t.id && !seedIds.has(t.id)),
+        ...customTracks.filter((t) => t && t.id && !seedIds.has(t.id) && t.source !== 'radio' && !t.id.startsWith('rad-')),
       ];
 
-      const playlists = Array.isArray(saved?.playlists) && saved.playlists.length > 0
+      const rawPlaylists = Array.isArray(saved?.playlists) && saved.playlists.length > 0
         ? saved.playlists
         : SEED_PLAYLISTS;
+      const playlists = rawPlaylists
+        .filter((p) => p.id !== 'pl-nocturne-radio')
+        .map((p) => ({
+          ...p,
+          trackIds: p.trackIds.filter((id) => !id.startsWith('rad-')),
+        }));
 
-      const likedTrackIds = Array.isArray(saved?.likedTrackIds)
-        ? saved.likedTrackIds
-        : SEED_LIKED_IDS;
+      const likedTrackIds = (Array.isArray(saved?.likedTrackIds) ? saved.likedTrackIds : SEED_LIKED_IDS)
+        .filter((id) => !id.startsWith('rad-'));
 
-      const recentlyPlayedIds = Array.isArray(saved?.recentlyPlayedIds)
-        ? saved.recentlyPlayedIds
-        : SEED_RECENT_IDS;
+      const recentlyPlayedIds = (Array.isArray(saved?.recentlyPlayedIds) ? saved.recentlyPlayedIds : SEED_RECENT_IDS)
+        .filter((id) => !id.startsWith('rad-'));
 
       const settings = mergeSettings(saved?.settings);
 
@@ -255,6 +267,7 @@ export function createMockMusicService(): MusicService {
           source: 'imported',
           playable: false,
           spotifyUri: result.row.trackUri,
+          isrc: result.row.isrc,
           formatLabel: 'Exportify CSV',
           genre: result.row.genres?.split(',')[0]?.trim() || 'Imported',
           year: yearMatch ? Number(yearMatch[0]) : undefined,
@@ -293,30 +306,18 @@ export function createMockMusicService(): MusicService {
       const items = playlist.trackIds
         .map((id) => byId.get(id))
         .filter((t): t is Track => Boolean(t));
-
-      const escape = (val: string) => `"${val.replace(/"/g, '""')}"`;
-      const header = 'Track URI,Track Name,Artist Name(s),Album Name,Duration (ms),Release Date,Genres';
-      const rows = items.map((t) =>
-        [
-          escape(t.spotifyUri ?? ''),
-          escape(t.title),
-          escape(t.artist),
-          escape(t.album),
-          String(Math.round((t.durationSec || 0) * 1000)),
-          escape(t.year ? String(t.year) : ''),
-          escape(t.genre),
-        ].join(',')
-      );
-      return [header, ...rows].join('\n');
+      return serializeTracksToCsv(items);
     },
 
     findAudiusCandidates(track: Track, catalog: Track[], filterQuery = ''): Track[] {
-      const audiusTracks = catalog.filter((t) => t.source === 'audius' && t.playable);
+      const streamTracks = catalog.filter(
+        (t) => (t.source === 'audius' || t.source === 'jamendo') && t.playable
+      );
       const q = normalizeText(filterQuery);
       const targetGenre = normalizeText(track.genre);
       const targetTokens = new Set(normalizeText(`${track.title} ${track.artist}`).split(' ').filter(Boolean));
 
-      const scored = audiusTracks
+      const scored = streamTracks
         .filter((candidate) => {
           if (!q) return true;
           return normalizeText(`${candidate.title} ${candidate.artist} ${candidate.album} ${candidate.genre}`).includes(q);
@@ -341,7 +342,7 @@ export function createMockMusicService(): MusicService {
       if (payload.mode === 'audius') {
         return {
           ...track,
-          source: 'audius',
+          source: payload.matchedTrack.source === 'jamendo' ? 'jamendo' : 'audius',
           playable: true,
           matchedTrackId: payload.matchedTrack.id,
           streamUrl: payload.matchedTrack.streamUrl,
@@ -439,12 +440,19 @@ export function createMockMusicService(): MusicService {
       return next;
     },
 
-    async clearDiskCache(): Promise<{ freedMb: number }> {
+    getCacheStats(): CacheStats {
+      return computeLocalCacheStats();
+    },
+
+    async clearDiskCache(): Promise<{ freedBytes: number; freedMb: number }> {
+      const before = computeLocalCacheStats();
       musicBrainzService.clearCache();
       onlineStreamingService.clearCache();
       catalogSearchService.clearCache();
       lyricsService.clearCache();
-      return { freedMb: 342 };
+      youtubeService.clearCache();
+      deezerService.clearCache();
+      return { freedBytes: before.usedBytes, freedMb: before.usedMb };
     },
   };
 }
@@ -453,7 +461,15 @@ export function createMockMusicService(): MusicService {
 export function buildLibraryAlbums(tracks: Track[]): AlbumSummary[] {
   const map = new Map<string, AlbumSummary>();
   for (const t of tracks) {
-    if (t.source === 'radio' || t.source === 'imported' || t.source === 'preview') continue;
+    if (
+      t.source === 'radio' ||
+      t.source === 'imported' ||
+      t.source === 'preview' ||
+      t.source === 'deezer' ||
+      t.source === 'youtube'
+    ) {
+      continue;
+    }
     const key = `${normalizeText(t.album)}::${normalizeText(t.artist)}`;
     const existing = map.get(key);
     if (existing) {

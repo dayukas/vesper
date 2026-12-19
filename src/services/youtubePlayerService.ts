@@ -1,0 +1,298 @@
+/**
+ * Decoupled controller for the official YouTube IFrame Player API.
+ * Keeps playback, seeking, volume, and lifecycle events cleanly behind src/services/
+ * so the mini-player dock and bottom PlayerBar stay perfectly synchronized.
+ */
+
+import { buildYouTubePlayerVars } from '../utils/miniPlayer';
+
+export interface YTPlayerInstance {
+  loadVideoById(options: { videoId: string; startSeconds?: number } | string): void;
+  cueVideoById(options: { videoId: string; startSeconds?: number } | string): void;
+  playVideo(): void;
+  pauseVideo(): void;
+  stopVideo(): void;
+  seekTo(seconds: number, allowSeekAhead?: boolean): void;
+  setVolume(volume0to100: number): void;
+  mute(): void;
+  unMute(): void;
+  getCurrentTime(): number;
+  getDuration(): number;
+  getPlayerState(): number;
+  destroy(): void;
+}
+
+interface YTNamespace {
+  Player: new (
+    element: HTMLElement | string,
+    options: {
+      height?: string | number;
+      width?: string | number;
+      videoId?: string;
+      playerVars?: Record<string, string | number>;
+      events?: {
+        onReady?: (event: { target: YTPlayerInstance }) => void;
+        onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
+        onError?: (event: { data: number }) => void;
+      };
+    }
+  ) => YTPlayerInstance;
+  PlayerState: {
+    UNSTARTED: number;
+    ENDED: number;
+    PLAYING: number;
+    PAUSED: number;
+    BUFFERING: number;
+    CUED: number;
+  };
+}
+
+declare global {
+  interface Window {
+    YT?: YTNamespace;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let apiLoadPromise: Promise<YTNamespace> | null = null;
+
+export function loadYouTubeIframeApi(): Promise<YTNamespace> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('YouTube IFrame API requires a browser window.'));
+  }
+  if (window.YT?.Player) {
+    return Promise.resolve(window.YT);
+  }
+  if (apiLoadPromise) return apiLoadPromise;
+
+  apiLoadPromise = new Promise<YTNamespace>((resolve, reject) => {
+    const prevCallback = window.onYouTubeIframeAPIReady;
+    const timeout = window.setTimeout(() => {
+      apiLoadPromise = null;
+      reject(new Error('Timed out loading YouTube IFrame Player API.'));
+    }, 12000);
+
+    window.onYouTubeIframeAPIReady = () => {
+      window.clearTimeout(timeout);
+      if (typeof prevCallback === 'function') prevCallback();
+      if (window.YT?.Player) {
+        resolve(window.YT);
+      } else {
+        apiLoadPromise = null;
+        reject(new Error('YouTube IFrame API failed to initialize.'));
+      }
+    };
+
+    const existingScript = document.querySelector('script[src="https://www.youtube.com/iframe_api"]');
+    if (!existingScript) {
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      script.onerror = () => {
+        window.clearTimeout(timeout);
+        apiLoadPromise = null;
+        reject(new Error('Failed to load YouTube IFrame script.'));
+      };
+      document.head.appendChild(script);
+    }
+  });
+
+  return apiLoadPromise;
+}
+
+export function getYouTubeErrorMessage(code: number): string {
+  switch (code) {
+    case 2:
+      return 'Invalid YouTube video ID.';
+    case 5:
+      return 'YouTube HTML5 playback error.';
+    case 100:
+      return 'This YouTube track was removed or is private.';
+    case 101:
+    case 150:
+      return 'Owner disabled embedded playback for this video — opening fallback.';
+    default:
+      return 'YouTube playback unavailable for this track.';
+  }
+}
+
+export interface YouTubePlayerCallbacks {
+  onStateChange?: (state: 'playing' | 'paused' | 'ended' | 'buffering') => void;
+  onError?: (code: number, message: string) => void;
+  onDuration?: (durationSec: number) => void;
+}
+
+class VesperYouTubeController {
+  private player: YTPlayerInstance | null = null;
+  private ready = false;
+  private pendingVideoId: string | null = null;
+  private pendingStartSec = 0;
+  private pendingAutoPlay = false;
+  private volume = 72;
+  private muted = false;
+  private callbacks: YouTubePlayerCallbacks = {};
+  private activeVideoId: string | null = null;
+
+  public setCallbacks(callbacks: YouTubePlayerCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  public async mount(container: HTMLElement): Promise<void> {
+    if (this.player) return;
+    const YT = await loadYouTubeIframeApi();
+    if (this.player) return;
+
+    this.player = new YT.Player(container, {
+      width: '100%',
+      height: '100%',
+      videoId: this.pendingVideoId || undefined,
+      playerVars: buildYouTubePlayerVars(
+        this.pendingAutoPlay,
+        typeof window !== 'undefined' ? window.location.origin : undefined
+      ),
+      events: {
+        onReady: (ev) => {
+          this.ready = true;
+          ev.target.setVolume(this.volume);
+          if (this.muted) ev.target.mute();
+          else ev.target.unMute();
+          if (this.pendingVideoId) {
+            this.activeVideoId = this.pendingVideoId;
+            if (this.pendingAutoPlay) {
+              ev.target.loadVideoById({
+                videoId: this.pendingVideoId,
+                startSeconds: Math.max(0, this.pendingStartSec),
+              });
+            } else {
+              ev.target.cueVideoById({
+                videoId: this.pendingVideoId,
+                startSeconds: Math.max(0, this.pendingStartSec),
+              });
+            }
+          }
+        },
+        onStateChange: (ev) => {
+          const state = ev.data;
+          if (state === YT.PlayerState.PLAYING) {
+            const dur = ev.target.getDuration();
+            if (Number.isFinite(dur) && dur > 0) {
+              this.callbacks.onDuration?.(Math.round(dur));
+            }
+            this.callbacks.onStateChange?.('playing');
+          } else if (state === YT.PlayerState.PAUSED) {
+            this.callbacks.onStateChange?.('paused');
+          } else if (state === YT.PlayerState.ENDED) {
+            this.callbacks.onStateChange?.('ended');
+          } else if (state === YT.PlayerState.BUFFERING) {
+            this.callbacks.onStateChange?.('buffering');
+          }
+        },
+        onError: (ev) => {
+          this.callbacks.onError?.(ev.data, getYouTubeErrorMessage(ev.data));
+        },
+      },
+    });
+  }
+
+  public destroy() {
+    if (this.player) {
+      try {
+        this.player.destroy();
+      } catch {
+        // Ignore teardown issues
+      }
+      this.player = null;
+    }
+    this.ready = false;
+    this.activeVideoId = null;
+  }
+
+  public loadAndPlay(videoId: string, startSec = 0) {
+    this.pendingVideoId = videoId;
+    this.pendingStartSec = startSec;
+    this.pendingAutoPlay = true;
+
+    if (!this.player || !this.ready) return;
+    if (this.activeVideoId === videoId) {
+      if (startSec > 0) this.player.seekTo(startSec, true);
+      this.player.playVideo();
+      return;
+    }
+    this.activeVideoId = videoId;
+    this.player.loadVideoById({ videoId, startSeconds: Math.max(0, startSec) });
+  }
+
+  public resume() {
+    this.pendingAutoPlay = true;
+    if (this.player && this.ready) {
+      this.player.playVideo();
+    }
+  }
+
+  public pause() {
+    this.pendingAutoPlay = false;
+    if (this.player && this.ready) {
+      try {
+        this.player.pauseVideo();
+      } catch {
+        // Ignore if not loaded yet
+      }
+    }
+  }
+
+  public seek(sec: number) {
+    this.pendingStartSec = sec;
+    if (this.player && this.ready) {
+      try {
+        this.player.seekTo(Math.max(0, sec), true);
+      } catch {
+        // Ignore seek while buffering
+      }
+    }
+  }
+
+  public setVolume(vol0to1: number) {
+    this.volume = Math.round(Math.max(0, Math.min(1, vol0to1)) * 100);
+    if (this.player && this.ready) {
+      try {
+        this.player.setVolume(this.volume);
+      } catch {
+        // noop
+      }
+    }
+  }
+
+  public setMuted(muted: boolean) {
+    this.muted = muted;
+    if (this.player && this.ready) {
+      try {
+        if (muted) this.player.mute();
+        else this.player.unMute();
+      } catch {
+        // noop
+      }
+    }
+  }
+
+  public getCurrentTime(): number | null {
+    if (!this.player || !this.ready) return null;
+    try {
+      const t = this.player.getCurrentTime();
+      return Number.isFinite(t) ? t : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public getDuration(): number | null {
+    if (!this.player || !this.ready) return null;
+    try {
+      const d = this.player.getDuration();
+      return Number.isFinite(d) && d > 0 ? d : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export const youtubePlayerController = new VesperYouTubeController();

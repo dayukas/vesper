@@ -12,6 +12,8 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Video,
+  VideoOff,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -46,6 +48,8 @@ interface PlayerBarProps {
   onToggleRightPanel: (tab: RightPanelTab) => void;
   onEqChange: (eq: EQSettings) => void;
   onOpenFullscreenLyrics?: () => void;
+  videoMiniPlayerOpen?: boolean;
+  onToggleVideoMiniPlayer?: () => void;
 }
 
 export function PlayerBar({
@@ -73,6 +77,8 @@ export function PlayerBar({
   onToggleRightPanel,
   onEqChange,
   onOpenFullscreenLyrics,
+  videoMiniPlayerOpen = false,
+  onToggleVideoMiniPlayer,
 }: PlayerBarProps) {
   const [eqOpen, setEqOpen] = useState(false);
 
@@ -86,9 +92,19 @@ export function PlayerBar({
 
   return (
     <footer
-      className="relative grid h-[84px] shrink-0 grid-cols-[1fr_minmax(380px,540px)_1fr] items-center gap-4 border-t border-[#202024] bg-[#09090E] px-5"
+      className="relative z-30 grid h-[84px] shrink-0 grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] items-center gap-3 border-t border-white/[0.07] bg-[#09090E]/95 px-4 backdrop-blur-md lg:gap-4 lg:px-5"
       aria-label="Audio transport controls"
     >
+      {/* Ambient edge glow derived from active track */}
+      {currentTrack && isPlaying && (
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-[1px] opacity-85"
+          style={{
+            background: `linear-gradient(90deg, transparent 5%, ${currentTrack.artwork.palette[2] ?? '#F06078'} 50%, transparent 95%)`,
+          }}
+          aria-hidden="true"
+        />
+      )}
       {/* Left: Now Playing Info */}
       <div className="flex min-w-0 items-center gap-3.5">
         {currentTrack ? (
@@ -140,7 +156,7 @@ export function PlayerBar({
             </button>
           </>
         ) : (
-          <p className="text-[13px] text-[#707070]">Select a track or station to start listening.</p>
+          <p className="text-[13px] text-[#707070]">Select a track to start listening.</p>
         )}
       </div>
 
@@ -183,7 +199,9 @@ export function PlayerBar({
             onClick={onTogglePlay}
             disabled={!currentTrack}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-transform duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35"
+            className={`flex h-10 w-10 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 ${
+              isPlaying ? 'shadow-[0_0_20px_rgba(240,96,120,0.45)]' : ''
+            }`}
           >
             {isPlaying ? (
               <Pause className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
@@ -267,8 +285,37 @@ export function PlayerBar({
         </div>
       </div>
 
-      {/* Right: Lyrics, Queue, EQ, Volume */}
+      {/* Right: Video Toggle, Lyrics, Queue, EQ, Volume */}
       <div className="relative flex items-center justify-end gap-1.5">
+        {currentTrack?.source === 'youtube' && currentTrack.youtubeVideoId && onToggleVideoMiniPlayer && (
+          <button
+            type="button"
+            onClick={onToggleVideoMiniPlayer}
+            aria-pressed={videoMiniPlayerOpen}
+            aria-label={
+              videoMiniPlayerOpen
+                ? 'Hide video mini-player and keep playing audio'
+                : 'Show YouTube video mini-player'
+            }
+            title={
+              videoMiniPlayerOpen
+                ? 'Hide video (audio keeps playing)'
+                : 'Show video mini-player'
+            }
+            className={`rounded-full p-2 transition-colors ${
+              videoMiniPlayerOpen
+                ? 'bg-[#242428] text-[#F06078]'
+                : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+            }`}
+          >
+            {videoMiniPlayerOpen ? (
+              <Video className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <VideoOff className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onToggleRightPanel('lyrics')}
@@ -335,7 +382,7 @@ export function PlayerBar({
             )}
           </button>
 
-          <div className="group/range relative flex h-4 w-[96px] items-center">
+          <div className="group/range relative hidden h-4 w-[78px] items-center lg:flex lg:w-[96px]">
             <div className="h-1 w-full overflow-hidden rounded-full bg-[#242428]">
               <div
                 className="h-full rounded-full bg-[#FCFCFC] transition-[width] duration-75 group-hover/range:bg-[#F06078]"

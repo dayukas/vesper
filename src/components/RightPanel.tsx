@@ -110,9 +110,19 @@ export function RightPanel({
 
   return (
     <aside
-      className="flex w-[312px] shrink-0 flex-col border-l border-[#202024] bg-[#09090E]"
+      className="fixed top-0 right-0 bottom-[84px] z-40 flex w-[304px] shrink-0 flex-col border-l border-white/[0.07] bg-[#09090E]/96 shadow-2xl backdrop-blur-xl xl:static xl:z-auto xl:w-[312px] xl:shadow-none xl:backdrop-blur-none"
       aria-label={tab === 'lyrics' ? 'Synced lyrics panel' : 'Play queue panel'}
     >
+      {/* Subtle ambient glow tinted from active track artwork */}
+      {currentTrack && (
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-44 opacity-25"
+          style={{
+            background: `radial-gradient(ellipse at 50% 0%, ${currentTrack.artwork.palette[2] ?? '#D01840'} 0%, transparent 72%)`,
+          }}
+          aria-hidden="true"
+        />
+      )}
       {/* Panel Header */}
       <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#202024] px-4">
         <div className="flex items-center gap-1 rounded-full bg-[#151519] p-1" role="tablist">
@@ -264,13 +274,22 @@ export function RightPanel({
             {currentTrack && (
               <div className="mb-5">
                 <p className="mb-2 text-[11.5px] font-semibold text-[#707070]">Now Playing</p>
-                <div className="flex items-center gap-3 rounded-xl border border-[#2c1b22] bg-[#161014] p-2.5">
-                  <Artwork
-                    artwork={currentTrack.artwork}
-                    alt={currentTrack.album}
-                    sizeClass="w-11 h-11"
-                    roundedClass="rounded-lg"
-                  />
+                <div className="flex items-center gap-3 rounded-xl border border-[#F06078]/25 bg-gradient-to-r from-[#1d1116] to-[#131116] p-2.5 shadow-inner">
+                  <div className="relative shrink-0">
+                    <Artwork
+                      artwork={currentTrack.artwork}
+                      alt={currentTrack.album}
+                      sizeClass="w-11 h-11"
+                      roundedClass="rounded-lg"
+                    />
+                    <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/35">
+                      <div className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">
+                        <span className="eq-bar-1 h-full w-[2.5px] rounded-full bg-[#FCFCFC]" />
+                        <span className="eq-bar-2 h-full w-[2.5px] rounded-full bg-[#F06078]" />
+                        <span className="eq-bar-3 h-full w-[2.5px] rounded-full bg-[#FCFCFC]" />
+                      </div>
+                    </div>
+                  </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[13.5px] font-semibold text-[#F06078]">
                       {currentTrack.title}

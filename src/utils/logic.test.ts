@@ -6,8 +6,20 @@ import { buildImportPreview, matchRowToCatalog } from './trackMatcher';
 import { computeSmartShuffleOrder } from './smartShuffle';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from './lyrics';
 import { buildLibraryAlbums } from '../services/musicService';
-import { parseLrcLyrics } from '../services/lyricsService';
+import { createOnlineStreamingService } from '../services/onlineStreamingService';
+import { parseYouTubeDurationSec, splitYouTubeTitle, youtubeService } from '../services/youtubeService';
+import { deezerService } from '../services/deezerService';
+import { getYouTubeErrorMessage } from '../services/youtubePlayerService';
+import { parseLrcLyrics, pickBestLrcMatch } from '../services/lyricsService';
+import { getCacheShardBucket, formatCacheSize } from './cacheSharding';
 import { buildDailyMixes, filterTracksByMood } from './mixGenerator';
+import {
+  buildYouTubePlayerVars,
+  clampMiniPlayerPosition,
+  getMiniPlayerDimensions,
+  normalizeMiniPlayerCorner,
+  normalizeYouTubeMiniPlayerMode,
+} from './miniPlayer';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -174,10 +186,12 @@ test('sanitizeLyricsForDuration rescales timestamps exceeding track duration', (
   assert.deepEqual(sanitizeLyricsForDuration(valid, 238), valid);
 });
 
-test('getSourceLabel returns exact user-facing badges including Jamendo, Preview, and Metadata Only', () => {
+test('getSourceLabel returns exact user-facing badges including YouTube, Jamendo, Deezer, Preview, and Metadata Only', () => {
   assert.equal(getSourceLabel('local', true), 'Local');
+  assert.equal(getSourceLabel('youtube', true), 'YouTube');
   assert.equal(getSourceLabel('audius', true), 'Audius');
   assert.equal(getSourceLabel('jamendo', true), 'Jamendo');
+  assert.equal(getSourceLabel('deezer', true), 'Deezer');
   assert.equal(getSourceLabel('preview', true), 'Preview');
   assert.equal(getSourceLabel('radio', true), 'Radio');
   assert.equal(getSourceLabel('imported', false), 'Metadata Only');
@@ -228,4 +242,385 @@ test('buildDailyMixes and filterTracksByMood organize playable tracks into mood 
   assert.equal(mixes[0].tracks[0].id, 'aud-live-1');
 });
 
+test('searchJamendoTracks proxies through /api/jamendo/tracks without exposing any API key', async () => {
+  const service = createOnlineStreamingService();
+  service.clearCache();
+
+  const origFetch = globalThis.fetch;
+  let requestedUrl = '';
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    requestedUrl = String(input);
+    return new Response(
+      JSON.stringify({
+        configured: true,
+        online: true,
+        tracks: [
+          {
+            id: 'jam-123',
+            title: 'Signal Drift',
+            artist: 'Unit Artist',
+            album: 'CC Sessions',
+            durationSec: 195,
+            source: 'jamendo',
+            playable: true,
+            streamUrl: '/api/jamendo/stream/123',
+            formatLabel: 'Jamendo · CC MP3',
+            genre: 'Ambient',
+            plays: 0,
+            addedAt: '2026-12-19',
+            artwork: { palette: ['#160c14', '#381a2c', '#f06078'], motif: 'waves' },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const popular = await service.searchJamendoTracks('');
+    assert.equal(popular.configured, true);
+    assert.equal(popular.online, true);
+    assert.equal(popular.tracks.length, 1);
+    assert.equal(popular.tracks[0].source, 'jamendo');
+    assert.match(requestedUrl, /^\/api\/jamendo\/tracks\?/);
+    assert.doesNotMatch(requestedUrl, /client_id=/);
+
+    const searched = await service.searchJamendoTracks('ambient');
+    assert.equal(searched.configured, true);
+    assert.match(requestedUrl, /^\/api\/jamendo\/tracks\?/);
+    assert.match(requestedUrl, /q=ambient/);
+    assert.doesNotMatch(requestedUrl, /client_id=/);
+  } finally {
+    globalThis.fetch = origFetch;
+    service.clearCache();
+  }
+});
+
+test('exportifyParser round-trips ISRC values cleanly', () => {
+  const csv = serializeTracksToCsv([
+    {
+      spotifyUri: 'spotify:track:isrc1',
+      isrc: 'USRC17607839',
+      title: 'Midnight Glass',
+      artist: 'Daft Punk',
+      album: 'Discovery',
+      durationSec: 215,
+      year: 2001,
+      genre: 'Electronic',
+    },
+  ]);
+  const parsed = parseExportifyCsv(csv);
+  assert.equal(parsed.rows.length, 1);
+  assert.equal(parsed.rows[0].isrc, 'USRC17607839');
+  assert.equal(parsed.rows[0].trackName, 'Midnight Glass');
+});
+
+test('matchRowToCatalog matches ISRC first, includes Jamendo, and rejects wild duration mismatches', () => {
+  const catalog: Track[] = [
+    makeTrack({ id: 'jam-1', title: 'Different Radio Title', artist: 'CC Artist', isrc: 'FRZ110000123', durationSec: 198, source: 'jamendo' }),
+    makeTrack({ id: 'dj-mix', title: 'Amber Echo', artist: 'Mira', durationSec: 840, source: 'audius' }),
+    makeTrack({ id: 'jam-exact', title: 'Open Road', artist: 'Nora Vane', durationSec: 204, source: 'jamendo' }),
+  ];
+
+  // ISRC matches even when title/artist differ slightly
+  const byIsrc = matchRowToCatalog(
+    { isrc: 'fr-z11-000-0123', trackName: 'Radio Title', artistNames: 'CC Artist', albumName: 'LP', durationMs: 198000 },
+    catalog
+  );
+  assert.equal(byIsrc.matchedTrack?.id, 'jam-1');
+  assert.equal(byIsrc.matchReason, 'isrc');
+
+  // Jamendo tracks participate in title/artist matching
+  const jamMatch = matchRowToCatalog(
+    { trackName: 'Open Road', artistNames: 'Nora Vane', albumName: 'LP', durationMs: 205000 },
+    catalog
+  );
+  assert.equal(jamMatch.matchedTrack?.id, 'jam-exact');
+
+  // 14-minute DJ mix must NOT falsely match a 3:30 studio track
+  const rejected = matchRowToCatalog(
+    { trackName: 'Amber Echo', artistNames: 'Mira', albumName: 'LP', durationMs: 210000 },
+    catalog
+  );
+  assert.equal(rejected.matchedTrack, null);
+  assert.equal(rejected.matchReason, 'unmatched');
+});
+
+test('pickBestLrcMatch rejects unrelated B-sides and wrong-duration entries', () => {
+  const candidates = [
+    { trackName: 'Wrong B-Side', artistName: 'Sable Drive', duration: 210, syncedLyrics: '[00:01.00] nope' },
+    { trackName: 'Night Glass', artistName: 'Sable Drive', duration: 480, syncedLyrics: '[07:00.00] live jam' },
+    { trackName: 'Night Glass', artistName: 'Sable Drive', duration: 211, syncedLyrics: '[00:05.00] real line' },
+  ];
+  const chosen = pickBestLrcMatch(candidates, {
+    title: 'Night Glass',
+    artist: 'Sable Drive',
+    durationSec: 210,
+  });
+  assert.ok(chosen);
+  assert.equal(chosen.duration, 211);
+  assert.equal(chosen.syncedLyrics, '[00:05.00] real line');
+
+  const none = pickBestLrcMatch(
+    [{ trackName: 'Wrong B-Side', artistName: 'Other Artist', duration: 210, syncedLyrics: '[00:01.00] bad' }],
+    { title: 'Night Glass', artist: 'Sable Drive', durationSec: 210 }
+  );
+  assert.equal(none, null);
+});
+
+test('computeSmartShuffleOrder avoids placing recently played tracks first and supports random mode', () => {
+  const catalog: Track[] = [
+    makeTrack({ id: 't1', artist: 'A', energy: 0.5 }),
+    makeTrack({ id: 't2', artist: 'B', energy: 0.5 }),
+    makeTrack({ id: 't3', artist: 'C', energy: 0.5 }),
+    makeTrack({ id: 't4', artist: 'D', energy: 0.5 }),
+    makeTrack({ id: 't5', artist: 'E', energy: 0.5 }),
+    makeTrack({ id: 't6', artist: 'F', energy: 0.5 }),
+  ];
+  const smart = computeSmartShuffleOrder(catalog, {
+    seed: 101,
+    fewerRepeats: true,
+    recentlyPlayedIds: ['t1', 't2', 't3'],
+  });
+  assert.equal(smart.orderedTrackIds.length, 6);
+  // Most recently played track should not open the fresh queue
+  assert.notEqual(smart.orderedTrackIds[0], 't1');
+
+  const random = computeSmartShuffleOrder(catalog, {
+    seed: 101,
+    mode: 'random',
+    currentTrackId: 't3',
+  });
+  assert.equal(random.orderedTrackIds.length, 6);
+  assert.equal(random.orderedTrackIds[0], 't3');
+});
+
+test('getCacheShardBucket produces 2-char hex shards and formatCacheSize formats cleanly', () => {
+  const bucket = getCacheShardBucket('vesper_online_cache_v1:audius:trending');
+  assert.match(bucket, /^[0-9a-f]{2}$/);
+  assert.equal(formatCacheSize({ entries: 0, usedBytes: 0, usedMb: 0, activeBuckets: 0, totalBuckets: 256 }), '0 KB');
+  assert.equal(formatCacheSize({ entries: 3, usedBytes: 128 * 1024, usedMb: 0.12, activeBuckets: 3, totalBuckets: 256 }), '128 KB');
+  assert.equal(formatCacheSize({ entries: 9, usedBytes: 2 * 1024 * 1024, usedMb: 2.0, activeBuckets: 9, totalBuckets: 256 }), '2.00 MB');
+});
+
+test('searchRadioStations sends lastcheckok=1 to skip broken stations', async () => {
+  const service = createOnlineStreamingService();
+  service.clearCache();
+  const origFetch = globalThis.fetch;
+  let requestedUrl = '';
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    await service.searchRadioStations({ tag: 'ambient', limit: 5 });
+    assert.match(requestedUrl, /lastcheckok=1/);
+    assert.match(requestedUrl, /hidebroken=true/);
+  } finally {
+    globalThis.fetch = origFetch;
+    service.clearCache();
+  }
+});
+
+test('searchWithFallback cascades YouTube -> Audius -> Jamendo -> Deezer cleanly', async () => {
+  const service = createOnlineStreamingService();
+  service.clearCache();
+  youtubeService.clearCache();
+  deezerService.clearCache();
+  const origFetch = globalThis.fetch;
+  const calls: string[] = [];
+
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.startsWith('/api/youtube/search')) {
+      return new Response(JSON.stringify({ tracks: [], configured: false, online: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('api.audius.co')) {
+      return new Response('down', { status: 503 });
+    }
+    if (url.startsWith('/api/jamendo/tracks')) {
+      return new Response(
+        JSON.stringify({
+          configured: true,
+          online: true,
+          tracks: [
+            {
+              id: 'jam-fallback-1',
+              title: 'Fallback Echo',
+              artist: 'Studio Unit',
+              album: 'Jamendo Release',
+              durationSec: 185,
+              source: 'jamendo',
+              playable: true,
+              streamUrl: '/api/jamendo/stream/1',
+              formatLabel: 'Jamendo · CC MP3',
+              genre: 'Ambient',
+              plays: 0,
+              addedAt: '2026-12-19',
+              artwork: { palette: ['#160c14', '#381a2c', '#f06078'], motif: 'waves' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ tracks: [], online: false }), { status: 502 });
+  }) as typeof fetch;
+
+  try {
+    const res = await service.searchWithFallback('ambient');
+    assert.equal(res.online, true);
+    assert.equal(res.source, 'jamendo');
+    assert.equal(res.tracks.length, 1);
+    assert.equal(res.tracks[0].title, 'Fallback Echo');
+    assert.ok(calls.some((u) => u.startsWith('/api/youtube/search')));
+    assert.ok(calls.some((u) => u.includes('api.audius.co')));
+    assert.ok(calls.some((u) => u.startsWith('/api/jamendo/tracks')));
+  } finally {
+    globalThis.fetch = origFetch;
+    service.clearCache();
+    youtubeService.clearCache();
+    deezerService.clearCache();
+  }
+});
+
+test('YouTube duration parser, title splitter, and error messages work cleanly', () => {
+  assert.equal(parseYouTubeDurationSec('PT3M42S'), 222);
+  assert.equal(parseYouTubeDurationSec('PT1H02M05S'), 3725);
+  assert.equal(parseYouTubeDurationSec('PT45S'), 45);
+  assert.equal(parseYouTubeDurationSec('INVALID'), 0);
+
+  const parsed = splitYouTubeTitle('The Weeknd - Blinding Lights (Official Audio)', 'TheWeekndVEVO');
+  assert.equal(parsed.artist, 'The Weeknd');
+  assert.equal(parsed.title, 'Blinding Lights');
+
+  const topicParsed = splitYouTubeTitle('Midnight City', 'M83 - Topic');
+  assert.equal(topicParsed.artist, 'M83');
+  assert.equal(topicParsed.title, 'Midnight City');
+
+  assert.match(getYouTubeErrorMessage(150), /embedded/i);
+  assert.match(getYouTubeErrorMessage(100), /removed|private/i);
+});
+
+test('deezerService gracefully degrades when backend endpoint is unreachable', async () => {
+  deezerService.clearCache();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new Error('CORS blocked');
+  }) as typeof fetch;
+
+  try {
+    const res = await deezerService.searchTracks('Daft Punk');
+    assert.equal(res.online, false);
+    assert.deepEqual(res.tracks, []);
+  } finally {
+    globalThis.fetch = origFetch;
+    deezerService.clearCache();
+  }
+});
+
+test('YouTube Music is prioritized first in buildDailyMixes and fetchTrendingWithFallback', async () => {
+  const catalog = [
+    makeTrack({ id: 'yt-1', youtubeVideoId: 'abc123', title: 'Main Hit', source: 'youtube', streamUrl: undefined, energy: 0.7 }),
+    makeTrack({ id: 'aud-live-1', title: 'Indie Drop', source: 'audius', streamUrl: 'https://example.com/a.mp3', energy: 0.7 }),
+    makeTrack({ id: 'jam-1', title: 'CC Track', source: 'jamendo', streamUrl: 'https://example.com/j.mp3', energy: 0.6 }),
+    makeTrack({ id: 'loc-1', title: 'Vault Track', source: 'local', energy: 0.4 }),
+  ];
+
+  const mixes = buildDailyMixes(catalog, new Set(['loc-1']));
+  assert.equal(mixes[0].accentLabel, 'YouTube Music');
+  assert.equal(mixes[0].tracks[0].id, 'yt-1');
+
+  const service = createOnlineStreamingService();
+  service.clearCache();
+  youtubeService.clearCache();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    if (url.startsWith('/api/youtube/trending')) {
+      return new Response(
+        JSON.stringify({
+          configured: true,
+          online: true,
+          tracks: [
+            makeTrack({ id: 'yt-trend-1', youtubeVideoId: 'xyz789', title: 'Trending YT', source: 'youtube', streamUrl: undefined }),
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ data: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await service.fetchTrendingWithFallback(6);
+    assert.equal(res.online, true);
+    assert.equal(res.source, 'youtube');
+    assert.equal(res.tracks[0].id, 'yt-trend-1');
+  } finally {
+    globalThis.fetch = origFetch;
+    service.clearCache();
+    youtubeService.clearCache();
+  }
+});
+
+test('miniPlayer helpers clamp coordinates inside viewport and normalize preferences safely', () => {
+  assert.equal(normalizeYouTubeMiniPlayerMode('compact'), 'compact');
+  assert.equal(normalizeYouTubeMiniPlayerMode('expanded'), 'expanded');
+  assert.equal(normalizeYouTubeMiniPlayerMode('audio'), 'audio');
+  assert.equal(normalizeYouTubeMiniPlayerMode('invalid'), 'audio');
+
+  assert.equal(normalizeMiniPlayerCorner('bottom-left'), 'bottom-left');
+  assert.equal(normalizeMiniPlayerCorner('top-right'), 'bottom-right');
+
+  const compact = getMiniPlayerDimensions('compact');
+  const expanded = getMiniPlayerDimensions('expanded');
+  assert.ok(compact.width < expanded.width);
+  assert.ok(compact.totalHeight < expanded.totalHeight);
+
+  const clampedOverflow = clampMiniPlayerPosition(
+    { x: 2000, y: 1200 },
+    { width: compact.width, height: compact.totalHeight },
+    { width: 1440, height: 900 },
+    350
+  );
+  assert.equal(clampedOverflow.x, 1440 - 350 - compact.width - 16);
+  assert.equal(clampedOverflow.y, 900 - 84 - compact.totalHeight - 16);
+
+  const clampedNeg = clampMiniPlayerPosition(
+    { x: -120, y: -40 },
+    { width: compact.width, height: compact.totalHeight },
+    { width: 1440, height: 900 },
+    0
+  );
+  assert.equal(clampedNeg.x, 16);
+  assert.equal(clampedNeg.y, 16);
+});
+
+test('buildYouTubePlayerVars suppresses cluttered native controls and validates origin', () => {
+  const vars = buildYouTubePlayerVars(true, 'https://vesper.app');
+  assert.equal(vars.autoplay, 1);
+  assert.equal(vars.controls, 0);
+  assert.equal(vars.iv_load_policy, 3);
+  assert.equal(vars.cc_load_policy, 0);
+  assert.equal(vars.fs, 0);
+  assert.equal(vars.disablekb, 1);
+  assert.equal(vars.rel, 0);
+  assert.equal(vars.origin, 'https://vesper.app');
+
+  const badOrigin = buildYouTubePlayerVars(false, 'javascript:alert(1)');
+  assert.equal(badOrigin.autoplay, 0);
+  assert.equal(badOrigin.origin, undefined);
+});
 

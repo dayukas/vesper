@@ -1,16 +1,16 @@
 import {
   Cloud,
   Compass,
+  Disc3,
   FileUp,
   FolderPlus,
-  HardDrive,
   Heart,
   Home,
   Library,
   Plus,
-  Radio,
   Settings,
   Unlink,
+  Youtube,
 } from 'lucide-react';
 import type { LibrarySourceFilter, NavRoute, Playlist, Track } from '../types/music';
 
@@ -35,9 +35,9 @@ export function Sidebar({
   onOpenCreatePlaylist,
   onOpenAddLocal,
 }: SidebarProps) {
-  const localCount = tracks.filter((t) => t.source === 'local').length;
+  const youtubeCount = tracks.filter((t) => t.source === 'youtube').length;
   const audiusCount = tracks.filter((t) => t.source === 'audius').length;
-  const radioCount = tracks.filter((t) => t.source === 'radio').length;
+  const jamendoCount = tracks.filter((t) => t.source === 'jamendo').length;
   const unmatchedCount = tracks.filter((t) => !t.playable && t.source === 'imported').length;
 
   const trackById = new Map(tracks.map((t) => [t.id, t]));
@@ -48,38 +48,38 @@ export function Sidebar({
   const isFilterActive = (filter: LibrarySourceFilter) =>
     route.view === 'library' && route.sourceFilter === filter;
 
-  const navItems: Array<{ view: 'home' | 'explore' | 'library' | 'radio'; label: string; icon: typeof Home }> = [
+  const navItems: Array<{ view: 'home' | 'explore' | 'library'; label: string; icon: typeof Home }> = [
     { view: 'home', label: 'Home', icon: Home },
     { view: 'explore', label: 'Explore', icon: Compass },
     { view: 'library', label: 'Library', icon: Library },
-    { view: 'radio', label: 'Live Radio', icon: Radio },
   ];
 
-  const sourceItems: Array<{ filter: LibrarySourceFilter; label: string; count: number; icon: typeof HardDrive }> = [
-    { filter: 'local', label: 'Local Files', count: localCount, icon: HardDrive },
+  const sourceItems: Array<{ filter: LibrarySourceFilter; label: string; count: number; icon: typeof Cloud }> = [
+    { filter: 'youtube', label: 'YouTube Music', count: youtubeCount, icon: Youtube },
     { filter: 'audius', label: 'Audius Streams', count: audiusCount, icon: Cloud },
+    { filter: 'jamendo', label: 'Jamendo', count: jamendoCount, icon: Disc3 },
     { filter: 'liked', label: 'Favorites', count: likedCount, icon: Heart },
     { filter: 'unmatched', label: 'Unmatched', count: unmatchedCount, icon: Unlink },
   ];
 
   return (
     <aside
-      className="flex min-h-0 w-[224px] shrink-0 flex-col border-r border-[#202024] bg-[#09090E] select-none"
+      className="flex min-h-0 w-[220px] shrink-0 flex-col border-r border-white/[0.06] bg-[#09090E] select-none xl:w-[232px]"
       aria-label="Primary Sidebar"
     >
       {/* Brand Lockup */}
-      <div className="flex h-[64px] shrink-0 items-center px-5">
+      <div className="flex h-[64px] shrink-0 items-center px-4 xl:px-5">
         <button
           type="button"
           onClick={() => onNavigate({ view: 'home' })}
-          className="flex items-center gap-2.5 text-left focus-visible:outline-offset-4"
+          className="group flex items-center gap-2.5 text-left focus-visible:outline-offset-4"
           aria-label="Vesper Home"
         >
           <span
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#D01840]"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#F06078] via-[#D01840] to-[#98102e] shadow-[0_4px_16px_rgba(208,24,64,0.45)] transition-transform duration-200 group-hover:scale-105"
             aria-hidden="true"
           >
-            <svg viewBox="0 0 24 24" className="h-4 w-4 text-[#FCFCFC]" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <svg viewBox="0 0 24 24" className="h-4 w-4 text-[#FCFCFC]" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M5 6.5 L12 18 L19 6.5" />
             </svg>
           </span>
@@ -105,22 +105,17 @@ export function Sidebar({
                     : onNavigate({ view: item.view })
                 }
                 aria-current={active ? 'page' : undefined}
-                className={`flex w-full items-center gap-3 rounded-full px-3.5 py-2.5 text-[14px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                className={`relative flex w-full items-center gap-3 rounded-full px-3.5 py-2.5 text-[14px] font-medium transition-all duration-150 whitespace-nowrap ${
                   active
-                    ? 'bg-[#242428] text-[#FCFCFC]'
-                    : 'text-[#B8B8C0] hover:bg-[#17171b] hover:text-[#FCFCFC]'
+                    ? 'bg-gradient-to-r from-[#28161d] to-[#202026] text-[#FCFCFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                    : 'text-[#B8B8C0] hover:bg-[#16161c] hover:text-[#FCFCFC]'
                 }`}
               >
                 <Icon
-                  className={`h-[18px] w-[18px] shrink-0 ${active ? 'text-[#F06078]' : 'text-[#B8B8C0]'}`}
+                  className={`h-[18px] w-[18px] shrink-0 ${active ? 'text-[#F06078]' : 'text-[#9e9ea8]'}`}
                   aria-hidden="true"
                 />
                 <span>{item.label}</span>
-                {item.view === 'radio' && (
-                  <span className="ml-auto font-mono text-[11px] text-[#707070] tabular-nums">
-                    {radioCount}
-                  </span>
-                )}
               </button>
             );
           })}

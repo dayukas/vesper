@@ -14,18 +14,30 @@ function tokenJaccard(a: string, b: string): number {
   return union === 0 ? 0 : intersection / union;
 }
 
+function normalizeIsrc(raw?: string): string {
+  return raw ? raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() : '';
+}
+
 /**
- * Match a single Exportify CSV row against playable catalog tracks (local + audius).
+ * Match a single Exportify CSV row against playable catalog tracks (local + jamendo + audius).
+ * Order:
+ *  1. Exact Spotify URI
+ *  2. Exact ISRC (prevents covers, remixes, and live bootlegs from hijacking playlists)
+ *  3. Exact title + artist (within sane duration tolerance when both known)
+ *  4. Normalized title + primary artist (duration tolerance ±12s)
+ *  5. Token Jaccard fuzzy score (strict duration guard ±20s)
  */
 export function matchRowToCatalog(row: ExportifyRow, catalog: Track[]): MatchCandidateResult {
   const playableCatalog = catalog.filter(
-    (t) => t.playable && (t.source === 'local' || t.source === 'audius')
+    (t) => t.playable && (t.source === 'local' || t.source === 'audius' || t.source === 'jamendo')
   );
 
+  const rowIsrc = normalizeIsrc(row.isrc);
   const rawTitle = row.trackName.toLowerCase().trim();
   const rawArtist = row.artistNames.toLowerCase().trim();
   const normTitle = normalizeText(row.trackName);
   const normArtist = normalizeText(row.artistNames.split(',')[0] ?? row.artistNames);
+  const rowDurSec = row.durationMs > 0 ? row.durationMs / 1000 : 0;
 
   // 1. Exact Spotify URI match
   if (row.trackUri) {
@@ -35,38 +47,56 @@ export function matchRowToCatalog(row: ExportifyRow, catalog: Track[]): MatchCan
     }
   }
 
-  // 2. Exact title + artist match
-  const exact = playableCatalog.find(
-    (t) => t.title.toLowerCase().trim() === rawTitle && t.artist.toLowerCase().trim() === rawArtist
-  );
-  if (exact) {
-    return { row, matchedTrack: exact, confidence: 0.99, matchReason: 'exact' };
+  // 2. Exact ISRC match (canonical cross-source recording identifier)
+  if (rowIsrc.length >= 10) {
+    const isrcMatch = playableCatalog.find((t) => normalizeIsrc(t.isrc) === rowIsrc);
+    if (isrcMatch) {
+      return { row, matchedTrack: isrcMatch, confidence: 1, matchReason: 'isrc' };
+    }
   }
 
-  // 3. Normalized title + primary artist match
-  const normalized = playableCatalog.find((t) => {
+  const durationWithin = (candidate: Track, toleranceSec: number): boolean => {
+    if (rowDurSec <= 0 || candidate.durationSec <= 0) return true;
+    return Math.abs(candidate.durationSec - rowDurSec) <= toleranceSec;
+  };
+
+  // 3. Exact title + artist match (prefer closest duration within ±15s)
+  const exactMatches = playableCatalog.filter(
+    (t) =>
+      t.title.toLowerCase().trim() === rawTitle &&
+      t.artist.toLowerCase().trim() === rawArtist &&
+      durationWithin(t, 15)
+  );
+  if (exactMatches.length > 0) {
+    exactMatches.sort((a, b) => Math.abs(a.durationSec - rowDurSec) - Math.abs(b.durationSec - rowDurSec));
+    return { row, matchedTrack: exactMatches[0], confidence: 0.99, matchReason: 'exact' };
+  }
+
+  // 4. Normalized title + primary artist match (reject wild duration mismatches like 14-min DJ mixes)
+  const normMatches = playableCatalog.filter((t) => {
     const tTitle = normalizeText(t.title);
     const tArtist = normalizeText(t.artist.split(',')[0] ?? t.artist);
-    return tTitle === normTitle && tArtist === normArtist;
+    return tTitle === normTitle && tArtist === normArtist && durationWithin(t, 12);
   });
-  if (normalized) {
-    return { row, matchedTrack: normalized, confidence: 0.92, matchReason: 'normalized' };
+  if (normMatches.length > 0) {
+    normMatches.sort((a, b) => Math.abs(a.durationSec - rowDurSec) - Math.abs(b.durationSec - rowDurSec));
+    return { row, matchedTrack: normMatches[0], confidence: 0.92, matchReason: 'normalized' };
   }
 
-  // 4. Token Jaccard fuzzy score with duration sanity bonus
+  // 5. Token Jaccard fuzzy score with strict duration tolerance (±20s)
   let bestTrack: Track | null = null;
   let bestScore = 0;
 
   for (const candidate of playableCatalog) {
+    if (!durationWithin(candidate, 20)) continue;
     const tTitle = normalizeText(candidate.title);
     const tArtist = normalizeText(candidate.artist);
     const titleScore = tokenJaccard(normTitle, tTitle);
     const artistScore = tokenJaccard(normArtist, tArtist);
-    const rowDurSec = row.durationMs / 1000;
-    const durDiff = Math.abs(candidate.durationSec - rowDurSec);
-    const durBonus = durDiff <= 5 ? 0.1 : durDiff <= 15 ? 0.04 : 0;
+    const durDiff = rowDurSec > 0 && candidate.durationSec > 0 ? Math.abs(candidate.durationSec - rowDurSec) : 999;
+    const durBonus = durDiff <= 2 ? 0.14 : durDiff <= 5 ? 0.09 : durDiff <= 12 ? 0.03 : 0;
 
-    const score = titleScore * 0.62 + artistScore * 0.33 + durBonus;
+    const score = titleScore * 0.6 + artistScore * 0.32 + durBonus;
     if (titleScore >= 0.5 && artistScore >= 0.5 && score > bestScore) {
       bestScore = score;
       bestTrack = candidate;

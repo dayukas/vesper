@@ -121,6 +121,7 @@ export function getCoverArtArchiveUrl(releaseGroupId?: string, releaseId?: strin
 interface MbReleaseGroupRaw {
   id: string;
   title: string;
+  disambiguation?: string;
   'primary-type'?: string;
   'first-release-date'?: string;
   'artist-credit'?: Array<{ name?: string; artist?: { name?: string } }>;
@@ -188,7 +189,12 @@ export function createMusicBrainzService(): MusicBrainzService {
       try {
         const url = `${MB_BASE}/release-group/?query=${encodeURIComponent(clean)}&limit=${limit}&fmt=json`;
         const json = await rateLimitedFetchJson<MbReleaseGroupSearchResponse>(url, signal);
-        const groups = json['release-groups'] ?? [];
+        const groups = (json['release-groups'] ?? []).filter((rg) => {
+          const wantsLive = /\b(live|bootleg|concert|session)\b/i.test(clean);
+          if (wantsLive) return true;
+          const disambig = rg.disambiguation ?? '';
+          return !/\b(bootleg|unofficial)\b/i.test(disambig);
+        });
 
         const albums: AlbumSummary[] = groups.map((rg) => {
           const artist =

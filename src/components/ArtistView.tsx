@@ -3,6 +3,8 @@ import { ArrowLeft, Cloud, Loader2, Pause, Play, Shuffle } from 'lucide-react';
 import type { AlbumSummary, Playlist, Track } from '../types/music';
 import { catalogSearchService } from '../services/catalogSearchService';
 import { onlineStreamingService } from '../services/onlineStreamingService';
+import { youtubeService } from '../services/youtubeService';
+import { deezerService } from '../services/deezerService';
 import { normalizeText } from '../utils/formatters';
 import { Artwork } from './Artwork';
 import { TrackTable } from './TrackTable';
@@ -62,10 +64,12 @@ export function ArtistView({
     );
 
     Promise.all([
+      youtubeService.searchTracks(artistName, 8, controller.signal),
       onlineStreamingService.searchAudiusTracks(artistName, 8, controller.signal),
+      deezerService.fetchArtistCatalog(artistName, controller.signal),
       catalogSearchService.fetchArtistCatalog(artistName, controller.signal),
     ])
-      .then(([audiusRes, itunesRes]) => {
+      .then(([ytRes, audiusRes, deezerRes, itunesRes]) => {
         if (controller.signal.aborted) return;
 
         const seen = new Set<string>();
@@ -78,19 +82,34 @@ export function ArtistView({
           }
         };
 
-        // Full streams first (Local & Audius), then official 30s mainstream previews
-        addUnique(localMatches.filter((t) => t.source === 'local' || t.source === 'audius'));
+        // Full streams first (YouTube, Audius, Local), then official 30s previews (Deezer, iTunes)
+        addUnique(ytRes.tracks);
         addUnique(audiusRes.tracks);
+        addUnique(localMatches.filter((t) => t.source === 'youtube' || t.source === 'audius' || t.source === 'local'));
+        addUnique(deezerRes.tracks);
         addUnique(itunesRes.tracks);
         addUnique(localMatches);
 
-        setArtistTracks(merged);
-        setArtistAlbums(itunesRes.albums);
+        const mergedAlbums = [...deezerRes.albums, ...itunesRes.albums];
+        const uniqueAlbums = mergedAlbums.filter(
+          (alb, idx, arr) =>
+            arr.findIndex(
+              (other) => normalizeText(other.title) === normalizeText(alb.title)
+            ) === idx
+        );
 
-        const onlineNew = [...audiusRes.tracks, ...itunesRes.tracks];
+        setArtistTracks(merged);
+        setArtistAlbums(uniqueAlbums);
+
+        const onlineNew = [
+          ...ytRes.tracks,
+          ...audiusRes.tracks,
+          ...deezerRes.tracks,
+          ...itunesRes.tracks,
+        ];
         if (onlineNew.length > 0) onAddOnlineTracks(onlineNew);
 
-        if (!audiusRes.online && !itunesRes.online) {
+        if (!ytRes.online && !audiusRes.online && !deezerRes.online && !itunesRes.online) {
           setOfflineNote('Offline or online catalogs unreachable — showing saved matches only.');
         }
       })

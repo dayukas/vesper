@@ -79,7 +79,7 @@ export function ImportCsvModal({
               Import Exportify CSV
             </h2>
             <p className="mt-0.5 text-[12.5px] text-[#707070]">
-              Matches playlist rows against your local library & Audius catalog. Unmatched tracks link to Spotify.
+              Matches by ISRC first, then title, artist, and duration across Local, Jamendo &amp; Audius. Unmatched tracks link to Spotify.
             </p>
           </div>
           <button
@@ -178,7 +178,11 @@ export function ImportCsvModal({
                     {r.matchedTrack ? (
                       <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[#F06078]">
                         <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Matched ({r.matchedTrack.source})</span>
+                        <span>
+                          {r.matchReason === 'isrc'
+                            ? `ISRC (${r.matchedTrack.source})`
+                            : `Matched (${r.matchedTrack.source})`}
+                        </span>
                       </span>
                     ) : (
                       <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[#F85038]">

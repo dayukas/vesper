@@ -1,10 +1,11 @@
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
 import { normalizeText } from '../utils/formatters';
+import { youtubeService } from './youtubeService';
+import { deezerService } from './deezerService';
 
 const AUDIUS_BASE = 'https://api.audius.co/v1';
 const AUDIUS_APP_NAME = 'vesper';
 const RADIO_BROWSER_BASE = 'https://de1.api.radio-browser.info/json';
-const JAMENDO_BASE = 'https://api.jamendo.com/v3.0';
 const CACHE_KEY = 'vesper_online_cache_v1';
 const CACHE_TTL_MS = 1000 * 60 * 15; // 15 minutes
 
@@ -116,24 +117,6 @@ interface RadioBrowserStationRaw {
   clickcount?: number;
 }
 
-// Jamendo v3 response shape
-interface JamendoTrackRaw {
-  id: string;
-  name: string;
-  duration: number;
-  artist_name: string;
-  album_name?: string;
-  album_image?: string;
-  image?: string;
-  audio: string;
-  releasedate?: string;
-  musicinfo?: {
-    tags?: {
-      genres?: string[];
-    };
-  };
-}
-
 function mapAudiusTrack(raw: AudiusTrackRaw): Track {
   const artworkUrl =
     raw.artwork?.['480x480'] || raw.artwork?.['1000x1000'] || raw.artwork?.['150x150'];
@@ -211,40 +194,14 @@ function mapRadioStation(raw: RadioBrowserStationRaw): Track {
   };
 }
 
-function mapJamendoTrack(raw: JamendoTrackRaw): Track {
-  const yearMatch = raw.releasedate?.match(/\d{4}/);
-  const genre = raw.musicinfo?.tags?.genres?.[0] || 'Creative Commons';
-  return {
-    id: `jam-${raw.id}`,
-    title: raw.name || 'Untitled',
-    artist: raw.artist_name || 'Jamendo Artist',
-    album: raw.album_name || 'Jamendo Release',
-    durationSec: typeof raw.duration === 'number' && raw.duration > 0 ? Math.round(raw.duration) : 200,
-    source: 'jamendo',
-    playable: Boolean(raw.audio),
-    streamUrl: raw.audio,
-    formatLabel: 'Jamendo · CC MP3',
-    genre: genre.charAt(0).toUpperCase() + genre.slice(1),
-    year: yearMatch ? Number(yearMatch[0]) : undefined,
-    energy: 0.58,
-    plays: 0,
-    addedAt: new Date().toISOString().slice(0, 10),
-    synthRootHz: 138.59,
-    artwork: {
-      imageUrl: raw.album_image || raw.image || undefined,
-      palette: ['#160c14', '#381a2c', '#f06078'],
-      motif: deterministicMotif(raw.id),
-      monogram: (raw.name || 'JM').slice(0, 2).toUpperCase(),
-    },
-  };
-}
-
 export interface RadioSearchParams {
   query?: string;
   tag?: string;
   country?: string;
   limit?: number;
 }
+
+export type FallbackSource = 'youtube' | 'audius' | 'jamendo' | 'deezer' | null;
 
 export interface OnlineStreamingService {
   fetchAudiusTrending(limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
@@ -259,18 +216,28 @@ export interface OnlineStreamingService {
   ): Promise<{ stations: Track[]; online: boolean }>;
   searchJamendoTracks(
     query: string,
-    clientId: string,
     limit?: number,
     signal?: AbortSignal
   ): Promise<{ tracks: Track[]; configured: boolean; online: boolean }>;
+  fetchTrendingWithFallback(
+    limit?: number,
+    signal?: AbortSignal
+  ): Promise<{ tracks: Track[]; playlists: Playlist[]; source: FallbackSource; online: boolean }>;
+  searchWithFallback(
+    query: string,
+    limit?: number,
+    signal?: AbortSignal
+  ): Promise<{ tracks: Track[]; source: FallbackSource; online: boolean }>;
   clearCache(): void;
 }
 
 /**
- * Clean typed client for live public streaming APIs:
- * - Audius v1 (no API key)
- * - Radio Browser (no API key)
- * - Jamendo v3 (optional free client_id from Settings)
+ * Clean typed client for Vesper's online streaming providers:
+ * - YouTube Data API v3 (via `/api/youtube/*`, server-side secret, cached 6h)
+ * - Audius v1 (direct keyless 320 kbps audio)
+ * - Jamendo v3 (via `/api/jamendo/*`, server-side secret, key-scrubbed stream URLs)
+ * - Radio Browser (direct keyless live HTTPS stations)
+ * - Deezer Public API (via `/api/deezer/*`, graceful fallback for covers/charts/30s previews)
  *
  * Ready to swap 1:1 with Tauri v2 Rust `invoke(...)` HTTP proxy commands.
  */
@@ -378,6 +345,7 @@ export function createOnlineStreamingService(): OnlineStreamingService {
         const search = new URLSearchParams({
           limit: String(limit),
           hidebroken: 'true',
+          lastcheckok: '1',
           order: 'clickcount',
           reverse: 'true',
         });
@@ -407,35 +375,117 @@ export function createOnlineStreamingService(): OnlineStreamingService {
       }
     },
 
-    async searchJamendoTracks(query: string, clientId: string, limit = 12, signal?: AbortSignal) {
-      const cleanId = clientId.trim();
-      if (!cleanId) {
-        return { tracks: [], configured: false, online: true };
-      }
-      const cleanQuery = query.trim() || 'electronic';
-      const cacheKey = `jamendo:${normalizeText(cleanQuery)}:${limit}`;
+    async searchJamendoTracks(query: string, limit = 16, signal?: AbortSignal) {
+      const cleanQuery = query.trim();
+      const cacheKey = `jamendo:${cleanQuery ? normalizeText(cleanQuery) : '__popular__'}:${limit}`;
       const cached = readCache<Track[]>(cacheKey);
       if (cached) return { tracks: cached, configured: true, online: true };
 
       try {
-        const params = new URLSearchParams({
-          client_id: cleanId,
-          format: 'json',
-          limit: String(limit),
-          namesearch: cleanQuery,
-          include: 'musicinfo',
-          audioformat: 'mp32',
+        const params = new URLSearchParams({ limit: String(limit) });
+        if (cleanQuery) params.set('q', cleanQuery);
+        const res = await fetch(`/api/jamendo/tracks?${params.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
         });
-        const url = `${JAMENDO_BASE}/tracks/?${params.toString()}`;
-        const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-        if (!res.ok) throw new Error(`Jamendo HTTP ${res.status}`);
-        const json = (await res.json()) as { results?: JamendoTrackRaw[] };
-        const tracks = (json.results ?? []).filter((t) => t && t.id && t.audio).map(mapJamendoTrack);
-        writeCache(cacheKey, tracks);
-        return { tracks, configured: true, online: true };
+        if (!res.ok) return { tracks: [], configured: true, online: false };
+        const json = (await res.json()) as {
+          tracks?: Track[];
+          configured?: boolean;
+          online?: boolean;
+        };
+        const tracks = Array.isArray(json.tracks) ? json.tracks : [];
+        const configured = json.configured !== false;
+        const online = json.online !== false;
+        if (configured && online && tracks.length > 0) writeCache(cacheKey, tracks);
+        return { tracks, configured, online };
       } catch {
         return { tracks: [], configured: true, online: false };
       }
+    },
+
+    async fetchTrendingWithFallback(limit = 16, signal?: AbortSignal) {
+      const [yt, audPlaylists] = await Promise.all([
+        youtubeService.fetchTrendingMusic(limit, signal),
+        this.fetchAudiusTrendingPlaylists(4, signal),
+      ]);
+
+      if (yt.configured && yt.online && yt.tracks.length > 0) {
+        return {
+          tracks: yt.tracks,
+          playlists: audPlaylists.playlists,
+          source: 'youtube' as const,
+          online: true,
+        };
+      }
+
+      const audTracks = await this.fetchAudiusTrending(limit, signal);
+      if (audTracks.online && audTracks.tracks.length > 0) {
+        return {
+          tracks: audTracks.tracks,
+          playlists: audPlaylists.playlists,
+          source: 'audius' as const,
+          online: true,
+        };
+      }
+
+      const jam = await this.searchJamendoTracks('', limit, signal);
+      if (jam.configured && jam.online && jam.tracks.length > 0) {
+        return {
+          tracks: jam.tracks,
+          playlists: audPlaylists.playlists,
+          source: 'jamendo' as const,
+          online: true,
+        };
+      }
+
+      const dzr = await deezerService.fetchCharts(limit, signal);
+      if (dzr.online && dzr.tracks.length > 0) {
+        return {
+          tracks: dzr.tracks,
+          playlists: audPlaylists.playlists,
+          source: 'deezer' as const,
+          online: true,
+        };
+      }
+
+      return {
+        tracks: [],
+        playlists: [],
+        source: null,
+        online: yt.online || audTracks.online || jam.online || dzr.online,
+      };
+    },
+
+    async searchWithFallback(query: string, limit = 16, signal?: AbortSignal) {
+      const clean = query.trim();
+      if (!clean) {
+        const res = await this.fetchTrendingWithFallback(limit, signal);
+        return { tracks: res.tracks, source: res.source, online: res.online };
+      }
+
+      // Prefer full mainstream songs from YouTube if configured on the server
+      const yt = await youtubeService.searchTracks(clean, limit, signal);
+      if (yt.configured && yt.online && yt.tracks.length > 0) {
+        return { tracks: yt.tracks, source: 'youtube' as const, online: true };
+      }
+
+      const aud = await this.searchAudiusTracks(clean, limit, signal);
+      if (aud.online && aud.tracks.length > 0) {
+        return { tracks: aud.tracks, source: 'audius' as const, online: true };
+      }
+
+      const jam = await this.searchJamendoTracks(clean, limit, signal);
+      if (jam.configured && jam.online && jam.tracks.length > 0) {
+        return { tracks: jam.tracks, source: 'jamendo' as const, online: true };
+      }
+
+      const dzr = await deezerService.searchTracks(clean, limit, signal);
+      if (dzr.online && dzr.tracks.length > 0) {
+        return { tracks: dzr.tracks, source: 'deezer' as const, online: true };
+      }
+
+      return { tracks: [], source: null, online: yt.online || aud.online || jam.online || dzr.online };
     },
 
     clearCache() {

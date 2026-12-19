@@ -102,22 +102,22 @@ export function TrackTable({
   };
 
   return (
-    <div className="w-full" role="table" aria-label="Track list">
+    <div className="@container w-full" role="table" aria-label="Track list">
       {/* Header Row */}
       <div
         role="row"
-        className="grid grid-cols-[36px_minmax(0,2.1fr)_minmax(0,1.1fr)_96px_58px_176px] items-center gap-2.5 border-b border-[#202024] px-2.5 py-2.5 text-[12px] font-medium text-[#707070]"
+        className="grid grid-cols-[32px_minmax(0,1fr)_88px_52px_108px] items-center gap-2 border-b border-white/[0.06] px-2.5 py-2.5 text-[12px] font-medium text-[#707070] @2xl:grid-cols-[32px_minmax(0,2.7fr)_minmax(0,1fr)_96px_50px_136px] @2xl:gap-2.5"
       >
         <div role="columnheader" className="text-center">#</div>
-        <div role="columnheader">{renderSortButton('Title', 'title')}</div>
-        <div role="columnheader">{renderSortButton('Album', 'album')}</div>
-        <div role="columnheader">{renderSortButton('Source', 'source')}</div>
-        <div role="columnheader" className="text-right">{renderSortButton('Time', 'duration', true)}</div>
-        <div role="columnheader" className="text-right pr-1">Actions</div>
+        <div role="columnheader" className="min-w-0 overflow-hidden">{renderSortButton('Title', 'title')}</div>
+        <div role="columnheader" className="hidden min-w-0 overflow-hidden @2xl:block">{renderSortButton('Album', 'album')}</div>
+        <div role="columnheader" className="min-w-0 overflow-hidden">{renderSortButton('Source', 'source')}</div>
+        <div role="columnheader" className="min-w-0 text-right">{renderSortButton('Time', 'duration', true)}</div>
+        <div role="columnheader" className="min-w-0 pr-1 text-right">Actions</div>
       </div>
 
       {/* Body Rows */}
-      <div role="rowgroup" className="divide-y divide-[#17171b]">
+      <div role="rowgroup" className="divide-y divide-white/[0.035]">
         {tracks.map((track, index) => {
           const isCurrent = currentTrackId === track.id;
           const isActivePlaying = isCurrent && isPlaying;
@@ -172,18 +172,18 @@ export function TrackTable({
                     }
                   : undefined
               }
-              className={`group grid min-h-[52px] grid-cols-[36px_minmax(0,2.1fr)_minmax(0,1.1fr)_96px_58px_176px] items-center gap-2.5 rounded-lg px-2.5 py-1.5 transition-colors duration-150 ${
+              className={`group grid min-h-[54px] grid-cols-[32px_minmax(0,1fr)_88px_52px_108px] items-center gap-2 rounded-lg border-l-2 px-2.5 py-1.5 transition-colors duration-150 @2xl:grid-cols-[32px_minmax(0,2.7fr)_minmax(0,1fr)_96px_50px_136px] @2xl:gap-2.5 ${
                 isDragging
-                  ? 'bg-[#1a1418] opacity-45'
+                  ? 'border-l-transparent bg-[#1a1418] opacity-45'
                   : isCurrent
-                  ? 'bg-[#1a1418]'
-                  : 'hover:bg-[#141418]'
+                  ? 'border-l-[#D01840] bg-gradient-to-r from-[#241319] via-[#171115] to-transparent'
+                  : 'border-l-transparent hover:bg-[#14141a]'
               } ${
-                isDropTarget ? 'border-t-2 border-[#F06078]' : 'border-t-2 border-transparent'
+                isDropTarget ? 'border-t-2 border-t-[#F06078]' : 'border-t-2 border-t-transparent'
               }`}
             >
               {/* Index / Drag handle / Play control */}
-              <div role="cell" className="flex items-center justify-center">
+              <div role="cell" className="flex min-w-0 items-center justify-center">
                 {canDragReorder && !isActivePlaying && (
                   <span
                     className="hidden cursor-grab text-[#707070] group-hover:hidden"
@@ -225,7 +225,7 @@ export function TrackTable({
                       type="button"
                       onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, tracks))}
                       aria-label={`Play ${track.title}`}
-                      className="hidden h-7 w-7 items-center justify-center rounded-full bg-[#242428] text-[#FCFCFC] hover:bg-[#D01840] group-hover:flex"
+                      className="hidden h-7 w-7 items-center justify-center rounded-full bg-[#242428] text-[#FCFCFC] transition-colors hover:bg-[#D01840] group-hover:flex"
                     >
                       <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                     </button>
@@ -234,24 +234,24 @@ export function TrackTable({
               </div>
 
               {/* Track & Artist */}
-              <div role="cell" className="flex min-w-0 items-center gap-3">
+              <div role="cell" className="flex min-w-0 items-center gap-3 overflow-hidden">
                 <Artwork
                   artwork={track.artwork}
                   alt={track.album}
-                  sizeClass={`w-9 h-9 ${isUnmatched ? 'opacity-55 grayscale' : ''}`}
+                  sizeClass={`w-9 h-9 shrink-0 ${isUnmatched ? 'opacity-55 grayscale' : ''}`}
                   roundedClass="rounded-md"
                 />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1 overflow-hidden">
+                  <div className="flex min-w-0 items-center gap-2">
                     {isUnmatched ? (
-                      <span className="truncate text-[13.5px] font-medium text-[#B8B8C0]">
+                      <span className="min-w-0 truncate text-[13.5px] font-medium text-[#B8B8C0]">
                         {track.title}
                       </span>
                     ) : (
                       <button
                         type="button"
                         onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, tracks))}
-                        className={`truncate text-left text-[13.5px] font-medium transition-colors hover:underline ${
+                        className={`min-w-0 truncate text-left text-[13.5px] font-medium transition-colors hover:underline ${
                           isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                         }`}
                       >
@@ -259,7 +259,7 @@ export function TrackTable({
                       </button>
                     )}
                     {track.featuredTag && (
-                      <span className="shrink-0 text-[11px] font-medium text-[#F85038]">
+                      <span className="hidden shrink-0 rounded-full bg-[#F85038]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#F85038] @xl:inline-block">
                         {track.featuredTag}
                       </span>
                     )}
@@ -269,49 +269,52 @@ export function TrackTable({
               </div>
 
               {/* Album */}
-              <div role="cell" className="truncate text-[13px] text-[#B8B8C0]">
+              <div role="cell" className="hidden min-w-0 truncate text-[13px] text-[#B8B8C0] @2xl:block">
                 {track.album}
               </div>
 
               {/* Source */}
-              <div role="cell">
+              <div role="cell" className="min-w-0 overflow-hidden">
                 <SourceTag source={track.source} playable={track.playable} />
               </div>
 
               {/* Duration */}
-              <div role="cell" className="text-right font-mono text-[12px] text-[#707070] tabular-nums">
+              <div role="cell" className="min-w-0 text-right font-mono text-[12px] text-[#707070] tabular-nums">
                 {track.isLive ? (
-                  <span className="font-sans text-[12px] font-medium text-[#F85038]">Live</span>
+                  <span className="inline-flex items-center justify-end gap-1.5 font-sans text-[12px] font-medium text-[#F85038]">
+                    <span className="vesper-live-dot h-1.5 w-1.5 rounded-full bg-[#F85038]" aria-hidden="true" />
+                    <span>Live</span>
+                  </span>
                 ) : (
                   formatTime(track.durationSec)
                 )}
               </div>
 
               {/* Actions */}
-              <div role="cell" className="relative flex items-center justify-end gap-1">
+              <div role="cell" className="relative flex min-w-0 items-center justify-end gap-1">
                 {isUnmatched ? (
                   <div className="flex items-center gap-1.5">
                     {onLinkTrack && (
                       <button
                         type="button"
                         onClick={() => onLinkTrack(track)}
-                        className="inline-flex h-7 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2.5 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#242428] whitespace-nowrap"
+                        className="inline-flex h-7 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#242428] @2xl:px-2.5 whitespace-nowrap"
                         aria-label={`Link local file or match ${track.title} on Audius`}
                         title="Link Local File / Match on Audius"
                       >
                         <Link2 className="h-3 w-3 text-[#F06078]" aria-hidden="true" />
-                        <span>Link</span>
+                        <span className="hidden @2xl:inline">Link</span>
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => onOpenSpotify(track)}
-                      className="inline-flex h-7 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2.5 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] whitespace-nowrap"
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] @2xl:px-2.5 whitespace-nowrap"
                       aria-label={`Open ${track.title} in Spotify`}
                       title="Open in Spotify"
                     >
                       <ExternalLink className="h-3 w-3 text-[#F85038]" aria-hidden="true" />
-                      <span>Spotify</span>
+                      <span className="hidden @2xl:inline">Spotify</span>
                     </button>
                   </div>
                 ) : (
@@ -324,7 +327,7 @@ export function TrackTable({
                       className={`rounded-full p-1.5 transition-colors ${
                         liked
                           ? 'text-[#F06078]'
-                          : 'text-[#707070] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
+                          : 'text-[#707070] opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
                       }`}
                     >
                       <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
@@ -335,7 +338,7 @@ export function TrackTable({
                       onClick={() => onPlayNext(track.id)}
                       title="Play next"
                       aria-label={`Play ${track.title} next`}
-                      className="rounded-full p-1.5 text-[#707070] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
+                      className="rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
                     >
                       <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -347,7 +350,7 @@ export function TrackTable({
                         title="Add to playlist"
                         aria-label={`Add ${track.title} to playlist`}
                         aria-expanded={menuTrackId === track.id}
-                        className="rounded-full p-1.5 text-[#707070] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
+                        className="rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
                       >
                         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>

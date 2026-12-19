@@ -70,6 +70,7 @@ export function parseExportifyCsv(csvText: string): ParseExportifyResult {
 
   const headers = parseCsvLine(lines[0]);
   const uriIdx = findHeaderIndex(headers, ['Track URI', 'Spotify URI', 'URI']);
+  const isrcIdx = findHeaderIndex(headers, ['ISRC', 'Track ISRC', 'Recording ISRC']);
   const nameIdx = findHeaderIndex(headers, ['Track Name', 'Title', 'Track', 'Song']);
   const artistIdx = findHeaderIndex(headers, ['Artist Name(s)', 'Artist Name', 'Artist', 'Artists']);
   const albumIdx = findHeaderIndex(headers, ['Album Name', 'Album']);
@@ -99,9 +100,12 @@ export function parseExportifyCsv(csvText: string): ParseExportifyResult {
 
     const rawDur = durIdx !== -1 ? Number((cols[durIdx] ?? '').trim()) : 0;
     const durationMs = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 210000;
+    const rawIsrc = isrcIdx !== -1 ? (cols[isrcIdx] ?? '').trim() : '';
+    const isrc = rawIsrc ? rawIsrc.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() : undefined;
 
     rows.push({
       trackUri: uriIdx !== -1 ? (cols[uriIdx] ?? '').trim() || undefined : undefined,
+      isrc: isrc || undefined,
       trackName,
       artistNames,
       albumName: albumIdx !== -1 ? (cols[albumIdx] ?? '').trim() || 'Single' : 'Single',
@@ -118,13 +122,23 @@ export function parseExportifyCsv(csvText: string): ParseExportifyResult {
  * Serialize a list of tracks back into Exportify-compatible CSV text.
  */
 export function serializeTracksToCsv(
-  tracks: Array<{ spotifyUri?: string; title: string; artist: string; album: string; durationSec: number; year?: number; genre?: string }>
+  tracks: Array<{
+    spotifyUri?: string;
+    isrc?: string;
+    title: string;
+    artist: string;
+    album: string;
+    durationSec: number;
+    year?: number;
+    genre?: string;
+  }>
 ): string {
   const escape = (val: string) => `"${val.replace(/"/g, '""')}"`;
-  const header = 'Track URI,Track Name,Artist Name(s),Album Name,Duration (ms),Release Date,Genres';
+  const header = 'Track URI,ISRC,Track Name,Artist Name(s),Album Name,Duration (ms),Release Date,Genres';
   const rows = tracks.map((t) =>
     [
       escape(t.spotifyUri ?? ''),
+      escape(t.isrc ?? ''),
       escape(t.title),
       escape(t.artist),
       escape(t.album),

@@ -21,10 +21,11 @@ export const MOOD_TABS: Array<{ id: MoodId; label: string }> = [
 ];
 
 function prioritizeRealStreams(tracks: Track[]): Track[] {
-  const realFull = tracks.filter((t) => Boolean(t.streamUrl || t.blobUrl) && !t.isPreview);
+  const youtubeFull = tracks.filter((t) => t.source === 'youtube' && Boolean(t.youtubeVideoId) && !t.isPreview);
+  const realFull = tracks.filter((t) => t.source !== 'youtube' && Boolean(t.streamUrl || t.blobUrl) && !t.isPreview);
   const realPreview = tracks.filter((t) => Boolean(t.streamUrl) && t.isPreview);
-  const mockOnly = tracks.filter((t) => !t.streamUrl && !t.blobUrl);
-  return [...realFull, ...realPreview, ...mockOnly];
+  const mockOnly = tracks.filter((t) => t.source !== 'youtube' && !t.streamUrl && !t.blobUrl);
+  return [...youtubeFull, ...realFull, ...realPreview, ...mockOnly];
 }
 
 export function filterTracksByMood(tracks: Track[], mood: MoodId): Track[] {
@@ -104,36 +105,83 @@ export function buildDailyMixes(tracks: Track[], likedTrackIds: Set<string>): Da
     return out;
   };
 
+  const usedArtUrls = new Set<string>();
   const makeArt = (
     list: Track[],
     palette: [string, string, string],
     motif: ArtworkVariant['motif'],
     monogram: string
   ): ArtworkVariant => {
-    const img = list.find((t) => t.artwork.imageUrl)?.artwork.imageUrl;
+    const pick =
+      list.find((t) => t.artwork.imageUrl && !usedArtUrls.has(t.artwork.imageUrl)) ??
+      list.find((t) => Boolean(t.artwork.imageUrl));
+    const img = pick?.artwork.imageUrl;
+    if (img) usedArtUrls.add(img);
     return { imageUrl: img, palette, motif, monogram };
   };
 
-  const mix1Tracks = pickUnique(allAudius, playable);
-  const mix2Tracks = pickUnique(chartPreviews.length > 0 ? chartPreviews : lateNight, playable);
-  const mix3Tracks = pickUnique(energy, playable);
+  const youtubeTracks = playable.filter((t) => t.source === 'youtube' && Boolean(t.youtubeVideoId));
+  const localCurated = playable.filter((t) => t.source === 'local');
+  const jamendoTracks = playable.filter((t) => t.source === 'jamendo');
+
+  const mix1Tracks = pickUnique(
+    youtubeTracks.length > 0
+      ? [...youtubeTracks, ...jamendoTracks, ...allAudius]
+      : jamendoTracks.length > 0
+      ? [...jamendoTracks, ...allAudius]
+      : allAudius,
+    playable
+  );
+  const mix2Tracks = pickUnique(
+    youtubeTracks.length > 4
+      ? [...jamendoTracks, ...allAudius]
+      : chartPreviews.length > 0
+      ? chartPreviews
+      : lateNight,
+    playable
+  );
+  const mix3Tracks = pickUnique([...localCurated, ...energy], playable);
   const mix4Tracks = pickUnique(liked.length > 0 ? liked : lateNight, playable);
 
   const mixes: DailyMix[] = [
     {
-      id: 'mix-audius-drops',
+      id: 'mix-youtube-main',
       title: 'Daily Mix 1',
-      subtitle: liveAudius.length > 0 ? 'Full-length live Audius 320 kbps streams' : 'Independent Audius rotation',
+      subtitle:
+        youtubeTracks.length > 0
+          ? 'Full-length YouTube Music trending hits'
+          : jamendoTracks.length > 0
+          ? 'Creative Commons & independent live streams'
+          : liveAudius.length > 0
+          ? 'Full-length live Audius 320 kbps streams'
+          : 'Independent Audius rotation',
       tracks: mix1Tracks,
-      accentLabel: liveAudius.length > 0 ? 'Live Audius' : 'Audius Mix',
+      accentLabel:
+        youtubeTracks.length > 0
+          ? 'YouTube Music'
+          : jamendoTracks.length > 0
+          ? 'Jamendo & Live'
+          : liveAudius.length > 0
+          ? 'Live Audius'
+          : 'Audius Mix',
       artwork: makeArt(mix1Tracks, ['#1c0910', '#4f1224', '#f06078'], 'waves', '01'),
     },
     {
       id: 'mix-charts',
       title: 'Daily Mix 2',
-      subtitle: chartPreviews.length > 0 ? 'Top chart hits right now (30s previews)' : 'Nocturnal synthwave & midnight cuts',
+      subtitle:
+        youtubeTracks.length > 4 && (jamendoTracks.length > 0 || allAudius.length > 0)
+          ? 'Full-length Jamendo & Audius streams'
+          : chartPreviews.length > 0
+          ? 'Top chart hits right now (30s previews)'
+          : 'Nocturnal synthwave & midnight cuts',
       tracks: mix2Tracks,
-      accentLabel: chartPreviews.length > 0 ? 'Top Charts' : 'Late Night',
+      accentLabel:
+        youtubeTracks.length > 4 && (jamendoTracks.length > 0 || allAudius.length > 0)
+          ? 'Indie Streams'
+          : chartPreviews.length > 0
+          ? 'Top Charts'
+          : 'Late Night',
       artwork: makeArt(mix2Tracks, ['#120b18', '#33153a', '#d01840'], 'horizon', '02'),
     },
     {

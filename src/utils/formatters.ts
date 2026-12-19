@@ -32,10 +32,14 @@ export function getSourceLabel(source: AudioSourceType, playable = true): string
   switch (source) {
     case 'local':
       return 'Local';
+    case 'youtube':
+      return 'YouTube';
     case 'audius':
       return 'Audius';
     case 'jamendo':
       return 'Jamendo';
+    case 'deezer':
+      return 'Deezer';
     case 'preview':
       return 'Preview';
     case 'radio':

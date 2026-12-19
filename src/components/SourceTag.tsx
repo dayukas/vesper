@@ -1,4 +1,4 @@
-import { Cloud, Disc3, ExternalLink, HardDrive, PlayCircle, Radio } from 'lucide-react';
+import { Cloud, Disc, Disc3, ExternalLink, HardDrive, PlayCircle, Radio, Youtube } from 'lucide-react';
 import type { AudioSourceType } from '../types/music';
 import { getSourceLabel } from '../utils/formatters';
 
@@ -26,6 +26,13 @@ export function SourceTag({ source, playable = true, className = '' }: SourceTag
   }
 
   switch (source) {
+    case 'youtube':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#F06078] ${className}`}>
+          <Youtube className="h-3.5 w-3.5 text-[#F85038]" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
     case 'local':
       return (
         <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
@@ -44,6 +51,13 @@ export function SourceTag({ source, playable = true, className = '' }: SourceTag
       return (
         <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#FCFCFC]/90 ${className}`}>
           <Disc3 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
+    case 'deezer':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
+          <Disc className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
           <span>{label}</span>
         </span>
       );

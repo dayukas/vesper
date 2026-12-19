@@ -14,6 +14,7 @@ import type { AlbumSummary, AlbumTrackItem, Track } from '../types/music';
 import { formatTime, formatTotalDuration } from '../utils/formatters';
 import { musicBrainzService } from '../services/musicBrainzService';
 import { catalogSearchService } from '../services/catalogSearchService';
+import { deezerService } from '../services/deezerService';
 import { Artwork } from './Artwork';
 
 interface AlbumDetailViewProps {
@@ -52,7 +53,23 @@ export function AlbumDetailView({
     setCoverUrl(album.coverUrl);
     setYear(album.year);
 
-    if (album.source === 'itunes' && album.releaseId) {
+    if (album.source === 'deezer' && album.releaseId) {
+      deezerService
+        .fetchAlbumTracks(album.releaseId, controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setTracks(res.tracks);
+          if (res.coverUrl) setCoverUrl(res.coverUrl);
+          if (res.year) setYear(res.year);
+          const playable = res.tracks
+            .map((t) => t.track)
+            .filter((t): t is Track => Boolean(t));
+          if (playable.length > 0) onAddOnlineTracks?.(playable);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    } else if (album.source === 'itunes' && album.releaseId) {
       catalogSearchService
         .fetchItunesAlbumTracks(album.releaseId, controller.signal)
         .then((res) => {
@@ -96,6 +113,13 @@ export function AlbumDetailView({
           <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#F06078]">
             <Disc3 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>MusicBrainz · Cover Art Archive</span>
+          </span>
+        );
+      case 'deezer':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#F06078]">
+            <Disc3 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Deezer · Album &amp; 30s Previews</span>
           </span>
         );
       case 'itunes':
@@ -304,8 +328,14 @@ export function AlbumDetailView({
                         <span className="text-[12px] font-medium text-[#F06078]">
                           {item.track.source === 'local'
                             ? 'Local'
+                            : item.track.source === 'youtube'
+                            ? 'YouTube'
                             : item.track.source === 'audius'
                             ? 'Audius'
+                            : item.track.source === 'deezer'
+                            ? 'Deezer'
+                            : item.track.source === 'preview'
+                            ? 'Preview'
                             : 'Jamendo'}
                         </span>
                       ) : (

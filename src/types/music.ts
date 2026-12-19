@@ -1,6 +1,14 @@
-export type AudioSourceType = 'local' | 'audius' | 'radio' | 'jamendo' | 'preview' | 'imported';
+export type AudioSourceType = 'local' | 'youtube' | 'audius' | 'radio' | 'jamendo' | 'deezer' | 'preview' | 'imported';
 
 export type RepeatMode = 'off' | 'all' | 'one';
+
+export interface ProviderStatus {
+  youtube: boolean;
+  jamendo: boolean;
+  audius: boolean;
+  radioBrowser: boolean;
+  deezer: boolean;
+}
 
 export interface AlbumSummary {
   id: string;
@@ -11,7 +19,7 @@ export interface AlbumSummary {
   palette: [string, string, string];
   motif: ArtworkVariant['motif'];
   monogram?: string;
-  source: 'local' | 'audius' | 'jamendo' | 'itunes' | 'musicbrainz';
+  source: 'local' | 'audius' | 'jamendo' | 'deezer' | 'itunes' | 'musicbrainz';
   trackCount?: number;
   releaseGroupId?: string;
   releaseId?: string;
@@ -31,7 +39,6 @@ export type NavRoute =
   | { view: 'home' }
   | { view: 'explore' }
   | { view: 'library'; sourceFilter?: LibrarySourceFilter }
-  | { view: 'radio' }
   | { view: 'playlist'; playlistId: string }
   | { view: 'album'; album: AlbumSummary }
   | { view: 'artist'; artistName: string }
@@ -40,14 +47,19 @@ export type NavRoute =
 
 export type DiskCacheLimitMb = 500 | 1024 | 2048;
 
+export type YouTubeMiniPlayerMode = 'audio' | 'compact' | 'expanded';
+
+export type MiniPlayerCorner = 'bottom-right' | 'bottom-left';
+
 export interface AppSettings {
   localFolders: string[];
   diskCacheLimitMb: DiskCacheLimitMb;
-  jamendoClientId: string;
   audioOutputDevice: string;
   wasapiExclusive: boolean;
   crossfadeSec: number;
   fewerRepeats: boolean;
+  youtubeMiniPlayerMode: YouTubeMiniPlayerMode;
+  youtubeMiniPlayerCorner: MiniPlayerCorner;
 }
 
 export type UnmatchedLinkPayload =
@@ -63,7 +75,18 @@ export type UnmatchedLinkPayload =
       matchedTrack: Track;
     };
 
-export type LibrarySourceFilter = 'all' | 'albums' | 'local' | 'audius' | 'jamendo' | 'preview' | 'radio' | 'imported' | 'unmatched' | 'liked';
+export type LibrarySourceFilter =
+  | 'all'
+  | 'youtube'
+  | 'audius'
+  | 'jamendo'
+  | 'deezer'
+  | 'albums'
+  | 'preview'
+  | 'local'
+  | 'imported'
+  | 'unmatched'
+  | 'liked';
 
 export type SortField = 'title' | 'artist' | 'album' | 'duration' | 'source' | 'plays';
 
@@ -92,15 +115,19 @@ export interface Track {
   album: string;
   durationSec: number;
   source: AudioSourceType;
-  /** True when the track is playable natively in Vesper (local, audius, jamendo, live radio, or matched import) */
+  /** True when the track is playable natively in Vesper (local, youtube, audius, jamendo, deezer preview, live radio, or matched import) */
   playable: boolean;
-  /** For imported tracks that matched a local, Audius, or Jamendo track */
+  /** Official YouTube video ID when streamed via the YouTube IFrame Player API */
+  youtubeVideoId?: string;
+  /** For imported tracks that matched a local, YouTube, Audius, or Jamendo track */
   matchedTrackId?: string;
   /** Optional Spotify track URI or ID from Exportify CSV */
   spotifyUri?: string;
+  /** Optional International Standard Recording Code (ISRC) for exact cross-source matching */
+  isrc?: string;
   /** Optional file path or stream descriptor (ready for Tauri v2 backend) */
   filePath?: string;
-  /** Direct HTTP(S) audio stream URL (Audius, Jamendo, Radio Browser) */
+  /** Direct HTTP(S) audio stream URL (Audius, Jamendo proxy, Deezer preview, Radio Browser) */
   streamUrl?: string;
   /** Browser object URL when a user loads a local audio file directly */
   blobUrl?: string;
@@ -153,6 +180,7 @@ export interface EQSettings {
 
 export interface ExportifyRow {
   trackUri?: string;
+  isrc?: string;
   trackName: string;
   artistNames: string;
   albumName: string;
@@ -165,7 +193,15 @@ export interface MatchCandidateResult {
   row: ExportifyRow;
   matchedTrack: Track | null;
   confidence: number; // 0..1
-  matchReason: 'exact' | 'normalized' | 'fuzzy' | 'unmatched';
+  matchReason: 'isrc' | 'exact' | 'normalized' | 'fuzzy' | 'unmatched';
+}
+
+export interface CacheStats {
+  entries: number;
+  usedBytes: number;
+  usedMb: number;
+  activeBuckets: number;
+  totalBuckets: number;
 }
 
 export interface ImportPreview {

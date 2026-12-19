@@ -1,21 +1,32 @@
 import { useState } from 'react';
 import {
+  Check,
   Folder,
   FolderPlus,
   Globe,
   HardDrive,
+  MonitorPlay,
   RefreshCw,
   Shuffle,
   Sliders,
   Trash2,
   Volume2,
 } from 'lucide-react';
-import type { AppSettings, DiskCacheLimitMb } from '../types/music';
+import type {
+  AppSettings,
+  CacheStats,
+  DiskCacheLimitMb,
+  MiniPlayerCorner,
+  ProviderStatus,
+  YouTubeMiniPlayerMode,
+} from '../types/music';
 import { AUDIO_OUTPUT_DEVICES } from '../services/musicService';
+import { formatCacheSize } from '../utils/cacheSharding';
 
 interface SettingsViewProps {
   settings: AppSettings;
-  cacheUsedMb: number;
+  cacheStats: CacheStats;
+  providerStatus: ProviderStatus;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onScanFolder: (folderPath: string) => void;
   onClearCache: () => void;
@@ -27,9 +38,21 @@ const CACHE_LIMIT_OPTIONS: Array<{ value: DiskCacheLimitMb; label: string }> = [
   { value: 2048, label: '2 GB' },
 ];
 
+const MINI_PLAYER_MODE_OPTIONS: Array<{ value: YouTubeMiniPlayerMode; label: string }> = [
+  { value: 'audio', label: 'Audio Only' },
+  { value: 'compact', label: 'Compact' },
+  { value: 'expanded', label: 'Expanded' },
+];
+
+const MINI_PLAYER_CORNER_OPTIONS: Array<{ value: MiniPlayerCorner; label: string }> = [
+  { value: 'bottom-left', label: 'Bottom Left' },
+  { value: 'bottom-right', label: 'Bottom Right' },
+];
+
 export function SettingsView({
   settings,
-  cacheUsedMb,
+  cacheStats,
+  providerStatus,
   onUpdateSettings,
   onScanFolder,
   onClearCache,
@@ -59,7 +82,10 @@ export function SettingsView({
     });
   };
 
-  const cachePct = Math.min(100, Math.round((cacheUsedMb / settings.diskCacheLimitMb) * 100));
+  const cachePct = Math.min(
+    100,
+    cacheStats.usedBytes === 0 ? 0 : Math.max(1, Math.round((cacheStats.usedMb / settings.diskCacheLimitMb) * 100))
+  );
 
   return (
     <div className="mx-auto max-w-[920px] space-y-6 px-6 py-6 pb-14">
@@ -216,10 +242,12 @@ export function SettingsView({
 
         <div className="mt-4 flex flex-wrap items-center gap-4 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
           <div className="min-w-[180px] flex-1">
-            <div className="mb-1.5 flex items-center justify-between text-[12px]">
-              <span className="text-[#B8B8C0]">Current cache usage</span>
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px]">
+              <span className="text-[#B8B8C0]">
+                Cached data ({cacheStats.entries} {cacheStats.entries === 1 ? 'entry' : 'entries'} · {cacheStats.activeBuckets}/{cacheStats.totalBuckets} shards)
+              </span>
               <span className="font-mono text-[#FCFCFC] tabular-nums">
-                {cacheUsedMb} MB / {settings.diskCacheLimitMb === 500 ? '500 MB' : `${settings.diskCacheLimitMb / 1024} GB`}
+                {formatCacheSize(cacheStats)} / {settings.diskCacheLimitMb === 500 ? '500 MB' : `${settings.diskCacheLimitMb / 1024} GB`}
               </span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#242428]">
@@ -235,7 +263,7 @@ export function SettingsView({
 
           <button
             type="button"
-            disabled={cacheUsedMb === 0}
+            disabled={cacheStats.usedBytes === 0 && cacheStats.entries === 0}
             onClick={onClearCache}
             className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1b1b22] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] disabled:opacity-40"
           >
@@ -411,10 +439,82 @@ export function SettingsView({
               />
             </button>
           </div>
+
+          {/* YouTube Video Mini-Player Options */}
+          <div className="space-y-3 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-3">
+                <MonitorPlay className="mt-0.5 h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-medium text-[#FCFCFC]">
+                    YouTube Video Mini-Player
+                  </p>
+                  <p className="mt-0.5 text-[12px] text-[#707070]">
+                    Play YouTube Music cleanly as audio-only, or float a draggable video window anytime from the player bar.
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className="flex shrink-0 items-center gap-1 rounded-full border border-[#242428] bg-[#18181f] p-1"
+                role="radiogroup"
+                aria-label="YouTube mini-player mode"
+              >
+                {MINI_PLAYER_MODE_OPTIONS.map((opt) => {
+                  const active = settings.youtubeMiniPlayerMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => onUpdateSettings({ youtubeMiniPlayerMode: opt.value })}
+                      className={`rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[#D01840] text-[#FCFCFC]'
+                          : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#202024] pt-3">
+              <span className="text-[12px] text-[#B8B8C0]">Default floating corner</span>
+              <div
+                className="flex shrink-0 items-center gap-1 rounded-full border border-[#242428] bg-[#18181f] p-1"
+                role="radiogroup"
+                aria-label="Mini-player default corner"
+              >
+                {MINI_PLAYER_CORNER_OPTIONS.map((opt) => {
+                  const active = settings.youtubeMiniPlayerCorner === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => onUpdateSettings({ youtubeMiniPlayerCorner: opt.value })}
+                      className={`rounded-full px-3 py-1 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[#242428] text-[#FCFCFC]'
+                          : 'text-[#8b8b96] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* 5. Online Streaming Sources (Optional Jamendo Client ID) */}
+      {/* 5. Online Streaming Sources */}
       <section
         aria-labelledby="settings-online-heading"
         className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
@@ -432,53 +532,85 @@ export function SettingsView({
                 Online Streaming Sources
               </h2>
               <p className="mt-0.5 text-[12.5px] text-[#707070]">
-                Audius, Radio Browser, and MusicBrainz / Cover Art Archive work with no API key. Add an optional free Jamendo client_id to unlock Creative Commons MP3 search.
+                All streaming and metadata catalogs are built in and enabled for every listener — no API keys or setup needed.
               </p>
             </div>
           </div>
 
-          <span
-            className={`shrink-0 rounded-full border px-3 py-1 font-mono text-[11px] font-medium ${
-              settings.jamendoClientId.trim()
-                ? 'border-[#F06078]/35 bg-[#201219] text-[#F06078]'
-                : 'border-[#28282C] bg-[#141418] text-[#707070]'
-            }`}
-          >
-            {settings.jamendoClientId.trim() ? 'Jamendo enabled' : 'Jamendo optional'}
+          <span className="shrink-0 rounded-full border border-[#F06078]/35 bg-[#201219] px-3 py-1 font-mono text-[11px] font-medium text-[#F06078]">
+            Built in
           </span>
         </div>
 
-        <div className="mt-4 space-y-2.5">
-          <label
-            htmlFor="settings-jamendo-client-id"
-            className="block text-[12.5px] font-medium text-[#B8B8C0]"
-          >
-            Jamendo API v3 <span className="font-mono text-[11.5px] text-[#707070]">client_id</span> (optional)
-          </label>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <input
-              id="settings-jamendo-client-id"
-              type="text"
-              value={settings.jamendoClientId}
-              onChange={(e) => onUpdateSettings({ jamendoClientId: e.target.value })}
-              placeholder="Paste your free Jamendo client_id (leave blank to skip)"
-              spellCheck={false}
-              autoComplete="off"
-              className="h-9.5 min-w-[240px] flex-1 rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 font-mono text-[12.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
-            />
-            {settings.jamendoClientId && (
-              <button
-                type="button"
-                onClick={() => onUpdateSettings({ jamendoClientId: '' })}
-                className="inline-flex h-9.5 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1a1a21] px-4 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-          <p className="text-[12px] text-[#707070]">
-            Stored locally in your browser preferences. When blank, Explore falls back gracefully to Audius and your local library.
-          </p>
+        <div className="mt-4 grid grid-cols-2 gap-3">
+          {[
+            {
+              name: 'YouTube Music',
+              desc: 'Official mainstream full-song streaming via the YouTube IFrame Player API',
+              active: providerStatus.youtube,
+              badge: providerStatus.youtube ? 'Active' : 'Server key pending',
+            },
+            {
+              name: 'Audius',
+              desc: 'Keyless direct 320 kbps independent streams and trending playlists',
+              active: providerStatus.audius,
+              badge: 'Ready',
+            },
+            {
+              name: 'Jamendo',
+              desc: 'Creative Commons MP3 catalog served cleanly through the backend proxy',
+              active: providerStatus.jamendo,
+              badge: providerStatus.jamendo ? 'Active' : 'Server key pending',
+            },
+            {
+              name: 'Deezer',
+              desc: 'Album metadata, high-res covers, charts, and 30s previews',
+              active: providerStatus.deezer,
+              badge: 'Ready',
+            },
+            {
+              name: 'MusicBrainz & Cover Art',
+              desc: 'Release metadata, discographies, and high-res artwork lookup',
+              active: true,
+              badge: 'Ready',
+            },
+          ].map((provider) => (
+            <div
+              key={provider.name}
+              className="flex items-start justify-between gap-3 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <p className="text-[13.5px] font-medium text-[#FCFCFC]">{provider.name}</p>
+                  <span
+                    className={`text-[10.5px] font-medium ${
+                      provider.active ? 'text-[#F06078]' : 'text-[#707070]'
+                    }`}
+                  >
+                    {provider.badge}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[12px] text-[#707070]">{provider.desc}</p>
+              </div>
+              <Check
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  provider.active ? 'text-[#F06078]' : 'text-[#44444c]'
+                }`}
+                aria-hidden="true"
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[#202024] pt-4 text-[12px] text-[#707070]">
+          <span className="font-medium text-[#B8B8C0]">Shortcuts</span>
+          <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">Space</kbd> Play/Pause</span>
+          <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">← / →</kbd> Seek 5s</span>
+          <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">Shift+←/→</kbd> Prev/Next</span>
+          <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">M</kbd> Mute</span>
+          <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">L</kbd> Lyrics</span>
+          <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">Q</kbd> Queue</span>
+          <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">⌘K</kbd> Search</span>
         </div>
       </section>
     </div>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ArtworkVariant } from '../types/music';
 
 interface ArtworkProps {
@@ -23,6 +23,10 @@ export function Artwork({
 }: ArtworkProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [c1, c2, c3] = artwork.palette;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [artwork.imageUrl]);
 
   if (artwork.imageUrl && !imgFailed) {
     return (
