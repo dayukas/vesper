@@ -1,4 +1,4 @@
-export type AudioSourceType = 'local' | 'youtube' | 'audius' | 'radio' | 'jamendo' | 'archive' | 'deezer' | 'preview' | 'imported';
+export type AudioSourceType = 'local' | 'youtube' | 'audius' | 'radio' | 'jamendo' | 'openverse' | 'archive' | 'deezer' | 'preview' | 'imported';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -14,6 +14,8 @@ export interface ProviderStatus {
   coverArtArchive?: boolean;
   theAudioDb?: boolean;
   lrclib?: boolean;
+  openverse?: boolean;
+  listenBrainz?: boolean;
 }
 
 export interface ArtistProfile {
@@ -83,6 +85,7 @@ export interface AppSettings {
   loudnessMode: LoudnessMode;
   crossfadeSec: number;
   fewerRepeats: boolean;
+  autoplay: boolean;
   youtubeMiniPlayerMode: YouTubeMiniPlayerMode;
   youtubeMiniPlayerCorner: MiniPlayerCorner;
 }
@@ -106,6 +109,7 @@ export type LibrarySourceFilter =
   | 'youtube'
   | 'audius'
   | 'jamendo'
+  | 'openverse'
   | 'archive'
   | 'deezer'
   | 'albums'

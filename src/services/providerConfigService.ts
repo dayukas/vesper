@@ -12,6 +12,8 @@ const DEFAULT_STATUS: ProviderStatus = {
   coverArtArchive: true,
   theAudioDb: true,
   lrclib: true,
+  openverse: true,
+  listenBrainz: true,
 };
 
 /**
@@ -38,6 +40,8 @@ export async function fetchProviderStatus(signal?: AbortSignal): Promise<Provide
       coverArtArchive: data.coverArtArchive !== false,
       theAudioDb: data.theAudioDb !== false,
       lrclib: data.lrclib !== false,
+      openverse: data.openverse !== false,
+      listenBrainz: data.listenBrainz !== false,
     };
   } catch {
     return DEFAULT_STATUS;

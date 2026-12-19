@@ -7,6 +7,12 @@ import { computeSmartShuffleOrder } from './smartShuffle';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from './lyrics';
 import { buildLibraryAlbums, createMockMusicService } from '../services/musicService';
 import { autoMatchUnmatchedTracks } from '../services/autoMatchService';
+import { createOpenverseService, isSafeHttpsUrl } from '../services/openverseService';
+import { createListenBrainzService } from '../services/listenBrainzService';
+import { pickTopResult, rankAndDeduplicateAlbums, rankAndDeduplicateTracks } from '../services/unifiedSearchService';
+import { clampAmbientRgb, getAmbientRgbFromArtwork } from './accentColor';
+import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './autoplay';
+import { buildBackupPayload, parseAndValidateBackup } from './backup';
 import { createOnlineStreamingService } from '../services/onlineStreamingService';
 import { parseYouTubeDurationSec, splitYouTubeTitle, youtubeService } from '../services/youtubeService';
 import { deezerService } from '../services/deezerService';
@@ -1112,3 +1118,288 @@ test('autoMatchUnmatchedTracks matches local library first, falls back online, r
   assert.equal(linked.source, 'youtube');
   assert.equal(linked.youtubeVideoId, '4NRXx6U8ABQ');
 });
+
+test('openverseService validates HTTPS URLs, skips short SFX clips, and maps tracks cleanly', async () => {
+  assert.equal(isSafeHttpsUrl('https://prod-1.storage.jamendo.com/track.mp3'), true);
+  assert.equal(isSafeHttpsUrl('http://insecure.example/track.mp3'), false);
+  assert.equal(isSafeHttpsUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeHttpsUrl('https://127.0.0.1/secret'), false);
+  assert.equal(isSafeHttpsUrl('https://169.254.169.254/latest/meta-data/'), false);
+
+  const origFetch = globalThis.fetch;
+  const ov = createOpenverseService();
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        online: true,
+        results: [
+          {
+            id: 'sfx-1',
+            title: 'Short Door Click',
+            creator: 'FX',
+            url: 'https://cdn.example.org/click.mp3',
+            durationMs: 4000,
+          },
+          {
+            id: 'bad-url',
+            title: 'Unsafe Track',
+            creator: 'Nope',
+            url: 'http://cdn.example.org/bad.mp3',
+            durationMs: 180000,
+          },
+          {
+            id: 'song-1',
+            title: 'Solar Drift',
+            creator: 'Kairo',
+            album: 'Open Skies',
+            url: 'https://cdn.example.org/solar.mp3',
+            thumbnail: 'https://cdn.example.org/solar.jpg',
+            durationMs: 215000,
+            filetype: 'MP3',
+            license: 'CC-BY',
+            tags: ['ambient'],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const res = await ov.searchTracks('solar', 5);
+    assert.equal(res.online, true);
+    assert.equal(res.tracks.length, 1);
+    assert.equal(res.tracks[0].source, 'openverse');
+    assert.equal(res.tracks[0].title, 'Solar Drift');
+    assert.equal(res.tracks[0].durationSec, 215);
+    assert.equal(res.tracks[0].artwork.imageUrl, 'https://cdn.example.org/solar.jpg');
+  } finally {
+    globalThis.fetch = origFetch;
+    ov.clearCache();
+  }
+});
+
+test('listenBrainzService maps fresh releases and degrades cleanly offline', async () => {
+  const origFetch = globalThis.fetch;
+  const lb = createListenBrainzService();
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        online: true,
+        releases: [
+          {
+            releaseMbid: 'rel-1',
+            releaseGroupMbid: 'rg-1',
+            title: 'Night Signal',
+            artist: 'Mira',
+            year: 2026,
+            coverUrl: 'https://coverartarchive.org/release/abc/front-500',
+            genre: 'Electronic',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const res = await lb.fetchFreshReleases(4);
+    assert.equal(res.online, true);
+    assert.equal(res.albums.length, 1);
+    assert.equal(res.albums[0].title, 'Night Signal');
+    assert.equal(res.albums[0].coverUrl, 'https://coverartarchive.org/release/abc/front-500');
+  } finally {
+    globalThis.fetch = origFetch;
+    lb.clearCache();
+  }
+});
+
+test('unifiedSearchService deduplicates preferring full tracks over previews, preserves cover art, and picks Top Result', () => {
+  const previewTrack = makeTrack({
+    id: 'dzr-1',
+    title: 'Kilowat',
+    artist: 'Stormy',
+    durationSec: 30,
+    source: 'deezer',
+    playable: true,
+    isPreview: true,
+    artwork: { imageUrl: 'https://e-cdns-images.dzcdn.net/cover.jpg', palette: ['#000', '#111', '#222'], motif: 'rings' },
+  });
+  const fullTrack = makeTrack({
+    id: 'aud-1',
+    title: 'KILOWAT',
+    artist: 'Stormy',
+    durationSec: 164,
+    source: 'audius',
+    playable: true,
+    isPreview: false,
+    artwork: { palette: ['#000', '#111', '#222'], motif: 'waves' },
+  });
+  const otherTrack = makeTrack({
+    id: 'yt-2',
+    title: 'Moon',
+    artist: 'Stormy',
+    durationSec: 209,
+    source: 'youtube',
+    playable: true,
+  });
+
+  const ranked = rankAndDeduplicateTracks([previewTrack, fullTrack, otherTrack], 'stormy');
+  assert.equal(ranked.length, 2);
+  const kilowat = ranked.find((t) => t.title.toLowerCase() === 'kilowat');
+  assert.ok(kilowat);
+  assert.equal(kilowat.source, 'audius');
+  assert.equal(kilowat.isPreview, false);
+  assert.equal(kilowat.artwork.imageUrl, 'https://e-cdns-images.dzcdn.net/cover.jpg');
+
+  const topForArtist = pickTopResult(
+    'stormy',
+    ranked,
+    [{ name: 'Stormy', trackCount: 2, verified: true }],
+    []
+  );
+  assert.equal(topForArtist?.kind, 'artist');
+
+  const topForSong = pickTopResult(
+    'kilowat',
+    ranked,
+    [{ name: 'Stormy', trackCount: 2, verified: true }],
+    []
+  );
+  assert.equal(topForSong?.kind, 'track');
+
+  const dedupedAlbums = rankAndDeduplicateAlbums(
+    [
+      { id: 'a1', title: 'ICEBERG', artist: 'Stormy', palette: ['#000', '#111', '#222'], motif: 'grid', source: 'musicbrainz' },
+      { id: 'a2', title: 'Iceberg', artist: 'Stormy', year: 2024, coverUrl: 'https://img.example/ice.jpg', trackCount: 14, palette: ['#000', '#111', '#222'], motif: 'grid', source: 'deezer' },
+    ],
+    'iceberg'
+  );
+  assert.equal(dedupedAlbums.length, 1);
+  assert.equal(dedupedAlbums[0].coverUrl, 'https://img.example/ice.jpg');
+});
+
+test('accentColor derives safe ambient RGB from artwork palettes and falls back cleanly on grayscale', () => {
+  assert.equal(clampAmbientRgb(20, 20, 20), '208, 24, 64');
+  assert.equal(clampAmbientRgb(255, 255, 255), '208, 24, 64');
+  const blueRgb = getAmbientRgbFromArtwork({
+    palette: ['#0a1020', '#2060d0', '#60a0ff'],
+    motif: 'waves',
+  });
+  assert.ok(blueRgb !== '208, 24, 64');
+  assert.equal(blueRgb.split(',').length, 3);
+});
+
+test('pickNextAutoplayTrack favors matching genre full tracks and avoids recently played songs', () => {
+  const current = makeTrack({
+    id: 'cur',
+    title: 'Neon Pulse',
+    artist: 'Nova',
+    genre: 'Electronic',
+    energy: 0.7,
+    source: 'audius',
+    playable: true,
+  });
+  const recentMatch = makeTrack({
+    id: 'rec',
+    title: 'Recent Track',
+    artist: 'Nova',
+    genre: 'Electronic',
+    energy: 0.7,
+    source: 'audius',
+    playable: true,
+  });
+  const goodPick = makeTrack({
+    id: 'best',
+    title: 'Starlight Drive',
+    artist: 'SynthLab',
+    genre: 'Electronic',
+    energy: 0.72,
+    source: 'youtube',
+    playable: true,
+  });
+  const previewOnly = makeTrack({
+    id: 'prev',
+    title: 'Preview Song',
+    artist: 'SynthLab',
+    genre: 'Electronic',
+    isPreview: true,
+    source: 'deezer',
+    playable: true,
+  });
+  const unrelated = makeTrack({
+    id: 'folk',
+    title: 'Acoustic Porch',
+    artist: 'River',
+    genre: 'Folk',
+    energy: 0.2,
+    source: 'local',
+    playable: true,
+  });
+
+  const pick = pickNextAutoplayTrack(current, [current, recentMatch, previewOnly, unrelated, goodPick], ['rec']);
+  assert.equal(pick?.id, 'best');
+  assert.equal(buildAutoplaySeedQuery(current), 'Nova Electronic');
+});
+
+test('backup export/import round-trips state, excludes Jamendo tracks, and rejects unsafe URLs', () => {
+  const jamendoTrack = makeTrack({ id: 'jam-1', title: 'CC Song', artist: 'A', source: 'jamendo', playable: true });
+  const localTrack = makeTrack({ id: 'loc-9', title: 'My Song', artist: 'Me', source: 'local', playable: true, blobUrl: 'blob:temp' });
+  const badUrlTrack = makeTrack({
+    id: 'bad-9',
+    title: 'Bad',
+    artist: 'X',
+    source: 'audius',
+    playable: true,
+    streamUrl: 'javascript:alert(1)',
+  });
+
+  const payload = buildBackupPayload({
+    customTracks: [jamendoTrack, localTrack],
+    playlists: [
+      {
+        id: 'pl-1',
+        name: 'Road Trip',
+        description: 'Favorites',
+        trackIds: ['loc-9'],
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-02',
+        origin: 'user',
+        artwork: { palette: ['#000', '#D01840', '#F06078'], motif: 'rings' },
+      },
+    ],
+    likedTrackIds: ['loc-9'],
+    recentlyPlayedIds: ['loc-9'],
+    followedArtists: ['Stormy', 'The Weeknd'],
+    eq: { enabled: true, preset: 'Warm', bassDb: 2, midDb: 0, trebleDb: 1 },
+    settings: {
+      localFolders: ['~/Music'],
+      diskCacheLimitMb: 1024,
+      audioOutputDevice: 'System Default Output',
+      wasapiExclusive: false,
+      crossfadeSec: 3,
+      fewerRepeats: true,
+      autoplay: true,
+      youtubeMiniPlayerMode: 'audio',
+      youtubeMiniPlayerCorner: 'bottom-right',
+    },
+    volume: 0.8,
+    smartShuffle: true,
+    repeatMode: 'off',
+  });
+
+  assert.equal(payload.customTracks.length, 1);
+  assert.equal(payload.customTracks[0].id, 'loc-9');
+  assert.equal(payload.customTracks[0].blobUrl, undefined);
+
+  const injected = { ...payload, customTracks: [...payload.customTracks, jamendoTrack, badUrlTrack] };
+  const parsed = parseAndValidateBackup(JSON.stringify(injected));
+  assert.ok(parsed.payload);
+  assert.equal(parsed.payload.customTracks.length, 1);
+  assert.deepEqual(parsed.payload.followedArtists, ['Stormy', 'The Weeknd']);
+  assert.equal(parsed.payload.playlists[0].name, 'Road Trip');
+
+  const wrongApp = parseAndValidateBackup(JSON.stringify({ app: 'other' }));
+  assert.equal(wrongApp.payload, null);
+  assert.ok(wrongApp.error);
+});
+
+

@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Loader2, Pause, Play, Shuffle, Sparkles } from 'lucide-react';
 import { HERO_BANNER_IMAGE } from '../data/mockCatalog';
 import type { NavRoute, Playlist, Track } from '../types/music';
+import { theAudioDbService } from '../services/theAudioDbService';
 import { buildDailyMixes, filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
 import { Artwork } from './Artwork';
 
@@ -61,6 +62,27 @@ export function HomeView({
   onNavigate,
 }: HomeViewProps) {
   const [selectedMood, setSelectedMood] = useState<MoodId>('all');
+  const [artistImages, setArtistImages] = useState<Record<string, string>>({});
+  const [failedArtistImages, setFailedArtistImages] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const controller = new AbortController();
+    POPULAR_ARTISTS.forEach((name) => {
+      theAudioDbService
+        .fetchArtistProfile(name, controller.signal)
+        .then(({ artist }) => {
+          if (controller.signal.aborted) return;
+          const url = artist?.thumbUrl || artist?.fanartUrl;
+          if (url) {
+            setArtistImages((prev) => (prev[name] === url ? prev : { ...prev, [name]: url }));
+          }
+        })
+        .catch(() => {
+          // Keep clean initials fallback if artist portrait cannot load
+        });
+    });
+    return () => controller.abort();
+  }, []);
 
   // Unified prioritized playable pool (never exposing provider names on Home)
   const playableCatalog = useMemo(() => {
@@ -68,7 +90,7 @@ export function HomeView({
     const fullStreams = tracks.filter(
       (t) =>
         t.playable &&
-        (t.source === 'audius' || t.source === 'jamendo' || t.source === 'archive') &&
+        (t.source === 'audius' || t.source === 'jamendo' || t.source === 'openverse' || t.source === 'archive') &&
         Boolean(t.streamUrl)
     );
     const localPlayable = tracks.filter((t) => t.playable && t.source === 'local');
@@ -537,7 +559,7 @@ export function HomeView({
           <h2 className="mb-4 font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
             Popular Artists
           </h2>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
             {POPULAR_ARTISTS.map((name, idx) => {
               const hues = [
                 'from-[#3a1220] to-[#170c12]',
@@ -545,6 +567,7 @@ export function HomeView({
                 'from-[#1c2330] to-[#0e1118]',
                 'from-[#381818] to-[#160e0e]',
               ];
+              const imageUrl = !failedArtistImages[name] ? artistImages[name] : undefined;
               return (
                 <button
                   key={name}
@@ -552,12 +575,26 @@ export function HomeView({
                   onClick={() => onNavigate({ view: 'artist', artistName: name })}
                   className="group flex flex-col items-center rounded-xl p-2.5 text-center transition-colors hover:bg-[#14141b]"
                 >
-                  <span
-                    className={`flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br ${hues[idx % hues.length]} font-display text-[17px] font-semibold tracking-wide text-[#FCFCFC] transition-transform duration-200 group-hover:scale-105 group-hover:text-[#F06078]`}
-                    aria-hidden="true"
-                  >
-                    {getArtistInitials(name)}
-                  </span>
+                  <div className="relative h-20 w-20 overflow-hidden rounded-full bg-[#16161d] shadow-[0_6px_18px_rgba(0,0,0,0.45)] transition-transform duration-200 group-hover:scale-105 sm:h-[88px] sm:w-[88px]">
+                    {imageUrl ? (
+                      <img
+                        src={imageUrl}
+                        alt={name}
+                        loading="lazy"
+                        onError={() =>
+                          setFailedArtistImages((prev) => ({ ...prev, [name]: true }))
+                        }
+                        className="h-full w-full object-cover object-top"
+                      />
+                    ) : (
+                      <span
+                        className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${hues[idx % hues.length]} font-display text-[17px] font-semibold tracking-wide text-[#FCFCFC] group-hover:text-[#F06078]`}
+                        aria-hidden="true"
+                      >
+                        {getArtistInitials(name)}
+                      </span>
+                    )}
+                  </div>
                   <span className="mt-2.5 w-full truncate text-[12.5px] font-medium text-[#D8D8E0] group-hover:text-[#FCFCFC]">
                     {name}
                   </span>

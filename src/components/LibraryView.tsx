@@ -61,6 +61,7 @@ const PROVIDER_OPTIONS: Array<{ id: ProviderFilterId; label: string }> = [
   { id: 'youtube', label: 'YouTube Music' },
   { id: 'audius', label: 'Audius' },
   { id: 'jamendo', label: 'Jamendo' },
+  { id: 'openverse', label: 'Openverse' },
   { id: 'archive', label: 'Internet Archive' },
   { id: 'deezer', label: 'Deezer' },
   { id: 'preview', label: '30s Previews' },
@@ -72,6 +73,7 @@ const PROVIDER_SHORT_LABELS: Record<string, string> = {
   youtube: 'YouTube',
   audius: 'Audius',
   jamendo: 'Jamendo',
+  openverse: 'Openverse',
   archive: 'Archive',
   deezer: 'Deezer',
   preview: 'Previews',
@@ -161,6 +163,7 @@ export function LibraryView({
       youtube: tracks.filter((t) => t.source === 'youtube').length,
       audius: tracks.filter((t) => t.source === 'audius').length,
       jamendo: tracks.filter((t) => t.source === 'jamendo').length,
+      openverse: tracks.filter((t) => t.source === 'openverse').length,
       archive: tracks.filter((t) => t.source === 'archive').length,
       deezer: tracks.filter((t) => t.source === 'deezer').length,
       local: tracks.filter((t) => t.source === 'local').length,
@@ -203,6 +206,7 @@ export function LibraryView({
       if (sourceFilter === 'local' && t.source !== 'local') return false;
       if (sourceFilter === 'audius' && t.source !== 'audius') return false;
       if (sourceFilter === 'jamendo' && t.source !== 'jamendo') return false;
+      if (sourceFilter === 'openverse' && t.source !== 'openverse') return false;
       if (sourceFilter === 'archive' && t.source !== 'archive') return false;
       if (sourceFilter === 'deezer' && t.source !== 'deezer') return false;
       if (sourceFilter === 'preview' && t.source !== 'preview') return false;
@@ -217,12 +221,13 @@ export function LibraryView({
       youtube: 0,
       audius: 1,
       jamendo: 2,
-      archive: 3,
-      deezer: 4,
-      preview: 5,
-      radio: 6,
-      local: 7,
-      imported: 8,
+      openverse: 3,
+      archive: 4,
+      deezer: 5,
+      preview: 6,
+      radio: 7,
+      local: 8,
+      imported: 9,
     };
     const mult = sortDir === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
@@ -767,6 +772,8 @@ export function LibraryView({
                 ? 'No Deezer previews loaded yet. Search any artist or album to discover covers and 30s previews.'
                 : sourceFilter === 'jamendo'
                 ? 'No Jamendo tracks loaded yet. Search Jamendo in Explore to stream Creative Commons releases.'
+                : sourceFilter === 'openverse'
+                ? 'No Openverse tracks loaded yet. Search any mood or genre in Search to discover Creative Commons music.'
                 : sourceFilter === 'archive'
                 ? 'No Internet Archive tracks loaded yet. Search live recordings in Explore or import a Spotify link.'
                 : sourceFilter === 'liked'

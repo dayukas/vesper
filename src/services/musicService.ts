@@ -58,6 +58,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   loudnessMode: 'normal',
   crossfadeSec: 3,
   fewerRepeats: true,
+  autoplay: true,
   youtubeMiniPlayerMode: 'audio',
   youtubeMiniPlayerCorner: 'bottom-right',
 };
@@ -145,6 +146,10 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
       typeof saved?.fewerRepeats === 'boolean'
         ? saved.fewerRepeats
         : DEFAULT_SETTINGS.fewerRepeats,
+    autoplay:
+      typeof saved?.autoplay === 'boolean'
+        ? saved.autoplay
+        : DEFAULT_SETTINGS.autoplay,
     youtubeMiniPlayerMode: normalizeYouTubeMiniPlayerMode(saved?.youtubeMiniPlayerMode),
     youtubeMiniPlayerCorner: normalizeMiniPlayerCorner(saved?.youtubeMiniPlayerCorner),
   };

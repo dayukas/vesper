@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Heart,
+  Infinity as InfinityIcon,
   ListMusic,
   Maximize2,
   Mic2,
@@ -31,6 +32,7 @@ interface PlayerBarProps {
   volume: number;
   muted: boolean;
   smartShuffle: boolean;
+  autoplay?: boolean;
   repeatMode: RepeatMode;
   isLiked: boolean;
   rightPanelOpen: boolean;
@@ -43,11 +45,14 @@ interface PlayerBarProps {
   onVolumeChange: (vol: number) => void;
   onToggleMute: () => void;
   onToggleSmartShuffle: () => void;
+  onToggleAutoplay?: () => void;
   onCycleRepeat: () => void;
   onToggleLike: () => void;
   onToggleRightPanel: (tab: RightPanelTab) => void;
   onEqChange: (eq: EQSettings) => void;
   onOpenFullscreenLyrics?: () => void;
+  onOpenArtist?: (artistName: string) => void;
+  onOpenAlbum?: (track: Track) => void;
   videoMiniPlayerOpen?: boolean;
   onToggleVideoMiniPlayer?: () => void;
 }
@@ -60,6 +65,7 @@ export function PlayerBar({
   volume,
   muted,
   smartShuffle,
+  autoplay = true,
   repeatMode,
   isLiked,
   rightPanelOpen,
@@ -72,11 +78,14 @@ export function PlayerBar({
   onVolumeChange,
   onToggleMute,
   onToggleSmartShuffle,
+  onToggleAutoplay,
   onCycleRepeat,
   onToggleLike,
   onToggleRightPanel,
   onEqChange,
   onOpenFullscreenLyrics,
+  onOpenArtist,
+  onOpenAlbum,
   videoMiniPlayerOpen = false,
   onToggleVideoMiniPlayer,
 }: PlayerBarProps) {
@@ -92,21 +101,23 @@ export function PlayerBar({
 
   return (
     <footer
-      className="relative z-30 grid h-[84px] shrink-0 grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] items-center gap-3 border-t border-white/[0.07] bg-[#09090E]/96 px-4 backdrop-blur-md lg:gap-4 lg:px-5"
+      className="vesper-ambient-bar relative z-30 grid h-[84px] shrink-0 grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] items-center gap-3 border-t border-white/[0.07] px-4 backdrop-blur-md lg:gap-4 lg:px-5"
       aria-label="Audio transport controls"
     >
-      {/* Ambient hairline glow derived from active track */}
-      {currentTrack && isPlaying && (
+      {/* Dynamic subtle ambient edge glow derived from active track cover art */}
+      {currentTrack && (
         <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-[1px] opacity-75"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[1px] transition-opacity duration-500"
           style={{
-            background: `linear-gradient(90deg, transparent 8%, ${currentTrack.artwork.palette[2] ?? '#F06078'} 50%, transparent 92%)`,
+            opacity: isPlaying ? 0.9 : 0.35,
+            background:
+              'linear-gradient(90deg, transparent 4%, rgb(var(--vesper-ambient-rgb, 208, 24, 64)) 45%, transparent 94%)',
           }}
           aria-hidden="true"
         />
       )}
       {/* Left: Now Playing Info */}
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3.5">
         {currentTrack ? (
           <>
             <button
@@ -114,26 +125,65 @@ export function PlayerBar({
               onClick={() => onOpenFullscreenLyrics?.()}
               aria-label="Open fullscreen lyrics"
               title="Fullscreen Now Playing & Lyrics"
-              className="group relative shrink-0 overflow-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
+              className="group relative shrink-0 overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
             >
               <Artwork
                 artwork={currentTrack.artwork}
                 alt={`${currentTrack.album} cover`}
-                sizeClass="w-[50px] h-[50px]"
-                roundedClass="rounded-md"
+                sizeClass="w-[52px] h-[52px]"
+                roundedClass="rounded-lg"
               />
               {onOpenFullscreenLyrics && (
-                <span className="absolute inset-0 flex items-center justify-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100">
+                <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
                   <Maximize2 className="h-4 w-4 text-[#FCFCFC]" aria-hidden="true" />
                 </span>
               )}
             </button>
             <div className="min-w-0">
-              <p className="truncate font-display text-[13.5px] font-semibold text-[#FCFCFC]">
-                {currentTrack.title}
-              </p>
-              <p className="truncate text-[12px] text-[#B8B8C0]">{currentTrack.artist}</p>
-              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#707070]">
+              <div className="flex items-center gap-2">
+                {onOpenAlbum && !currentTrack.isLive ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAlbum(currentTrack)}
+                    title={currentTrack.album ? `Open album: ${currentTrack.album}` : 'Open details'}
+                    className="block max-w-full truncate text-left font-display text-[14px] font-semibold text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
+                  >
+                    {currentTrack.title}
+                  </button>
+                ) : (
+                  <p className="truncate font-display text-[14px] font-semibold text-[#FCFCFC]">
+                    {currentTrack.title}
+                  </p>
+                )}
+              </div>
+              <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-[#B8B8C0]">
+                {onOpenArtist && !currentTrack.isLive ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenArtist(currentTrack.artist)}
+                    title={`Open artist: ${currentTrack.artist}`}
+                    className="truncate transition-colors hover:text-[#FCFCFC] hover:underline"
+                  >
+                    {currentTrack.artist}
+                  </button>
+                ) : (
+                  <span className="truncate">{currentTrack.artist}</span>
+                )}
+                {!currentTrack.isLive && currentTrack.album && onOpenAlbum && (
+                  <>
+                    <span className="text-[#5c5c66]" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenAlbum(currentTrack)}
+                      title={`Open album: ${currentTrack.album}`}
+                      className="hidden truncate text-[#8a8a94] transition-colors hover:text-[#FCFCFC] hover:underline md:inline"
+                    >
+                      {currentTrack.album}
+                    </button>
+                  </>
+                )}
+              </div>
+              <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#707070]">
                 <SourceTag source={currentTrack.source} playable={currentTrack.playable} />
                 <span aria-hidden="true">·</span>
                 <span className="truncate">{currentTrack.formatLabel}</span>
@@ -144,10 +194,10 @@ export function PlayerBar({
               onClick={onToggleLike}
               aria-label={isLiked ? `Remove ${currentTrack.title} from Favorites` : `Add ${currentTrack.title} to Favorites`}
               aria-pressed={isLiked}
-              className={`ml-0.5 shrink-0 rounded-md p-2 transition-colors ${
+              className={`ml-1 shrink-0 rounded-full p-2 transition-colors ${
                 isLiked
-                  ? 'text-[#F06078] hover:bg-white/[0.06]'
-                  : 'text-[#707070] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                  ? 'text-[#F06078] hover:bg-[#242428]'
+                  : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
               }`}
             >
               <Heart className={`h-4 w-4 ${isLiked ? 'fill-current' : ''}`} aria-hidden="true" />
@@ -160,17 +210,17 @@ export function PlayerBar({
 
       {/* Center: Transport & Scrub Bar */}
       <div className="flex flex-col items-center gap-1.5">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={onToggleSmartShuffle}
             aria-pressed={smartShuffle}
             title={smartShuffle ? 'Smart Shuffle On (artist spacing & energy flow)' : 'Smart Shuffle Off'}
             aria-label={smartShuffle ? 'Disable smart shuffle' : 'Enable smart shuffle'}
-            className={`relative rounded-md p-2 transition-colors ${
+            className={`relative rounded-full p-2 transition-colors ${
               smartShuffle
-                ? 'text-[#F06078] hover:bg-white/[0.06]'
-                : 'text-[#707070] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                ? 'text-[#F06078] hover:bg-[#242428]'
+                : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
             }`}
           >
             <Shuffle className="h-4 w-4" aria-hidden="true" />
@@ -187,7 +237,7 @@ export function PlayerBar({
             onClick={onPrev}
             disabled={!currentTrack}
             aria-label="Previous track"
-            className="rounded-md p-2 text-[#B8B8C0] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC] disabled:opacity-35"
+            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35"
           >
             <SkipBack className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
           </button>
@@ -197,14 +247,14 @@ export function PlayerBar({
             onClick={onTogglePlay}
             disabled={!currentTrack}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className={`flex h-9 w-9 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 ${
-              isPlaying ? 'shadow-[0_0_18px_rgba(240,96,120,0.35)]' : ''
+            className={`flex h-10 w-10 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 ${
+              isPlaying ? 'shadow-[0_0_20px_rgba(240,96,120,0.45)]' : ''
             }`}
           >
             {isPlaying ? (
-              <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+              <Pause className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
             ) : (
-              <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+              <Play className="ml-0.5 h-[18px] w-[18px] fill-current" aria-hidden="true" />
             )}
           </button>
 
@@ -213,7 +263,7 @@ export function PlayerBar({
             onClick={onNext}
             disabled={!currentTrack}
             aria-label="Next track"
-            className="rounded-md p-2 text-[#B8B8C0] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC] disabled:opacity-35"
+            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35"
           >
             <SkipForward className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
           </button>
@@ -223,10 +273,10 @@ export function PlayerBar({
             onClick={onCycleRepeat}
             title={`Repeat: ${repeatMode}`}
             aria-label={`Repeat mode ${repeatMode}`}
-            className={`relative rounded-md p-2 transition-colors ${
+            className={`relative rounded-full p-2 transition-colors ${
               repeatMode !== 'off'
-                ? 'text-[#F06078] hover:bg-white/[0.06]'
-                : 'text-[#707070] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                ? 'text-[#F06078] hover:bg-[#242428]'
+                : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
             }`}
           >
             {repeatMode === 'one' ? (
@@ -249,7 +299,7 @@ export function PlayerBar({
             {isLive ? 'LIVE' : formatTime(currentTimeSec)}
           </span>
           <div className="group/range relative flex h-4 flex-1 items-center">
-            <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.12]">
+            <div className="h-1 w-full overflow-hidden rounded-full bg-[#242428]">
               <div
                 className="h-full rounded-full transition-[width] duration-150"
                 style={{
@@ -283,8 +333,31 @@ export function PlayerBar({
         </div>
       </div>
 
-      {/* Right: Video Toggle, Lyrics, Queue, EQ, Volume */}
+      {/* Right: Autoplay, Video Toggle, Lyrics, Queue, EQ, Volume */}
       <div className="relative flex items-center justify-end gap-1.5">
+        {onToggleAutoplay && (
+          <button
+            type="button"
+            onClick={onToggleAutoplay}
+            aria-pressed={autoplay}
+            aria-label={autoplay ? 'Disable infinite autoplay' : 'Enable infinite autoplay'}
+            title={autoplay ? 'Infinite Autoplay On (plays similar tracks when queue ends)' : 'Infinite Autoplay Off'}
+            className={`relative rounded-full p-2 transition-colors ${
+              autoplay
+                ? 'text-[#F06078] hover:bg-[#242428]'
+                : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
+            }`}
+          >
+            <InfinityIcon className="h-4 w-4" aria-hidden="true" />
+            {autoplay && (
+              <span
+                className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#D01840]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        )}
+
         {currentTrack?.source === 'youtube' && currentTrack.youtubeVideoId && onToggleVideoMiniPlayer && (
           <button
             type="button"
@@ -300,10 +373,10 @@ export function PlayerBar({
                 ? 'Hide video (audio keeps playing)'
                 : 'Show video mini-player'
             }
-            className={`rounded-md p-2 transition-colors ${
+            className={`rounded-full p-2 transition-colors ${
               videoMiniPlayerOpen
-                ? 'bg-white/[0.08] text-[#F06078]'
-                : 'text-[#B8B8C0] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                ? 'bg-[#242428] text-[#F06078]'
+                : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
             }`}
           >
             {videoMiniPlayerOpen ? (
@@ -317,13 +390,12 @@ export function PlayerBar({
         <button
           type="button"
           onClick={() => onToggleRightPanel('lyrics')}
-          aria-pressed={rightPanelOpen && rightPanelTab === 'lyrics'}
           aria-label="Show lyrics"
-          title="Synced lyrics (L)"
-          className={`rounded-md p-2 transition-colors ${
+          title="Synced lyrics"
+          className={`rounded-full p-2 transition-colors ${
             rightPanelOpen && rightPanelTab === 'lyrics'
-              ? 'bg-white/[0.08] text-[#F06078]'
-              : 'text-[#B8B8C0] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+              ? 'bg-[#242428] text-[#F06078]'
+              : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
           }`}
         >
           <Mic2 className="h-4 w-4" aria-hidden="true" />
@@ -332,13 +404,12 @@ export function PlayerBar({
         <button
           type="button"
           onClick={() => onToggleRightPanel('queue')}
-          aria-pressed={rightPanelOpen && rightPanelTab === 'queue'}
           aria-label="Show queue"
-          title="Play queue (Q)"
-          className={`rounded-md p-2 transition-colors ${
+          title="Play queue"
+          className={`rounded-full p-2 transition-colors ${
             rightPanelOpen && rightPanelTab === 'queue'
-              ? 'bg-white/[0.08] text-[#F06078]'
-              : 'text-[#B8B8C0] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+              ? 'bg-[#242428] text-[#F06078]'
+              : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
           }`}
         >
           <ListMusic className="h-4 w-4" aria-hidden="true" />
@@ -351,10 +422,10 @@ export function PlayerBar({
             aria-expanded={eqOpen}
             aria-label="Open equalizer"
             title="Equalizer"
-            className={`rounded-md p-2 transition-colors ${
+            className={`rounded-full p-2 transition-colors ${
               eqOpen
-                ? 'bg-white/[0.08] text-[#F06078]'
-                : 'text-[#B8B8C0] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                ? 'bg-[#242428] text-[#F06078]'
+                : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
             }`}
           >
             <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
@@ -368,12 +439,12 @@ export function PlayerBar({
           )}
         </div>
 
-        <div className="ml-1 flex items-center gap-1.5">
+        <div className="ml-1 flex items-center gap-2">
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={muted || volume === 0 ? 'Unmute audio' : 'Mute audio'}
-            className="rounded-md p-2 text-[#B8B8C0] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC]"
+            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
           >
             {muted || volume === 0 ? (
               <VolumeX className="h-4 w-4 text-[#F85038]" aria-hidden="true" />
@@ -383,7 +454,7 @@ export function PlayerBar({
           </button>
 
           <div className="group/range relative hidden h-4 w-[78px] items-center lg:flex lg:w-[96px]">
-            <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.12]">
+            <div className="h-1 w-full overflow-hidden rounded-full bg-[#242428]">
               <div
                 className="h-full rounded-full bg-[#FCFCFC] transition-[width] duration-75 group-hover/range:bg-[#F06078]"
                 style={{ width: `${volumePct}%` }}

@@ -4,14 +4,29 @@ import {
   Pause,
   Play,
   RefreshCw,
-  Search,
   Shuffle,
 } from 'lucide-react';
-import type { NavRoute, Playlist, Track } from '../types/music';
-import { formatCount } from '../utils/formatters';
+import type { AlbumSummary, NavRoute, Playlist, Track } from '../types/music';
+import { formatCount, formatTime } from '../utils/formatters';
 import { onlineStreamingService } from '../services/onlineStreamingService';
+import { listenBrainzService } from '../services/listenBrainzService';
+import { filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
 import { Artwork } from './Artwork';
+import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
+
+type ExploreTab = 'charts' | 'moods' | 'releases';
+
+const MOOD_CARD_GRADIENTS = [
+  'from-[#6e1233] to-[#1a0d16]',
+  'from-[#233247] to-[#0f131b]',
+  'from-[#5a1a4e] to-[#150d1a]',
+  'from-[#4f1d28] to-[#150f14]',
+  'from-[#1a3c3c] to-[#0d1416]',
+  'from-[#4b2d18] to-[#14100d]',
+  'from-[#3d212e] to-[#140e12]',
+  'from-[#6b2020] to-[#170f10]',
+];
 
 interface ExploreViewProps {
   tracks: Track[];
@@ -20,7 +35,7 @@ interface ExploreViewProps {
   isPlaying: boolean;
   likedTrackIds: Set<string>;
   initialOnlineQuery?: string;
-  onPlayTrack: (track: Track, contextTracks: Track[]) => void;
+  onPlayTrack: (track: Track, contextTracks?: Track[], contextLabel?: string) => void;
   onTogglePlay: () => void;
   onSmartShufflePlay: (contextTracks: Track[]) => void;
   onToggleLike: (trackId: string) => void;
@@ -29,6 +44,7 @@ interface ExploreViewProps {
   onAddOnlineTracks?: (newTracks: Track[]) => void;
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
+  onOpenAlbum?: (album: AlbumSummary) => void;
   onNavigate: (route: NavRoute) => void;
 }
 
@@ -48,281 +64,375 @@ export function ExploreView({
   onAddOnlineTracks,
   onOpenSpotify,
   onLinkTrack,
+  onOpenAlbum,
   onNavigate,
 }: ExploreViewProps) {
-  const [selectedGenre, setSelectedGenre] = useState<string>('All');
-  const [onlineQuery, setOnlineQuery] = useState(initialOnlineQuery);
-  const [onlineResults, setOnlineResults] = useState<Track[]>([]);
-  const [livePlaylists, setLivePlaylists] = useState<Playlist[]>([]);
-  const [onlineLoading, setOnlineLoading] = useState(false);
-  const [onlineNote, setOnlineNote] = useState<string | null>(null);
-  const [hasSearchedOnline, setHasSearchedOnline] = useState(false);
-  const [activeSearchLabel, setActiveSearchLabel] = useState('');
+  const [activeTab, setActiveTab] = useState<ExploreTab>('charts');
 
-  const loadTrending = async () => {
-    setOnlineLoading(true);
-    setOnlineNote(null);
-    setActiveSearchLabel('');
-    const res = await onlineStreamingService.fetchTrendingWithFallback(16);
-    setOnlineLoading(false);
-    setHasSearchedOnline(true);
+  // Charts state
+  const [chartTracks, setChartTracks] = useState<Track[]>([]);
+  const [chartPlaylists, setChartPlaylists] = useState<Playlist[]>([]);
+  const [chartLoading, setChartLoading] = useState(false);
+
+  // Moods state
+  const [selectedMood, setSelectedMood] = useState<MoodId>('all');
+
+  // Fresh Releases state
+  const [freshReleases, setFreshReleases] = useState<AlbumSummary[]>([]);
+  const [releasesLoading, setReleasesLoading] = useState(false);
+  const [releasesLoaded, setReleasesLoaded] = useState(false);
+
+  const loadCharts = async () => {
+    setChartLoading(true);
+    const query = initialOnlineQuery.trim();
+    const res = query
+      ? await onlineStreamingService.searchWithFallback(query, 20)
+      : await onlineStreamingService.fetchTrendingWithFallback(20);
+    setChartLoading(false);
 
     if (res.tracks.length > 0) {
+      setChartTracks(res.tracks);
       onAddOnlineTracks?.(res.tracks);
     }
-
-    if (!res.online) {
-      setOnlineNote('Online streams are temporarily unavailable — showing your local & saved catalog.');
-      setOnlineResults([]);
-      setLivePlaylists([]);
-      return;
-    }
-
-    setOnlineResults(res.tracks);
-    setLivePlaylists(res.playlists);
-    if (res.tracks.length === 0) {
-      setOnlineNote('No trending streams returned right now — showing your saved catalog.');
+    if ('playlists' in res && Array.isArray(res.playlists)) {
+      setChartPlaylists(res.playlists);
     }
   };
 
-  const runOnlineSearch = async (queryText: string) => {
-    const clean = queryText.trim();
-    if (!clean) {
-      await loadTrending();
-      return;
-    }
-
-    setOnlineLoading(true);
-    setOnlineNote(null);
-    setHasSearchedOnline(true);
-    setActiveSearchLabel(clean);
-    setLivePlaylists([]);
-
-    const res = await onlineStreamingService.searchWithFallback(clean, 16);
-    setOnlineLoading(false);
-
-    if (!res.online) {
-      setOnlineResults([]);
-      setOnlineNote('Online streams are temporarily unavailable — showing your local & saved catalog.');
-      return;
-    }
-
-    setOnlineResults(res.tracks);
-    if (res.tracks.length > 0) {
-      onAddOnlineTracks?.(res.tracks);
-    } else {
-      setOnlineNote(`No live streams found for "${clean}".`);
+  const loadFreshReleases = async () => {
+    setReleasesLoading(true);
+    const res = await listenBrainzService.fetchFreshReleases(20);
+    setReleasesLoading(false);
+    setReleasesLoaded(true);
+    if (res.albums.length > 0) {
+      setFreshReleases(res.albums);
     }
   };
 
   useEffect(() => {
-    if (initialOnlineQuery.trim()) {
-      setOnlineQuery(initialOnlineQuery);
-      void runOnlineSearch(initialOnlineQuery);
-    } else {
-      void loadTrending();
-    }
+    void loadCharts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOnlineQuery]);
 
-  const genres = useMemo(() => {
-    const counts = new Map<string, number>();
-    const blocked = /\b(christmas|holiday|christian|crda|spoken)\b/i;
-    tracks.forEach((t) => {
-      if (!t.playable || t.source === 'radio') return;
-      const g = (t.genre || '').trim();
-      if (!g || g.includes(',') || g.length > 16 || blocked.test(g)) return;
-      counts.set(g, (counts.get(g) ?? 0) + 1);
-    });
-    const ranked = Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 10)
-      .map(([name]) => name);
-    return ['All', ...ranked];
-  }, [tracks]);
+  useEffect(() => {
+    if (activeTab === 'releases' && !releasesLoaded && !releasesLoading) {
+      void loadFreshReleases();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
 
-  const discoverTracks = useMemo(() => {
-    return tracks.filter(
-      (t) =>
-        t.playable &&
-        t.source !== 'radio' &&
-        (selectedGenre === 'All' || t.genre === selectedGenre)
-    );
-  }, [tracks, selectedGenre]);
+  // Unified ranked chart list prioritizing full-length tracks
+  const rankedCharts = useMemo(() => {
+    const source = chartTracks.length > 0 ? chartTracks : tracks.filter((t) => t.playable && t.source !== 'radio');
+    const seen = new Set<string>();
+    const full: Track[] = [];
+    const previews: Track[] = [];
+    for (const t of source) {
+      if (!t.playable || t.source === 'radio' || seen.has(t.id)) continue;
+      seen.add(t.id);
+      if (t.isPreview) previews.push(t);
+      else full.push(t);
+    }
+    return [...full, ...previews].slice(0, 20);
+  }, [chartTracks, tracks]);
 
-  const curatedPlaylists = playlists.slice(0, 4);
+  const moodTracks = useMemo(
+    () => filterTracksByMood(tracks, selectedMood).slice(0, 24),
+    [tracks, selectedMood]
+  );
+
+  const tabs: Array<{ id: ExploreTab; label: string }> = [
+    { id: 'charts', label: 'Charts' },
+    { id: 'moods', label: 'Moods' },
+    { id: 'releases', label: 'Fresh Releases' },
+  ];
+
+  const handleOpenAlbum = (album: AlbumSummary) => {
+    if (onOpenAlbum) onOpenAlbum(album);
+    else onNavigate({ view: 'album', album });
+  };
 
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-8 px-5 py-6 pb-12 xl:px-6">
+    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-7 px-5 py-6 pb-14 xl:px-6">
+      {/* Clean Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="font-display text-[28px] font-bold tracking-tight text-[#FCFCFC]">
+          <h1 className="font-display text-[30px] font-bold tracking-tight text-[#FCFCFC]">
             Explore
           </h1>
-          <p className="mt-1 text-[13.5px] text-[#B8B8C0]">
-            Prioritizes full streams (YouTube, Audius, Jamendo, Internet Archive) before Deezer &amp; iTunes previews
+          <p className="mt-1 text-[13.5px] text-[#858590]">
+            Top charts, mood playlists, and new releases.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onSmartShufflePlay(discoverTracks)}
-          disabled={discoverTracks.length === 0}
-          className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full border border-[#28282C] bg-[#1a1a21] px-5 text-[13px] font-medium text-[#FCFCFC] transition-colors hover:border-[#D01840]/60 hover:bg-[#D01840] disabled:opacity-40 whitespace-nowrap"
-        >
-          <Shuffle className="h-4 w-4" aria-hidden="true" />
-          <span>Shuffle Selection</span>
-        </button>
+        <div className="flex items-center gap-2.5">
+          {activeTab === 'charts' && (
+            <>
+              <button
+                type="button"
+                disabled={chartLoading}
+                onClick={() => void loadCharts()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#16161d] px-4 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-[#23232c] hover:text-[#FCFCFC] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${chartLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                disabled={rankedCharts.length === 0}
+                onClick={() => onSmartShufflePlay(rankedCharts)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e01e4a] disabled:opacity-40"
+              >
+                <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Shuffle Chart</span>
+              </button>
+            </>
+          )}
+
+          {activeTab === 'moods' && moodTracks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onSmartShufflePlay(moodTracks)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e01e4a]"
+            >
+              <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Shuffle Mood</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Live Online Discovery Panel */}
-      <section
-        aria-labelledby="heading-online-discovery"
-        className="rounded-2xl border border-white/[0.06] bg-gradient-to-b from-[#111117] to-[#0c0c11] p-5"
+      {/* Single Underline Tab Bar */}
+      <nav
+        aria-label="Explore sections"
+        className="flex items-center gap-7 overflow-x-auto border-b border-white/[0.06]"
       >
-        <div>
-          <h2
-            id="heading-online-discovery"
-            className="font-display text-[17px] font-semibold text-[#FCFCFC]"
-          >
-            YouTube Music &amp; Live Discovery
-          </h2>
-          <p className="mt-0.5 text-[12.5px] text-[#707070]">
-            Full-length songs first — automatically cascades Audius, Jamendo, Internet Archive, Deezer, and iTunes as fallbacks
-          </p>
-        </div>
+        {tabs.map((tab) => {
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`relative shrink-0 pb-3 text-[14px] font-medium transition-colors whitespace-nowrap ${
+                active ? 'text-[#FCFCFC]' : 'text-[#808088] hover:text-[#d0d0d8]'
+              }`}
+            >
+              <span>{tab.label}</span>
+              {active && (
+                <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[#D01840]" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void runOnlineSearch(onlineQuery);
-          }}
-          className="mt-4 flex flex-wrap items-center gap-2.5"
-        >
-          <div className="relative min-w-[200px] flex-1">
-            <label htmlFor="explore-online-search" className="sr-only">
-              Search live tracks
-            </label>
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#707070]"
-              aria-hidden="true"
-            />
-            <input
-              id="explore-online-search"
-              type="search"
-              value={onlineQuery}
-              onChange={(e) => setOnlineQuery(e.target.value)}
-              placeholder="Search mainstream songs on YouTube Music..."
-              className="h-10 w-full rounded-xl border border-[#28282C] bg-[#16161b] pr-3.5 pl-10 text-[13px] text-[#FCFCFC] placeholder-[#707070] transition-colors focus:border-[#D01840]/70 focus:outline-none"
-            />
-          </div>
+      {/* 1. CHARTS TAB */}
+      {activeTab === 'charts' && (
+        <div className="space-y-8">
+          <section aria-labelledby="charts-top-heading">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 id="charts-top-heading" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
+                Top Tracks Right Now
+              </h2>
+              {chartLoading && (
+                <span className="inline-flex items-center gap-1.5 text-[12px] text-[#9b9ba6]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
+                  Updating chart...
+                </span>
+              )}
+            </div>
 
-          <button
-            type="submit"
-            disabled={onlineLoading}
-            className="vesper-crimson-glow inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-[#D01840] px-5 text-[13px] font-semibold text-[#FCFCFC] transition-all hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-50 disabled:shadow-none whitespace-nowrap"
-          >
-            {onlineLoading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            {rankedCharts.length === 0 && !chartLoading ? (
+              <p className="rounded-xl bg-[#0e0e13] px-6 py-12 text-center text-[13.5px] text-[#808088]">
+                No chart tracks available yet. Try Refresh or play from your library.
+              </p>
             ) : (
-              <Search className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>Search</span>
-          </button>
+              <div className="space-y-0.5">
+                {rankedCharts.map((track, idx) => {
+                  const isCurrent = track.id === currentTrackId;
+                  const liked = likedTrackIds.has(track.id);
+                  return (
+                    <div
+                      key={track.id}
+                      onClick={() => {
+                        if (isCurrent) onTogglePlay();
+                        else onPlayTrack(track, rankedCharts, 'Top Charts');
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (isCurrent) onTogglePlay();
+                          else onPlayTrack(track, rankedCharts, 'Top Charts');
+                        }
+                      }}
+                      className={`group flex cursor-pointer items-center gap-3.5 rounded-lg px-3 py-2 transition-colors ${
+                        isCurrent ? 'bg-[#1d1217]' : 'hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <span
+                        className={`w-7 shrink-0 text-center font-mono text-[13px] font-semibold tabular-nums ${
+                          idx < 3 ? 'text-[#F06078]' : 'text-[#707078]'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
 
-          <button
-            type="button"
-            disabled={onlineLoading}
-            onClick={() => void loadTrending()}
-            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#18181f] px-4 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#3a3a44] hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-50 whitespace-nowrap"
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Trending</span>
-          </button>
-        </form>
-
-        {onlineNote && (
-          <p className="mt-3 text-[12.5px] text-[#B8B8C0]" role="status">
-            {onlineNote}
-          </p>
-        )}
-
-        {livePlaylists.length > 0 && (
-          <div className="mt-5">
-            <h3 className="mb-3 text-[13px] font-semibold text-[#B8B8C0]">
-              Trending playlists
-            </h3>
-            <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-              {livePlaylists.map((pl) => {
-                const plTracks = pl.trackIds
-                  .map((id) => tracks.find((t) => t.id === id))
-                  .filter((t): t is Track => Boolean(t && t.playable));
-                const firstPlayable = plTracks[0];
-                const active = firstPlayable && currentTrackId === firstPlayable.id && isPlaying;
-                return (
-                  <div
-                    key={pl.id}
-                    className="vesper-card-lift group flex flex-col rounded-xl border border-white/[0.06] bg-[#131318] p-3 hover:border-white/[0.12] hover:bg-[#191922]"
-                  >
-                    <div className="relative aspect-square w-full overflow-hidden rounded-lg">
-                      <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.04]">
+                      <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md">
                         <Artwork
-                          artwork={pl.artwork}
-                          alt={pl.name}
-                          sizeClass="w-full h-full"
-                          roundedClass="rounded-lg"
+                          artwork={track.artwork}
+                          alt={track.title}
+                          sizeClass="w-11 h-11"
+                          roundedClass="rounded-md"
                         />
+                        <span
+                          className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
+                            isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                          }`}
+                        >
+                          {isCurrent && isPlaying ? (
+                            <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                          ) : (
+                            <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                          )}
+                        </span>
                       </div>
-                      {firstPlayable && (
+
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate text-[14px] font-medium ${
+                            isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
+                          }`}
+                        >
+                          {track.title}
+                        </p>
                         <button
                           type="button"
-                          onClick={() => {
-                            if (active) onTogglePlay();
-                            else onPlayTrack(firstPlayable, plTracks);
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNavigate({ view: 'artist', artistName: track.artist });
                           }}
-                          aria-label={active ? `Pause ${pl.name}` : `Play ${pl.name}`}
-                          className="vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]"
+                          className="block max-w-full truncate text-left text-[12px] text-[#858590] hover:text-[#FCFCFC] hover:underline"
                         >
-                          {active ? (
-                            <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                          ) : (
-                            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                          )}
+                          {track.artist}
                         </button>
+                      </div>
+
+                      <div className="hidden items-center opacity-0 transition-opacity group-hover:opacity-100 sm:flex">
+                        <SourceTag source={track.source} playable={track.playable} className="mr-3 text-[11px]" />
+                      </div>
+
+                      <span className="hidden w-16 text-right font-mono text-[11.5px] text-[#707078] tabular-nums md:inline">
+                        {track.plays > 0 ? formatCount(track.plays) : ''}
+                      </span>
+
+                      <span className="w-11 text-right font-mono text-[12px] text-[#808088] tabular-nums">
+                        {track.isPreview ? '0:30' : formatTime(track.durationSec)}
+                      </span>
+
+                      {liked && (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F06078]" title="Liked" />
                       )}
                     </div>
-                    <p className="mt-2.5 truncate font-display text-[13.5px] font-semibold text-[#FCFCFC]">
-                      {pl.name}
-                    </p>
-                    <p className="mt-0.5 truncate text-[11.5px] text-[#707070]">
-                      {pl.trackIds.length} tracks
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+                  );
+                })}
+              </div>
+            )}
+          </section>
 
-        {hasSearchedOnline && onlineResults.length > 0 && (
-          <div className="mt-5">
-            <div className="mb-2.5 flex items-baseline justify-between gap-3">
-              <h3 className="truncate text-[13px] font-semibold text-[#B8B8C0]">
-                {activeSearchLabel
-                  ? `Live results for "${activeSearchLabel}"`
-                  : 'Trending now'}
-              </h3>
-              <span className="shrink-0 font-mono text-[11.5px] text-[#707070] tabular-nums">
-                {formatCount(onlineResults.length)} streams
+          {chartPlaylists.length > 0 && (
+            <section aria-labelledby="charts-playlists-heading">
+              <h2 id="charts-playlists-heading" className="mb-4 font-display text-[20px] font-semibold text-[#FCFCFC]">
+                Trending Playlists
+              </h2>
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                {chartPlaylists.slice(0, 4).map((pl) => {
+                  const plTracks = pl.trackIds
+                    .map((id) => tracks.find((t) => t.id === id))
+                    .filter((t): t is Track => Boolean(t && t.playable));
+                  const first = plTracks[0];
+                  const active = first && currentTrackId === first.id && isPlaying;
+                  return (
+                    <div
+                      key={pl.id}
+                      className="vesper-card-lift group flex flex-col rounded-xl bg-[#0e0e13] p-3 transition-colors hover:bg-[#17171f]"
+                    >
+                      <div className="relative aspect-square w-full overflow-hidden rounded-lg">
+                        <Artwork artwork={pl.artwork} alt={pl.name} sizeClass="w-full h-full" roundedClass="rounded-lg" />
+                        {first && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (active) onTogglePlay();
+                              else onPlayTrack(first, plTracks, pl.name);
+                            }}
+                            aria-label={active ? `Pause ${pl.name}` : `Play ${pl.name}`}
+                            className="vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#e01e4a]"
+                          >
+                            {active ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
+                          </button>
+                        )}
+                      </div>
+                      <p className="mt-2.5 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC]">
+                        {pl.name}
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#808088] tabular-nums">
+                        {pl.trackIds.length} tracks
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* 2. MOODS TAB */}
+      {activeTab === 'moods' && (
+        <div className="space-y-7">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {MOOD_TABS.map((mood, idx) => {
+              const active = selectedMood === mood.id;
+              return (
+                <button
+                  key={mood.id}
+                  type="button"
+                  onClick={() => setSelectedMood(mood.id)}
+                  className={`relative flex h-[78px] items-end rounded-xl bg-gradient-to-br ${
+                    MOOD_CARD_GRADIENTS[idx % MOOD_CARD_GRADIENTS.length]
+                  } p-4 text-left transition-transform duration-150 hover:scale-[1.015] ${
+                    active ? 'ring-2 ring-[#F06078]/80' : ''
+                  }`}
+                >
+                  <span className="font-display text-[16px] font-bold tracking-tight text-[#FCFCFC]">
+                    {mood.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <section aria-label="Mood tracks">
+            <div className="mb-3 flex items-baseline justify-between">
+              <h2 className="font-display text-[19px] font-semibold text-[#FCFCFC]">
+                {MOOD_TABS.find((m) => m.id === selectedMood)?.label ?? 'All'} picks
+              </h2>
+              <span className="font-mono text-[12px] text-[#707078] tabular-nums">
+                {formatCount(moodTracks.length)} tracks
               </span>
             </div>
             <TrackTable
-              tracks={onlineResults}
+              tracks={moodTracks}
               currentTrackId={currentTrackId}
               isPlaying={isPlaying}
               likedTrackIds={likedTrackIds}
               playlists={playlists}
-              onPlayTrack={onPlayTrack}
+              onPlayTrack={(track, list) =>
+                onPlayTrack(track, list, `${MOOD_TABS.find((m) => m.id === selectedMood)?.label ?? 'Mood'} Mix`)
+              }
               onTogglePlay={onTogglePlay}
               onToggleLike={onToggleLike}
               onPlayNext={onPlayNext}
@@ -330,123 +440,59 @@ export function ExploreView({
               onOpenSpotify={onOpenSpotify}
               onLinkTrack={onLinkTrack}
             />
-          </div>
-        )}
-      </section>
+          </section>
+        </div>
+      )}
 
-      {/* Genre Segmented Filters */}
-      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by genre">
-        {genres.map((genre) => {
-          const active = selectedGenre === genre;
-          return (
-            <button
-              key={genre}
-              type="button"
-              onClick={() => setSelectedGenre(genre)}
-              aria-pressed={active}
-              className={`rounded-full border px-4 py-1.5 text-[12.5px] font-medium transition-all whitespace-nowrap ${
-                active
-                  ? 'border-[#FCFCFC] bg-[#FCFCFC] text-[#070709]'
-                  : 'border-[#242428] bg-[#121216] text-[#B8B8C0] hover:border-[#383840] hover:text-[#FCFCFC]'
-              }`}
-            >
-              {genre}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Curated Collections Grid */}
-      <section aria-labelledby="heading-collections">
-        <h2 id="heading-collections" className="mb-4 font-display text-[19px] font-semibold text-[#FCFCFC]">
-          Curated collections
-        </h2>
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          {curatedPlaylists.map((pl) => {
-            const firstPlayable = tracks.find(
-              (t) => pl.trackIds.includes(t.id) && t.playable
-            );
-            const active = firstPlayable && currentTrackId === firstPlayable.id && isPlaying;
-            return (
-              <div
-                key={pl.id}
-                className="vesper-card-lift group flex flex-col rounded-2xl border border-white/[0.06] bg-[#0f0f14] p-3.5 hover:border-white/[0.12] hover:bg-[#17171f]"
-              >
-                <div className="relative aspect-square w-full overflow-hidden rounded-xl">
-                  <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.04]">
-                    <Artwork
-                      artwork={pl.artwork}
-                      alt={pl.name}
-                      sizeClass="w-full h-full"
-                      roundedClass="rounded-xl"
-                    />
-                  </div>
-                  {firstPlayable && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const plTracks = pl.trackIds
-                          .map((id) => tracks.find((t) => t.id === id))
-                          .filter((t): t is Track => Boolean(t && t.playable));
-                        if (active) {
-                          onTogglePlay();
-                        } else {
-                          onPlayTrack(firstPlayable, plTracks);
-                        }
-                      }}
-                      aria-label={active ? `Pause ${pl.name}` : `Play ${pl.name}`}
-                      className="vesper-crimson-glow absolute right-3 bottom-3 flex h-10 w-10 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]"
-                    >
-                      {active ? (
-                        <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                      )}
-                    </button>
-                  )}
-                </div>
+      {/* 4. FRESH RELEASES TAB */}
+      {activeTab === 'releases' && (
+        <section aria-label="Fresh releases">
+          {releasesLoading ? (
+            <div className="flex items-center justify-center gap-2 py-16 text-[13.5px] text-[#9b9ba6]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#F06078]" aria-hidden="true" />
+              <span>Loading new releases...</span>
+            </div>
+          ) : freshReleases.length === 0 ? (
+            <p className="rounded-xl bg-[#0e0e13] px-6 py-12 text-center text-[13.5px] text-[#808088]">
+              No fresh releases loaded right now.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+              {freshReleases.map((alb) => (
                 <button
+                  key={alb.id}
                   type="button"
-                  onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
-                  className="mt-3 truncate text-left font-display text-[15px] font-semibold text-[#FCFCFC] hover:text-[#F06078]"
+                  onClick={() => handleOpenAlbum(alb)}
+                  className="vesper-card-lift group flex flex-col rounded-xl bg-[#0e0e13] p-3 text-left transition-colors hover:bg-[#17171f]"
                 >
-                  {pl.name}
+                  <div className="relative aspect-square w-full overflow-hidden rounded-lg">
+                    <Artwork
+                      artwork={{
+                        imageUrl: alb.coverUrl,
+                        palette: alb.palette,
+                        motif: alb.motif,
+                        monogram: alb.monogram,
+                      }}
+                      alt={alb.title}
+                      sizeClass="w-full h-full"
+                      roundedClass="rounded-lg"
+                    />
+                    <span className="absolute right-2 bottom-2 flex h-9 w-9 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
+                      <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                    </span>
+                  </div>
+                  <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                    {alb.title}
+                  </span>
+                  <span className="mt-0.5 truncate text-[12px] text-[#808088]">
+                    {[alb.artist, alb.year].filter(Boolean).join(' · ')}
+                  </span>
                 </button>
-                <p className="mt-1 line-clamp-2 text-[12.5px] leading-snug text-[#707070]">
-                  {pl.description}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Filtered Tracks */}
-      <section aria-labelledby="heading-explore-tracks">
-        <div className="mb-3 flex items-baseline justify-between">
-          <h2 id="heading-explore-tracks" className="font-display text-[19px] font-semibold text-[#FCFCFC]">
-            {selectedGenre === 'All' ? 'All playable releases' : `${selectedGenre} releases`}
-          </h2>
-          <span className="font-mono text-[12px] text-[#707070] tabular-nums">
-            {formatCount(discoverTracks.length)} tracks
-          </span>
-        </div>
-
-        <TrackTable
-          tracks={discoverTracks}
-          currentTrackId={currentTrackId}
-          isPlaying={isPlaying}
-          likedTrackIds={likedTrackIds}
-          playlists={playlists}
-          onPlayTrack={onPlayTrack}
-          onTogglePlay={onTogglePlay}
-          onToggleLike={onToggleLike}
-          onPlayNext={onPlayNext}
-          onAddToPlaylist={onAddToPlaylist}
-          onOpenSpotify={onOpenSpotify}
-          onLinkTrack={onLinkTrack}
-        />
-      </section>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

@@ -1,15 +1,18 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Check,
+  Download,
   Folder,
   FolderPlus,
   Globe,
   HardDrive,
+  Infinity as InfinityIcon,
   MonitorPlay,
   RefreshCw,
   Shuffle,
   Sliders,
   Trash2,
+  Upload,
   Volume2,
 } from 'lucide-react';
 import type {
@@ -30,6 +33,8 @@ interface SettingsViewProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onScanFolder: (folderPath: string) => void;
   onClearCache: () => void;
+  onExportBackup?: () => void;
+  onImportBackup?: (jsonText: string) => void;
 }
 
 const CACHE_LIMIT_OPTIONS: Array<{ value: DiskCacheLimitMb; label: string }> = [
@@ -56,9 +61,20 @@ export function SettingsView({
   onUpdateSettings,
   onScanFolder,
   onClearCache,
+  onExportBackup,
+  onImportBackup,
 }: SettingsViewProps) {
   const [newFolderPath, setNewFolderPath] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
+  const backupFileRef = useRef<HTMLInputElement>(null);
+
+  const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportBackup) return;
+    const text = await file.text();
+    onImportBackup(text);
+  };
 
   const handleAddFolder = (e: React.FormEvent) => {
     e.preventDefault();
@@ -271,6 +287,49 @@ export function SettingsView({
             <span>Clear Cache</span>
           </button>
         </div>
+
+        {/* Local-Only JSON Backup Export / Import */}
+        {(onExportBackup || onImportBackup) && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#202024] pt-4">
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-medium text-[#FCFCFC]">Library Backup (.json)</p>
+              <p className="mt-0.5 text-[12px] text-[#707070]">
+                Save or restore your playlists, likes, listening history, followed artists, and settings locally.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {onExportBackup && (
+                <button
+                  type="button"
+                  onClick={onExportBackup}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#1b1b22] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#282832]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  <span>Export Backup</span>
+                </button>
+              )}
+              {onImportBackup && (
+                <>
+                  <input
+                    ref={backupFileRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={handleBackupFileSelected}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => backupFileRef.current?.click()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e01e4a]"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Import Backup</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 3. Audio Output & WASAPI */}
@@ -440,6 +499,37 @@ export function SettingsView({
             </button>
           </div>
 
+          {/* Infinite Autoplay Toggle */}
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <InfinityIcon className="mt-0.5 h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium text-[#FCFCFC]">
+                  Infinite Autoplay
+                </p>
+                <p className="mt-0.5 text-[12px] text-[#707070]">
+                  Automatically plays similar songs when your queue reaches the end.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.autoplay}
+              aria-label="Toggle Infinite Autoplay"
+              onClick={() => onUpdateSettings({ autoplay: !settings.autoplay })}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-150 ${
+                settings.autoplay ? 'bg-[#D01840]' : 'bg-[#242428]'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-[#FCFCFC] transition-transform duration-150 ${
+                  settings.autoplay ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
           {/* YouTube Video Mini-Player Options */}
           <div className="space-y-3 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -587,13 +677,6 @@ export function SettingsView({
               badge: 'Ready',
             },
             {
-              name: 'Radio Browser',
-              role: 'Live Radio',
-              desc: '30,000+ live stations with automatic _api._tcp mirror discovery',
-              active: providerStatus.radioBrowser,
-              badge: 'Ready',
-            },
-            {
               name: 'MusicBrainz & Cover Art',
               role: 'Albums & Covers',
               desc: 'Canonical discographies (≤1 req/s with User-Agent) & high-res Cover Art Archive',
@@ -605,6 +688,20 @@ export function SettingsView({
               role: 'Artist Bio & Art',
               desc: 'Artist photos, banners, logos, genres, and biographies (cached 24h)',
               active: providerStatus.theAudioDb !== false,
+              badge: 'Ready',
+            },
+            {
+              name: 'Openverse Audio',
+              role: 'CC Music (Full)',
+              desc: 'Keyless meta-search over 5.2M+ Creative Commons & public-domain tracks (music filtered)',
+              active: providerStatus.openverse !== false,
+              badge: 'Ready',
+            },
+            {
+              name: 'ListenBrainz',
+              role: 'Fresh Releases',
+              desc: 'Keyless discovery feed of new albums, EPs, and singles paired with Cover Art Archive',
+              active: providerStatus.listenBrainz !== false,
               badge: 'Ready',
             },
             {

@@ -19,6 +19,8 @@ const DEEZER_API_BASE = 'https://api.deezer.com';
 const AUDIODB_API_BASE = 'https://www.theaudiodb.com/api/v1/json';
 const ARCHIVE_API_BASE = 'https://archive.org';
 const MUSICBRAINZ_API_BASE = 'https://musicbrainz.org/ws/2';
+const OPENVERSE_API_BASE = 'https://api.openverse.org/v1';
+const LISTENBRAINZ_API_BASE = 'https://api.listenbrainz.org/1';
 const RADIO_BROWSER_FALLBACK_HOSTS = [
   'de1.api.radio-browser.info',
   'nl1.api.radio-browser.info',
@@ -77,8 +79,10 @@ const spotifyCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 150);
 // 24-hour cache for TheAudioDB artist profiles & MusicBrainz metadata
 const audioDbCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 24, 250);
 const musicBrainzCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 24, 250);
-// 30-minute cache for Internet Archive & Radio Browser
+// 30-minute cache for Internet Archive, Openverse & Radio Browser
 const archiveCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200);
+const openverseCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200);
+const listenBrainzCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 40);
 const radioCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 15, 100);
 
 let radioHostsCache: { expiresAt: number; hosts: string[] } = { expiresAt: 0, hosts: [] };
@@ -632,6 +636,8 @@ async function createApp() {
       coverArtArchive: true,
       theAudioDb: true,
       lrclib: true,
+      openverse: true,
+      listenBrainz: true,
     });
   });
 
@@ -1598,6 +1604,163 @@ async function createApp() {
       res.json(resp.data);
     } catch {
       res.status(502).json({ media: [] });
+    }
+  });
+
+  // ── 12. Openverse CC / public-domain audio proxy (keyless, allowlisted) ─────
+  app.get('/api/openverse/search', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 12, 20);
+    if (!q) {
+      res.json({ results: [], online: true });
+      return;
+    }
+
+    const cacheKey = `ov:${q.toLowerCase()}:${limit}`;
+    const cached = openverseCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams({
+        q,
+        category: 'music',
+        page_size: String(limit),
+      });
+      const resp = await fetch(`${OPENVERSE_API_BASE}/audio/?${params.toString()}`, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': VESPER_USER_AGENT,
+        },
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+      if (!resp.ok) {
+        res.status(502).json({ results: [], online: false });
+        return;
+      }
+      const raw = (await resp.json()) as { results?: Array<Record<string, unknown>> };
+      const items = Array.isArray(raw.results) ? raw.results : [];
+      const sanitizedResults = items
+        .map((item) => {
+          const id = String(item.id || '').trim();
+          const url = String(item.url || '').trim();
+          if (!id || !url.startsWith('https://')) return null;
+          let parsedHost = '';
+          try {
+            const u = new URL(url);
+            parsedHost = u.hostname.toLowerCase();
+            if (u.protocol !== 'https:') return null;
+            if (
+              parsedHost === 'localhost' ||
+              parsedHost.startsWith('127.') ||
+              parsedHost.startsWith('10.') ||
+              parsedHost.startsWith('192.168.') ||
+              parsedHost === '169.254.169.254'
+            ) {
+              return null;
+            }
+          } catch {
+            return null;
+          }
+          const thumbRaw = typeof item.thumbnail === 'string' && item.thumbnail.startsWith('https://')
+            ? item.thumbnail
+            : undefined;
+          const audioSet = item.audio_set && typeof item.audio_set === 'object'
+            ? (item.audio_set as Record<string, unknown>)
+            : null;
+          const album = audioSet && typeof audioSet.title === 'string' ? audioSet.title.trim() : '';
+          const tags = Array.isArray(item.tags)
+            ? item.tags
+                .map((t) => (t && typeof t === 'object' ? String((t as Record<string, unknown>).name || '').trim() : ''))
+                .filter(Boolean)
+                .slice(0, 4)
+            : [];
+          return {
+            id,
+            title: String(item.title || '').trim(),
+            creator: String(item.creator || '').trim(),
+            album,
+            url,
+            thumbnail: thumbRaw,
+            durationMs: Number(item.duration || 0),
+            filetype: String(item.filetype || 'mp3').trim().toUpperCase().slice(0, 6),
+            license: String(item.license || 'cc').trim().toUpperCase().slice(0, 12),
+            provider: String(item.source || item.provider || 'openverse').trim().slice(0, 24),
+            tags,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x && x.title));
+
+      const payload = { results: sanitizedResults, online: true };
+      openverseCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ results: [], online: false });
+    }
+  });
+
+  // ── 13. ListenBrainz Fresh Releases proxy (keyless discovery metadata) ──────
+  app.get('/api/listenbrainz/fresh-releases', async (req: Request, res: Response) => {
+    const days = Math.min(30, Math.max(1, Number(req.query.days) || 14));
+    const limit = clampLimit(req.query.limit, 16, 30);
+    const cacheKey = `lb:fresh:${days}:${limit}`;
+    const cached = listenBrainzCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    try {
+      const resp = await fetch(
+        `${LISTENBRAINZ_API_BASE}/explore/fresh-releases/?days=${days}&sort=release_date`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': VESPER_USER_AGENT,
+          },
+          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        }
+      );
+      if (!resp.ok) {
+        res.status(502).json({ releases: [], online: false });
+        return;
+      }
+      const raw = (await resp.json()) as { payload?: { releases?: Array<Record<string, unknown>> } };
+      const allReleases = Array.isArray(raw.payload?.releases) ? raw.payload.releases : [];
+      // Prioritize releases that have Cover Art Archive artwork so shelves look sharp
+      const withArt = allReleases.filter((r) => typeof r.caa_release_mbid === 'string' && r.caa_release_mbid.length >= 32);
+      const picked = (withArt.length >= limit ? withArt : [...withArt, ...allReleases.filter((r) => !r.caa_release_mbid)])
+        .slice(0, limit)
+        .map((r) => {
+          const releaseMbid = String(r.release_mbid || '').trim();
+          const releaseGroupMbid = String(r.release_group_mbid || '').trim();
+          const caaMbid = String(r.caa_release_mbid || '').trim();
+          const validCaa = /^[0-9a-f-]{32,40}$/i.test(caaMbid) ? caaMbid : '';
+          const releaseDate = String(r.release_date || '').trim();
+          const year = Number(releaseDate.slice(0, 4)) || undefined;
+          const tags = Array.isArray(r.release_tags)
+            ? r.release_tags.map((t) => String(t)).filter(Boolean).slice(0, 3)
+            : [];
+          return {
+            releaseMbid,
+            releaseGroupMbid,
+            title: String(r.release_name || '').trim(),
+            artist: String(r.artist_credit_name || '').trim(),
+            releaseType: String(r.release_group_primary_type || 'Album').trim(),
+            year,
+            coverUrl: validCaa ? `https://coverartarchive.org/release/${encodeURIComponent(validCaa)}/front-500` : undefined,
+            genre: tags[0],
+          };
+        })
+        .filter((r) => Boolean(r.title && r.artist));
+
+      const payload = { releases: picked, online: true };
+      listenBrainzCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ releases: [], online: false });
     }
   });
 

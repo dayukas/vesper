@@ -27,9 +27,26 @@ import { deezerService } from './services/deezerService';
 import { fetchProviderStatus } from './services/providerConfigService';
 import { youtubePlayerController } from './services/youtubePlayerService';
 import { autoMatchUnmatchedTracks } from './services/autoMatchService';
+import { listenBrainzService } from './services/listenBrainzService';
+import {
+  clearRecentSearches,
+  loadRecentSearches,
+  removeRecentSearch,
+  runUnifiedSearch,
+  saveRecentSearch,
+  type UnifiedSearchSnapshot,
+} from './services/unifiedSearchService';
 import { audioEngine } from './services/audioEngine';
 import { computeSmartShuffleOrder } from './utils/smartShuffle';
 import { formatCacheSize } from './utils/cacheSharding';
+import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from './utils/accentColor';
+import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './utils/autoplay';
+import {
+  buildBackupPayload,
+  loadFollowedArtistsFromStorage,
+  parseAndValidateBackup,
+  saveFollowedArtistsToStorage,
+} from './utils/backup';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { PlayerBar } from './components/PlayerBar';
@@ -116,9 +133,11 @@ export default function App() {
   const [spotifyTrack, setSpotifyTrack] = useState<Track | null>(null);
   const [linkTrackTarget, setLinkTrackTarget] = useState<Track | null>(null);
   const [exploreSeedQuery, setExploreSeedQuery] = useState('');
-  const [onlineSearchAlbums, setOnlineSearchAlbums] = useState<AlbumSummary[]>([]);
-  const [onlineSearchLoading, setOnlineSearchLoading] = useState(false);
-  const [onlineSearchOffline, setOnlineSearchOffline] = useState(false);
+  const [searchSnapshot, setSearchSnapshot] = useState<UnifiedSearchSnapshot | null>(null);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
+  const [freshReleases, setFreshReleases] = useState<AlbumSummary[]>([]);
+  const [freshReleasesLoading, setFreshReleasesLoading] = useState(false);
+  const [ambientRgb, setAmbientRgb] = useState<string>('208, 24, 64');
   const [remoteLyrics, setRemoteLyrics] = useState<Record<string, LyricLine[]>>({});
   const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -164,7 +183,6 @@ export default function App() {
       setRepeatMode(initial.repeatMode);
       setSettings(initial.settings);
       audioEngine.setEq(initial.eq);
-      audioEngine.setLoudnessMode(initial.settings.loudnessMode);
       audioEngine.setVolume(initial.volume);
       audioEngine.setCrossfadeSec(initial.settings.crossfadeSec);
       audioEngine.setAudioOutput(initial.settings.audioOutputDevice, initial.settings.wasapiExclusive);
@@ -272,6 +290,22 @@ export default function App() {
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
   const currentTrack = currentTrackId ? trackById.get(currentTrackId) ?? null : null;
 
+  // Compute dynamic subtle ambient glow from current track cover art
+  useEffect(() => {
+    const paletteRgb = getAmbientRgbFromArtwork(currentTrack?.artwork);
+    setAmbientRgb(paletteRgb);
+
+    const imgUrl = currentTrack?.artwork?.imageUrl;
+    if (!imgUrl || !imgUrl.startsWith('https://')) return;
+    const controller = new AbortController();
+    sampleAmbientRgbFromImage(imgUrl, controller.signal).then((sampled) => {
+      if (!controller.signal.aborted && sampled) {
+        setAmbientRgb(sampled);
+      }
+    });
+    return () => controller.abort();
+  }, [currentTrack?.id, currentTrack?.artwork?.imageUrl, currentTrack?.artwork]);
+
   // Fetch real synced lyrics from LRCLIB when playing a track without seeded lyrics
   useEffect(() => {
     if (!currentTrack || currentTrack.isLive) return;
@@ -286,64 +320,62 @@ export default function App() {
     return () => controller.abort();
   }, [currentTrack, remoteLyrics]);
 
-  // Debounced unified online search across YouTube, Audius, Jamendo, Deezer, and iTunes previews/albums
+  // Keep latest local tracks/playlists in refs so unified search never restarts mid-stream
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+  const playlistsRef = useRef(playlists);
+  playlistsRef.current = playlists;
+
+  // Load ListenBrainz Fresh Releases lazily when the user visits Search
   useEffect(() => {
     if (currentRoute.view !== 'search') return;
-    const q = currentRoute.query.trim();
-    if (!q || q.length < 2) {
-      setOnlineSearchAlbums([]);
-      setOnlineSearchLoading(false);
-      setOnlineSearchOffline(false);
+    if (freshReleases.length > 0) return;
+    const controller = new AbortController();
+    setFreshReleasesLoading(true);
+    listenBrainzService
+      .fetchFreshReleases(10, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && res.albums.length > 0) {
+          setFreshReleases(res.albums);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setFreshReleasesLoading(false);
+      });
+    return () => controller.abort();
+  }, [currentRoute.view, freshReleases.length]);
+
+  // Progressive parallel unified search across ALL legal music providers (180ms debounce)
+  const activeSearchQuery = currentRoute.view === 'search' ? currentRoute.query : '';
+  useEffect(() => {
+    if (currentRoute.view !== 'search') return;
+    const q = activeSearchQuery.trim();
+    if (q.length < 2) {
+      setSearchSnapshot(null);
       return;
     }
 
     const controller = new AbortController();
-    setOnlineSearchLoading(true);
-    setOnlineSearchOffline(false);
-
     const timer = window.setTimeout(() => {
-      Promise.all([
-        youtubeService.searchTracks(q, 10, controller.signal),
-        onlineStreamingService.searchAudiusTracks(q, 10, controller.signal),
-        onlineStreamingService.searchJamendoTracks(q, 8, controller.signal),
-        deezerService.searchTracks(q, 10, controller.signal),
-        deezerService.searchAlbums(q, 6, controller.signal),
-        catalogSearchService.searchTracks(q, 8, controller.signal),
-        catalogSearchService.searchAlbums(q, 6, controller.signal),
-      ])
-        .then(([ytRes, audRes, jamRes, dzrTracksRes, dzrAlbumsRes, itTracksRes, itAlbumsRes]) => {
-          if (controller.signal.aborted) return;
-          const newTracks = [
-            ...ytRes.tracks,
-            ...audRes.tracks,
-            ...jamRes.tracks,
-            ...dzrTracksRes.tracks,
-            ...itTracksRes.tracks,
-          ];
-          if (newTracks.length > 0) handleAddOnlineTracks(newTracks);
-
-          const combinedAlbums = [...dzrAlbumsRes.albums, ...itAlbumsRes.albums];
-          setOnlineSearchAlbums(combinedAlbums);
-          setOnlineSearchOffline(
-            !ytRes.online &&
-              !audRes.online &&
-              !jamRes.online &&
-              !dzrTracksRes.online &&
-              !dzrAlbumsRes.online &&
-              !itTracksRes.online &&
-              !itAlbumsRes.online
-          );
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setOnlineSearchLoading(false);
-        });
-    }, 350);
+      runUnifiedSearch({
+        query: q,
+        localTracks: tracksRef.current,
+        playlists: playlistsRef.current,
+        signal: controller.signal,
+        onDiscoveredTracks: handleAddOnlineTracks,
+        onUpdate: (snap) => {
+          if (!controller.signal.aborted) {
+            setSearchSnapshot(snap);
+          }
+        },
+      });
+    }, 180);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [currentRoute, handleAddOnlineTracks]);
+  }, [currentRoute.view, activeSearchQuery, handleAddOnlineTracks]);
 
   const activeLyrics = useMemo(() => {
     if (!currentTrackId) return [];
@@ -462,8 +494,10 @@ export default function App() {
     }
   }, [currentTrack, isPlaying, currentTimeSec, startEngineForTrack]);
 
+  const autoplayBusyRef = useRef(false);
+
   const handleNext = useCallback(() => {
-    if (queueTracks.length === 0) return;
+    if (queueTracks.length === 0 && !settings.autoplay) return;
     if (repeatMode === 'one' && currentTrack) {
       setCurrentTimeSec(0);
       startEngineForTrack(currentTrack, 0);
@@ -477,14 +511,74 @@ export default function App() {
       setCurrentTimeSec(0);
       setIsPlaying(true);
       startEngineForTrack(nextTrack, 0);
-      setRecentIds((prev) => [nextTrack.id, ...prev.filter((id) => id !== nextTrack.id)].slice(0, 12));
-    } else {
-      youtubePlayerController.pause();
-      audioEngine.pause();
-      setIsPlaying(false);
-      setCurrentTimeSec(0);
+      setRecentIds((prev) => [nextTrack.id, ...prev.filter((id) => id !== nextTrack.id)].slice(0, 24));
+      return;
     }
-  }, [queueTracks, repeatMode, currentTrack, currentTrackId, startEngineForTrack]);
+
+    // Infinite Autoplay when the queue ends
+    if (settings.autoplay) {
+      const localPick = pickNextAutoplayTrack(currentTrack, tracks, recentIds, queueIds);
+      if (localPick) {
+        setQueueIds((prev) => (prev.includes(localPick.id) ? prev : [...prev, localPick.id]));
+        setQueueContextLabel('Autoplay');
+        setCurrentTrackId(localPick.id);
+        setCurrentTimeSec(0);
+        setIsPlaying(true);
+        startEngineForTrack(localPick, 0);
+        setRecentIds((prev) => [localPick.id, ...prev.filter((id) => id !== localPick.id)].slice(0, 24));
+        return;
+      }
+
+      if (!autoplayBusyRef.current) {
+        autoplayBusyRef.current = true;
+        const seedQuery = buildAutoplaySeedQuery(currentTrack);
+        onlineStreamingService
+          .searchWithFallback(seedQuery, 8)
+          .then((res) => {
+            const existingIds = new Set([...recentIds, ...queueIds]);
+            const freshPick = res.tracks.find((t) => t.playable && !existingIds.has(t.id)) ?? res.tracks.find((t) => t.playable);
+            if (!freshPick) {
+              youtubePlayerController.pause();
+              audioEngine.pause();
+              setIsPlaying(false);
+              setCurrentTimeSec(0);
+              return;
+            }
+            const additions = res.tracks.filter((t) => t.playable);
+            handleAddOnlineTracks(additions);
+            setQueueIds((prev) => [...prev, ...additions.map((t) => t.id).filter((id) => !prev.includes(id))]);
+            setQueueContextLabel('Autoplay');
+            setCurrentTrackId(freshPick.id);
+            setCurrentTimeSec(0);
+            setIsPlaying(true);
+            startEngineForTrack(freshPick, 0);
+            setRecentIds((prev) => [freshPick.id, ...prev.filter((id) => id !== freshPick.id)].slice(0, 24));
+            showToast('Autoplay added similar tracks');
+          })
+          .finally(() => {
+            autoplayBusyRef.current = false;
+          });
+        return;
+      }
+    }
+
+    youtubePlayerController.pause();
+    audioEngine.pause();
+    setIsPlaying(false);
+    setCurrentTimeSec(0);
+  }, [
+    queueTracks,
+    queueIds,
+    repeatMode,
+    currentTrack,
+    currentTrackId,
+    tracks,
+    recentIds,
+    settings.autoplay,
+    startEngineForTrack,
+    handleAddOnlineTracks,
+    showToast,
+  ]);
 
   const handlePrev = useCallback(() => {
     if (currentTimeSec > 4 && currentTrack) {
@@ -987,9 +1081,6 @@ export default function App() {
       if (typeof patch.audioOutputDevice === 'string' || typeof patch.wasapiExclusive === 'boolean') {
         audioEngine.setAudioOutput(next.audioOutputDevice, next.wasapiExclusive);
       }
-      if (patch.loudnessMode) {
-        audioEngine.setLoudnessMode(next.loudnessMode);
-      }
       if (typeof patch.fewerRepeats === 'boolean') {
         setSmartShuffle(patch.fewerRepeats);
       }
@@ -1025,28 +1116,128 @@ export default function App() {
     showToast(`Cleared ${freedLabel} of cached metadata, lyrics & API responses.`);
   };
 
+  const handleExportBackup = useCallback(() => {
+    const payload = buildBackupPayload({
+      customTracks: tracks.filter((t) => !SEED_IDS.has(t.id) || likedTrackIds.has(t.id)),
+      playlists,
+      likedTrackIds: Array.from(likedTrackIds),
+      recentlyPlayedIds: recentIds,
+      followedArtists: loadFollowedArtistsFromStorage(),
+      eq,
+      settings,
+      volume,
+      smartShuffle,
+      repeatMode,
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vesper-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Exported backup (${playlists.length} playlists, ${likedTrackIds.size} likes).`);
+  }, [tracks, playlists, likedTrackIds, recentIds, eq, settings, volume, smartShuffle, repeatMode, showToast]);
+
+  const handleImportBackup = useCallback((jsonText: string) => {
+    const { payload, error } = parseAndValidateBackup(jsonText);
+    if (!payload) {
+      showToast(error || 'Could not read backup file.');
+      return;
+    }
+
+    if (payload.customTracks.length > 0) {
+      setTracks((prev) => {
+        const byId = new Map(prev.map((t) => [t.id, t]));
+        for (const t of payload.customTracks) {
+          byId.set(t.id, t);
+        }
+        return Array.from(byId.values());
+      });
+    }
+    if (payload.playlists.length > 0) {
+      setPlaylists(payload.playlists);
+    }
+    setLikedTrackIds(new Set(payload.likedTrackIds));
+    setRecentIds(payload.recentlyPlayedIds.slice(0, 24));
+    if (payload.followedArtists.length > 0) {
+      saveFollowedArtistsToStorage(payload.followedArtists);
+    }
+    if (payload.eq) setEq(payload.eq);
+    if (payload.settings) {
+      setSettings((prev) => ({ ...prev, ...payload.settings }));
+    }
+    if (typeof payload.volume === 'number') setVolume(payload.volume);
+    if (typeof payload.smartShuffle === 'boolean') setSmartShuffle(payload.smartShuffle);
+    if (payload.repeatMode) setRepeatMode(payload.repeatMode);
+
+    showToast(
+      `Restored ${payload.playlists.length} playlists, ${payload.likedTrackIds.length} likes & ${payload.followedArtists.length} followed artists.`
+    );
+  }, [showToast]);
+
+  const handleOpenAlbumForTrack = useCallback(
+    (track: Track) => {
+      if (!track.album) {
+        navigate({ view: 'artist', artistName: track.artist });
+        return;
+      }
+      const source: AlbumSummary['source'] =
+        track.source === 'deezer' || track.source === 'audius' || track.source === 'jamendo'
+          ? track.source
+          : 'local';
+      navigate({
+        view: 'album',
+        album: {
+          id: `alb-${track.artist.toLowerCase()}-${track.album.toLowerCase()}`.replace(/[^a-z0-9-]+/g, '-'),
+          title: track.album,
+          artist: track.artist,
+          year: track.year,
+          coverUrl: track.artwork?.imageUrl,
+          palette: track.artwork.palette,
+          motif: track.artwork.motif,
+          monogram: track.artwork.monogram,
+          source,
+          genre: track.genre,
+        },
+      });
+    },
+    [navigate]
+  );
+
   const handleSearchChange = (q: string) => {
     setSearchQuery(q);
-    if (q.trim()) {
-      if (currentRoute.view === 'search') {
-        setHistory((prev) =>
-          prev.map((r, i) => (i === historyIndex ? { view: 'search', query: q } : r))
-        );
-      } else {
-        navigate({ view: 'search', query: q });
-      }
-    } else if (currentRoute.view === 'search') {
-      navigate({ view: 'home' });
+    if (currentRoute.view === 'search') {
+      setHistory((prev) =>
+        prev.map((r, i) => (i === historyIndex ? { view: 'search', query: q } : r))
+      );
+    } else if (q.trim()) {
+      navigate({ view: 'search', query: q });
     }
   };
 
-  const searchResults = useMemo(
-    () =>
-      currentRoute.view === 'search'
-        ? musicService.search(currentRoute.query, tracks, playlists)
-        : { query: '', tracks: [], playlists: [], stations: [] },
-    [currentRoute, tracks, playlists]
-  );
+  const handleSearchSubmit = (q: string) => {
+    const clean = q.trim();
+    setSearchQuery(q);
+    if (clean.length >= 2) {
+      setRecentSearches(saveRecentSearch(clean));
+    }
+    if (currentRoute.view === 'search') {
+      setHistory((prev) =>
+        prev.map((r, i) => (i === historyIndex ? { view: 'search', query: q } : r))
+      );
+    } else {
+      navigate({ view: 'search', query: q });
+    }
+  };
+
+  const handleSearchFocus = () => {
+    if (currentRoute.view !== 'search') {
+      navigate({ view: 'search', query: searchQuery });
+    }
+  };
 
   const activePlaylist =
     currentRoute.view === 'playlist'
@@ -1054,7 +1245,10 @@ export default function App() {
       : null;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#070709] text-[#FCFCFC]">
+    <div
+      className="flex h-screen w-screen flex-col overflow-hidden bg-[#070709] text-[#FCFCFC]"
+      style={{ '--vesper-ambient-rgb': ambientRgb } as React.CSSProperties}
+    >
       {/* Main Desktop Workspace Row */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar
@@ -1074,14 +1268,18 @@ export default function App() {
             searchQuery={searchQuery}
             canGoBack={historyIndex > 0}
             canGoForward={historyIndex < history.length - 1}
+            rightPanelOpen={rightPanelOpen}
+            rightPanelTab={rightPanelTab}
             onGoBack={goBack}
             onGoForward={goForward}
             onSearchChange={handleSearchChange}
-            onSearchSubmit={(q) => q.trim() && navigate({ view: 'search', query: q })}
+            onSearchSubmit={handleSearchSubmit}
+            onSearchFocus={handleSearchFocus}
+            onToggleRightPanel={handleToggleRightPanel}
             onOpenAddLocal={() => setAddLocalOpen(true)}
           />
 
-          <main ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto bg-[#070709]">
+          <main ref={mainScrollRef} className="vesper-ambient-canvas min-h-0 flex-1 overflow-y-auto">
             {currentRoute.view === 'home' && (
               <HomeView
                 tracks={tracks}
@@ -1118,6 +1316,7 @@ export default function App() {
                 onAddOnlineTracks={handleAddOnlineTracks}
                 onOpenSpotify={setSpotifyTrack}
                 onLinkTrack={setLinkTrackTarget}
+                onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
                 onNavigate={navigate}
               />
             )}
@@ -1218,14 +1417,18 @@ export default function App() {
 
             {currentRoute.view === 'search' && (
               <SearchView
-                results={searchResults}
-                onlineAlbums={onlineSearchAlbums}
-                onlineLoading={onlineSearchLoading}
-                onlineOffline={onlineSearchOffline}
+                query={currentRoute.query}
+                snapshot={searchSnapshot}
+                recentSearches={recentSearches}
+                freshReleases={freshReleases}
+                freshReleasesLoading={freshReleasesLoading}
                 playlists={playlists}
                 likedTrackIds={likedTrackIds}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
+                onSelectQuery={handleSearchSubmit}
+                onRemoveRecentSearch={(q) => setRecentSearches(removeRecentSearch(q))}
+                onClearRecentSearches={() => setRecentSearches(clearRecentSearches())}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
                 onToggleLike={handleToggleLike}
@@ -1246,6 +1449,8 @@ export default function App() {
                 onUpdateSettings={handleUpdateSettings}
                 onScanFolder={handleScanFolder}
                 onClearCache={handleClearCache}
+                onExportBackup={handleExportBackup}
+                onImportBackup={handleImportBackup}
               />
             )}
           </main>
@@ -1292,6 +1497,7 @@ export default function App() {
         volume={volume}
         muted={muted}
         smartShuffle={smartShuffle}
+        autoplay={settings.autoplay}
         repeatMode={repeatMode}
         isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
         rightPanelOpen={rightPanelOpen}
@@ -1304,11 +1510,16 @@ export default function App() {
         onVolumeChange={handleVolumeChange}
         onToggleMute={handleToggleMute}
         onToggleSmartShuffle={handleToggleSmartShuffle}
+        onToggleAutoplay={() =>
+          handleUpdateSettings({ autoplay: !settings.autoplay })
+        }
         onCycleRepeat={handleCycleRepeat}
         onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
         onToggleRightPanel={handleToggleRightPanel}
         onEqChange={handleEqChange}
         onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
+        onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+        onOpenAlbum={handleOpenAlbumForTrack}
         videoMiniPlayerOpen={settings.youtubeMiniPlayerMode !== 'audio'}
         onToggleVideoMiniPlayer={handleToggleVideoMiniPlayer}
       />
