@@ -25,6 +25,7 @@ interface SearchViewProps {
   query: string;
   snapshot: UnifiedSearchSnapshot | null;
   recentSearches: string[];
+  globalHits?: Track[];
   freshReleases: AlbumSummary[];
   freshReleasesLoading?: boolean;
   playlists: Playlist[];
@@ -60,6 +61,7 @@ export function SearchView({
   query,
   snapshot,
   recentSearches,
+  globalHits = [],
   freshReleases,
   freshReleasesLoading = false,
   playlists,
@@ -150,6 +152,97 @@ export function SearchView({
                   </button>
                 </div>
               ))}
+            </div>
+          </section>
+        )}
+
+        {globalHits.length > 0 && (
+          <section aria-labelledby="search-global-hits-heading" className="space-y-3.5">
+            <div className="flex items-end justify-between gap-2">
+              <div>
+                <h2
+                  id="search-global-hits-heading"
+                  className="font-display text-[19px] font-semibold text-[#FCFCFC]"
+                >
+                  Global Top Hits
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[#7a7a84]">
+                  Trending worldwide — plays full tracks automatically
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectQuery('global hits')}
+                className="text-[12.5px] font-medium text-[#8a8a94] transition-colors hover:text-[#FCFCFC]"
+              >
+                See chart
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
+              {globalHits.slice(0, 8).map((track, idx) => {
+                const isCurrent = track.id === currentTrackId;
+                return (
+                  <div
+                    key={track.id}
+                    onClick={() => {
+                      if (isCurrent) onTogglePlay();
+                      else onPlayTrack(track, globalHits, 'Global Top Hits');
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (isCurrent) onTogglePlay();
+                        else onPlayTrack(track, globalHits, 'Global Top Hits');
+                      }
+                    }}
+                    className={`group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 transition-colors ${
+                      isCurrent ? 'bg-[#1d1217]' : 'bg-[#0e0e13] hover:bg-[#17171f]'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 shrink-0 text-center font-mono text-[12px] font-semibold tabular-nums ${
+                        idx < 3 ? 'text-[#F06078]' : 'text-[#707078]'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md">
+                      <Artwork
+                        artwork={track.artwork}
+                        alt={track.title}
+                        sizeClass="w-10 h-10"
+                        roundedClass="rounded-md"
+                      />
+                      <span
+                        className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
+                          isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        {isCurrent && isPlaying ? (
+                          <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        ) : (
+                          <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        )}
+                      </span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`truncate text-[13.5px] font-medium ${
+                          isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
+                        }`}
+                      >
+                        {track.title}
+                      </p>
+                      <p className="truncate text-[12px] text-[#808088]">{track.artist}</p>
+                    </div>
+                    <span className="font-mono text-[11.5px] text-[#707078] tabular-nums">
+                      {formatTime(track.fullDurationSec ?? track.durationSec)}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </section>
         )}
@@ -560,15 +653,41 @@ export function SearchView({
       )}
 
       {totalMatches === 0 && !isSearchingMore ? (
-        <div className="rounded-2xl bg-[#0e0e13] px-6 py-16 text-center">
-          <p className="text-[16px] font-semibold text-[#FCFCFC]">
-            No matches for &ldquo;{trimmedQuery}&rdquo;
-          </p>
-          <p className="mt-1.5 text-[13px] text-[#808088]">
-            {fullTracksOnly
-              ? 'Try turning off "Full tracks only" or searching with another keyword.'
-              : 'Try searching for an artist name, song title, album, or genre.'}
-          </p>
+        <div className="space-y-7">
+          <div className="rounded-2xl bg-[#0e0e13] px-6 py-12 text-center">
+            <p className="text-[16px] font-semibold text-[#FCFCFC]">
+              No matches for &ldquo;{trimmedQuery}&rdquo;
+            </p>
+            <p className="mt-1.5 text-[13px] text-[#808088]">
+              {fullTracksOnly
+                ? 'Try turning off "Full tracks only" or searching with another keyword.'
+                : 'Try searching for an artist name, song title, album, or genre.'}
+            </p>
+          </div>
+          {((snapshot?.fallbackHits?.length ?? 0) > 0 || globalHits.length > 0) && (
+            <section aria-labelledby="fallback-hits-heading" className="space-y-3">
+              <h2
+                id="fallback-hits-heading"
+                className="font-display text-[19px] font-semibold text-[#FCFCFC]"
+              >
+                Global Top Hits
+              </h2>
+              <TrackTable
+                tracks={(snapshot?.fallbackHits?.length ? snapshot.fallbackHits : globalHits).slice(0, 10)}
+                currentTrackId={currentTrackId}
+                isPlaying={isPlaying}
+                likedTrackIds={likedTrackIds}
+                playlists={playlists}
+                onPlayTrack={(track, list) => onPlayTrack(track, list, 'Global Top Hits')}
+                onTogglePlay={onTogglePlay}
+                onToggleLike={onToggleLike}
+                onPlayNext={onPlayNext}
+                onAddToPlaylist={onAddToPlaylist}
+                onOpenSpotify={onOpenSpotify}
+                onLinkTrack={onLinkTrack}
+              />
+            </section>
+          )}
         </div>
       ) : (
         <>

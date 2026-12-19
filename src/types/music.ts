@@ -1,4 +1,4 @@
-export type AudioSourceType = 'local' | 'youtube' | 'audius' | 'radio' | 'jamendo' | 'openverse' | 'archive' | 'deezer' | 'preview' | 'imported';
+export type AudioSourceType = 'local' | 'youtube' | 'audius' | 'radio' | 'jamendo' | 'openverse' | 'ccmixter' | 'archive' | 'deezer' | 'preview' | 'imported';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -15,6 +15,7 @@ export interface ProviderStatus {
   theAudioDb?: boolean;
   lrclib?: boolean;
   openverse?: boolean;
+  ccmixter?: boolean;
   listenBrainz?: boolean;
 }
 
@@ -110,6 +111,7 @@ export type LibrarySourceFilter =
   | 'audius'
   | 'jamendo'
   | 'openverse'
+  | 'ccmixter'
   | 'archive'
   | 'deezer'
   | 'albums'
@@ -175,6 +177,8 @@ export interface Track {
   isLive?: boolean;
   /** True when audio stream is an official 30-second song preview */
   isPreview?: boolean;
+  /** Original full song duration in seconds when durationSec reflects a 30s preview */
+  fullDurationSec?: number;
   listeners?: number;
   streamFrequency?: string;
   /** Base synth frequency (Hz) used by the Web Audio preview engine when no real audio blob or stream is present */

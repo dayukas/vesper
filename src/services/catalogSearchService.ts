@@ -1,5 +1,6 @@
 import type { AlbumSummary, AlbumTrackItem, ArtworkVariant, Track } from '../types/music';
 import { normalizeText } from '../utils/formatters';
+import { deezerService } from './deezerService';
 
 const ITUNES_BASE = 'https://itunes.apple.com';
 const CACHE_KEY = 'vesper_itunes_cache_v1';
@@ -176,6 +177,17 @@ export function createCatalogSearchService(): CatalogSearchService {
       const cacheKey = `charts:${limit}`;
       const cached = readCache<Track[]>(cacheKey);
       if (cached) return { tracks: cached, online: true };
+
+      // Prefer Deezer global charts (includes rank, HD art, ISRC, and fullDurationSec for full-track matching)
+      try {
+        const dzr = await deezerService.fetchCharts(limit, signal);
+        if (dzr.online && dzr.tracks.length > 0) {
+          writeCache(cacheKey, dzr.tracks);
+          return { tracks: dzr.tracks, online: true };
+        }
+      } catch {
+        // Fall through to iTunes US RSS top songs
+      }
 
       try {
         const res = await fetch(

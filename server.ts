@@ -20,6 +20,8 @@ const AUDIODB_API_BASE = 'https://www.theaudiodb.com/api/v1/json';
 const ARCHIVE_API_BASE = 'https://archive.org';
 const MUSICBRAINZ_API_BASE = 'https://musicbrainz.org/ws/2';
 const OPENVERSE_API_BASE = 'https://api.openverse.org/v1';
+const CCMIXTER_API_BASE = 'https://ccmixter.org/api/query';
+const PHISHIN_API_BASE = 'https://phish.in/api/v2';
 const LISTENBRAINZ_API_BASE = 'https://api.listenbrainz.org/1';
 const RADIO_BROWSER_FALLBACK_HOSTS = [
   'de1.api.radio-browser.info',
@@ -82,6 +84,8 @@ const musicBrainzCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 
 // 30-minute cache for Internet Archive, Openverse & Radio Browser
 const archiveCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200);
 const openverseCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200);
+const ccmixterCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 20, 150);
+const phishinCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 60);
 const listenBrainzCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 40);
 const radioCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 15, 100);
 
@@ -519,6 +523,7 @@ function mapJamendoTrack(raw: JamendoTrackRaw) {
 interface DeezerTrackRaw {
   id?: number;
   title?: string;
+  isrc?: string;
   duration?: number;
   preview?: string;
   rank?: number;
@@ -563,6 +568,8 @@ function mapDeezerTrack(raw: DeezerTrackRaw) {
     artist: (raw.artist?.name || 'Unknown Artist').trim(),
     album: (raw.album?.title || 'Deezer Release').trim(),
     durationSec: preview ? 30 : fullDur || 180,
+    fullDurationSec: fullDur > 0 ? fullDur : undefined,
+    isrc: typeof raw.isrc === 'string' && raw.isrc.trim() ? raw.isrc.trim().toUpperCase() : undefined,
     source: 'deezer',
     playable: Boolean(preview),
     isPreview: Boolean(preview),
@@ -637,6 +644,7 @@ async function createApp() {
       theAudioDb: true,
       lrclib: true,
       openverse: true,
+      ccmixter: true,
       listenBrainz: true,
     });
   });
@@ -891,12 +899,40 @@ async function createApp() {
         return;
       }
       const data = (resp.data as { data?: DeezerTrackRaw[] })?.data ?? [];
-      const tracks = data.map(mapDeezerTrack).filter(Boolean);
+      const tracks = data
+        .map(mapDeezerTrack)
+        .filter((t): t is NonNullable<ReturnType<typeof mapDeezerTrack>> => Boolean(t))
+        .map((t) => ({ ...t, featuredTag: 'Trending' as const }));
       const payload = { tracks, online: true };
       if (tracks.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
       res.status(502).json({ tracks: [], online: false });
+    }
+  });
+
+  app.get('/api/deezer/charts/albums', async (req: Request, res: Response) => {
+    const limit = clampLimit(req.query.limit, 12, 25);
+    const cacheKey = `charts-albums:${limit}`;
+    const cached = deezerCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    try {
+      const resp = await fetchJsonWithTimeout(`${DEEZER_API_BASE}/chart/0/albums?limit=${limit}`);
+      if (!resp.ok) {
+        res.status(502).json({ albums: [], online: false });
+        return;
+      }
+      const data = (resp.data as { data?: DeezerAlbumRaw[] })?.data ?? [];
+      const albums = data.map(mapDeezerAlbum).filter(Boolean);
+      const payload = { albums, online: true };
+      if (albums.length > 0) deezerCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ albums: [], online: false });
     }
   });
 
@@ -1008,7 +1044,12 @@ async function createApp() {
           position: idx + 1,
           title: t.title || 'Untitled',
           artist: t.artist?.name || albumRaw.artist?.name || 'Unknown Artist',
-          durationSec: mapped?.playable ? 30 : Math.round(t.duration || 180),
+          durationSec:
+            typeof t.duration === 'number' && t.duration > 0
+              ? Math.round(t.duration)
+              : mapped?.playable
+              ? 30
+              : 180,
           track: mapped?.playable ? mapped : undefined,
         };
       });
@@ -1761,6 +1802,295 @@ async function createApp() {
       res.json(payload);
     } catch {
       res.status(502).json({ releases: [], online: false });
+    }
+  });
+
+  // ── 14. ccMixter Creative Commons full-length MP3 search & Range stream proxy ──
+  app.get('/api/ccmixter/search', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 8, 16);
+    if (!q) {
+      res.json({ results: [], online: true });
+      return;
+    }
+
+    const cacheKey = `ccm:${q.toLowerCase()}:${limit}`;
+    const cached = ccmixterCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const cleanTag = q.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const upstreamUrl =
+      cleanTag && !q.includes(' ')
+        ? `${CCMIXTER_API_BASE}?tags=${encodeURIComponent(cleanTag)}&f=json&limit=${limit}`
+        : `${CCMIXTER_API_BASE}?search=${encodeURIComponent(q)}&search_type=any&f=json&limit=${limit}`;
+
+    try {
+      const resp = await fetch(upstreamUrl, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': VESPER_USER_AGENT,
+        },
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+      if (!resp.ok) {
+        res.status(502).json({ results: [], online: false });
+        return;
+      }
+      const raw = (await resp.json()) as Array<{
+        upload_id?: number | string;
+        upload_name?: string;
+        user_real_name?: string;
+        user_name?: string;
+        upload_date_format?: string;
+        license_name?: string;
+        upload_extra?: { usertags?: string; bpm?: number | string };
+        files?: Array<{
+          download_url?: string;
+          file_num_download?: number;
+          file_format_info?: { default_ext?: string; ps?: string };
+        }>;
+      }>;
+      const items = Array.isArray(raw) ? raw : [];
+      const results = items
+        .map((item) => {
+          const id = String(item.upload_id || '').trim();
+          const title = String(item.upload_name || '').trim();
+          if (!id || !title) return null;
+
+          const mp3File = (item.files ?? []).find((f) => {
+            const url = typeof f.download_url === 'string' ? f.download_url.trim() : '';
+            const lowerUrl = url.toLowerCase();
+            const ext = String(f.file_format_info?.default_ext || '').toLowerCase();
+            return (
+              url.startsWith('https://ccmixter.org/content/') &&
+              (ext === 'mp3' || lowerUrl.endsWith('.mp3'))
+            );
+          });
+          if (!mp3File?.download_url) return null;
+
+          // Validate strict host/path allowlist before generating proxy URL
+          let parsedUrl: URL;
+          try {
+            parsedUrl = new URL(mp3File.download_url);
+          } catch {
+            return null;
+          }
+          if (
+            parsedUrl.protocol !== 'https:' ||
+            parsedUrl.hostname.toLowerCase() !== 'ccmixter.org' ||
+            !parsedUrl.pathname.startsWith('/content/') ||
+            !parsedUrl.pathname.toLowerCase().endsWith('.mp3')
+          ) {
+            return null;
+          }
+
+          const psParts = String(mp3File.file_format_info?.ps || '')
+            .split(':')
+            .map((p) => Number(p));
+          const durationSec =
+            psParts.length === 2 && psParts.every((n) => Number.isFinite(n) && n >= 0)
+              ? psParts[0] * 60 + psParts[1]
+              : psParts.length === 3 && psParts.every((n) => Number.isFinite(n) && n >= 0)
+              ? psParts[0] * 3600 + psParts[1] * 60 + psParts[2]
+              : 0;
+          if (durationSec > 0 && durationSec < 25) return null;
+
+          const artist = String(item.user_real_name || item.user_name || 'ccMixter Artist').trim();
+          const tags = String(item.upload_extra?.usertags || '')
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean)
+            .slice(0, 4);
+          const bpmNum = Number(item.upload_extra?.bpm);
+          const yearMatch = String(item.upload_date_format || '').match(/\b(19|20)\d{2}\b/);
+
+          return {
+            id,
+            title,
+            artist,
+            streamUrl: `/api/ccmixter/stream?url=${encodeURIComponent(parsedUrl.toString())}`,
+            durationSec,
+            bpm: Number.isFinite(bpmNum) && bpmNum > 0 ? Math.round(bpmNum) : undefined,
+            license: String(item.license_name || 'CC').trim().slice(0, 18),
+            tags,
+            plays: Number(mp3File.file_num_download || 0),
+            year: yearMatch ? Number(yearMatch[0]) : undefined,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      const payload = { results, online: true };
+      if (results.length > 0) ccmixterCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ results: [], online: false });
+    }
+  });
+
+  app.get('/api/ccmixter/stream', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '').trim();
+    let target: URL;
+    try {
+      target = new URL(rawUrl);
+    } catch {
+      res.status(400).end();
+      return;
+    }
+
+    // Strict SSRF allowlist: only HTTPS MP3 assets under ccmixter.org/content/
+    if (
+      target.protocol !== 'https:' ||
+      target.hostname.toLowerCase() !== 'ccmixter.org' ||
+      !target.pathname.startsWith('/content/') ||
+      !target.pathname.toLowerCase().endsWith('.mp3')
+    ) {
+      res.status(403).end();
+      return;
+    }
+
+    const headers: Record<string, string> = {
+      Referer: 'https://ccmixter.org/',
+      'User-Agent': VESPER_USER_AGENT,
+    };
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+      headers.Range = rangeHeader;
+    }
+
+    try {
+      const upstream = await fetch(target.toString(), {
+        headers,
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status === 404 ? 404 : 502).end();
+        return;
+      }
+
+      res.status(upstream.status);
+      const ct = upstream.headers.get('content-type');
+      const cl = upstream.headers.get('content-length');
+      const cr = upstream.headers.get('content-range');
+      res.setHeader('Content-Type', ct || 'audio/mpeg');
+      res.setHeader('Accept-Ranges', 'bytes');
+      if (cl) res.setHeader('Content-Length', cl);
+      if (cr) res.setHeader('Content-Range', cr);
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) res.write(value);
+      }
+      res.end();
+    } catch {
+      if (!res.headersSent) res.status(502).end();
+      else res.end();
+    }
+  });
+
+  // ── 15. Phish.in v2 live concert MP3 proxy (keyless, full live recordings) ──
+  app.get('/api/phishin/search', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 6, 12);
+    if (!q) {
+      res.json({ tracks: [], online: true });
+      return;
+    }
+
+    const cacheKey = `phish:${q.toLowerCase()}:${limit}`;
+    const cached = phishinCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    try {
+      const songSlug = q
+        .toLowerCase()
+        .replace(/\bphish\b/g, '')
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+
+      let rawTracks: Array<{
+        id?: number;
+        title?: string;
+        duration?: number;
+        mp3_url?: string;
+        likes_count?: number;
+        show_date?: string;
+      }> = [];
+      let coverUrl: string | undefined;
+
+      if (songSlug) {
+        const trResp = await fetchJsonWithTimeout(
+          `${PHISHIN_API_BASE}/tracks?song_slug=${encodeURIComponent(songSlug)}&per_page=${limit}&sort=likes_count:desc`
+        );
+        if (trResp.ok) {
+          rawTracks = ((trResp.data as { tracks?: typeof rawTracks })?.tracks ?? []).slice(0, limit);
+        }
+      }
+
+      if (rawTracks.length === 0) {
+        const showsResp = await fetchJsonWithTimeout(
+          `${PHISHIN_API_BASE}/shows?per_page=1&sort=likes_count:desc`
+        );
+        if (showsResp.ok) {
+          const topShow = (showsResp.data as {
+            shows?: Array<{ date?: string; cover_art_urls?: { medium?: string } }>;
+          })?.shows?.[0];
+          coverUrl = safeHttpsUrl(topShow?.cover_art_urls?.medium);
+          if (topShow?.date) {
+            const detail = await fetchJsonWithTimeout(`${PHISHIN_API_BASE}/shows/${encodeURIComponent(topShow.date)}`);
+            if (detail.ok) {
+              rawTracks = ((detail.data as { tracks?: typeof rawTracks })?.tracks ?? []).slice(0, limit);
+            }
+          }
+        }
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const tracks = rawTracks
+        .map((t) => {
+          const mp3 = safeHttpsUrl(t.mp3_url);
+          if (!mp3 || !t.id || !t.title) return null;
+          return {
+            id: `arc-phish-${t.id}`,
+            title: t.title.trim(),
+            artist: 'Phish',
+            album: t.show_date ? `Live · ${t.show_date}` : 'Phish Live Archive',
+            durationSec: typeof t.duration === 'number' && t.duration > 0 ? Math.round(t.duration / 1000) : 360,
+            source: 'archive',
+            playable: true,
+            streamUrl: mp3,
+            formatLabel: 'Archive · Live MP3',
+            genre: 'Jam Band',
+            energy: 0.72,
+            plays: Number(t.likes_count || 0),
+            addedAt: today,
+            artwork: {
+              imageUrl: coverUrl,
+              palette: ['#101820', '#243c52', '#F06078'],
+              motif: deterministicMotif(String(t.id)),
+              monogram: 'PH',
+            },
+          };
+        })
+        .filter(Boolean);
+
+      const payload = { tracks, online: true };
+      if (tracks.length > 0) phishinCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ tracks: [], online: false });
     }
   });
 

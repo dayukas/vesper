@@ -9,8 +9,9 @@ import { normalizeText } from '../utils/formatters';
 import { youtubeService } from './youtubeService';
 import { onlineStreamingService } from './onlineStreamingService';
 import { openverseService } from './openverseService';
+import { ccmixterService } from './ccmixterService';
 import { internetArchiveService } from './internetArchiveService';
-import { deezerService } from './deezerService';
+import { deezerService, isGlobalChartQuery } from './deezerService';
 import { catalogSearchService } from './catalogSearchService';
 import { musicBrainzService } from './musicBrainzService';
 import { theAudioDbService } from './theAudioDbService';
@@ -37,6 +38,8 @@ export interface UnifiedSearchSnapshot {
   stations: Track[];
   playlists: Playlist[];
   topResult: TopSearchResult | null;
+  fallbackHits?: Track[];
+  isChartQuery?: boolean;
   pendingSources: number;
   totalSources: number;
   offline: boolean;
@@ -48,6 +51,7 @@ const SOURCE_PRIORITY: Record<AudioSourceType, number> = {
   audius: 84,
   jamendo: 78,
   openverse: 72,
+  ccmixter: 70,
   archive: 68,
   deezer: 45,
   preview: 42,
@@ -202,14 +206,35 @@ export function rankAndDeduplicateTracks(tracks: Track[], query: string): Track[
     const nextWeight = getSourceWeight(track);
 
     if (nextWeight > existingWeight) {
-      // Preserve artwork from the replaced entry if the winning one lacks cover art
+      // Preserve artwork, ISRC, full duration, and popularity rank from replaced entry
       const mergedArtwork =
         track.artwork?.imageUrl || !existing.artwork?.imageUrl
           ? track.artwork
           : existing.artwork;
-      bestByKey.set(dedupeKey, { ...track, artwork: mergedArtwork });
-    } else if (!existing.artwork?.imageUrl && track.artwork?.imageUrl) {
-      bestByKey.set(dedupeKey, { ...existing, artwork: track.artwork });
+      bestByKey.set(dedupeKey, {
+        ...track,
+        artwork: mergedArtwork,
+        isrc: track.isrc || existing.isrc,
+        fullDurationSec: track.fullDurationSec || existing.fullDurationSec,
+        plays: Math.max(track.plays || 0, existing.plays || 0),
+        featuredTag: track.featuredTag ?? existing.featuredTag,
+      });
+    } else {
+      const needsMerge =
+        (!existing.artwork?.imageUrl && track.artwork?.imageUrl) ||
+        (!existing.isrc && track.isrc) ||
+        (!existing.fullDurationSec && track.fullDurationSec) ||
+        ((track.plays || 0) > (existing.plays || 0));
+      if (needsMerge) {
+        bestByKey.set(dedupeKey, {
+          ...existing,
+          artwork: existing.artwork?.imageUrl ? existing.artwork : track.artwork,
+          isrc: existing.isrc || track.isrc,
+          fullDurationSec: existing.fullDurationSec || track.fullDurationSec,
+          plays: Math.max(existing.plays || 0, track.plays || 0),
+          featuredTag: existing.featuredTag ?? track.featuredTag,
+        });
+      }
     }
   }
 
@@ -423,9 +448,13 @@ export function runUnifiedSearch({
     return hay.includes(qNorm);
   });
 
+  const isChartQuery = isGlobalChartQuery(clean);
   const collectedTracks: Track[] = [...localMatchedTracks];
+  const collectedChartTracks: Track[] = [];
   const collectedAlbums: AlbumSummary[] = [];
   const collectedStations: Track[] = [...localStations];
+  let fallbackHits: Track[] = [];
+  let fallbackRequested = false;
   let artistProfile: ArtistProfile | null = null;
   let anyOnline = false;
 
@@ -434,8 +463,21 @@ export function runUnifiedSearch({
 
   const emit = () => {
     if (signal.aborted) return;
-    const rankedTracks = rankAndDeduplicateTracks(collectedTracks, clean);
-    const rankedAlbums = rankAndDeduplicateAlbums(collectedAlbums, clean);
+    const rankedTracks = isChartQuery
+      ? rankAndDeduplicateTracks(
+          [...collectedChartTracks, ...collectedTracks],
+          ''
+        ).sort((a, b) => {
+          const aChart = a.featuredTag === 'Trending' ? 1 : 0;
+          const bChart = b.featuredTag === 'Trending' ? 1 : 0;
+          if (aChart !== bChart) return bChart - aChart;
+          return (b.plays || 0) - (a.plays || 0);
+        })
+      : rankAndDeduplicateTracks(collectedTracks, clean);
+    const rankedAlbums = rankAndDeduplicateAlbums(
+      collectedAlbums,
+      isChartQuery ? '' : clean
+    );
     const artists = deriveArtists(rankedTracks, rankedAlbums, clean, artistProfile);
     const topResult = pickTopResult(clean, rankedTracks, artists, rankedAlbums);
 
@@ -457,6 +499,8 @@ export function runUnifiedSearch({
       stations: uniqueStations.slice(0, 12),
       playlists: matchedPlaylists,
       topResult,
+      fallbackHits: fallbackHits.length > 0 ? fallbackHits : undefined,
+      isChartQuery,
       pendingSources,
       totalSources: tasks.length,
       offline: pendingSources === 0 && !anyOnline,
@@ -467,6 +511,32 @@ export function runUnifiedSearch({
     if (items.length === 0 || signal.aborted) return;
     collectedTracks.push(...items);
     onDiscoveredTracks?.(items);
+  };
+
+  const maybeLoadFallbackGlobalHits = () => {
+    if (
+      signal.aborted ||
+      isChartQuery ||
+      fallbackRequested ||
+      pendingSources > 0
+    ) {
+      return;
+    }
+    const rankedCount = rankAndDeduplicateTracks(collectedTracks, clean).length;
+    if (rankedCount > 0) return;
+    fallbackRequested = true;
+    deezerService
+      .fetchCharts(12, signal)
+      .then((res) => {
+        if (signal.aborted || !res.online || res.tracks.length === 0) return;
+        anyOnline = true;
+        fallbackHits = res.tracks;
+        onDiscoveredTracks?.(res.tracks);
+        emit();
+      })
+      .catch(() => {
+        // Ignore fallback error cleanly
+      });
   };
 
   // Build parallel fan-out list
@@ -488,6 +558,11 @@ export function runUnifiedSearch({
     },
     async () => {
       const res = await openverseService.searchTracks(clean, 10, signal);
+      if (res.online) anyOnline = true;
+      addDiscovered(res.tracks);
+    },
+    async () => {
+      const res = await ccmixterService.searchTracks(clean, 8, signal);
       if (res.online) anyOnline = true;
       addDiscovered(res.tracks);
     },
@@ -523,7 +598,44 @@ export function runUnifiedSearch({
     }
   );
 
-  if (clean.length >= 3) {
+  if (isChartQuery) {
+    tasks.push(
+      async () => {
+        const res = await deezerService.fetchCharts(20, signal);
+        if (res.online) anyOnline = true;
+        if (res.tracks.length > 0 && !signal.aborted) {
+          collectedChartTracks.push(...res.tracks);
+          onDiscoveredTracks?.(res.tracks);
+        }
+      },
+      async () => {
+        const res = await deezerService.fetchChartAlbums(10, signal);
+        if (res.online) anyOnline = true;
+        collectedAlbums.push(...res.albums);
+      }
+    );
+  }
+
+  if (/\bphish\b/i.test(clean)) {
+    tasks.push(async () => {
+      try {
+        const resp = await fetch(`/api/phishin/search?q=${encodeURIComponent(clean)}&limit=6`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!resp.ok) return;
+        const data = (await resp.json()) as { tracks?: Track[]; online?: boolean };
+        if (data.online) anyOnline = true;
+        if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+          addDiscovered(data.tracks);
+        }
+      } catch {
+        // Ignore optional live concert search failure
+      }
+    });
+  }
+
+  if (clean.length >= 3 && !isChartQuery) {
     tasks.push(async () => {
       const albums = await musicBrainzService.searchAlbums(clean, 6, signal);
       if (albums.length > 0) anyOnline = true;
@@ -542,6 +654,9 @@ export function runUnifiedSearch({
       .finally(() => {
         pendingSources = Math.max(0, pendingSources - 1);
         emit();
+        if (pendingSources === 0) {
+          maybeLoadFallbackGlobalHits();
+        }
       });
   }
 }

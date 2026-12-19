@@ -698,6 +698,13 @@ export function SettingsView({
               badge: 'Ready',
             },
             {
+              name: 'ccMixter',
+              role: 'CC MP3s (Full)',
+              desc: 'Full-length Creative Commons songs, remixes, and instrumentals streamed via server proxy',
+              active: providerStatus.ccmixter !== false,
+              badge: 'Ready',
+            },
+            {
               name: 'ListenBrainz',
               role: 'Fresh Releases',
               desc: 'Keyless discovery feed of new albums, EPs, and singles paired with Cover Art Archive',

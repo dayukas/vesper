@@ -7,7 +7,7 @@ import {
   Shuffle,
 } from 'lucide-react';
 import type { AlbumSummary, NavRoute, Playlist, Track } from '../types/music';
-import { formatCount, formatTime } from '../utils/formatters';
+import { formatCount, formatTime, normalizeText } from '../utils/formatters';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import { listenBrainzService } from '../services/listenBrainzService';
 import { filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
@@ -121,19 +121,32 @@ export function ExploreView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
-  // Unified ranked chart list prioritizing full-length tracks
+  // Unified ranked chart list deduplicated by (title, artist), keeping full streams on overlap
   const rankedCharts = useMemo(() => {
     const source = chartTracks.length > 0 ? chartTracks : tracks.filter((t) => t.playable && t.source !== 'radio');
-    const seen = new Set<string>();
-    const full: Track[] = [];
-    const previews: Track[] = [];
+    const bestIdx = new Map<string, number>();
+    const list: Track[] = [];
     for (const t of source) {
-      if (!t.playable || t.source === 'radio' || seen.has(t.id)) continue;
-      seen.add(t.id);
-      if (t.isPreview) previews.push(t);
-      else full.push(t);
+      if (!t.playable || t.source === 'radio') continue;
+      const key = `${normalizeText(t.title)}::${normalizeText(t.artist)}`;
+      const existingIdx = bestIdx.get(key);
+      if (existingIdx === undefined) {
+        bestIdx.set(key, list.length);
+        list.push(t);
+      } else {
+        const existing = list[existingIdx];
+        if (existing.isPreview && !t.isPreview) {
+          list[existingIdx] = {
+            ...t,
+            artwork: t.artwork?.imageUrl ? t.artwork : existing.artwork,
+            isrc: t.isrc || existing.isrc,
+            fullDurationSec: t.fullDurationSec || existing.fullDurationSec,
+            plays: Math.max(t.plays || 0, existing.plays || 0),
+          };
+        }
+      }
     }
-    return [...full, ...previews].slice(0, 20);
+    return list.slice(0, 20);
   }, [chartTracks, tracks]);
 
   const moodTracks = useMemo(
@@ -161,7 +174,7 @@ export function ExploreView({
             Explore
           </h1>
           <p className="mt-1 text-[13.5px] text-[#858590]">
-            Top charts, mood playlists, and new releases.
+            Global top hits, mood playlists, and new releases.
           </p>
         </div>
 

@@ -1,7 +1,7 @@
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
 import { normalizeText } from '../utils/formatters';
 import { youtubeService } from './youtubeService';
-import { deezerService } from './deezerService';
+import { deezerService, isGlobalChartQuery } from './deezerService';
 import { internetArchiveService } from './internetArchiveService';
 import { catalogSearchService } from './catalogSearchService';
 
@@ -437,14 +437,43 @@ export function createOnlineStreamingService(): OnlineStreamingService {
     },
 
     async fetchTrendingWithFallback(limit = 16, signal?: AbortSignal) {
-      const [yt, audPlaylists] = await Promise.all([
+      const [yt, audPlaylists, dzr] = await Promise.all([
         youtubeService.fetchTrendingMusic(limit, signal),
         this.fetchAudiusTrendingPlaylists(4, signal),
+        deezerService.fetchCharts(limit, signal),
       ]);
+
+      const mergeWithGlobalHits = (primary: Track[], globalHits: Track[]): Track[] => {
+        if (globalHits.length === 0) return primary;
+        const seen = new Map<string, number>();
+        const merged: Track[] = primary.map((t, i) => {
+          seen.set(`${normalizeText(t.title)}::${normalizeText(t.artist)}`, i);
+          return t;
+        });
+        for (const hit of globalHits) {
+          const key = `${normalizeText(hit.title)}::${normalizeText(hit.artist)}`;
+          const idx = seen.get(key);
+          if (idx !== undefined) {
+            const existing = merged[idx];
+            merged[idx] = {
+              ...existing,
+              artwork: existing.artwork?.imageUrl ? existing.artwork : hit.artwork,
+              isrc: existing.isrc || hit.isrc,
+              fullDurationSec: existing.fullDurationSec || hit.fullDurationSec,
+              plays: Math.max(existing.plays || 0, hit.plays || 0),
+              featuredTag: existing.featuredTag ?? 'Trending',
+            };
+          } else {
+            seen.set(key, merged.length);
+            merged.push(hit);
+          }
+        }
+        return merged.slice(0, Math.max(limit, primary.length));
+      };
 
       if (yt.configured && yt.online && yt.tracks.length > 0) {
         return {
-          tracks: yt.tracks,
+          tracks: mergeWithGlobalHits(yt.tracks, dzr.tracks),
           playlists: audPlaylists.playlists,
           source: 'youtube' as const,
           online: true,
@@ -454,7 +483,7 @@ export function createOnlineStreamingService(): OnlineStreamingService {
       const audTracks = await this.fetchAudiusTrending(limit, signal);
       if (audTracks.online && audTracks.tracks.length > 0) {
         return {
-          tracks: audTracks.tracks,
+          tracks: mergeWithGlobalHits(audTracks.tracks, dzr.tracks),
           playlists: audPlaylists.playlists,
           source: 'audius' as const,
           online: true,
@@ -464,14 +493,13 @@ export function createOnlineStreamingService(): OnlineStreamingService {
       const jam = await this.searchJamendoTracks('', limit, signal);
       if (jam.configured && jam.online && jam.tracks.length > 0) {
         return {
-          tracks: jam.tracks,
+          tracks: mergeWithGlobalHits(jam.tracks, dzr.tracks),
           playlists: audPlaylists.playlists,
           source: 'jamendo' as const,
           online: true,
         };
       }
 
-      const dzr = await deezerService.fetchCharts(limit, signal);
       if (dzr.online && dzr.tracks.length > 0) {
         return {
           tracks: dzr.tracks,
@@ -504,6 +532,14 @@ export function createOnlineStreamingService(): OnlineStreamingService {
       if (!clean) {
         const res = await this.fetchTrendingWithFallback(limit, signal);
         return { tracks: res.tracks, source: res.source, online: res.online };
+      }
+
+      // Direct global chart intent queries ("top hits", "charts", "global", "trending")
+      if (isGlobalChartQuery(clean)) {
+        const chartRes = await deezerService.fetchCharts(limit, signal);
+        if (chartRes.online && chartRes.tracks.length > 0) {
+          return { tracks: chartRes.tracks, source: 'deezer' as const, online: true };
+        }
       }
 
       // Main → Fallback: Full streams first (YouTube -> Audius -> Jamendo -> Internet Archive),

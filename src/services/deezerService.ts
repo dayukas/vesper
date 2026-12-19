@@ -49,8 +49,19 @@ function writeCache<T>(key: string, data: T): void {
   }
 }
 
+const GLOBAL_CHART_QUERY_PATTERN =
+  /^(?:top|chart|charts|global|hits|trending|popular|billboard|top\s*\d+|top\s+charts?|top\s+hits|top\s+tracks|top\s+songs|top\s+global|global\s+hits|global\s+charts?|world\s+charts?|hot\s*\d+|most\s+played|new\s+hits|viral\s+hits)$/i;
+
+/** Detects search queries asking for global charts or top hits. */
+export function isGlobalChartQuery(query: string): boolean {
+  const norm = normalizeText(query);
+  if (!norm) return false;
+  return GLOBAL_CHART_QUERY_PATTERN.test(norm);
+}
+
 export interface DeezerService {
   fetchCharts(limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
+  fetchChartAlbums(limit?: number, signal?: AbortSignal): Promise<{ albums: AlbumSummary[]; online: boolean }>;
   searchTracks(query: string, limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
   searchAlbums(query: string, limit?: number, signal?: AbortSignal): Promise<{ albums: AlbumSummary[]; online: boolean }>;
   fetchAlbumTracks(
@@ -83,11 +94,35 @@ export function createDeezerService(): DeezerService {
         });
         if (!res.ok) return { tracks: [], online: false };
         const json = (await res.json()) as { tracks?: Track[]; online?: boolean };
-        const tracks = Array.isArray(json.tracks) ? json.tracks : [];
+        const rawTracks = Array.isArray(json.tracks) ? json.tracks : [];
+        const tracks = rawTracks.map((t) => ({
+          ...t,
+          featuredTag: t.featuredTag ?? ('Trending' as const),
+        }));
         if (tracks.length > 0) writeCache(cacheKey, tracks);
         return { tracks, online: json.online !== false };
       } catch {
         return { tracks: [], online: false };
+      }
+    },
+
+    async fetchChartAlbums(limit = 12, signal?: AbortSignal) {
+      const cacheKey = `dzr:chart-albums:${limit}`;
+      const cached = readCache<AlbumSummary[]>(cacheKey);
+      if (cached) return { albums: cached, online: true };
+
+      try {
+        const res = await fetch(`/api/deezer/charts/albums?limit=${encodeURIComponent(String(limit))}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return { albums: [], online: false };
+        const json = (await res.json()) as { albums?: AlbumSummary[]; online?: boolean };
+        const albums = Array.isArray(json.albums) ? json.albums : [];
+        if (albums.length > 0) writeCache(cacheKey, albums);
+        return { albums, online: json.online !== false };
+      } catch {
+        return { albums: [], online: false };
       }
     },
 

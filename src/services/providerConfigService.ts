@@ -13,6 +13,7 @@ const DEFAULT_STATUS: ProviderStatus = {
   theAudioDb: true,
   lrclib: true,
   openverse: true,
+  ccmixter: true,
   listenBrainz: true,
 };
 
@@ -41,6 +42,7 @@ export async function fetchProviderStatus(signal?: AbortSignal): Promise<Provide
       theAudioDb: data.theAudioDb !== false,
       lrclib: data.lrclib !== false,
       openverse: data.openverse !== false,
+      ccmixter: data.ccmixter !== false,
       listenBrainz: data.listenBrainz !== false,
     };
   } catch {

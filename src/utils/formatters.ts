@@ -40,6 +40,8 @@ export function getSourceLabel(source: AudioSourceType, playable = true): string
       return 'Jamendo';
     case 'openverse':
       return 'Openverse';
+    case 'ccmixter':
+      return 'ccMixter';
     case 'archive':
       return 'Internet Archive';
     case 'deezer':

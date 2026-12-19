@@ -27,6 +27,7 @@ import { deezerService } from './services/deezerService';
 import { fetchProviderStatus } from './services/providerConfigService';
 import { youtubePlayerController } from './services/youtubePlayerService';
 import { autoMatchUnmatchedTracks } from './services/autoMatchService';
+import { pickBestFullTrackMatch, resolveFullTrack } from './services/fullTrackResolverService';
 import { listenBrainzService } from './services/listenBrainzService';
 import {
   clearRecentSearches,
@@ -428,6 +429,23 @@ export default function App() {
     }
   }, []);
 
+  const upgradeTokenRef = useRef(0);
+  const currentTrackIdRef = useRef<string | null>(null);
+  const currentTimeSecRef = useRef(0);
+  const isPlayingRef = useRef(false);
+
+  useEffect(() => {
+    currentTrackIdRef.current = currentTrackId;
+  }, [currentTrackId]);
+
+  useEffect(() => {
+    currentTimeSecRef.current = currentTimeSec;
+  }, [currentTimeSec]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
   // Playback helpers
   const playTrack = useCallback((track: Track, contextTracks?: Track[], contextLabel?: string) => {
     if (!track.playable) {
@@ -435,20 +453,40 @@ export default function App() {
       return;
     }
 
+    const token = ++upgradeTokenRef.current;
+    let trackToPlay = track;
+    let upgradedFromPreview = false;
+
+    // Instant 0ms upgrade when a full-length playable version already exists in memory
+    if ((track.isPreview || track.source === 'preview') && !track.isLive) {
+      const localFull = pickBestFullTrackMatch(track, tracks);
+      if (localFull) {
+        trackToPlay = {
+          ...localFull.track,
+          artwork: localFull.track.artwork?.imageUrl ? localFull.track.artwork : track.artwork,
+        };
+        upgradedFromPreview = true;
+      }
+    }
+
     hasUserInteractedPlaybackRef.current = true;
-    setCurrentTrackId(track.id);
+    setCurrentTrackId(trackToPlay.id);
     setCurrentTimeSec(0);
     setIsPlaying(true);
-    startEngineForTrack(track, 0);
+    startEngineForTrack(trackToPlay, 0);
 
-    setRecentIds((prev) => [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 24));
+    if (upgradedFromPreview) {
+      showToast(`Playing full version of "${track.title}"`);
+    }
+
+    setRecentIds((prev) => [trackToPlay.id, ...prev.filter((id) => id !== trackToPlay.id)].slice(0, 24));
 
     if (contextTracks && contextTracks.length > 0) {
       const playableContext = contextTracks.filter((t) => t.playable);
       // Ensure any just-fetched tracks exist in global state so Queue never drops them
       setTracks((prev) => {
         const existing = new Set(prev.map((t) => t.id));
-        const additions = [track, ...playableContext].filter((t) => !existing.has(t.id));
+        const additions = [trackToPlay, ...playableContext].filter((t) => !existing.has(t.id));
         return additions.length > 0 ? [...prev, ...additions] : prev;
       });
 
@@ -456,27 +494,62 @@ export default function App() {
       const orderedIds =
         clickedIdx >= 0
           ? [
-              ...playableContext.slice(clickedIdx).map((t) => t.id),
+              ...playableContext.slice(clickedIdx).map((t) => (t.id === track.id ? trackToPlay.id : t.id)),
               ...playableContext.slice(0, clickedIdx).map((t) => t.id),
             ]
-          : [track.id, ...playableContext.filter((t) => t.id !== track.id).map((t) => t.id)];
+          : [trackToPlay.id, ...playableContext.filter((t) => t.id !== track.id && t.id !== trackToPlay.id).map((t) => t.id)];
 
       setQueueIds(orderedIds);
       if (contextLabel) {
         setQueueContextLabel(contextLabel);
       } else {
-        setQueueContextLabel(track.artist);
+        setQueueContextLabel(trackToPlay.artist);
       }
     } else {
+      setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [...prev, trackToPlay]));
       setQueueIds((prev) => {
-        const idx = prev.indexOf(track.id);
+        const idx = prev.indexOf(trackToPlay.id);
         if (idx >= 0) {
           return [...prev.slice(idx), ...prev.slice(0, idx)];
         }
-        return [track.id, ...prev];
+        return [trackToPlay.id, ...prev];
       });
     }
-  }, [startEngineForTrack]);
+
+    // Background Smart Full-Track Upgrade for 30s previews (seamless swap if user is still listening)
+    if (!upgradedFromPreview && (track.isPreview || track.source === 'preview') && !track.isLive) {
+      resolveFullTrack(track, tracks)
+        .then((hit) => {
+          if (!hit || upgradeTokenRef.current !== token) return;
+          if (currentTrackIdRef.current !== track.id) return;
+
+          const fullTrack = hit.track;
+          const resumeSec = Math.max(0, Math.min(fullTrack.durationSec - 2, currentTimeSecRef.current));
+
+          setTracks((prev) => (prev.some((t) => t.id === fullTrack.id) ? prev : [...prev, fullTrack]));
+          setQueueIds((prev) => {
+            const seen = new Set<string>();
+            return prev
+              .map((id) => (id === track.id ? fullTrack.id : id))
+              .filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
+          });
+          setRecentIds((prev) => {
+            const seen = new Set<string>();
+            return prev
+              .map((id) => (id === track.id ? fullTrack.id : id))
+              .filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
+          });
+          setCurrentTrackId(fullTrack.id);
+          if (isPlayingRef.current) {
+            startEngineForTrack(fullTrack, resumeSec);
+          }
+          showToast(`Playing full version of "${fullTrack.title}"`);
+        })
+        .catch(() => {
+          // Preview keeps playing cleanly if background resolution fails
+        });
+    }
+  }, [startEngineForTrack, tracks, showToast]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -1420,6 +1493,10 @@ export default function App() {
                 query={currentRoute.query}
                 snapshot={searchSnapshot}
                 recentSearches={recentSearches}
+                globalHits={tracks
+                  .filter((t) => t.playable && t.source !== 'radio' && (t.source === 'deezer' || t.featuredTag === 'Trending'))
+                  .sort((a, b) => (b.plays || 0) - (a.plays || 0))
+                  .slice(0, 12)}
                 freshReleases={freshReleases}
                 freshReleasesLoading={freshReleasesLoading}
                 playlists={playlists}

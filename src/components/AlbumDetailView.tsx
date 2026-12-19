@@ -15,6 +15,7 @@ import { formatTime, formatTotalDuration } from '../utils/formatters';
 import { musicBrainzService } from '../services/musicBrainzService';
 import { catalogSearchService } from '../services/catalogSearchService';
 import { deezerService } from '../services/deezerService';
+import { resolveFullTrack } from '../services/fullTrackResolverService';
 import { Artwork } from './Artwork';
 
 interface AlbumDetailViewProps {
@@ -44,6 +45,7 @@ export function AlbumDetailView({
 }: AlbumDetailViewProps) {
   const [tracks, setTracks] = useState<AlbumTrackItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [resolvingKey, setResolvingKey] = useState<string | null>(null);
   const [coverUrl, setCoverUrl] = useState<string | undefined>(album.coverUrl);
   const [year, setYear] = useState<number | undefined>(album.year);
 
@@ -119,6 +121,45 @@ export function AlbumDetailView({
     .map((item) => item.track)
     .filter((t): t is Track => Boolean(t && t.playable));
 
+  const handleResolveAndPlay = async (item: AlbumTrackItem) => {
+    const key = `${item.position}-${item.title}`;
+    if (resolvingKey === key) return;
+    setResolvingKey(key);
+    try {
+      const hit = await resolveFullTrack(
+        {
+          title: item.title,
+          artist: item.artist,
+          album: album.title,
+          fullDurationSec: item.durationSec > 35 ? item.durationSec : undefined,
+          artwork: {
+            imageUrl: coverUrl,
+            palette: album.palette,
+            motif: album.motif,
+            monogram: album.monogram ?? album.title.slice(0, 2).toUpperCase(),
+          },
+        },
+        catalog
+      );
+      if (hit) {
+        setTracks((prev) =>
+          prev.map((row) =>
+            row.position === item.position && row.title === item.title
+              ? { ...row, track: hit.track }
+              : row
+          )
+        );
+        onAddOnlineTracks?.([hit.track]);
+        onPlayTrack(hit.track, [hit.track, ...playableTracks]);
+        return;
+      }
+      // Fallback to search view if no confident full match was returned
+      onSearchAudius(`${item.artist} ${item.title}`);
+    } finally {
+      setResolvingKey(null);
+    }
+  };
+
   const sourceBadge = () => {
     switch (album.source) {
       case 'musicbrainz':
@@ -132,14 +173,14 @@ export function AlbumDetailView({
         return (
           <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#F06078]">
             <Disc3 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Deezer · Album &amp; 30s Previews</span>
+            <span>Album · Full-Match Playback</span>
           </span>
         );
       case 'itunes':
         return (
           <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#F06078]">
             <Disc3 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Album · Official 30s Previews</span>
+            <span>Album · Full-Match Playback</span>
           </span>
         );
       case 'audius':
@@ -318,10 +359,20 @@ export function AlbumDetailView({
                             <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                           )}
                         </button>
+                      ) : resolvingKey === `${item.position}-${item.title}` ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
                       ) : (
-                        <span className="font-mono text-[12px] text-[#707070] tabular-nums">
-                          {item.position}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleResolveAndPlay(item)}
+                          aria-label={`Find and play full version of ${item.title}`}
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-[#707070] transition-colors hover:bg-[#D01840] hover:text-[#FCFCFC]"
+                        >
+                          <span className="font-mono text-[12px] tabular-nums group-hover:hidden">
+                            {item.position}
+                          </span>
+                          <Play className="ml-0.5 hidden h-3.5 w-3.5 fill-current group-hover:block" aria-hidden="true" />
+                        </button>
                       )}
                     </div>
 
@@ -338,28 +389,31 @@ export function AlbumDetailView({
 
                     <div>
                       {item.track ? (
-                        <span className="text-[12px] font-medium text-[#F06078]">
-                          {item.track.source === 'local'
+                        <span className="text-[12px] font-medium text-[#F06078]/85">
+                          {item.track.isPreview
+                            ? 'Full Match'
+                            : item.track.source === 'local'
                             ? 'Local'
                             : item.track.source === 'youtube'
                             ? 'YouTube'
                             : item.track.source === 'audius'
                             ? 'Audius'
+                            : item.track.source === 'openverse'
+                            ? 'Openverse'
+                            : item.track.source === 'ccmixter'
+                            ? 'ccMixter'
                             : item.track.source === 'archive'
-                            ? 'Internet Archive'
-                            : item.track.source === 'deezer'
-                            ? 'Deezer'
-                            : item.track.source === 'preview'
-                            ? 'Preview'
+                            ? 'Archive'
                             : 'Jamendo'}
                         </span>
                       ) : (
                         <button
                           type="button"
-                          onClick={() => onSearchAudius(`${item.artist} ${item.title}`)}
-                          className="text-[12px] font-medium text-[#707070] transition-colors hover:text-[#F06078]"
+                          onClick={() => void handleResolveAndPlay(item)}
+                          disabled={resolvingKey === `${item.position}-${item.title}`}
+                          className="text-[12px] font-medium text-[#707070] transition-colors hover:text-[#F06078] disabled:opacity-60"
                         >
-                          Find on Audius
+                          {resolvingKey === `${item.position}-${item.title}` ? 'Matching...' : 'Play Full'}
                         </button>
                       )}
                     </div>

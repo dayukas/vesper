@@ -7,7 +7,19 @@ import { computeSmartShuffleOrder } from './smartShuffle';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from './lyrics';
 import { buildLibraryAlbums, createMockMusicService } from '../services/musicService';
 import { autoMatchUnmatchedTracks } from '../services/autoMatchService';
+import {
+  buildCleanResolverQuery,
+  clearFullTrackResolverCache,
+  getTargetFullDurationSec,
+  pickBestFullTrackMatch,
+  resolveFullTrack,
+} from '../services/fullTrackResolverService';
 import { createOpenverseService, isSafeHttpsUrl } from '../services/openverseService';
+import {
+  createCcMixterService,
+  isAllowedCcMixterStreamUrl,
+  parseCcMixterDurationSec,
+} from '../services/ccmixterService';
 import { createListenBrainzService } from '../services/listenBrainzService';
 import { pickTopResult, rankAndDeduplicateAlbums, rankAndDeduplicateTracks } from '../services/unifiedSearchService';
 import { clampAmbientRgb, getAmbientRgbFromArtwork } from './accentColor';
@@ -15,7 +27,8 @@ import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './autoplay';
 import { buildBackupPayload, parseAndValidateBackup } from './backup';
 import { createOnlineStreamingService } from '../services/onlineStreamingService';
 import { parseYouTubeDurationSec, splitYouTubeTitle, youtubeService } from '../services/youtubeService';
-import { deezerService } from '../services/deezerService';
+import { deezerService, isGlobalChartQuery } from '../services/deezerService';
+import { createCatalogSearchService } from '../services/catalogSearchService';
 import { getYouTubeErrorMessage } from '../services/youtubePlayerService';
 import { parseLrcLyrics, pickBestLrcMatch } from '../services/lyricsService';
 import { getCacheShardBucket, formatCacheSize } from './cacheSharding';
@@ -1375,6 +1388,7 @@ test('backup export/import round-trips state, excludes Jamendo tracks, and rejec
       diskCacheLimitMb: 1024,
       audioOutputDevice: 'System Default Output',
       wasapiExclusive: false,
+      loudnessMode: 'normal',
       crossfadeSec: 3,
       fewerRepeats: true,
       autoplay: true,
@@ -1400,6 +1414,382 @@ test('backup export/import round-trips state, excludes Jamendo tracks, and rejec
   const wrongApp = parseAndValidateBackup(JSON.stringify({ app: 'other' }));
   assert.equal(wrongApp.payload, null);
   assert.ok(wrongApp.error);
+});
+
+test('buildCleanResolverQuery strips edition tags and featuring clutter', () => {
+  assert.equal(
+    buildCleanResolverQuery('Blinding Lights (Remastered 2023) [Official Audio]', 'The Weeknd'),
+    'The Weeknd Blinding Lights'
+  );
+  assert.equal(
+    buildCleanResolverQuery('Starboy (feat. Daft Punk) (Explicit)', 'The Weeknd, Daft Punk'),
+    'The Weeknd Starboy'
+  );
+});
+
+test('getTargetFullDurationSec extracts full length from previews', () => {
+  assert.equal(
+    getTargetFullDurationSec({
+      title: 'Blinding Lights',
+      artist: 'The Weeknd',
+      durationSec: 30,
+      fullDurationSec: 200,
+      isPreview: true,
+    }),
+    200
+  );
+  assert.equal(
+    getTargetFullDurationSec({
+      title: 'Blinding Lights',
+      artist: 'The Weeknd',
+      durationSec: 30,
+      isPreview: true,
+      subtitle: 'Deezer 30s preview (full length 3:20)',
+    }),
+    200
+  );
+  assert.equal(
+    getTargetFullDurationSec({
+      title: 'Mystery',
+      artist: 'Artist',
+      durationSec: 30,
+      isPreview: true,
+    }),
+    null
+  );
+});
+
+test('pickBestFullTrackMatch picks studio ±3s match and rejects previews, slowed, karaoke, and wrong length', () => {
+  const target = {
+    id: 'dzr-1',
+    title: 'Blinding Lights',
+    artist: 'The Weeknd',
+    durationSec: 30,
+    fullDurationSec: 200,
+    isPreview: true,
+  };
+  const candidates: Track[] = [
+    makeTrack({ id: 'dzr-dup', title: 'Blinding Lights', artist: 'The Weeknd', source: 'deezer', isPreview: true, durationSec: 30 }),
+    makeTrack({ id: 'yt-slowed', title: 'Blinding Lights (Slowed + Reverb)', artist: 'The Weeknd', source: 'youtube', durationSec: 201 }),
+    makeTrack({ id: 'yt-karaoke', title: 'Blinding Lights Karaoke', artist: 'The Weeknd', source: 'youtube', durationSec: 200 }),
+    makeTrack({ id: 'yt-wronglen', title: 'Blinding Lights', artist: 'The Weeknd', source: 'youtube', durationSec: 360 }),
+    makeTrack({ id: 'yt-official', title: 'Blinding Lights', artist: 'The Weeknd', source: 'youtube', durationSec: 202 }),
+  ];
+  const hit = pickBestFullTrackMatch(target, candidates);
+  assert.ok(hit);
+  assert.equal(hit.track.id, 'yt-official');
+  assert.equal(hit.durationDeltaSec, 2);
+});
+
+test('pickBestFullTrackMatch matches exact ISRC and preserves live when requested', () => {
+  const isrcHit = pickBestFullTrackMatch(
+    { title: 'Song A', artist: 'Artist X', isrc: 'USUG11904206', durationSec: 30, isPreview: true },
+    [
+      makeTrack({
+        id: 'full-isrc',
+        title: 'Different Title',
+        artist: 'Artist X',
+        isrc: 'USUG11904206',
+        source: 'audius',
+        durationSec: 200,
+      }),
+    ]
+  );
+  assert.ok(isrcHit);
+  assert.equal(isrcHit.reason, 'isrc');
+  assert.equal(isrcHit.track.id, 'full-isrc');
+
+  const liveHit = pickBestFullTrackMatch(
+    { title: 'Midnight (Live)', artist: 'Band Y', durationSec: 240 },
+    [
+      makeTrack({
+        id: 'live-ok',
+        title: 'Midnight (Live)',
+        artist: 'Band Y',
+        source: 'archive',
+        durationSec: 242,
+      }),
+    ]
+  );
+  assert.ok(liveHit);
+  assert.equal(liveHit.track.id, 'live-ok');
+});
+
+test('resolveFullTrack uses in-memory cache and preserves original artwork', async () => {
+  clearFullTrackResolverCache();
+  let calls = 0;
+  const target = {
+    id: 'dzr-99',
+    title: 'Afterimage',
+    artist: 'Sable Drive',
+    durationSec: 30,
+    fullDurationSec: 210,
+    isPreview: true,
+    artwork: { imageUrl: 'https://cdn.example.com/cover.jpg', palette: ['#000', '#111', '#f06'] as [string, string, string], motif: 'rings' as const },
+  };
+  const searchPrimary = async () => {
+    calls += 1;
+    return [
+      makeTrack({
+        id: 'yt-afterimage',
+        title: 'Afterimage',
+        artist: 'Sable Drive',
+        source: 'youtube',
+        durationSec: 211,
+        artwork: { palette: ['#000', '#111', '#222'], motif: 'bars' },
+      }),
+    ];
+  };
+  const first = await resolveFullTrack(target, [], { searchPrimary, searchFallback: async () => [] });
+  const second = await resolveFullTrack(target, [], { searchPrimary, searchFallback: async () => [] });
+  assert.ok(first);
+  assert.equal(first.track.id, 'yt-afterimage');
+  assert.equal(first.track.artwork.imageUrl, 'https://cdn.example.com/cover.jpg');
+  assert.ok(second);
+  assert.equal(calls, 1);
+  clearFullTrackResolverCache();
+});
+
+test('isGlobalChartQuery matches chart intent phrases without catching artist names', () => {
+  assert.equal(isGlobalChartQuery('global hits'), true);
+  assert.equal(isGlobalChartQuery('Top Charts'), true);
+  assert.equal(isGlobalChartQuery('trending'), true);
+  assert.equal(isGlobalChartQuery('top 50'), true);
+  assert.equal(isGlobalChartQuery('Stormy'), false);
+  assert.equal(isGlobalChartQuery('Daft Punk'), false);
+  assert.equal(isGlobalChartQuery(''), false);
+});
+
+test('catalogSearchService.fetchTopCharts prefers Deezer charts and falls back to iTunes RSS', async () => {
+  deezerService.clearCache();
+  const svc = createCatalogSearchService();
+  svc.clearCache();
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    if (url.startsWith('/api/deezer/charts')) {
+      return new Response(
+        JSON.stringify({
+          online: true,
+          tracks: [
+            makeTrack({
+              id: 'dzr-global-1',
+              title: 'Global Hit',
+              artist: 'Top Star',
+              source: 'deezer',
+              isPreview: true,
+              durationSec: 30,
+              fullDurationSec: 205,
+              plays: 980000,
+            }),
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await svc.fetchTopCharts(10);
+    assert.equal(res.online, true);
+    assert.equal(res.tracks[0].id, 'dzr-global-1');
+    assert.equal(res.tracks[0].featuredTag, 'Trending');
+  } finally {
+    globalThis.fetch = origFetch;
+    svc.clearCache();
+    deezerService.clearCache();
+  }
+
+  // Fallback to iTunes RSS when Deezer charts returns 502
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    if (url.startsWith('/api/deezer/charts')) {
+      return new Response(JSON.stringify({ tracks: [], online: false }), { status: 502 });
+    }
+    if (url.includes('itunes.apple.com/us/rss/topsongs')) {
+      return new Response(
+        JSON.stringify({
+          feed: {
+            entry: [
+              {
+                id: { attributes: { 'im:id': '12345' } },
+                'im:name': { label: 'RSS Hit' },
+                'im:artist': { label: 'Chart Artist' },
+                link: [{ attributes: { type: 'audio/x-m4a', href: 'https://audio-ssl.itunes.apple.com/rss.m4a' } }],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await svc.fetchTopCharts(10);
+    assert.equal(res.online, true);
+    assert.equal(res.tracks[0].id, 'itv-chart-12345');
+  } finally {
+    globalThis.fetch = origFetch;
+    svc.clearCache();
+    deezerService.clearCache();
+  }
+});
+
+test('rankAndDeduplicateTracks preserves isrc, fullDurationSec, and max plays when merging Deezer hit with full stream', () => {
+  const deezerHit = makeTrack({
+    id: 'dzr-50',
+    title: 'Solar Echo',
+    artist: 'Nova',
+    source: 'deezer',
+    isPreview: true,
+    durationSec: 30,
+    fullDurationSec: 215,
+    isrc: 'USABC2600001',
+    plays: 970000,
+    featuredTag: 'Trending',
+    artwork: { imageUrl: 'https://cdn.example.com/hd.jpg', palette: ['#000', '#111', '#f06'], motif: 'rings' },
+  });
+  const ytFull = makeTrack({
+    id: 'yt-50',
+    title: 'Solar Echo',
+    artist: 'Nova',
+    source: 'youtube',
+    durationSec: 216,
+    plays: 1200,
+    artwork: { palette: ['#000', '#111', '#222'], motif: 'bars' },
+  });
+
+  const ranked = rankAndDeduplicateTracks([deezerHit, ytFull], 'Solar Echo');
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].id, 'yt-50');
+  assert.equal(ranked[0].isrc, 'USABC2600001');
+  assert.equal(ranked[0].fullDurationSec, 215);
+  assert.equal(ranked[0].plays, 970000);
+  assert.equal(ranked[0].featuredTag, 'Trending');
+  assert.equal(ranked[0].artwork.imageUrl, 'https://cdn.example.com/hd.jpg');
+});
+
+test('onlineStreamingService enriches trending with Deezer global hits and serves Deezer for chart queries', async () => {
+  const service = createOnlineStreamingService();
+  service.clearCache();
+  youtubeService.clearCache();
+  deezerService.clearCache();
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    if (url.startsWith('/api/youtube/trending')) {
+      return new Response(
+        JSON.stringify({
+          configured: true,
+          online: true,
+          tracks: [makeTrack({ id: 'yt-t1', youtubeVideoId: 'yt1', title: 'YT Trend', artist: 'A', source: 'youtube' })],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('/api/deezer/charts')) {
+      return new Response(
+        JSON.stringify({
+          online: true,
+          tracks: [
+            makeTrack({
+              id: 'dzr-hit-1',
+              title: 'World #1',
+              artist: 'Global Star',
+              source: 'deezer',
+              isPreview: true,
+              durationSec: 30,
+              fullDurationSec: 198,
+              plays: 995000,
+            }),
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const trend = await service.fetchTrendingWithFallback(10);
+    assert.equal(trend.source, 'youtube');
+    assert.equal(trend.tracks.length, 2);
+    assert.equal(trend.tracks[0].id, 'yt-t1');
+    assert.equal(trend.tracks[1].id, 'dzr-hit-1');
+
+    const chartSearch = await service.searchWithFallback('global hits', 10);
+    assert.equal(chartSearch.source, 'deezer');
+    assert.equal(chartSearch.tracks[0].id, 'dzr-hit-1');
+  } finally {
+    globalThis.fetch = origFetch;
+    service.clearCache();
+    youtubeService.clearCache();
+    deezerService.clearCache();
+  }
+});
+
+test('ccmixterService validates allowlisted stream URLs, parses durations, and skips short clips', async () => {
+  assert.equal(parseCcMixterDurationSec('3:26'), 206);
+  assert.equal(parseCcMixterDurationSec('1:02:03'), 3723);
+  assert.equal(parseCcMixterDurationSec('bad'), 0);
+
+  assert.equal(isAllowedCcMixterStreamUrl('/api/ccmixter/stream?url=https%3A%2F%2Fccmixter.org%2Fcontent%2Fa%2Fb.mp3'), true);
+  assert.equal(isAllowedCcMixterStreamUrl('https://ccmixter.org/content/artist/song.mp3'), true);
+  assert.equal(isAllowedCcMixterStreamUrl('https://evil.example.com/content/song.mp3'), false);
+  assert.equal(isAllowedCcMixterStreamUrl('http://ccmixter.org/content/artist/song.mp3'), false);
+
+  const svc = createCcMixterService();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        online: true,
+        results: [
+          {
+            id: '101',
+            title: 'Short Stinger',
+            artist: 'Test',
+            streamUrl: '/api/ccmixter/stream?url=https%3A%2F%2Fccmixter.org%2Fcontent%2Fa%2Fshort.mp3',
+            durationSec: 12,
+          },
+          {
+            id: '102',
+            title: 'Evil URL',
+            artist: 'Test',
+            streamUrl: 'https://evil.example.com/song.mp3',
+            durationSec: 200,
+          },
+          {
+            id: '103',
+            title: 'Night Flight',
+            artist: 'cdk',
+            streamUrl: '/api/ccmixter/stream?url=https%3A%2F%2Fccmixter.org%2Fcontent%2Fcdk%2Fflight.mp3',
+            durationSec: 196,
+            bpm: 95,
+            license: 'CC BY',
+            tags: ['lofi', 'chill'],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const res = await svc.searchTracks('lofi', 8);
+    assert.equal(res.online, true);
+    assert.equal(res.tracks.length, 1);
+    assert.equal(res.tracks[0].source, 'ccmixter');
+    assert.equal(res.tracks[0].id, 'ccm-103');
+    assert.equal(res.tracks[0].bpm, 95);
+  } finally {
+    globalThis.fetch = origFetch;
+    svc.clearCache();
+  }
 });
 
 

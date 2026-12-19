@@ -61,6 +61,13 @@ export function SourceTag({ source, playable = true, className = '' }: SourceTag
           <span>{label}</span>
         </span>
       );
+    case 'ccmixter':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
+          <Disc3 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
     case 'archive':
       return (
         <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>

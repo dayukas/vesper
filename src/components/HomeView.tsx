@@ -90,7 +90,7 @@ export function HomeView({
     const fullStreams = tracks.filter(
       (t) =>
         t.playable &&
-        (t.source === 'audius' || t.source === 'jamendo' || t.source === 'openverse' || t.source === 'archive') &&
+        (t.source === 'audius' || t.source === 'jamendo' || t.source === 'openverse' || t.source === 'ccmixter' || t.source === 'archive') &&
         Boolean(t.streamUrl)
     );
     const localPlayable = tracks.filter((t) => t.playable && t.source === 'local');
