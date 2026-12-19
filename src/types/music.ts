@@ -73,11 +73,14 @@ export type YouTubeMiniPlayerMode = 'audio' | 'compact' | 'expanded';
 
 export type MiniPlayerCorner = 'bottom-right' | 'bottom-left';
 
+export type LoudnessMode = 'off' | 'quiet' | 'normal' | 'loud';
+
 export interface AppSettings {
   localFolders: string[];
   diskCacheLimitMb: DiskCacheLimitMb;
   audioOutputDevice: string;
   wasapiExclusive: boolean;
+  loudnessMode: LoudnessMode;
   crossfadeSec: number;
   fewerRepeats: boolean;
   youtubeMiniPlayerMode: YouTubeMiniPlayerMode;

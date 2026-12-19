@@ -93,15 +93,15 @@ export function PlaylistView({
       : orderedTracks;
 
   return (
-    <div className="mx-auto max-w-[1220px] space-y-7 px-6 py-6 pb-12">
+    <div className="mx-auto max-w-[1220px] space-y-7 px-6 py-7 pb-12">
       {/* Editorial Header */}
-      <div className="flex items-end gap-6">
+      <div className="flex flex-wrap items-end gap-6">
         <Artwork
           artwork={playlist.artwork}
           alt={playlist.name}
-          sizeClass="w-[152px] h-[152px]"
-          roundedClass="rounded-2xl"
-          className="border border-[#28282C]"
+          sizeClass="w-[152px] h-[152px] shrink-0"
+          roundedClass="rounded-xl"
+          className="border border-white/[0.08]"
         />
 
         <div className="min-w-0 flex-1 pb-1">
@@ -136,7 +136,7 @@ export function PlaylistView({
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
-                  className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]"
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-md bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]"
                 >
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Save</span>
@@ -144,7 +144,7 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={() => setIsEditing(false)}
-                  className="inline-flex h-8.5 items-center gap-1 rounded-full border border-[#28282C] bg-[#141418] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]"
+                  className="inline-flex h-8.5 items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] hover:bg-white/[0.08] hover:text-[#FCFCFC]"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Cancel</span>
@@ -178,16 +178,16 @@ export function PlaylistView({
             <span>{formatTotalDuration(orderedTracks)}</span>
           </div>
 
-          <div className="mt-5 flex items-center gap-2.5">
+          <div className="mt-5 flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() =>
                 playableTracks[0] && onPlayTrack(playableTracks[0], playableTracks)
               }
               disabled={playableTracks.length === 0}
-              className="inline-flex h-10 items-center gap-2 rounded-full bg-[#D01840] px-6 text-[13.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 whitespace-nowrap"
+              className="vesper-crimson-glow inline-flex h-9.5 items-center gap-2 rounded-md bg-[#D01840] px-5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 disabled:shadow-none whitespace-nowrap"
             >
-              <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+              <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
               <span>Play</span>
             </button>
 
@@ -195,9 +195,9 @@ export function PlaylistView({
               type="button"
               onClick={() => onSmartShufflePlay(playableTracks)}
               disabled={playableTracks.length < 2}
-              className="inline-flex h-10 items-center gap-2 rounded-full bg-[#242428] px-5 text-[13.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#2f2f36] disabled:opacity-40 whitespace-nowrap"
+              className="inline-flex h-9.5 items-center gap-2 rounded-md bg-white/[0.07] px-4 text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] disabled:opacity-40 whitespace-nowrap"
             >
-              <Shuffle className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+              <Shuffle className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
               <span>Smart Shuffle</span>
             </button>
 
@@ -205,7 +205,7 @@ export function PlaylistView({
               <button
                 type="button"
                 onClick={openEditor}
-                className="inline-flex h-10 items-center gap-2 rounded-full border border-[#28282C] bg-[#141418] px-4 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] whitespace-nowrap"
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] whitespace-nowrap"
               >
                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Edit details</span>
@@ -215,9 +215,9 @@ export function PlaylistView({
             <button
               type="button"
               onClick={() => onExportCsv(playlist)}
-              className="inline-flex h-10 items-center gap-2 rounded-full border border-[#28282C] bg-[#141418] px-4 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] whitespace-nowrap"
+              className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <Download className="h-4 w-4" aria-hidden="true" />
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Export CSV</span>
             </button>
 
@@ -226,9 +226,9 @@ export function PlaylistView({
                 type="button"
                 onClick={() => onDeletePlaylist(playlist.id)}
                 aria-label={`Delete playlist ${playlist.name}`}
-                className="inline-flex h-10 items-center gap-2 rounded-full border border-[#28282C] bg-[#141418] px-4 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] whitespace-nowrap"
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] whitespace-nowrap"
               >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Delete</span>
               </button>
             )}
@@ -238,8 +238,8 @@ export function PlaylistView({
 
       {/* Match Filter Toggle (especially useful for Exportify playlists) */}
       {unmatchedTracks.length > 0 && (
-        <div className="flex items-center justify-between border-b border-[#202024] pb-3.5">
-          <div className="flex items-center gap-1.5" role="group" aria-label="Filter playlist tracks">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
+          <div className="flex items-center gap-1" role="group" aria-label="Filter playlist tracks">
             {(
               [
                 { id: 'all', label: `All (${orderedTracks.length})` },
@@ -252,17 +252,17 @@ export function PlaylistView({
                 type="button"
                 onClick={() => setFilterMode(opt.id)}
                 aria-pressed={filterMode === opt.id}
-                className={`rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
                   filterMode === opt.id
-                    ? 'bg-[#242428] text-[#FCFCFC]'
-                    : 'text-[#B8B8C0] hover:bg-[#141418] hover:text-[#FCFCFC]'
+                    ? 'bg-white/[0.09] text-[#FCFCFC]'
+                    : 'text-[#8b8b96] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
                 }`}
               >
                 {opt.label}
               </button>
             ))}
           </div>
-          <p className="text-[12.5px] text-[#707070]">
+          <p className="text-[12px] text-[#707070]">
             Unmatched tracks can be linked locally, matched on Audius, or opened in Spotify.
           </p>
         </div>

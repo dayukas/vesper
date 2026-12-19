@@ -164,6 +164,7 @@ export default function App() {
       setRepeatMode(initial.repeatMode);
       setSettings(initial.settings);
       audioEngine.setEq(initial.eq);
+      audioEngine.setLoudnessMode(initial.settings.loudnessMode);
       audioEngine.setVolume(initial.volume);
       audioEngine.setCrossfadeSec(initial.settings.crossfadeSec);
       audioEngine.setAudioOutput(initial.settings.audioOutputDevice, initial.settings.wasapiExclusive);
@@ -986,6 +987,9 @@ export default function App() {
       if (typeof patch.audioOutputDevice === 'string' || typeof patch.wasapiExclusive === 'boolean') {
         audioEngine.setAudioOutput(next.audioOutputDevice, next.wasapiExclusive);
       }
+      if (patch.loudnessMode) {
+        audioEngine.setLoudnessMode(next.loudnessMode);
+      }
       if (typeof patch.fewerRepeats === 'boolean') {
         setSmartShuffle(patch.fewerRepeats);
       }
@@ -1070,13 +1074,10 @@ export default function App() {
             searchQuery={searchQuery}
             canGoBack={historyIndex > 0}
             canGoForward={historyIndex < history.length - 1}
-            rightPanelOpen={rightPanelOpen}
-            rightPanelTab={rightPanelTab}
             onGoBack={goBack}
             onGoForward={goForward}
             onSearchChange={handleSearchChange}
             onSearchSubmit={(q) => q.trim() && navigate({ view: 'search', query: q })}
-            onToggleRightPanel={handleToggleRightPanel}
             onOpenAddLocal={() => setAddLocalOpen(true)}
           />
 

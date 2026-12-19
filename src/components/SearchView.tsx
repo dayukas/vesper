@@ -53,7 +53,7 @@ export function SearchView({
     results.tracks[0]?.artist;
 
   return (
-    <div className="mx-auto max-w-[1220px] space-y-7 px-6 py-6 pb-12">
+    <div className="mx-auto max-w-[1220px] space-y-7 px-6 py-7 pb-12">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-[28px] font-bold tracking-tight text-[#FCFCFC]">
@@ -72,13 +72,13 @@ export function SearchView({
       </div>
 
       {onlineOffline && (
-        <p className="rounded-xl border border-[#242428] bg-[#121216] px-4 py-2.5 text-[12.5px] text-[#B8B8C0]" role="status">
+        <p className="border-b border-white/[0.06] pb-3 text-[12.5px] text-[#B8B8C0]" role="status">
           Online music catalogs are unreachable right now — showing local &amp; cached matches.
         </p>
       )}
 
       {totalMatches === 0 && !onlineLoading ? (
-        <div className="rounded-2xl border border-[#202024] bg-[#0e0e13] px-6 py-16 text-center">
+        <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-6 py-16 text-center">
           <p className="text-[15px] font-medium text-[#FCFCFC]">No matches found</p>
           <p className="mt-1.5 text-[13px] text-[#707070]">
             Try searching for any artist, song, album, or genre.
@@ -91,14 +91,14 @@ export function SearchView({
             <button
               type="button"
               onClick={() => onNavigate({ view: 'artist', artistName: topArtist })}
-              className="group flex w-full max-w-[420px] items-center gap-4 rounded-2xl border border-[#202024] bg-[#101016] p-3.5 text-left transition-colors hover:border-[#F06078]/50 hover:bg-[#17131a]"
+              className="group flex w-full max-w-[400px] items-center gap-3.5 rounded-lg bg-white/[0.03] p-3 text-left transition-colors hover:bg-white/[0.06]"
             >
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#1e1318] text-[#F06078]">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#D01840]/15 text-[#F06078]">
                 <User className="h-5 w-5" aria-hidden="true" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[11.5px] font-medium text-[#F06078]">Artist</p>
-                <p className="truncate font-display text-[17px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                <p className="text-[11px] font-medium text-[#F06078]">Artist</p>
+                <p className="truncate font-display text-[16px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                   {topArtist}
                 </p>
                 <p className="text-[12px] text-[#707070]">Open top tracks &amp; albums</p>
@@ -130,18 +130,18 @@ export function SearchView({
 
           {onlineAlbums.length > 0 && (
             <section aria-labelledby="search-albums-heading">
-              <h2 id="search-albums-heading" className="mb-3 font-display text-[19px] font-semibold text-[#FCFCFC]">
+              <h2 id="search-albums-heading" className="mb-3 font-display text-[18px] font-semibold text-[#FCFCFC]">
                 Albums
               </h2>
-              <div className="grid grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                 {onlineAlbums.slice(0, 8).map((alb) => (
                   <button
                     key={alb.id}
                     type="button"
                     onClick={() => (onOpenAlbum ? onOpenAlbum(alb) : onNavigate({ view: 'album', album: alb }))}
-                    className="group flex flex-col rounded-2xl border border-[#202024] bg-[#0f0f14] p-3.5 text-left transition-colors hover:border-[#2e2e36] hover:bg-[#17171f]"
+                    className="group flex flex-col rounded-lg bg-white/[0.025] p-3 text-left transition-colors hover:bg-white/[0.06]"
                   >
-                    <div className="aspect-square w-full overflow-hidden rounded-xl">
+                    <div className="aspect-square w-full overflow-hidden rounded-md">
                       <Artwork
                         artwork={{
                           imageUrl: alb.coverUrl,
@@ -151,10 +151,10 @@ export function SearchView({
                         }}
                         alt={alb.title}
                         sizeClass="w-full h-full"
-                        roundedClass="rounded-xl"
+                        roundedClass="rounded-md"
                       />
                     </div>
-                    <span className="mt-3 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                    <span className="mt-3 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                       {alb.title}
                     </span>
                     <span className="mt-0.5 truncate text-[12px] text-[#707070]">
@@ -168,24 +168,24 @@ export function SearchView({
 
           {results.playlists.length > 0 && (
             <section aria-labelledby="search-playlists-heading">
-              <h2 id="search-playlists-heading" className="mb-3 font-display text-[19px] font-semibold text-[#FCFCFC]">
+              <h2 id="search-playlists-heading" className="mb-3 font-display text-[18px] font-semibold text-[#FCFCFC]">
                 Playlists
               </h2>
-              <div className="grid grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                 {results.playlists.map((pl) => (
                   <button
                     key={pl.id}
                     type="button"
                     onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
-                    className="flex flex-col rounded-2xl border border-[#202024] bg-[#0f0f14] p-3.5 text-left transition-colors hover:border-[#2e2e36] hover:bg-[#17171f]"
+                    className="group flex flex-col rounded-lg bg-white/[0.025] p-3 text-left transition-colors hover:bg-white/[0.06]"
                   >
                     <Artwork
                       artwork={pl.artwork}
                       alt={pl.name}
                       sizeClass="w-full aspect-square"
-                      roundedClass="rounded-xl"
+                      roundedClass="rounded-md"
                     />
-                    <span className="mt-3 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC]">
+                    <span className="mt-3 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                       {pl.name}
                     </span>
                     <span className="mt-0.5 text-[12px] text-[#707070] tabular-nums">

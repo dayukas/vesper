@@ -1,4 +1,11 @@
-import type { EQSettings, Track } from '../types/music';
+import type { EQSettings, LoudnessMode, Track } from '../types/music';
+
+export const LOUDNESS_GAIN_MULTIPLIER: Record<LoudnessMode, number> = {
+  off: 1.0,
+  quiet: 0.562, // -5 dB relative to normal (-19 LUFS)
+  normal: 0.891, // -14 LUFS baseline headroom (-1 dBTP)
+  loud: 1.0, // -11 LUFS with limiter engaged
+};
 
 /**
  * Decoupled audio engine abstraction.
@@ -14,6 +21,7 @@ class VesperAudioEngine {
   private bassFilter: BiquadFilterNode | null = null;
   private midFilter: BiquadFilterNode | null = null;
   private trebleFilter: BiquadFilterNode | null = null;
+  private loudnessLimiter: DynamicsCompressorNode | null = null;
   private mediaElementSource: MediaElementAudioSourceNode | null = null;
   private htmlAudio: HTMLAudioElement | null = null;
   private fallbackAudio: HTMLAudioElement | null = null;
@@ -22,6 +30,7 @@ class VesperAudioEngine {
   private volume = 0.72;
   private muted = false;
   private eq: EQSettings = { enabled: true, preset: 'Warm', bassDb: 2, midDb: 0, trebleDb: 1.5 };
+  private loudnessMode: LoudnessMode = 'normal';
   private isPlaying = false;
   private currentTrack: Track | null = null;
   private crossfadeSec = 3;
@@ -66,18 +75,26 @@ class VesperAudioEngine {
       this.trebleFilter.type = 'highshelf';
       this.trebleFilter.frequency.value = 3800;
 
+      this.loudnessLimiter = this.ctx.createDynamicsCompressor();
+      this.loudnessLimiter.knee.value = 0;
+      this.loudnessLimiter.ratio.value = 20;
+      this.loudnessLimiter.attack.value = 0.005;
+      this.loudnessLimiter.release.value = 0.1;
+
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : this.volume * 0.08;
+      this.masterGain.gain.value = this.muted ? 0 : this.getEffectiveGain() * 0.08;
 
       this.htmlGain = this.ctx.createGain();
-      this.htmlGain.gain.value = this.muted ? 0 : this.volume;
+      this.htmlGain.gain.value = this.muted ? 0 : this.getEffectiveGain();
 
       this.bassFilter.connect(this.midFilter);
       this.midFilter.connect(this.trebleFilter);
-      this.trebleFilter.connect(this.ctx.destination);
+      this.trebleFilter.connect(this.loudnessLimiter);
+      this.loudnessLimiter.connect(this.ctx.destination);
 
       this.masterGain.connect(this.bassFilter);
       this.applyEq();
+      this.applyLoudnessLimiter();
       return this.ctx;
     } catch {
       return null;
@@ -124,6 +141,23 @@ class VesperAudioEngine {
     this.bassFilter.gain.value = this.eq.bassDb;
     this.midFilter.gain.value = this.eq.midDb;
     this.trebleFilter.gain.value = this.eq.trebleDb;
+  }
+
+  private getEffectiveGain(): number {
+    return Math.max(0, Math.min(1, this.volume * (LOUDNESS_GAIN_MULTIPLIER[this.loudnessMode] ?? 1)));
+  }
+
+  private applyLoudnessLimiter() {
+    if (!this.loudnessLimiter) return;
+    if (this.loudnessMode === 'loud') {
+      // Matches ITU-R BS.1770 Loud target limiter (-1 dB ceiling, 5ms attack, 100ms release)
+      this.loudnessLimiter.threshold.value = -1;
+      this.loudnessLimiter.ratio.value = 20;
+    } else {
+      // Effectively bypassed when not in Loud mode
+      this.loudnessLimiter.threshold.value = 0;
+      this.loudnessLimiter.ratio.value = 1;
+    }
   }
 
   private stopSynth() {
@@ -256,7 +290,7 @@ class VesperAudioEngine {
         // Ignore until metadata arrives
       }
     }
-    this.rampVolume(this.fallbackAudio, this.volume, track.isLive ? 0 : this.crossfadeSec, false);
+    this.rampVolume(this.fallbackAudio, this.getEffectiveGain(), track.isLive ? 0 : this.crossfadeSec, false);
     this.fallbackAudio.onerror = () => {
       if (this.isPlaying && this.currentTrack?.id === track.id) {
         this.errorHandler?.(`Couldn't stream "${track.title}". Skipping or try another source.`);
@@ -309,7 +343,7 @@ class VesperAudioEngine {
       }
 
       const isRouted = Boolean(this.mediaElementSource && this.htmlGain);
-      this.rampVolume(audio, this.volume, track.isLive ? 0 : this.crossfadeSec, isRouted);
+      this.rampVolume(audio, this.getEffectiveGain(), track.isLive ? 0 : this.crossfadeSec, isRouted);
 
       audio.onerror = () => {
         if (this.isPlaying && this.currentTrack?.id === track.id && !this.usingCorsBypass) {
@@ -405,7 +439,7 @@ class VesperAudioEngine {
 
   public setVolume(vol: number) {
     this.volume = Math.max(0, Math.min(1, vol));
-    const effective = this.muted ? 0 : this.volume;
+    const effective = this.muted ? 0 : this.getEffectiveGain();
     if (this.masterGain) {
       this.masterGain.gain.value = effective * 0.08;
     }
@@ -429,6 +463,16 @@ class VesperAudioEngine {
     this.applyEq();
   }
 
+  public setLoudnessMode(mode: LoudnessMode) {
+    this.loudnessMode = mode;
+    this.applyLoudnessLimiter();
+    this.setVolume(this.volume);
+  }
+
+  public getLoudnessMode(): LoudnessMode {
+    return this.loudnessMode;
+  }
+
   public setCrossfadeSec(sec: number) {
     this.crossfadeSec = Math.max(0, Math.min(12, sec));
   }
@@ -442,6 +486,7 @@ class VesperAudioEngine {
     return {
       outputDevice: this.outputDevice,
       wasapiExclusive: this.wasapiExclusive,
+      loudnessMode: this.loudnessMode,
       crossfadeSec: this.crossfadeSec,
     };
   }

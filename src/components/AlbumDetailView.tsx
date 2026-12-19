@@ -167,11 +167,11 @@ export function AlbumDetailView({
   };
 
   return (
-    <div className="mx-auto max-w-[1220px] space-y-7 px-6 py-6 pb-12">
+    <div className="mx-auto max-w-[1220px] space-y-7 px-6 py-7 pb-12">
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:bg-[#17171b] hover:text-[#FCFCFC]"
+        className="inline-flex items-center gap-2 rounded-md px-2 py-1 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC]"
       >
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         <span>Back to Albums</span>
@@ -187,9 +187,9 @@ export function AlbumDetailView({
             monogram: album.monogram ?? album.title.slice(0, 2).toUpperCase(),
           }}
           alt={`${album.title} cover art`}
-          sizeClass="w-[184px] h-[184px]"
-          roundedClass="rounded-2xl"
-          className="border border-[#28282C] shadow-2xl"
+          sizeClass="w-[176px] h-[176px]"
+          roundedClass="rounded-xl"
+          className="border border-white/[0.08] shadow-2xl"
         />
 
         <div className="min-w-[260px] flex-1 pb-1">
@@ -221,24 +221,24 @@ export function AlbumDetailView({
             )}
           </div>
 
-          <div className="mt-5 flex flex-wrap items-center gap-2.5">
+          <div className="mt-5 flex flex-wrap items-center gap-2">
             {playableTracks.length > 0 ? (
               <>
                 <button
                   type="button"
                   onClick={() => onPlayTrack(playableTracks[0], playableTracks)}
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-[#D01840] px-6 text-[13.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                  className="vesper-crimson-glow inline-flex h-9.5 items-center gap-2 rounded-md bg-[#D01840] px-5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
                 >
-                  <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                  <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                   <span>Play Album</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onSmartShufflePlay(playableTracks)}
                   disabled={playableTracks.length < 2}
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-[#242428] px-5 text-[13.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#2f2f36] disabled:opacity-40"
+                  className="inline-flex h-9.5 items-center gap-2 rounded-md bg-white/[0.07] px-4 text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] disabled:opacity-40"
                 >
-                  <Shuffle className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+                  <Shuffle className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   <span>Smart Shuffle</span>
                 </button>
               </>
@@ -246,7 +246,7 @@ export function AlbumDetailView({
               <button
                 type="button"
                 onClick={() => onSearchAudius(`${album.artist} ${album.title}`)}
-                className="inline-flex h-10 items-center gap-2 rounded-full bg-[#D01840] px-5 text-[13.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                className="inline-flex h-9.5 items-center gap-2 rounded-md bg-[#D01840] px-4.5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
               >
                 <Cloud className="h-4 w-4" aria-hidden="true" />
                 <span>Search on Audius</span>
@@ -258,7 +258,7 @@ export function AlbumDetailView({
                 href={`https://musicbrainz.org/release-group/${encodeURIComponent(album.releaseGroupId)}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-10 items-center gap-2 rounded-full border border-[#28282C] bg-[#141418] px-4 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
               >
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>MusicBrainz</span>
@@ -271,35 +271,35 @@ export function AlbumDetailView({
       {/* Tracklist */}
       <section aria-label="Album tracklist">
         {loading ? (
-          <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-[#202024] bg-[#0d0d12] py-16 text-[13.5px] text-[#B8B8C0]">
+          <div className="flex items-center justify-center gap-2.5 border-t border-white/[0.06] py-16 text-[13.5px] text-[#B8B8C0]">
             <Loader2 className="h-4 w-4 animate-spin text-[#F06078]" aria-hidden="true" />
             <span>Loading tracklist from MusicBrainz...</span>
           </div>
         ) : tracks.length === 0 ? (
-          <div className="rounded-2xl border border-[#202024] bg-[#0d0d12] px-6 py-14 text-center">
+          <div className="border-t border-white/[0.06] px-6 py-14 text-center">
             <p className="text-[14px] text-[#B8B8C0]">No tracklist details returned for this release.</p>
             <p className="mt-1 text-[12.5px] text-[#707070]">
               You may be offline or MusicBrainz may not list an official tracklist yet.
             </p>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-2xl border border-[#202024] bg-[#0d0d12]">
-            <div className="grid grid-cols-[44px_minmax(0,1fr)_120px_72px] items-center gap-3 border-b border-[#202024] px-4 py-2.5 text-[12px] font-medium text-[#707070]">
+          <div>
+            <div className="grid grid-cols-[44px_minmax(0,1fr)_120px_72px] items-center gap-3 border-b border-white/[0.06] px-3 py-2.5 text-[12px] font-medium text-[#707070]">
               <div className="text-center">#</div>
               <div>Title</div>
               <div>Availability</div>
               <div className="text-right">Time</div>
             </div>
 
-            <div className="divide-y divide-[#17171b]">
+            <div className="divide-y divide-white/[0.035]">
               {tracks.map((item) => {
                 const isCurrent = item.track && currentTrackId === item.track.id;
                 const active = Boolean(isCurrent && isPlaying);
                 return (
                   <div
                     key={`${item.position}-${item.title}`}
-                    className={`group grid min-h-[50px] grid-cols-[44px_minmax(0,1fr)_120px_72px] items-center gap-3 px-4 py-1.5 transition-colors ${
-                      isCurrent ? 'bg-[#1a1418]' : 'hover:bg-[#141418]'
+                    className={`group grid min-h-[50px] grid-cols-[44px_minmax(0,1fr)_120px_72px] items-center gap-3 rounded-md px-3 py-1.5 transition-colors ${
+                      isCurrent ? 'bg-[#D01840]/12' : 'hover:bg-white/[0.04]'
                     }`}
                   >
                     <div className="flex items-center justify-center">

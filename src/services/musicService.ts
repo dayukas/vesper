@@ -4,6 +4,7 @@ import type {
   CacheStats,
   EQSettings,
   ImportPreview,
+  LoudnessMode,
   LyricLine,
   PersistedLibraryState,
   Playlist,
@@ -54,6 +55,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   diskCacheLimitMb: 1024,
   audioOutputDevice: AUDIO_OUTPUT_DEVICES[0],
   wasapiExclusive: false,
+  loudnessMode: 'normal',
   crossfadeSec: 3,
   fewerRepeats: true,
   youtubeMiniPlayerMode: 'audio',
@@ -114,6 +116,12 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
     ? saved.diskCacheLimitMb
     : DEFAULT_SETTINGS.diskCacheLimitMb;
 
+  const validLoudness = new Set<LoudnessMode>(['off', 'quiet', 'normal', 'loud']);
+  const loudnessMode: LoudnessMode =
+    saved?.loudnessMode && validLoudness.has(saved.loudnessMode)
+      ? saved.loudnessMode
+      : DEFAULT_SETTINGS.loudnessMode;
+
   return {
     localFolders:
       Array.isArray(saved?.localFolders) && saved.localFolders.every((f) => typeof f === 'string')
@@ -128,6 +136,7 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
       typeof saved?.wasapiExclusive === 'boolean'
         ? saved.wasapiExclusive
         : DEFAULT_SETTINGS.wasapiExclusive,
+    loudnessMode,
     crossfadeSec:
       typeof saved?.crossfadeSec === 'number' && Number.isFinite(saved.crossfadeSec)
         ? Math.max(0, Math.min(12, saved.crossfadeSec))
