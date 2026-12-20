@@ -15,7 +15,7 @@ import {
   type PartyRoomState,
   type PartyServerEvent,
   type PartyTrack,
-} from '../src/utils/partySync';
+} from '../src/utils/partySync.ts';
 
 const MAX_ROOMS = 200;
 const MAX_MEMBERS_PER_ROOM = 25;

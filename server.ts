@@ -7,7 +7,7 @@ import path from 'node:path';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import { Innertube } from 'youtubei.js';
-import { attachPartyWebSocketServer, partyRoomExists } from './server/partyServer';
+import { attachPartyWebSocketServer, partyRoomExists } from './server/partyServer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
