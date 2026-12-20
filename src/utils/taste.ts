@@ -202,10 +202,12 @@ export function buildTasteProfile(
   const hasSignal = signalCount > 0 && (topArtists.length > 0 || topGenres.length > 0);
   const labelParts = [topArtists[0], topGenres[0]].filter(Boolean);
   const summaryLabel =
-    topArtists.length >= 2
-      ? `${topArtists[0]} · ${topArtists[1]}`
+    topArtists.length >= 3
+      ? `Based on ${topArtists[0]}, ${topArtists[1]} & ${topArtists[2]}`
+      : topArtists.length === 2
+      ? `Based on ${topArtists[0]} & ${topArtists[1]}`
       : labelParts.length > 0
-      ? labelParts.join(' · ')
+      ? `Based on ${labelParts.join(' · ')}`
       : hasSignal
       ? 'Based on your listening'
       : '';
@@ -439,3 +441,91 @@ export function getPersonalizedArtists(
   }
   return out;
 }
+
+const RAW_IMPORT_DESC_RE =
+  /^(?:imported\s+(?:metadata\s+)?from\s+(?:spotify|exportify)|.*\(\d+\s*matched,\s*\d+\s*unmatched\))/i;
+
+/**
+ * Replaces raw import status strings (e.g. "Imported metadata from Spotify link on ... (0 matched, 7 unmatched)")
+ * with crisp, user-facing editorial copy while preserving custom playlist descriptions.
+ */
+export function formatPlaylistSpotlightSubtitle(
+  playlist: Pick<Playlist, 'description' | 'origin'>,
+  totalTracks: number,
+  playableTracks: number
+): string {
+  const raw = (playlist.description || '').trim();
+  const isRawImport = raw.length > 0 && RAW_IMPORT_DESC_RE.test(raw);
+  const isImportedOrigin = playlist.origin === 'spotify_link' || playlist.origin === 'exportify';
+
+  if (raw && !isRawImport) {
+    return raw;
+  }
+
+  if (isImportedOrigin || isRawImport) {
+    if (totalTracks > 0 && playableTracks === 0) {
+      return 'Press play to auto-match and listen right away';
+    }
+    if (totalTracks > playableTracks) {
+      return `${playableTracks} of ${totalTracks} ready to play · more match on demand`;
+    }
+    return 'Your imported collection';
+  }
+
+  return '';
+}
+
+/**
+ * Extracts distinct related artist names from a list of similar tracks,
+ * excluding the seed artist itself.
+ */
+export function extractRelatedArtistNames(
+  seedArtist: string,
+  tracks: Track[],
+  limit = 3
+): string[] {
+  const seedKey = normalizeText(getPrimaryArtist(seedArtist));
+  const seedFullKey = normalizeText(seedArtist);
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const track of tracks) {
+    for (const part of splitArtistNames(track.artist)) {
+      const key = normalizeText(part);
+      if (!key || key.length < 2) continue;
+      if (key === seedKey || key === seedFullKey) continue;
+      if (isDemoArtistName(part)) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(part);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds a Spotify-style mix subtitle like "With Shaw, Draganov, Dizzy DROS and more".
+ */
+export function buildArtistMixSubtitle(
+  seedArtist: string,
+  relatedArtists: string[]
+): string {
+  const seedKey = normalizeText(getPrimaryArtist(seedArtist));
+  const seen = new Set<string>([seedKey]);
+  const clean: string[] = [];
+  for (const name of relatedArtists) {
+    const trimmed = name.trim();
+    const key = normalizeText(trimmed);
+    if (!trimmed || !key || seen.has(key)) continue;
+    seen.add(key);
+    clean.push(trimmed);
+    if (clean.length >= 3) break;
+  }
+
+  if (clean.length === 0) return '';
+  if (clean.length === 1) return `With ${clean[0]}`;
+  if (clean.length === 2) return `With ${clean[0]}, ${clean[1]}`;
+  return `With ${clean[0]}, ${clean[1]}, ${clean[2]} and more`;
+}
+

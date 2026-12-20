@@ -13,10 +13,10 @@ import type {
   Track,
   UnmatchedLinkPayload,
 } from '../types/music';
-import { SEED_LIKED_IDS, SEED_LYRICS, SEED_PLAYLISTS, SEED_RECENT_IDS, SEED_TRACKS } from '../data/mockCatalog';
 import { parseExportifyCsv, serializeTracksToCsv } from '../utils/exportifyParser';
 import { buildImportPreview } from '../utils/trackMatcher';
 import { normalizeText } from '../utils/formatters';
+import { DEMO_SEED_PLAYLIST_IDS, DEMO_SEED_TRACK_IDS, isDemoSeedTrack } from '../utils/officialArtwork';
 import { sanitizeLyricsForDuration } from '../utils/lyrics';
 import { computeLocalCacheStats } from '../utils/cacheSharding';
 import {
@@ -159,38 +159,42 @@ export function createMockMusicService(): MusicService {
   return {
     async loadInitialState() {
       const saved = readPersistedState();
+      const isLegacyTestTrack = (t: Track) =>
+        !t ||
+        !t.id ||
+        t.source === 'radio' ||
+        t.id.startsWith('rad-') ||
+        t.id.startsWith('scan-') ||
+        DEMO_SEED_TRACK_IDS.has(t.id) ||
+        isDemoSeedTrack(t);
+
       const customTracks = Array.isArray(saved?.customTracks)
-        ? saved.customTracks.map((t) => ({
-            ...t,
-            // Blob URLs never survive page reloads
-            blobUrl: undefined,
-          }))
+        ? saved.customTracks
+            .filter((t) => !isLegacyTestTrack(t))
+            .map((t) => ({
+              ...t,
+              // Blob URLs never survive page reloads
+              blobUrl: undefined,
+            }))
         : [];
 
-      const seedIds = new Set(SEED_TRACKS.map((t) => t.id));
-      const mergedTracks = [
-        ...SEED_TRACKS.map((seed) => {
-          const override = customTracks.find((c) => c && c.id === seed.id);
-          return override ? { ...seed, ...override, blobUrl: undefined } : seed;
-        }),
-        ...customTracks.filter((t) => t && t.id && !seedIds.has(t.id) && t.source !== 'radio' && !t.id.startsWith('rad-')),
-      ];
+      const mergedTracks = customTracks;
 
-      const rawPlaylists = Array.isArray(saved?.playlists) && saved.playlists.length > 0
-        ? saved.playlists
-        : SEED_PLAYLISTS;
+      const rawPlaylists = Array.isArray(saved?.playlists) ? saved.playlists : [];
       const playlists = rawPlaylists
-        .filter((p) => p.id !== 'pl-nocturne-radio')
+        .filter((p) => p && p.id && !DEMO_SEED_PLAYLIST_IDS.has(p.id))
         .map((p) => ({
           ...p,
-          trackIds: p.trackIds.filter((id) => !id.startsWith('rad-')),
+          trackIds: (p.trackIds ?? []).filter(
+            (id) => !id.startsWith('rad-') && !id.startsWith('scan-') && !DEMO_SEED_TRACK_IDS.has(id)
+          ),
         }));
 
-      const likedTrackIds = (Array.isArray(saved?.likedTrackIds) ? saved.likedTrackIds : SEED_LIKED_IDS)
-        .filter((id) => !id.startsWith('rad-'));
+      const isValidTrackId = (id: string) =>
+        Boolean(id) && !id.startsWith('rad-') && !id.startsWith('scan-') && !DEMO_SEED_TRACK_IDS.has(id);
 
-      const recentlyPlayedIds = (Array.isArray(saved?.recentlyPlayedIds) ? saved.recentlyPlayedIds : SEED_RECENT_IDS)
-        .filter((id) => !id.startsWith('rad-'));
+      const likedTrackIds = (Array.isArray(saved?.likedTrackIds) ? saved.likedTrackIds : []).filter(isValidTrackId);
+      const recentlyPlayedIds = (Array.isArray(saved?.recentlyPlayedIds) ? saved.recentlyPlayedIds : []).filter(isValidTrackId);
 
       const settings = mergeSettings(saved?.settings);
 
@@ -243,9 +247,8 @@ export function createMockMusicService(): MusicService {
       };
     },
 
-    getLyrics(trackId: string, durationSec?: number): LyricLine[] {
-      const raw = SEED_LYRICS[trackId] ?? [];
-      return sanitizeLyricsForDuration(raw, durationSec);
+    getLyrics(_trackId: string, durationSec?: number): LyricLine[] {
+      return sanitizeLyricsForDuration([], durationSec);
     },
 
     previewExportifyImport(playlistName: string, csvText: string, catalog: Track[]) {
@@ -309,8 +312,8 @@ export function createMockMusicService(): MusicService {
         id: `pl-imp-${stamp}`,
         name: preview.playlistName,
         description: isSpotifyLink
-          ? `Imported metadata from Spotify link on ${now} (${preview.matchedCount} matched, ${preview.unmatchedCount} unmatched).`
-          : `Imported from Exportify CSV on ${now} (${preview.matchedCount} matched, ${preview.unmatchedCount} unmatched).`,
+          ? 'Imported from Spotify link'
+          : 'Imported from Exportify CSV',
         trackIds,
         createdAt: now,
         updatedAt: now,
@@ -402,57 +405,8 @@ export function createMockMusicService(): MusicService {
       };
     },
 
-    async scanLocalFolder(folderPath: string): Promise<Track[]> {
-      const cleanFolder = folderPath.trim().replace(/\/+$/, '') || '~/Music';
-      const now = new Date().toISOString().slice(0, 10);
-      const stamp = Date.now().toString(36);
-      const label = cleanFolder.split(/[\\/]/).filter(Boolean).pop() || 'Folder';
-      return [
-        {
-          id: `scan-${stamp}-1`,
-          title: 'Rain on Studio Skylight',
-          artist: 'Kora Lin',
-          album: `${label} Scan`,
-          durationSec: 217,
-          source: 'local',
-          playable: true,
-          filePath: `${cleanFolder}/01 - Rain on Studio Skylight.flac`,
-          formatLabel: 'FLAC · 24-bit',
-          genre: 'Ambient',
-          year: 2026,
-          energy: 0.35,
-          plays: 0,
-          addedAt: now,
-          synthRootHz: 116.54,
-          artwork: {
-            palette: ['#100b14', '#2c1830', '#f06078'],
-            motif: 'horizon',
-            monogram: 'RL',
-          },
-        },
-        {
-          id: `scan-${stamp}-2`,
-          title: 'Low Tide Oscillator',
-          artist: 'Kora Lin',
-          album: `${label} Scan`,
-          durationSec: 244,
-          source: 'local',
-          playable: true,
-          filePath: `${cleanFolder}/02 - Low Tide Oscillator.flac`,
-          formatLabel: 'FLAC · 24-bit',
-          genre: 'Electronic',
-          year: 2026,
-          energy: 0.58,
-          plays: 0,
-          addedAt: now,
-          synthRootHz: 146.83,
-          artwork: {
-            palette: ['#14090c', '#3d141d', '#f85038'],
-            motif: 'rings',
-            monogram: 'LO',
-          },
-        },
-      ];
+    async scanLocalFolder(_folderPath: string): Promise<Track[]> {
+      return [];
     },
 
     reorderQueue(queueIds: string[], fromIndex: number, toIndex: number): string[] {

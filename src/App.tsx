@@ -17,7 +17,6 @@ import type {
   UnmatchedLinkPayload,
   YouTubeMiniPlayerMode,
 } from './types/music';
-import { SEED_TRACKS } from './data/mockCatalog';
 import { createMockMusicService, DEFAULT_EQ, DEFAULT_SETTINGS } from './services/musicService';
 import { onlineStreamingService } from './services/onlineStreamingService';
 import { catalogSearchService } from './services/catalogSearchService';
@@ -100,11 +99,10 @@ function loadPlayCounts(): Record<string, number> {
 }
 
 const musicService = createMockMusicService();
-const SEED_IDS = new Set(SEED_TRACKS.map((t) => t.id));
 
 export default function App() {
   const [hydrated, setHydrated] = useState(false);
-  const [tracks, setTracks] = useState<Track[]>(SEED_TRACKS);
+  const [tracks, setTracks] = useState<Track[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [likedTrackIds, setLikedTrackIds] = useState<Set<string>>(new Set());
   const [recentIds, setRecentIds] = useState<string[]>([]);
@@ -122,9 +120,9 @@ export default function App() {
   const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('now_playing');
 
   // Playback state
-  const [queueIds, setQueueIds] = useState<string[]>(['loc-01', 'aud-02', 'loc-02', 'aud-01', 'loc-03']);
+  const [queueIds, setQueueIds] = useState<string[]>([]);
   const [queueContextLabel, setQueueContextLabel] = useState<string>('Your Library');
-  const [currentTrackId, setCurrentTrackId] = useState<string | null>('loc-01');
+  const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [liveStatus, setLiveStatus] = useState<'loading' | 'online' | 'offline'>('loading');
@@ -359,30 +357,20 @@ export default function App() {
   // Persist changes back through MusicService (skip transient online tracks unless liked or in a playlist)
   useEffect(() => {
     if (!hydrated) return;
-    const seedById = new Map(SEED_TRACKS.map((t) => [t.id, t]));
     const playlistTrackIds = new Set<string>();
     playlists.forEach((pl) => pl.trackIds.forEach((id) => playlistTrackIds.add(id)));
     const customTracks = tracks.filter((t) => {
-      if (!SEED_IDS.has(t.id)) {
-        const isEphemeralOnline =
-          t.id.startsWith('yt-') ||
-          t.id.startsWith('dzr-') ||
-          t.id.startsWith('aud-live-') ||
-          t.id.startsWith('rad-live-') ||
-          t.id.startsWith('jam-') ||
-          t.id.startsWith('itv-');
-        if (isEphemeralOnline) {
-          return likedTrackIds.has(t.id) || playlistTrackIds.has(t.id);
-        }
-        return true;
+      const isEphemeralOnline =
+        t.id.startsWith('yt-') ||
+        t.id.startsWith('dzr-') ||
+        t.id.startsWith('aud-live-') ||
+        t.id.startsWith('rad-live-') ||
+        t.id.startsWith('jam-') ||
+        t.id.startsWith('itv-');
+      if (isEphemeralOnline) {
+        return likedTrackIds.has(t.id) || playlistTrackIds.has(t.id);
       }
-      const seed = seedById.get(t.id);
-      return Boolean(
-        seed &&
-          (seed.playable !== t.playable ||
-            seed.source !== t.source ||
-            seed.matchedTrackId !== t.matchedTrackId)
-      );
+      return true;
     });
     musicService.saveState({
       customTracks,
@@ -1498,7 +1486,7 @@ export default function App() {
 
   const handleExportBackup = useCallback(() => {
     const payload = buildBackupPayload({
-      customTracks: tracks.filter((t) => !SEED_IDS.has(t.id) || likedTrackIds.has(t.id)),
+      customTracks: tracks,
       playlists,
       likedTrackIds: Array.from(likedTrackIds),
       recentlyPlayedIds: recentIds,

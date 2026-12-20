@@ -195,6 +195,26 @@ export function isDemoSeedTrack(track: Track): boolean {
   return isDemoArtistName(track.artist) && !track.blobUrl;
 }
 
+export const DEMO_SEED_TRACK_IDS = new Set([
+  'loc-01',
+  'loc-02',
+  'loc-03',
+  'loc-04',
+  'loc-05',
+  'loc-06',
+  'loc-07',
+  'aud-01',
+  'aud-02',
+  'aud-03',
+  'aud-04',
+  'aud-05',
+  'aud-06',
+  'imp-01',
+  'imp-02',
+  'imp-03',
+  'imp-04',
+]);
+
 export const DEMO_SEED_PLAYLIST_IDS = new Set([
   'pl-midnight',
   'pl-exportify',
@@ -203,6 +223,7 @@ export const DEMO_SEED_PLAYLIST_IDS = new Set([
   'pl-focus',
   'pl-garage',
   'pl-sunday-tape',
+  'pl-nocturne-radio',
 ]);
 
 /**

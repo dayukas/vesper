@@ -14,6 +14,7 @@ import { HERO_BANNER_IMAGE } from '../data/mockCatalog';
 import type { NavRoute, Playlist, Track } from '../types/music';
 import { theAudioDbService } from '../services/theAudioDbService';
 import { onlineStreamingService } from '../services/onlineStreamingService';
+import { youtubeService } from '../services/youtubeService';
 import { buildDailyMixes, filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
 import { formatDisplayArtist, formatDisplayTitle, formatTime, normalizeText } from '../utils/formatters';
 import {
@@ -26,8 +27,11 @@ import {
   isVideoThumbnailUrl,
 } from '../utils/officialArtwork';
 import {
+  buildArtistMixSubtitle,
   buildTasteDiscoveryQueries,
   buildTasteProfile,
+  extractRelatedArtistNames,
+  formatPlaylistSpotlightSubtitle,
   getPersonalizedArtists,
   getTasteRecommendations,
   scoreTrackForTaste,
@@ -71,6 +75,67 @@ interface HomeViewProps {
   onOpenSpotify: (track: Track) => void;
 }
 
+const MIX_CARD_PALETTES = [
+  {
+    gradient: 'linear-gradient(155deg, #741129 0%, #340814 60%, #16060c 100%)',
+    ring: '#2c0913',
+    mark: '#F06078',
+  }, // Crimson velvet
+  {
+    gradient: 'linear-gradient(155deg, #5c1e34 0%, #270d19 60%, #12080e 100%)',
+    ring: '#220c16',
+    mark: '#F48CA1',
+  }, // Obsidian rose
+  {
+    gradient: 'linear-gradient(155deg, #6e2318 0%, #2d0f0b 60%, #140708 100%)',
+    ring: '#270d0a',
+    mark: '#F87D66',
+  }, // Ember coral
+  {
+    gradient: 'linear-gradient(155deg, #421839 0%, #1e0c1f 60%, #100812 100%)',
+    ring: '#1b0c1c',
+    mark: '#E58BB9',
+  }, // Deep plum
+  {
+    gradient: 'linear-gradient(155deg, #4e1523 0%, #220b14 60%, #11080c 100%)',
+    ring: '#1d0a11',
+    mark: '#F06078',
+  }, // Wine slate
+  {
+    gradient: 'linear-gradient(155deg, #561a20 0%, #260d12 60%, #12080c 100%)',
+    ring: '#210c10',
+    mark: '#F47C86',
+  }, // Burgundy dusk
+] as const;
+
+function VesperMixMark({ color }: { color: string }) {
+  return (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <path
+        d="M3.5 5.5L10.3 19H13.7L20.5 5.5H17.4L12 16.2L6.6 5.5H3.5Z"
+        fill={color}
+      />
+      <path
+        d="M8.6 5.5L12 12.2L15.4 5.5H13.1L12 7.8L10.9 5.5H8.6Z"
+        fill={color}
+        fillOpacity="0.6"
+      />
+    </svg>
+  );
+}
+
+interface MixCardData {
+  relatedArtists: string[];
+  tracks: Track[];
+}
+
 function getArtistInitials(name: string): string {
   const parts = name
     .trim()
@@ -105,7 +170,11 @@ export function HomeView({
   const [tasteLoading, setTasteLoading] = useState(false);
   const [heroPlaylistIdx, setHeroPlaylistIdx] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
+  const [mixData, setMixData] = useState<Record<string, MixCardData>>({});
+  const [loadingMixArtist, setLoadingMixArtist] = useState<string | null>(null);
   const fetchedSignatureRef = useRef<string>('');
+  const mixFetchedRef = useRef<Set<string>>(new Set());
+  const portraitAttemptedRef = useRef<Set<string>>(new Set());
 
   const showcasePlaylists = useMemo(
     () => getUserShowcasePlaylists(playlists),
@@ -183,6 +252,96 @@ export function HomeView({
     });
     return () => controller.abort();
   }, [personalizedArtists, artistImages, failedArtistImages, tracks]);
+
+  // Fetch real related artists & playable mixes for the personalized "Mixes For You" cards
+  useEffect(() => {
+    const controller = new AbortController();
+    const toFetch = personalizedArtists.filter((name) => !mixFetchedRef.current.has(name));
+    if (toFetch.length === 0) return () => controller.abort();
+
+    const ensurePortrait = (artistName: string) => {
+      if (!artistName || portraitAttemptedRef.current.has(artistName)) return;
+      portraitAttemptedRef.current.add(artistName);
+      fetchArtistPortrait(artistName)
+        .then((url) => {
+          if (controller.signal.aborted || !url) return;
+          setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: url }));
+        })
+        .catch(() => {
+          // Keep clean initials fallback
+        });
+    };
+
+    const run = async () => {
+      // Process 2 artists at a time to stay snappy without flooding the proxy
+      for (let i = 0; i < toFetch.length; i += 2) {
+        if (controller.signal.aborted) return;
+        const batch = toFetch.slice(i, i + 2);
+        batch.forEach((name) => mixFetchedRef.current.add(name));
+        await Promise.all(
+          batch.map(async (artist) => {
+            try {
+              const res = await youtubeService.fetchSimilarTracks(
+                { artist, limit: 12 },
+                controller.signal
+              );
+              if (controller.signal.aborted) return;
+              const playable = res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive);
+              const relatedArtists = extractRelatedArtistNames(artist, playable, 3);
+              setMixData((prev) => ({
+                ...prev,
+                [artist]: { relatedArtists, tracks: playable },
+              }));
+              relatedArtists.slice(0, 2).forEach(ensurePortrait);
+            } catch {
+              // Silent fallback; click still fetches live on demand
+            }
+          })
+        );
+      }
+    };
+
+    void run();
+    return () => controller.abort();
+  }, [personalizedArtists]);
+
+  const handlePlayArtistMix = useCallback(
+    async (artist: string) => {
+      const existing = mixData[artist]?.tracks ?? [];
+      if (existing.length > 0 && currentTrackId && existing.some((t) => t.id === currentTrackId) && isPlaying) {
+        onTogglePlay();
+        return;
+      }
+
+      if (existing.length > 0) {
+        onAddOnlineTracks?.(existing);
+        onPlayTrack(existing[0], existing, `${artist} Mix`);
+        return;
+      }
+
+      setLoadingMixArtist(artist);
+      try {
+        const res = await youtubeService.fetchSimilarTracks({ artist, limit: 16 });
+        let mixTracks = res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive);
+        if (mixTracks.length === 0) {
+          const fallback = await onlineStreamingService.searchWithFallback(artist, 12);
+          mixTracks = fallback.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive);
+        }
+        if (mixTracks.length > 0) {
+          const relatedArtists = extractRelatedArtistNames(artist, mixTracks, 3);
+          setMixData((prev) => ({
+            ...prev,
+            [artist]: { relatedArtists, tracks: mixTracks },
+          }));
+          onAddOnlineTracks?.(mixTracks);
+          onPlayTrack(mixTracks[0], mixTracks, `${artist} Mix`);
+        }
+      } finally {
+        setLoadingMixArtist((prev) => (prev === artist ? null : prev));
+      }
+    },
+    [mixData, currentTrackId, isPlaying, onTogglePlay, onAddOnlineTracks, onPlayTrack]
+  );
 
   const fetchTasteDiscoveries = useCallback(
     async (force = false) => {
@@ -418,6 +577,15 @@ export function HomeView({
   const activeSpotlightPlaying =
     Boolean(activeSpotlightPlayable.length > 0 && currentTrackId && activeSpotlightPlayable.some((t) => t.id === currentTrackId) && isPlaying);
 
+  const activeSpotlightSubtitle = useMemo(() => {
+    if (!activeSpotlightPlaylist) return '';
+    return formatPlaylistSpotlightSubtitle(
+      activeSpotlightPlaylist,
+      activeSpotlightTracks.length,
+      activeSpotlightPlayable.length
+    );
+  }, [activeSpotlightPlaylist, activeSpotlightTracks.length, activeSpotlightPlayable.length]);
+
   return (
     <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-10 overflow-x-clip px-5 py-6 pb-14 xl:px-6">
       {/* 1. Hero Banner: User Playlist Spotlight (1 playlist = static; multiple = cycle one by one) */}
@@ -459,7 +627,9 @@ export function HomeView({
             <div className="min-w-0 max-w-xl flex-1">
               <p className="mb-2 flex flex-wrap items-center gap-2 text-[12px] font-medium text-[#B8B8C0]">
                 <span className="text-[#F06078]">
-                  {activeSpotlightPlaylist.origin === 'spotify_link' || activeSpotlightPlaylist.origin === 'exportify'
+                  {activeSpotlightPlaylist.origin === 'spotify_link'
+                    ? 'Spotify Import'
+                    : activeSpotlightPlaylist.origin === 'exportify'
                     ? 'Imported Playlist'
                     : 'Your Playlist'}
                 </span>
@@ -486,32 +656,30 @@ export function HomeView({
                 </h1>
               </button>
 
-              {activeSpotlightPlaylist.description && (
+              {activeSpotlightSubtitle && (
                 <p className="mt-1.5 line-clamp-1 max-w-md text-[14px] text-[#B8B8C0]">
-                  {activeSpotlightPlaylist.description}
+                  {activeSpotlightSubtitle}
                 </p>
               )}
 
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  disabled={activeSpotlightPlayable.length === 0}
+                  disabled={activeSpotlightTracks.length === 0}
                   onClick={() => {
-                    if (activeSpotlightPlayable.length === 0) {
+                    if (activeSpotlightTracks.length === 0) {
                       onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id });
                       return;
                     }
                     if (activeSpotlightPlaying) {
                       onTogglePlay();
-                    } else {
-                      onPlayTrack(
-                        activeSpotlightPlayable[0],
-                        activeSpotlightPlayable,
-                        activeSpotlightPlaylist.name
-                      );
+                      return;
                     }
+                    const first = activeSpotlightPlayable[0] ?? activeSpotlightTracks[0];
+                    const queue = activeSpotlightPlayable.length > 0 ? activeSpotlightPlayable : activeSpotlightTracks;
+                    onPlayTrack(first, queue, activeSpotlightPlaylist.name);
                   }}
-                  className="vesper-crimson-glow inline-flex h-10 items-center gap-2 rounded-full bg-[#D01840] px-5.5 text-[13.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-50 whitespace-nowrap"
+                  className="vesper-crimson-glow inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-[#D01840] px-5.5 text-[13.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                 >
                   {activeSpotlightPlaying ? (
                     <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
@@ -523,11 +691,16 @@ export function HomeView({
 
                 <button
                   type="button"
-                  onClick={() =>
-                    activeSpotlightPlayable.length > 0
-                      ? onSmartShufflePlay(activeSpotlightPlayable)
-                      : onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id })
-                  }
+                  onClick={() => {
+                    if (activeSpotlightPlayable.length > 1) {
+                      onSmartShufflePlay(activeSpotlightPlayable);
+                    } else if (activeSpotlightTracks.length > 0) {
+                      const first = activeSpotlightPlayable[0] ?? activeSpotlightTracks[0];
+                      onPlayTrack(first, activeSpotlightTracks, activeSpotlightPlaylist.name);
+                    } else {
+                      onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id });
+                    }
+                  }}
                   className="inline-flex h-10 items-center gap-2 rounded-full bg-[#1a1a22]/85 px-4.5 text-[13.5px] font-medium text-[#FCFCFC] backdrop-blur-md transition-colors hover:bg-[#272731] whitespace-nowrap"
                 >
                   <Shuffle className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
@@ -783,6 +956,200 @@ export function HomeView({
                       {formatDisplayArtist(track.artist)}
                     </button>
                   </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 2.2. Mixes For You (Spotify-inspired duotone artist mixes powered by real related songs) */}
+      {personalizedArtists.length > 0 && (
+        <section aria-labelledby="heading-mixes-for-you">
+          <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+            <div className="min-w-0">
+              <p className="mb-0.5 text-[12px] font-medium text-[#80808a]">
+                {tasteProfile.hasSignal
+                  ? 'Non-stop music tuned to your favorite songs and artists'
+                  : 'Curated artist mixes to start listening'}
+              </p>
+              <h2
+                id="heading-mixes-for-you"
+                className="font-display text-[22px] font-bold tracking-tight text-[#FCFCFC]"
+              >
+                Mixes For You
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate({ view: 'explore' })}
+              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#9898a2] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+            >
+              <span>See all</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="no-scrollbar flex gap-3.5 overflow-x-auto pb-1">
+            {personalizedArtists.slice(0, 6).map((artist, idx) => {
+              const palette = MIX_CARD_PALETTES[idx % MIX_CARD_PALETTES.length];
+              const entry = mixData[artist];
+              const related = entry?.relatedArtists ?? [];
+              const mixTracks = entry?.tracks ?? [];
+              const isMixLoading = loadingMixArtist === artist;
+              const isMixPlaying =
+                mixTracks.length > 0 &&
+                Boolean(currentTrackId) &&
+                mixTracks.some((t) => t.id === currentTrackId) &&
+                isPlaying;
+
+              const leftArtist = related[0] ?? personalizedArtists[(idx + 1) % personalizedArtists.length];
+              const rightArtist = related[1] ?? personalizedArtists[(idx + 2) % personalizedArtists.length];
+
+              const centerImg = !failedArtistImages[artist] ? artistImages[artist] : undefined;
+              const leftImg = leftArtist && !failedArtistImages[leftArtist] ? artistImages[leftArtist] : undefined;
+              const rightImg = rightArtist && !failedArtistImages[rightArtist] ? artistImages[rightArtist] : undefined;
+
+              const subtitle =
+                buildArtistMixSubtitle(artist, related) ||
+                (tasteProfile.topGenres[idx % Math.max(1, tasteProfile.topGenres.length)]
+                  ? `${tasteProfile.topGenres[idx % tasteProfile.topGenres.length]} & similar`
+                  : 'Similar tracks & vibes');
+
+              return (
+                <div key={`mix-${artist}`} className="group flex w-[176px] shrink-0 flex-col sm:w-[186px]">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-label={isMixPlaying ? `Pause ${artist} Mix` : `Play ${artist} Mix`}
+                    onClick={() => void handlePlayArtistMix(artist)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handlePlayArtistMix(artist);
+                      }
+                    }}
+                    className="vesper-card-lift relative flex aspect-square w-full cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-white/[0.08] p-3 text-left text-[#FCFCFC] select-none transition-colors hover:border-[#F06078]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F06078]"
+                    style={{ background: palette.gradient }}
+                  >
+                    {/* Card top brand + MIX label */}
+                    <div className="relative z-10 flex items-center justify-between">
+                      <VesperMixMark color={palette.mark} />
+                      <span className="text-[10px] font-bold tracking-[0.16em] text-[#FCFCFC]/75 uppercase">
+                        MIX
+                      </span>
+                    </div>
+
+                    {/* 3 overlapping circular portraits */}
+                    <div className="relative flex flex-1 items-center justify-center py-1">
+                      {/* Soft ambient bloom behind center portrait */}
+                      <div
+                        className="pointer-events-none absolute h-20 w-20 rounded-full opacity-25 blur-xl"
+                        style={{ backgroundColor: palette.mark }}
+                        aria-hidden="true"
+                      />
+
+                      {/* Left flanking portrait */}
+                      <div
+                        className="relative -mr-4 h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:-translate-x-1"
+                        style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
+                      >
+                        {leftImg ? (
+                          <img
+                            src={leftImg}
+                            alt={leftArtist || ''}
+                            loading="lazy"
+                            onError={() =>
+                              leftArtist && setFailedArtistImages((prev) => ({ ...prev, [leftArtist]: true }))
+                            }
+                            className="h-full w-full object-cover object-top"
+                          />
+                        ) : (
+                          <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
+                            {leftArtist ? getArtistInitials(leftArtist) : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Center seed artist portrait */}
+                      <div
+                        className="relative z-10 h-[82px] w-[82px] shrink-0 overflow-hidden rounded-full bg-[#14141a] transition-transform duration-300 group-hover:scale-105"
+                        style={{ boxShadow: `0 0 0 2.5px ${palette.ring}, 0 12px 26px rgba(0,0,0,0.55)` }}
+                      >
+                        {centerImg ? (
+                          <img
+                            src={centerImg}
+                            alt={artist}
+                            loading="lazy"
+                            onError={() =>
+                              setFailedArtistImages((prev) => ({ ...prev, [artist]: true }))
+                            }
+                            className="h-full w-full object-cover object-top"
+                          />
+                        ) : (
+                          <span className="flex h-full w-full items-center justify-center bg-[#14141a] font-display text-[18px] font-bold text-[#FCFCFC]">
+                            {getArtistInitials(artist)}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Right flanking portrait */}
+                      <div
+                        className="relative -ml-4 h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:translate-x-1"
+                        style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
+                      >
+                        {rightImg ? (
+                          <img
+                            src={rightImg}
+                            alt={rightArtist || ''}
+                            loading="lazy"
+                            onError={() =>
+                              rightArtist && setFailedArtistImages((prev) => ({ ...prev, [rightArtist]: true }))
+                            }
+                            className="h-full w-full object-cover object-top"
+                          />
+                        ) : (
+                          <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
+                            {rightArtist ? getArtistInitials(rightArtist) : ''}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Bottom bold artist title */}
+                    <div className="relative z-10 flex items-end justify-between gap-2">
+                      <span className="truncate font-display text-[18px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC]">
+                        {artist}
+                      </span>
+                    </div>
+
+                    {/* Floating hover/active play control */}
+                    <div
+                      className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 z-20 flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 ${
+                        isMixPlaying || isMixLoading
+                          ? 'translate-y-0 bg-[#D01840] text-[#FCFCFC] opacity-100'
+                          : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
+                      }`}
+                      aria-hidden="true"
+                    >
+                      {isMixLoading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : isMixPlaying ? (
+                        <Pause className="h-4 w-4 fill-current" />
+                      ) : (
+                        <Play className="ml-0.5 h-4 w-4 fill-current" />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Related artists subtitle beneath card */}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ view: 'artist', artistName: artist })}
+                    className="mt-2 line-clamp-2 text-left text-[12px] leading-snug text-[#8c8c96] transition-colors hover:text-[#D8D8E0]"
+                  >
+                    {subtitle}
+                  </button>
                 </div>
               );
             })}

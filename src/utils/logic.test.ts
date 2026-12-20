@@ -34,8 +34,11 @@ import { parseLrcLyrics, pickBestLrcMatch } from '../services/lyricsService';
 import { getCacheShardBucket, formatCacheSize } from './cacheSharding';
 import { buildDailyMixes, filterTracksByMood } from './mixGenerator';
 import {
+  buildArtistMixSubtitle,
   buildTasteDiscoveryQueries,
   buildTasteProfile,
+  extractRelatedArtistNames,
+  formatPlaylistSpotlightSubtitle,
   getTasteMatchReason,
   getTasteRecommendations,
   splitArtistNames,
@@ -2095,6 +2098,62 @@ test('trackMatcher resolves OST/edition tracks with artist-in-title and rejects 
 
   const hit = matchRowToCatalog(row, candidates, { includeExtendedSources: true });
   assert.equal(hit.matchedTrack?.id, 'yt-good');
+});
+
+test('formatPlaylistSpotlightSubtitle replaces raw import debug copy while keeping custom notes', () => {
+  assert.equal(
+    formatPlaylistSpotlightSubtitle(
+      {
+        origin: 'spotify_link',
+        description: 'Imported metadata from Spotify link on 2026-12-20 (0 matched, 7 unmatched).',
+      },
+      7,
+      0
+    ),
+    'Press play to auto-match and listen right away'
+  );
+  assert.equal(
+    formatPlaylistSpotlightSubtitle(
+      {
+        origin: 'spotify_link',
+        description: 'Imported metadata from Spotify link on 2026-12-20 (3 matched, 4 unmatched).',
+      },
+      7,
+      3
+    ),
+    '3 of 7 ready to play · more match on demand'
+  );
+  assert.equal(
+    formatPlaylistSpotlightSubtitle(
+      {
+        origin: 'user',
+        description: 'Late night drive favorites',
+      },
+      10,
+      10
+    ),
+    'Late night drive favorites'
+  );
+});
+
+test('extractRelatedArtistNames and buildArtistMixSubtitle exclude seed artist and deduplicate', () => {
+  const sampleTracks = [
+    makeTrack({ id: '1', title: 'Track 1', artist: 'Stormy', playable: true, source: 'youtube' }),
+    makeTrack({ id: '2', title: 'Track 2', artist: 'Shaw, Draganov', playable: true, source: 'youtube' }),
+    makeTrack({ id: '3', title: 'Track 3', artist: 'Dizzy DROS feat. Shaw', playable: true, source: 'youtube' }),
+    makeTrack({ id: '4', title: 'Track 4', artist: 'ElGrandeToto', playable: true, source: 'youtube' }),
+  ];
+
+  const related = extractRelatedArtistNames('Stormy', sampleTracks, 3);
+  assert.deepEqual(related, ['Shaw', 'Draganov', 'Dizzy DROS']);
+  assert.equal(
+    buildArtistMixSubtitle('Stormy', related),
+    'With Shaw, Draganov, Dizzy DROS and more'
+  );
+  assert.equal(
+    buildArtistMixSubtitle('Stormy', ['Stormy', 'Shaw']),
+    'With Shaw'
+  );
 });
 
 

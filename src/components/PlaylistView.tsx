@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Check, Download, Loader2, Pencil, Play, Shuffle, Sparkles, Trash2, X } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
 import { formatTotalDuration } from '../utils/formatters';
+import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
 import { Artwork } from './Artwork';
 import { TrackTable } from './TrackTable';
 
@@ -160,9 +161,18 @@ export function PlaylistView({
               <h1 className="mt-1.5 text-balance font-display text-[36px] leading-tight font-bold tracking-tight text-[#FCFCFC]">
                 {playlist.name}
               </h1>
-              <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[#B8B8C0]">
-                {playlist.description}
-              </p>
+              {(() => {
+                const cleanDesc = formatPlaylistSpotlightSubtitle(
+                  playlist,
+                  orderedTracks.length,
+                  playableTracks.length
+                );
+                return cleanDesc ? (
+                  <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[#B8B8C0]">
+                    {cleanDesc}
+                  </p>
+                ) : null;
+              })()}
             </>
           )}
 
@@ -173,8 +183,8 @@ export function PlaylistView({
             {unmatchedTracks.length > 0 && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-medium text-[#F85038]">
-                  {unmatchedTracks.length} unmatched (Spotify available)
+                <span className="font-medium text-[#F06078]">
+                  {unmatchedTracks.length} ready to auto-match
                 </span>
               </>
             )}
@@ -185,10 +195,11 @@ export function PlaylistView({
           <div className="mt-5 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                playableTracks[0] && onPlayTrack(playableTracks[0], playableTracks)
-              }
-              disabled={playableTracks.length === 0}
+              onClick={() => {
+                const first = playableTracks[0] ?? orderedTracks[0];
+                if (first) onPlayTrack(first, playableTracks.length > 0 ? playableTracks : orderedTracks);
+              }}
+              disabled={orderedTracks.length === 0}
               className="vesper-crimson-glow inline-flex h-9.5 items-center gap-2 rounded-md bg-[#D01840] px-5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 disabled:shadow-none whitespace-nowrap"
             >
               <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />

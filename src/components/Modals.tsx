@@ -18,7 +18,6 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
-import { SAMPLE_EXPORTIFY_CSV } from '../data/mockCatalog';
 import type { ImportPreview, Playlist, Track, UnmatchedLinkPayload } from '../types/music';
 import { formatTime, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl } from '../utils/formatters';
 import { onlineStreamingService } from '../services/onlineStreamingService';
@@ -606,17 +605,6 @@ export function ImportCsvModal({
                     onChange={(e) => handleFileUpload(e.target.files?.[0])}
                   />
                 </label>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCsvText(SAMPLE_EXPORTIFY_CSV);
-                    runPreview(playlistName, SAMPLE_EXPORTIFY_CSV);
-                  }}
-                  className="rounded-md bg-white/[0.06] px-3.5 py-2 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.11]"
-                >
-                  Load Sample CSV
-                </button>
               </div>
 
               <div>
@@ -915,58 +903,6 @@ export function AddLocalFilesModal({ onAddTracks, onClose }: AddLocalFilesModalP
     onClose();
   };
 
-  const handleScanSample = () => {
-    const now = new Date().toISOString().slice(0, 10);
-    const stamp = Date.now().toString(36);
-    onAddTracks([
-      {
-        id: `scan-${stamp}-1`,
-        title: 'Rain on Studio Skylight',
-        artist: 'Kora Lin',
-        album: 'Demo Folder Scan',
-        durationSec: 217,
-        source: 'local',
-        playable: true,
-        filePath: '~/Music/FLAC/Demo/01 - Rain on Studio Skylight.flac',
-        formatLabel: 'FLAC · 24-bit',
-        genre: 'Ambient',
-        year: 2026,
-        energy: 0.35,
-        plays: 0,
-        addedAt: now,
-        synthRootHz: 116.54,
-        artwork: {
-          palette: ['#100b14', '#2c1830', '#f06078'],
-          motif: 'horizon',
-          monogram: 'RL',
-        },
-      },
-      {
-        id: `scan-${stamp}-2`,
-        title: 'Low Tide Oscillator',
-        artist: 'Kora Lin',
-        album: 'Demo Folder Scan',
-        durationSec: 244,
-        source: 'local',
-        playable: true,
-        filePath: '~/Music/FLAC/Demo/02 - Low Tide Oscillator.flac',
-        formatLabel: 'FLAC · 24-bit',
-        genre: 'Electronic',
-        year: 2026,
-        energy: 0.58,
-        plays: 0,
-        addedAt: now,
-        synthRootHz: 146.83,
-        artwork: {
-          palette: ['#14090c', '#3d141d', '#f85038'],
-          motif: 'rings',
-          monogram: 'LO',
-        },
-      },
-    ]);
-    onClose();
-  };
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
@@ -1018,14 +954,7 @@ export function AddLocalFilesModal({ onAddTracks, onClose }: AddLocalFilesModalP
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#202024] px-6 py-4">
-          <button
-            type="button"
-            onClick={handleScanSample}
-            className="rounded-full bg-[#242428] px-4 py-2 text-[12.5px] font-medium text-[#FCFCFC] hover:bg-[#2f2f37]"
-          >
-            Index Sample Folder (+2)
-          </button>
+        <div className="flex items-center justify-end border-t border-[#202024] px-6 py-4">
           <button
             type="button"
             onClick={onClose}
