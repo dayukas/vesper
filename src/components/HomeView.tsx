@@ -13,11 +13,13 @@ import {
 } from 'lucide-react';
 import { HERO_BANNER_IMAGE } from '../data/mockCatalog';
 import type { NavRoute, Playlist, Track } from '../types/music';
+import { deezerService } from '../services/deezerService';
 import { theAudioDbService } from '../services/theAudioDbService';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import { youtubeService } from '../services/youtubeService';
 import { buildDailyMixes, filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
 import { formatDisplayArtist, formatDisplayTitle, formatTime, normalizeText } from '../utils/formatters';
+import { matchesArtistName, splitArtistCredits } from '../utils/artistMatch';
 import {
   fetchArtistPortrait,
   getCoreTrackKey,
@@ -29,6 +31,7 @@ import {
 } from '../utils/officialArtwork';
 import {
   buildArtistMixSubtitle,
+  buildLocalArtistMixSeed,
   buildTasteDiscoveryQueries,
   buildTasteProfile,
   extractRelatedArtistNames,
@@ -38,6 +41,7 @@ import {
   scoreTrackForTaste,
 } from '../utils/taste';
 import { Artwork } from './Artwork';
+import { ArtistLinks } from './ArtistLinks';
 import { isArtistBlocked, type VibeBoostEntry } from '../utils/playbackTools';
 import { getPlaylistOfflineSummary } from '../utils/offline';
 
@@ -80,6 +84,7 @@ interface HomeViewProps {
   onSmartShufflePlay: (contextTracks: Track[]) => void;
   onNavigate: (route: NavRoute) => void;
   onOpenSpotify: (track: Track) => void;
+  onOpenAlbumForTrack?: (track: Track) => void;
 }
 
 const MIX_CARD_PALETTES = [
@@ -173,7 +178,12 @@ export function HomeView({
   onTogglePlay,
   onSmartShufflePlay,
   onNavigate,
+  onOpenAlbumForTrack,
 }: HomeViewProps) {
+  const openArtist = useCallback(
+    (artistName: string) => onNavigate({ view: 'artist', artistName }),
+    [onNavigate]
+  );
   const [selectedMood, setSelectedMood] = useState<MoodId>('all');
   const [artistImages, setArtistImages] = useState<Record<string, string>>({});
   const [failedArtistImages, setFailedArtistImages] = useState<Record<string, boolean>>({});
@@ -183,6 +193,12 @@ export function HomeView({
   const [heroPaused, setHeroPaused] = useState(false);
   const [mixData, setMixData] = useState<Record<string, MixCardData>>({});
   const [loadingMixArtist, setLoadingMixArtist] = useState<string | null>(null);
+  const mixDataRef = useRef<Record<string, MixCardData>>(mixData);
+  mixDataRef.current = mixData;
+  const artistImagesRef = useRef<Record<string, string>>(artistImages);
+  artistImagesRef.current = artistImages;
+  const failedArtistImagesRef = useRef<Record<string, boolean>>(failedArtistImages);
+  failedArtistImagesRef.current = failedArtistImages;
   const fetchedSignatureRef = useRef<string>('');
   const mixFetchedRef = useRef<Set<string>>(new Set());
   const portraitAttemptedRef = useRef<Set<string>>(new Set());
@@ -242,20 +258,37 @@ export function HomeView({
 
   useEffect(() => {
     const controller = new AbortController();
+    const activePortraits = new Set<string>();
     personalizedArtists.forEach((name) => {
-      if (artistImages[name] || failedArtistImages[name]) return;
+      if (
+        artistImagesRef.current[name] ||
+        failedArtistImagesRef.current[name] ||
+        portraitAttemptedRef.current.has(name)
+      ) {
+        return;
+      }
+      portraitAttemptedRef.current.add(name);
+      activePortraits.add(name);
       const norm = normalizeText(name);
       // 1. Official Deezer artist portrait (highest hit rate for real global artists)
       fetchArtistPortrait(name)
         .then((deezerUrl) => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted) {
+            portraitAttemptedRef.current.delete(name);
+            return;
+          }
           if (deezerUrl) {
+            activePortraits.delete(name);
             setArtistImages((prev) => (prev[name] === deezerUrl ? prev : { ...prev, [name]: deezerUrl }));
             return;
           }
           // 2. Fallback to TheAudioDB
           return theAudioDbService.fetchArtistProfile(name, controller.signal).then(({ artist }) => {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted) {
+              portraitAttemptedRef.current.delete(name);
+              return;
+            }
+            activePortraits.delete(name);
             const url = artist?.thumbUrl || artist?.fanartUrl;
             if (url) {
               setArtistImages((prev) => (prev[name] === url ? prev : { ...prev, [name]: url }));
@@ -279,11 +312,15 @@ export function HomeView({
           });
         })
         .catch(() => {
-          // Keep subtle initials fallback if no portrait exists
+          activePortraits.delete(name);
+          portraitAttemptedRef.current.delete(name);
         });
     });
-    return () => controller.abort();
-  }, [personalizedArtists, artistImages, failedArtistImages, tracks]);
+    return () => {
+      controller.abort();
+      activePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
+    };
+  }, [personalizedArtists, tracks]);
 
   const trackFallbackArtMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -291,7 +328,7 @@ export function HomeView({
       for (const t of list) {
         if (!t.artwork?.imageUrl || isDemoSeedTrack(t)) continue;
         const primaryArtist = normalizeText(
-          formatDisplayArtist(t.artist).split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)[0] || t.artist
+          splitArtistCredits(formatDisplayArtist(t.artist))[0] || t.artist
         );
         if (!primaryArtist) continue;
         const existing = map.get(primaryArtist);
@@ -316,68 +353,6 @@ export function HomeView({
     [artistImages, failedArtistImages, trackFallbackArtMap]
   );
 
-  // Fetch real related artists & playable mixes for the personalized "Mixes For You" cards
-  useEffect(() => {
-    const controller = new AbortController();
-    const toFetch = personalizedArtists.filter((name) => !mixFetchedRef.current.has(name));
-    if (toFetch.length === 0) return () => controller.abort();
-
-    const ensurePortrait = (artistName: string) => {
-      if (!artistName || portraitAttemptedRef.current.has(artistName)) return;
-      portraitAttemptedRef.current.add(artistName);
-      fetchArtistPortrait(artistName)
-        .then((url) => {
-          if (controller.signal.aborted) return;
-          if (url) {
-            setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: url }));
-            return;
-          }
-          return theAudioDbService.fetchArtistProfile(artistName, controller.signal).then(({ artist }) => {
-            if (controller.signal.aborted) return;
-            const adbUrl = artist?.thumbUrl || artist?.fanartUrl;
-            if (adbUrl) {
-              setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: adbUrl }));
-            }
-          });
-        })
-        .catch(() => {
-          // Keep clean fallback
-        });
-    };
-
-    const run = async () => {
-      // Process 3 artists at a time so Mixes For You populates quickly without flooding the proxy
-      for (let i = 0; i < toFetch.length; i += 3) {
-        if (controller.signal.aborted) return;
-        const batch = toFetch.slice(i, i + 3);
-        batch.forEach((name) => mixFetchedRef.current.add(name));
-        await Promise.all(
-          batch.map(async (artist) => {
-            try {
-              const res = await youtubeService.fetchSimilarTracks(
-                { artist, limit: 12 },
-                controller.signal
-              );
-              if (controller.signal.aborted) return;
-              const playable = res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive);
-              const relatedArtists = extractRelatedArtistNames(artist, playable, 3);
-              setMixData((prev) => ({
-                ...prev,
-                [artist]: { relatedArtists, tracks: playable },
-              }));
-              relatedArtists.slice(0, 2).forEach(ensurePortrait);
-            } catch {
-              // Silent fallback; click still fetches live on demand
-            }
-          })
-        );
-      }
-    };
-
-    void run();
-    return () => controller.abort();
-  }, [personalizedArtists]);
-
   const filterMixPool = useCallback(
     (list: Track[]) =>
       list.filter(
@@ -388,34 +363,233 @@ export function HomeView({
     [blockedTrackIds, blockedArtistKeys]
   );
 
+  // Fetch real related artists & playable mixes for the personalized "Mixes For You" cards
+  useEffect(() => {
+    const controller = new AbortController();
+    const activeMixFetches = new Set<string>();
+    const activeEnsurePortraits = new Set<string>();
+
+    const ensurePortrait = (artistName: string) => {
+      if (!artistName || artistImagesRef.current[artistName] || portraitAttemptedRef.current.has(artistName)) return;
+      portraitAttemptedRef.current.add(artistName);
+      activeEnsurePortraits.add(artistName);
+      fetchArtistPortrait(artistName)
+        .then((url) => {
+          if (controller.signal.aborted) {
+            portraitAttemptedRef.current.delete(artistName);
+            return;
+          }
+          if (url) {
+            activeEnsurePortraits.delete(artistName);
+            setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: url }));
+            return;
+          }
+          return theAudioDbService.fetchArtistProfile(artistName, controller.signal).then(({ artist }) => {
+            if (controller.signal.aborted) {
+              portraitAttemptedRef.current.delete(artistName);
+              return;
+            }
+            activeEnsurePortraits.delete(artistName);
+            const adbUrl = artist?.thumbUrl || artist?.fanartUrl;
+            if (adbUrl) {
+              setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: adbUrl }));
+            }
+          });
+        })
+        .catch(() => {
+          activeEnsurePortraits.delete(artistName);
+          portraitAttemptedRef.current.delete(artistName);
+        });
+    };
+
+    const mergeRelatedNames = (seedArtist: string, fromTracks: string[], fromRelated: string[]): string[] => {
+      const seen = new Set<string>([normalizeText(seedArtist)]);
+      const out: string[] = [];
+      for (const rawName of [...fromTracks, ...fromRelated]) {
+        const clean = rawName.trim();
+        const key = normalizeText(clean);
+        if (!clean || !key || seen.has(key) || matchesArtistName(clean, seedArtist)) continue;
+        seen.add(key);
+        out.push(clean);
+        if (out.length >= 3) break;
+      }
+      return out;
+    };
+
+    // Seed immediately from playlists & catalog co-occurrence so subtitles start populated where local matches exist
+    const immediateSeeds: Record<string, MixCardData> = {};
+    personalizedArtists.forEach((artist) => {
+      if (mixDataRef.current[artist]?.relatedArtists?.length) return;
+      const localSeed = buildLocalArtistMixSeed(
+        artist,
+        tracks,
+        playlists,
+        blockedTrackIds,
+        blockedArtistKeys,
+        12
+      );
+      if (localSeed.tracks.length > 0 || localSeed.relatedArtists.length > 0) {
+        immediateSeeds[artist] = {
+          relatedArtists: localSeed.relatedArtists,
+          tracks: localSeed.tracks,
+        };
+        localSeed.relatedArtists.slice(0, 2).forEach(ensurePortrait);
+      }
+    });
+    if (Object.keys(immediateSeeds).length > 0) {
+      setMixData((prev) => ({ ...immediateSeeds, ...prev }));
+    }
+
+    const toFetch = personalizedArtists.filter((name) => !mixFetchedRef.current.has(name));
+    if (toFetch.length === 0) {
+      return () => {
+        controller.abort();
+        activeEnsurePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
+      };
+    }
+
+    const run = async () => {
+      // Process 3 artists at a time so Mixes For You populates quickly without flooding the proxy
+      for (let i = 0; i < toFetch.length; i += 3) {
+        if (controller.signal.aborted) return;
+        const batch = toFetch.slice(i, i + 3);
+        batch.forEach((name) => {
+          mixFetchedRef.current.add(name);
+          activeMixFetches.add(name);
+        });
+        await Promise.all(
+          batch.map(async (artist) => {
+            try {
+              const [res, dzRel] = await Promise.all([
+                youtubeService
+                  .fetchSimilarTracks({ artist, limit: 12 }, controller.signal)
+                  .catch(() => ({ tracks: [] as Track[] })),
+                deezerService
+                  .fetchRelatedMix(artist, 5, controller.signal)
+                  .catch(() => ({ relatedArtists: [], tracks: [] as Track[], online: false })),
+              ]);
+              if (controller.signal.aborted) {
+                mixFetchedRef.current.delete(artist);
+                return;
+              }
+              activeMixFetches.delete(artist);
+
+              let merged = filterMixPool(
+                res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive)
+              );
+
+              let relatedFromTracks = extractRelatedArtistNames(artist, merged, 3);
+              const relatedFromDeezer = dzRel.relatedArtists.map((r) => r.name);
+
+              if (dzRel.relatedArtists.length > 0) {
+                const portraitUpdates: Record<string, string> = {};
+                dzRel.relatedArtists.forEach((rel) => {
+                  if (rel.name && rel.pictureUrl && !artistImagesRef.current[rel.name]) {
+                    portraitUpdates[rel.name] = rel.pictureUrl;
+                  }
+                });
+                if (Object.keys(portraitUpdates).length > 0) {
+                  setArtistImages((prev) => ({ ...portraitUpdates, ...prev }));
+                }
+              }
+
+              if (dzRel.tracks.length > 0 && (relatedFromTracks.length < 3 || merged.length < 6)) {
+                const seenIds = new Set(merged.map((t) => t.id));
+                const extra = filterMixPool(dzRel.tracks).filter((t) => !seenIds.has(t.id));
+                merged = [...merged, ...extra].slice(0, 14);
+                relatedFromTracks = extractRelatedArtistNames(artist, merged, 3);
+              }
+
+              if (relatedFromTracks.length < 2) {
+                const localSeed = buildLocalArtistMixSeed(
+                  artist,
+                  tracks,
+                  playlists,
+                  blockedTrackIds,
+                  blockedArtistKeys,
+                  12
+                );
+                const seenIds = new Set(merged.map((t) => t.id));
+                merged = [...merged, ...localSeed.tracks.filter((t) => !seenIds.has(t.id))].slice(0, 14);
+                relatedFromTracks = extractRelatedArtistNames(artist, merged, 3);
+              }
+
+              const relatedArtists = mergeRelatedNames(artist, relatedFromTracks, relatedFromDeezer);
+
+              if (merged.length > 0 || relatedArtists.length > 0) {
+                setMixData((prev) => ({
+                  ...prev,
+                  [artist]: { relatedArtists, tracks: merged },
+                }));
+                relatedArtists.slice(0, 2).forEach(ensurePortrait);
+              }
+            } catch {
+              activeMixFetches.delete(artist);
+              mixFetchedRef.current.delete(artist);
+            }
+          })
+        );
+      }
+    };
+
+    void run();
+    return () => {
+      controller.abort();
+      activeMixFetches.forEach((n) => mixFetchedRef.current.delete(n));
+      activeEnsurePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
+    };
+  }, [personalizedArtists, tracks, playlists, blockedTrackIds, blockedArtistKeys, filterMixPool]);
+
   const loadArtistMixTracks = useCallback(
     async (artist: string): Promise<{ relatedArtists: string[]; mixTracks: Track[] }> => {
       const existing = filterMixPool(mixData[artist]?.tracks ?? []);
-      if (existing.length > 0) {
+      if (existing.length >= 4 && (mixData[artist]?.relatedArtists.length ?? 0) > 0) {
         return {
           relatedArtists: mixData[artist]?.relatedArtists ?? extractRelatedArtistNames(artist, existing, 3),
           mixTracks: existing,
         };
       }
 
-      const res = await youtubeService.fetchSimilarTracks({ artist, limit: 16 }).catch(() => ({ tracks: [] as Track[] }));
+      const [res, dzRel] = await Promise.all([
+        youtubeService.fetchSimilarTracks({ artist, limit: 16 }).catch(() => ({ tracks: [] as Track[] })),
+        deezerService.fetchRelatedMix(artist, 5).catch(() => ({ relatedArtists: [], tracks: [] as Track[], online: false })),
+      ]);
       let mixTracks = filterMixPool(
         res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive)
       );
+      if (dzRel.tracks.length > 0) {
+        const seen = new Set(mixTracks.map((t) => t.id));
+        mixTracks = [...mixTracks, ...filterMixPool(dzRel.tracks).filter((t) => !seen.has(t.id))].slice(0, 16);
+      }
       if (mixTracks.length === 0) {
         const fallback = await onlineStreamingService.searchWithFallback(artist, 12).catch(() => ({ tracks: [] as Track[] }));
         mixTracks = filterMixPool(
           fallback.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive)
         );
       }
-      if (mixTracks.length === 0) {
-        const norm = normalizeText(artist);
-        mixTracks = filterMixPool(
-          tracks.filter((t) => t.playable && !isDemoSeedTrack(t) && normalizeText(t.artist).includes(norm))
-        ).slice(0, 12);
+      const localSeed = buildLocalArtistMixSeed(
+        artist,
+        tracks,
+        playlists,
+        blockedTrackIds,
+        blockedArtistKeys,
+        14
+      );
+      if (mixTracks.length < 4 || extractRelatedArtistNames(artist, mixTracks, 3).length < 2) {
+        const seenIds = new Set(mixTracks.map((t) => t.id));
+        mixTracks = [...mixTracks, ...localSeed.tracks.filter((t) => !seenIds.has(t.id))].slice(0, 16);
       }
-      const relatedArtists = extractRelatedArtistNames(artist, mixTracks, 3);
-      if (mixTracks.length > 0) {
+      const fromTracks = extractRelatedArtistNames(artist, mixTracks, 3);
+      const seenRel = new Set<string>([normalizeText(artist)]);
+      const relatedArtists: string[] = [];
+      for (const candidate of [...fromTracks, ...dzRel.relatedArtists.map((r) => r.name)]) {
+        const key = normalizeText(candidate);
+        if (!key || seenRel.has(key) || matchesArtistName(candidate, artist)) continue;
+        seenRel.add(key);
+        relatedArtists.push(candidate);
+        if (relatedArtists.length >= 3) break;
+      }
+      if (mixTracks.length > 0 || relatedArtists.length > 0) {
         setMixData((prev) => ({
           ...prev,
           [artist]: { relatedArtists, tracks: mixTracks },
@@ -423,7 +597,7 @@ export function HomeView({
       }
       return { relatedArtists, mixTracks };
     },
-    [mixData, filterMixPool, tracks]
+    [mixData, filterMixPool, tracks, playlists, blockedTrackIds, blockedArtistKeys]
   );
 
   const handlePlayArtistMix = useCallback(
@@ -688,7 +862,7 @@ export function HomeView({
       if (ck !== '::' && seenCore.has(ck)) continue;
       if (ck !== '::') seenCore.add(ck);
       const primaryArtist = normalizeText(
-        formatDisplayArtist(t.artist).split(/\s*(?:,|\bfeat\.?|\bft\.?)\s*/i)[0] || t.artist
+        splitArtistCredits(formatDisplayArtist(t.artist))[0] || t.artist
       );
       const count = artistCounts.get(primaryArtist) ?? 0;
       if (count >= 1) {
@@ -917,16 +1091,39 @@ export function HomeView({
               {activeSpotlightTracks.length > 0 ? (
                 <p className="mt-2 line-clamp-1 max-w-[58ch] text-[13.5px] text-[#9c9ca8]">
                   <span className="text-[#c8c8d2]">
-                    {activeSpotlightTracks
-                      .slice(0, 3)
-                      .map((t) => formatDisplayTitle(t.title, t.artist))
-                      .join(' · ')}
+                    {activeSpotlightTracks.slice(0, 3).map((t, sIdx) => (
+                      <span key={t.id}>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPlayTrack(
+                              t,
+                              activeSpotlightPlayable.length > 0 ? activeSpotlightPlayable : activeSpotlightTracks,
+                              activeSpotlightPlaylist.name
+                            );
+                          }}
+                          className="transition-colors hover:text-[#F06078] hover:underline"
+                        >
+                          {formatDisplayTitle(t.title, t.artist)}
+                        </button>
+                        {sIdx < Math.min(activeSpotlightTracks.length, 3) - 1 && (
+                          <span className="text-[#6d6d7a]"> · </span>
+                        )}
+                      </span>
+                    ))}
                   </span>
                   {activeSpotlightTracks.length > 3 && (
-                    <span className="text-[#7a7a88]">
-                      {' '}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id });
+                      }}
+                      className="ml-1.5 text-[#7a7a88] transition-colors hover:text-[#FCFCFC] hover:underline"
+                    >
                       +{activeSpotlightTracks.length - 3} more inside
-                    </span>
+                    </button>
                   )}
                 </p>
               ) : (
@@ -1070,15 +1267,22 @@ export function HomeView({
                 {formatDisplayTitle(heroTrack.title, heroTrack.artist)}
               </h1>
               <p className="mt-2 truncate text-[14.5px] text-[#B8B8C0]">
-                <button
-                  type="button"
-                  onClick={() => onNavigate({ view: 'artist', artistName: heroTrack.artist })}
-                  className="transition-colors hover:text-[#FCFCFC] hover:underline"
-                >
-                  {formatDisplayArtist(heroTrack.artist)}
-                </button>
+                <ArtistLinks artist={heroTrack.artist} onOpenArtist={openArtist} />
                 {heroTrack.album && !/^youtube music$/i.test(heroTrack.album) ? (
-                  <span className="text-[#787884]"> · {heroTrack.album}</span>
+                  <>
+                    <span className="text-[#787884]"> · </span>
+                    {onOpenAlbumForTrack ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenAlbumForTrack(heroTrack)}
+                        className="text-[#9898a6] transition-colors hover:text-[#FCFCFC] hover:underline"
+                      >
+                        {heroTrack.album}
+                      </button>
+                    ) : (
+                      <span className="text-[#787884]">{heroTrack.album}</span>
+                    )}
+                  </>
                 ) : null}
               </p>
 
@@ -1178,13 +1382,9 @@ export function HomeView({
                     >
                       {formatDisplayTitle(track.title, track.artist)}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                      className="block max-w-full truncate text-left text-[12px] text-[#858592] hover:text-[#FCFCFC]"
-                    >
-                      {formatDisplayArtist(track.artist)}
-                    </button>
+                    <div className="block max-w-full truncate text-left text-[12px] text-[#858592]">
+                      <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
+                    </div>
                   </div>
                 </div>
               );
@@ -1202,7 +1402,26 @@ export function HomeView({
                 Picked For You
               </h2>
               <p className="mt-0.5 truncate text-[12.5px] text-[#7c7c88]">
-                {tasteProfile.summaryLabel}
+                {tasteProfile.topArtists.length > 0 ? (
+                  <>
+                    <span>Based on </span>
+                    {tasteProfile.topArtists.slice(0, 3).map((artist, aIdx, arr) => (
+                      <span key={`taste-seed-${artist}`}>
+                        <button
+                          type="button"
+                          onClick={() => openArtist(artist)}
+                          className="transition-colors hover:text-[#F06078] hover:underline"
+                        >
+                          {artist}
+                        </button>
+                        {aIdx < arr.length - 2 && <span>, </span>}
+                        {aIdx === arr.length - 2 && <span> &amp; </span>}
+                      </span>
+                    ))}
+                  </>
+                ) : (
+                  tasteProfile.summaryLabel
+                )}
               </p>
             </div>
             <div className="flex items-center gap-3.5">
@@ -1298,13 +1517,9 @@ export function HomeView({
                   >
                     {displayTitle}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                    className="mt-0.5 truncate text-left text-[12.5px] text-[#7e7e8a] hover:text-[#FCFCFC]"
-                  >
-                    {displayArtist}
-                  </button>
+                  <div className="mt-0.5 truncate text-left text-[12.5px] text-[#7e7e8a]">
+                    <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
+                  </div>
                 </div>
               );
             })}
@@ -1388,53 +1603,56 @@ export function HomeView({
               return (
                 <div key={`mix-${artist}`} className="group flex w-[176px] shrink-0 flex-col sm:w-[186px]">
                   <div
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Open ${artist} Mix`}
-                    onClick={() => void handleOpenArtistMix(artist)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        void handleOpenArtistMix(artist);
-                      }
-                    }}
-                    className="vesper-card-lift relative flex aspect-square w-full cursor-pointer flex-col justify-between overflow-hidden rounded-xl ring-1 ring-white/[0.08] p-3 text-left text-[#FCFCFC] select-none transition-all hover:ring-[#F06078]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F06078]"
+                    className="vesper-card-lift relative flex aspect-square w-full flex-col justify-between overflow-hidden rounded-xl ring-1 ring-white/[0.08] p-3 text-left text-[#FCFCFC] select-none transition-all hover:ring-[#F06078]/40"
                     style={{ background: palette.gradient }}
                   >
-                    <span className="relative z-10 flex w-full items-center justify-between">
+                    <button
+                      type="button"
+                      aria-label={`Open ${artist} Mix`}
+                      onClick={() => void handleOpenArtistMix(artist)}
+                      className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                    />
+
+                    <span className="pointer-events-none relative z-10 flex w-full items-center justify-between">
                       <VesperMixMark color={palette.mark} />
                       <span className="text-[10px] font-bold tracking-[0.16em] text-[#FCFCFC]/75 uppercase">
                         MIX
                       </span>
                     </span>
 
-                    <span className="relative flex w-full flex-1 items-center justify-center py-1">
+                    <div className="pointer-events-none relative z-10 flex w-full flex-1 items-center justify-center py-1">
                       <span
                         className="pointer-events-none absolute h-20 w-20 rounded-full opacity-25 blur-xl"
                         style={{ backgroundColor: palette.mark }}
                         aria-hidden="true"
                       />
 
-                      <span
-                        className="relative -mr-4 h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:-translate-x-1"
-                        style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
-                      >
-                        {leftImg ? (
-                          <img
-                            src={leftImg}
-                            alt={leftArtist || ''}
-                            loading="lazy"
-                            onError={() =>
-                              leftArtist && setFailedArtistImages((prev) => ({ ...prev, [leftArtist]: true }))
-                            }
-                            className="h-full w-full object-cover object-top"
-                          />
-                        ) : (
-                          <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
-                            {leftArtist ? getArtistInitials(leftArtist) : ''}
-                          </span>
-                        )}
-                      </span>
+                      {leftArtist ? (
+                        <button
+                          type="button"
+                          onClick={() => openArtist(leftArtist)}
+                          aria-label={`Open artist ${leftArtist}`}
+                          title={leftArtist}
+                          className="pointer-events-auto relative z-20 -mr-4 h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:-translate-x-1 hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#F06078]"
+                          style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
+                        >
+                          {leftImg ? (
+                            <img
+                              src={leftImg}
+                              alt={leftArtist}
+                              loading="lazy"
+                              onError={() =>
+                                setFailedArtistImages((prev) => ({ ...prev, [leftArtist]: true }))
+                              }
+                              className="h-full w-full object-cover object-top"
+                            />
+                          ) : (
+                            <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
+                              {getArtistInitials(leftArtist)}
+                            </span>
+                          )}
+                        </button>
+                      ) : null}
 
                       <span
                         className="relative z-10 h-[82px] w-[82px] shrink-0 overflow-hidden rounded-full bg-[#14141a] transition-transform duration-300 group-hover:scale-105"
@@ -1457,40 +1675,48 @@ export function HomeView({
                         )}
                       </span>
 
-                      <span
-                        className="relative -ml-4 h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:translate-x-1"
-                        style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
-                      >
-                        {rightImg ? (
-                          <img
-                            src={rightImg}
-                            alt={rightArtist || ''}
-                            loading="lazy"
-                            onError={() =>
-                              rightArtist && setFailedArtistImages((prev) => ({ ...prev, [rightArtist]: true }))
-                            }
-                            className="h-full w-full object-cover object-top"
-                          />
-                        ) : (
-                          <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
-                            {rightArtist ? getArtistInitials(rightArtist) : ''}
-                          </span>
-                        )}
-                      </span>
-                    </span>
+                      {rightArtist ? (
+                        <button
+                          type="button"
+                          onClick={() => openArtist(rightArtist)}
+                          aria-label={`Open artist ${rightArtist}`}
+                          title={rightArtist}
+                          className="pointer-events-auto relative z-20 -ml-4 h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:translate-x-1 hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#F06078]"
+                          style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
+                        >
+                          {rightImg ? (
+                            <img
+                              src={rightImg}
+                              alt={rightArtist}
+                              loading="lazy"
+                              onError={() =>
+                                setFailedArtistImages((prev) => ({ ...prev, [rightArtist]: true }))
+                              }
+                              className="h-full w-full object-cover object-top"
+                            />
+                          ) : (
+                            <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
+                              {getArtistInitials(rightArtist)}
+                            </span>
+                          )}
+                        </button>
+                      ) : null}
+                    </div>
 
-                    <span className="relative z-10 flex w-full items-end justify-between gap-2">
-                      <span className="truncate font-display text-[18px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC]">
+                    <div className="pointer-events-none relative z-20 flex w-full items-end justify-between gap-2 pr-10">
+                      <button
+                        type="button"
+                        onClick={() => openArtist(artist)}
+                        title={`Open artist ${artist}`}
+                        className="pointer-events-auto max-w-full cursor-pointer truncate text-left font-display text-[18px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
+                      >
                         {artist}
-                      </span>
-                    </span>
+                      </button>
+                    </div>
 
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handlePlayArtistMix(artist);
-                      }}
+                      onClick={() => void handlePlayArtistMix(artist)}
                       aria-label={isMixPlaying ? `Pause ${artist} Mix` : `Play ${artist} Mix`}
                       className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 z-20 flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 ${
                         isMixPlaying || isMixLoading
@@ -1516,21 +1742,32 @@ export function HomeView({
                           <span key={`${artist}-${relName}`}>
                             <button
                               type="button"
-                              onClick={() => onNavigate({ view: 'artist', artistName: relName })}
-                              className="transition-colors hover:text-[#F06078] hover:underline"
+                              onClick={() => openArtist(relName)}
+                              className="cursor-pointer transition-colors hover:text-[#F06078] hover:underline"
                             >
                               {relName}
                             </button>
                             {relIdx < Math.min(related.length, 3) - 1 && <span>, </span>}
                           </span>
                         ))}
-                        {related.length >= 3 && <span> and more</span>}
+                        {related.length >= 3 && (
+                          <>
+                            <span> </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenArtistMix(artist)}
+                              className="cursor-pointer transition-colors hover:text-[#D8D8E0] hover:underline"
+                            >
+                              and more
+                            </button>
+                          </>
+                        )}
                       </>
                     ) : (
                       <button
                         type="button"
                         onClick={() => void handleOpenArtistMix(artist)}
-                        className="text-left transition-colors hover:text-[#D8D8E0] hover:underline"
+                        className="cursor-pointer text-left transition-colors hover:text-[#D8D8E0] hover:underline"
                       >
                         {subtitle}
                       </button>
@@ -1612,13 +1849,9 @@ export function HomeView({
                     >
                       {displayTitle}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                      className="block max-w-full truncate text-left text-[12px] text-[#7e7e8a] hover:text-[#FCFCFC]"
-                    >
-                      {displayArtist}
-                    </button>
+                    <div className="block max-w-full truncate text-left text-[12px] text-[#7e7e8a]">
+                      <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
+                    </div>
                   </div>
                   <span className="shrink-0 font-mono text-[11.5px] text-[#6e6e7a] tabular-nums">
                     {track.isPreview ? '0:30' : formatTime(track.durationSec)}
@@ -1672,55 +1905,52 @@ export function HomeView({
               return (
                 <div key={mix.id} className="vesper-card-lift group flex min-w-0 flex-col">
                   <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={openDailyMix}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        openDailyMix();
-                      }
-                    }}
-                    aria-label={`Open ${mix.title}`}
-                    className="relative aspect-square w-full cursor-pointer overflow-hidden rounded-xl bg-[#111116] ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F06078]"
+                    className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#111116] ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]"
                   >
-                    {collage.length >= 4 ? (
-                      <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-px bg-[#070709] transition-transform duration-300 group-hover:scale-[1.03]">
-                        {collage.slice(0, 4).map((url, tileIdx) => (
-                          <Artwork
-                            key={`${mix.id}-tile-${tileIdx}`}
-                            artwork={{
-                              imageUrl: url,
-                              palette: mix.artwork.palette,
-                              motif: mix.artwork.motif,
-                              monogram: mix.artwork.monogram,
-                            }}
-                            alt={`${mix.title} cover ${tileIdx + 1}`}
-                            sizeClass="w-full h-full"
-                            roundedClass="rounded-none"
-                            targetPx={300}
-                          />
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]">
-                        <Artwork
-                          artwork={mix.artwork}
-                          alt={mix.title}
-                          sizeClass="w-full h-full"
-                          roundedClass="rounded-xl"
-                        />
-                      </div>
-                    )}
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
+                      onClick={openDailyMix}
+                      aria-label={`Open ${mix.title}`}
+                      className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                    />
+                    <div className="pointer-events-none relative z-10 h-full w-full">
+                      {collage.length >= 4 ? (
+                        <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-px bg-[#070709] transition-transform duration-300 group-hover:scale-[1.03]">
+                          {collage.slice(0, 4).map((url, tileIdx) => (
+                            <Artwork
+                              key={`${mix.id}-tile-${tileIdx}`}
+                              artwork={{
+                                imageUrl: url,
+                                palette: mix.artwork.palette,
+                                motif: mix.artwork.motif,
+                                monogram: mix.artwork.monogram,
+                              }}
+                              alt={`${mix.title} cover ${tileIdx + 1}`}
+                              sizeClass="w-full h-full"
+                              roundedClass="rounded-none"
+                              targetPx={300}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]">
+                          <Artwork
+                            artwork={mix.artwork}
+                            alt={mix.title}
+                            sizeClass="w-full h-full"
+                            roundedClass="rounded-xl"
+                          />
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
                         if (active) onTogglePlay();
                         else onPlayTrack(mix.tracks[0], mix.tracks, mix.title);
                       }}
                       aria-label={active ? `Pause ${mix.title}` : `Play ${mix.title}`}
-                      className={`vesper-crimson-glow absolute right-3 bottom-3 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
+                      className={`vesper-crimson-glow absolute right-3 bottom-3 z-20 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
                         active
                           ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
                           : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
@@ -1740,9 +1970,53 @@ export function HomeView({
                   >
                     {mix.title}
                   </button>
-                  <p className="mt-0.5 line-clamp-1 text-[12px] leading-snug text-[#7e7e8a]">
-                    {mix.subtitle}
-                  </p>
+                  <div className="mt-0.5 line-clamp-1 text-left text-[12px] leading-snug text-[#7e7e8a]">
+                    {(() => {
+                      const chunks = mix.subtitle
+                        .split(/\s*,\s*/)
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      const hasArtistChunk = chunks.some((part) =>
+                        mix.tracks.some((t) => matchesArtistName(t.artist, part))
+                      );
+                      if (!hasArtistChunk) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={openDailyMix}
+                            className="cursor-pointer truncate text-left transition-colors hover:text-[#D8D8E0] hover:underline"
+                          >
+                            {mix.subtitle}
+                          </button>
+                        );
+                      }
+                      return chunks.map((part, pIdx) => {
+                        const isArtistPart = mix.tracks.some((t) => matchesArtistName(t.artist, part));
+                        return (
+                          <span key={`${mix.id}-sub-${pIdx}`}>
+                            {isArtistPart ? (
+                              <button
+                                type="button"
+                                onClick={() => openArtist(part)}
+                                className="cursor-pointer transition-colors hover:text-[#F06078] hover:underline"
+                              >
+                                {part}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={openDailyMix}
+                                className="cursor-pointer transition-colors hover:text-[#D8D8E0] hover:underline"
+                              >
+                                {part}
+                              </button>
+                            )}
+                            {pIdx < chunks.length - 1 && <span>, </span>}
+                          </span>
+                        );
+                      });
+                    })()}
+                  </div>
                 </div>
               );
             })}
@@ -1828,13 +2102,9 @@ export function HomeView({
                   >
                     {formatDisplayTitle(track.title, track.artist)}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                    className="block max-w-full truncate text-left text-[11.5px] text-[#7e7e8a] hover:text-[#FCFCFC]"
-                  >
-                    {formatDisplayArtist(track.artist)}
-                  </button>
+                  <div className="block max-w-full truncate text-left text-[11.5px] text-[#7e7e8a]">
+                    <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
+                  </div>
                 </div>
               </div>
             );

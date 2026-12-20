@@ -12,6 +12,7 @@ import type { LyricLine, Track } from '../types/music';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from '../utils/lyrics';
 import { formatLyricsOffset } from '../utils/playbackTools';
 import { formatTime } from '../utils/formatters';
+import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 
@@ -185,16 +186,16 @@ export function FullscreenLyricsModal({
           <h1 className="mt-6 text-balance font-display text-[30px] leading-tight font-bold tracking-tight text-[#FCFCFC]">
             {currentTrack.title}
           </h1>
-          <button
-            type="button"
-            onClick={() => {
-              onOpenArtist(currentTrack.artist);
-              onClose();
-            }}
-            className="mt-1.5 text-left text-[17px] font-medium text-[#B8B8C0] transition-colors hover:text-[#F06078]"
-          >
-            {currentTrack.artist}
-          </button>
+          <div className="mt-1.5 text-left text-[17px] font-medium text-[#B8B8C0]">
+            <ArtistLinks
+              artist={currentTrack.artist}
+              onOpenArtist={(name) => {
+                onOpenArtist(name);
+                onClose();
+              }}
+              linkClassName="transition-colors hover:text-[#F06078] hover:underline focus-visible:text-[#F06078] focus-visible:underline focus-visible:outline-none"
+            />
+          </div>
           <p className="mt-1 text-[13.5px] text-[#707070]">
             {currentTrack.album}
             {currentTrack.year ? ` · ${currentTrack.year}` : ''}

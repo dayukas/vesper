@@ -6,8 +6,19 @@ import http from 'node:http';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import { Innertube } from 'youtubei.js';
 import { attachPartyWebSocketServer, partyRoomExists } from './server/partyServer.ts';
+import {
+  SHARE_ID_REGEX,
+  sanitizeSharedPlaylistInput,
+  sanitizeSharedPlaylistPayload,
+  type SharedPlaylistPayload,
+} from './src/utils/playlistShare.ts';
+import {
+  matchesArtistName,
+  pickMatchingAudioDbArtist,
+} from './src/utils/artistMatch.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -439,13 +450,12 @@ async function getYouTubeMusicSimilar(
       });
     }
 
-    const seedKey = primaryArtistKey(seedArtist);
     const otherArtists: Array<Record<string, unknown>> = [];
     const sameArtist: Array<Record<string, unknown>> = [];
 
     for (const item of parsed) {
-      const aKey = primaryArtistKey(String(item.artist || ''));
-      if (seedKey && aKey && (aKey === seedKey || aKey.includes(seedKey) || seedKey.includes(aKey))) {
+      const itemArtist = String(item.artist || '');
+      if (seedArtist && itemArtist && matchesArtistName(itemArtist, seedArtist)) {
         sameArtist.push(item);
       } else {
         otherArtists.push(item);
@@ -1178,18 +1188,38 @@ async function createApp() {
 
       if (!resolvedVideoId) {
         const seedQuery = `${artist} ${title}`.trim();
-        const found = await searchYouTubeMusicSongs(seedQuery, 6);
-        const targetKey = primaryArtistKey(artist);
-        const best =
-          (targetKey
-            ? found.find((candidate) => {
-                const cKey = primaryArtistKey(String(candidate.artist || ''));
-                return (
-                  Boolean(cKey) &&
-                  (cKey === targetKey || cKey.includes(targetKey) || targetKey.includes(cKey))
-                );
-              })
-            : undefined) ?? found[0];
+        let found = await searchYouTubeMusicSongs(seedQuery, 8);
+        let best = artist
+          ? found.find((candidate) => matchesArtistName(String(candidate.artist || ''), artist))
+          : found[0];
+
+        // If the first search only returned songs where `artist` appeared in the title (e.g. "Stormy Saxphone"),
+        // verify a real top track for `artist` via Deezer and seed YouTube Music from that song.
+        if (!best && artist && !title) {
+          try {
+            const dzResp = await fetchJsonWithTimeout(
+              `${DEEZER_API_BASE}/search/track?q=${encodeURIComponent(`artist:"${artist}"`)}&limit=6`
+            );
+            const dzData = (dzResp.ok ? (dzResp.data as { data?: Array<{ title?: string; artist?: { name?: string } }> }) : null)?.data ?? [];
+            const dzSong = dzData.find(
+              (item) => item?.title && item?.artist?.name && matchesArtistName(item.artist.name, artist)
+            );
+            if (dzSong?.title) {
+              const refined = await searchYouTubeMusicSongs(`${artist} ${dzSong.title}`, 6);
+              found = refined;
+              best =
+                refined.find((candidate) => matchesArtistName(String(candidate.artist || ''), artist)) ??
+                refined[0];
+            }
+          } catch {
+            // Fall through gracefully
+          }
+        }
+
+        if (!best && !artist) {
+          best = found[0];
+        }
+
         if (best && typeof best.youtubeVideoId === 'string') {
           resolvedVideoId = best.youtubeVideoId;
           matchedSeedTrack = best;
@@ -1563,6 +1593,134 @@ async function createApp() {
     }
   });
 
+  app.get('/api/deezer/related', async (req: Request, res: Response) => {
+    const artist = sanitizeQuery(req.query.artist);
+    const limit = clampLimit(req.query.limit, 5, 10);
+    if (!artist) {
+      res.json({ relatedArtists: [], tracks: [], online: true });
+      return;
+    }
+
+    const cacheKey = `related:${artist.toLowerCase()}:${limit}`;
+    const cached = deezerCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    try {
+      const searchResp = await fetchJsonWithTimeout(
+        `${DEEZER_API_BASE}/search/artist?q=${encodeURIComponent(artist)}&limit=6`
+      );
+      if (!searchResp.ok) {
+        res.status(502).json({ relatedArtists: [], tracks: [], online: false });
+        return;
+      }
+
+      const candidates =
+        (searchResp.data as {
+          data?: Array<{
+            id?: number;
+            name?: string;
+            picture_xl?: string;
+            picture_big?: string;
+            picture_medium?: string;
+            nb_fan?: number;
+          }>;
+        })?.data ?? [];
+
+      const exactMatches = candidates.filter((c) => c?.id && c?.name && matchesArtistName(c.name, artist));
+      exactMatches.sort((a, b) => (b.nb_fan || 0) - (a.nb_fan || 0));
+      const matched = exactMatches[0] ?? candidates.find((c) => Boolean(c?.id));
+      if (!matched?.id) {
+        res.json({ relatedArtists: [], tracks: [], online: true });
+        return;
+      }
+
+      const [relatedResp, seedTopResp] = await Promise.all([
+        fetchJsonWithTimeout(`${DEEZER_API_BASE}/artist/${matched.id}/related?limit=${limit + 3}`),
+        fetchJsonWithTimeout(`${DEEZER_API_BASE}/artist/${matched.id}/top?limit=5`),
+      ]);
+
+      const rawRelated =
+        (relatedResp.ok
+          ? (relatedResp.data as {
+              data?: Array<{
+                id?: number;
+                name?: string;
+                picture_xl?: string;
+                picture_big?: string;
+                picture_medium?: string;
+                nb_fan?: number;
+              }>;
+            })?.data
+          : undefined) ?? [];
+
+      const relatedArtists = rawRelated
+        .filter((r) => Boolean(r?.id && r?.name) && !matchesArtistName(String(r.name), artist))
+        .slice(0, limit)
+        .map((r) => {
+          const pic = r.picture_xl || r.picture_big || r.picture_medium || '';
+          const validPic =
+            pic && /^https:\/\//i.test(pic) && !/\/artist\/\/|\/artist\/d41d8cd98f00b204e9800998ecf8427e/i.test(pic)
+              ? pic
+              : undefined;
+          return {
+            id: Number(r.id),
+            name: String(r.name).trim(),
+            pictureUrl: validPic,
+          };
+        });
+
+      const relTrackResults = await Promise.all(
+        relatedArtists.slice(0, 4).map(async (rel) => {
+          try {
+            const topResp = await fetchJsonWithTimeout(`${DEEZER_API_BASE}/artist/${rel.id}/top?limit=3`);
+            if (!topResp.ok) return [] as Array<Record<string, unknown>>;
+            const rawTracks = (topResp.data as { data?: DeezerTrackRaw[] })?.data ?? [];
+            return rawTracks.map(mapDeezerTrack).filter(Boolean) as Array<Record<string, unknown>>;
+          } catch {
+            return [] as Array<Record<string, unknown>>;
+          }
+        })
+      );
+
+      const seedRawTracks = seedTopResp.ok
+        ? ((seedTopResp.data as { data?: DeezerTrackRaw[] })?.data ?? [])
+        : [];
+      const seedTracks = seedRawTracks.map(mapDeezerTrack).filter(Boolean) as Array<Record<string, unknown>>;
+
+      // Interleave seed & related artist tracks so playback mixes naturally
+      const mergedTracks: Array<Record<string, unknown>> = [];
+      const seenIds = new Set<string>();
+      const pushUnique = (item: Record<string, unknown> | undefined) => {
+        if (!item || typeof item.id !== 'string' || seenIds.has(item.id)) return;
+        seenIds.add(item.id);
+        mergedTracks.push(item);
+      };
+
+      const maxRounds = 4;
+      for (let round = 0; round < maxRounds; round += 1) {
+        pushUnique(seedTracks[round]);
+        for (const list of relTrackResults) {
+          pushUnique(list[round]);
+        }
+      }
+
+      const payload = {
+        relatedArtists: relatedArtists.map(({ name, pictureUrl }) => ({ name, pictureUrl })),
+        tracks: mergedTracks.slice(0, 14),
+        online: true,
+      };
+      if (payload.relatedArtists.length > 0 || payload.tracks.length > 0) {
+        deezerCache.set(cacheKey, payload);
+      }
+      res.json(payload);
+    } catch {
+      res.status(502).json({ relatedArtists: [], tracks: [], online: false });
+    }
+  });
+
   app.get('/api/deezer/album/:id', async (req: Request, res: Response) => {
     const id = String(req.params.id ?? '');
     if (!/^\d{1,15}$/.test(id)) {
@@ -1843,7 +2001,8 @@ async function createApp() {
         res.status(502).json({ artist: null, online: false });
         return;
       }
-      const raw = (resp.data as { artists?: Array<Record<string, unknown>> | null })?.artists?.[0];
+      const candidates = (resp.data as { artists?: Array<Record<string, unknown>> | null })?.artists;
+      const raw = pickMatchingAudioDbArtist(candidates, name);
       if (!raw || typeof raw !== 'object') {
         const empty = { artist: null, online: true };
         audioDbCache.set(cacheKey, empty);
@@ -2812,6 +2971,76 @@ async function createApp() {
     }
   });
 
+  // ── 17. Shareable Vesper Playlist Store (POST /api/playlists/share, GET /api/playlists/share/:id) ─
+  const SHARED_PLAYLISTS_FILE = path.resolve(__dirname, '.vesper-shared-playlists.json');
+  const MAX_SHARED_PLAYLISTS = 500;
+  const sharedPlaylistsStore = new Map<string, SharedPlaylistPayload>();
+
+  try {
+    if (fs.existsSync(SHARED_PLAYLISTS_FILE)) {
+      const rawDisk = JSON.parse(fs.readFileSync(SHARED_PLAYLISTS_FILE, 'utf8'));
+      if (Array.isArray(rawDisk)) {
+        for (const item of rawDisk) {
+          const valid = sanitizeSharedPlaylistPayload(item);
+          if (valid) sharedPlaylistsStore.set(valid.id, valid);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: start with an empty in-memory store if file is unreadable
+  }
+
+  const persistSharedPlaylistsToDisk = (): void => {
+    try {
+      const serialized = JSON.stringify(Array.from(sharedPlaylistsStore.values()).slice(-MAX_SHARED_PLAYLISTS));
+      fs.writeFile(SHARED_PLAYLISTS_FILE, serialized, 'utf8', () => {});
+    } catch {
+      // Ignore disk write errors
+    }
+  };
+
+  app.post('/api/playlists/share', express.json({ limit: '512kb' }), (req: Request, res: Response) => {
+    const cleanInput = sanitizeSharedPlaylistInput(req.body);
+    if (!cleanInput || cleanInput.tracks.length === 0) {
+      res.status(400).json({ error: 'Add at least one track before creating a share link.' });
+      return;
+    }
+
+    let shareId = `vp_${crypto.randomBytes(6).toString('base64url')}`;
+    while (sharedPlaylistsStore.has(shareId)) {
+      shareId = `vp_${crypto.randomBytes(6).toString('base64url')}`;
+    }
+
+    const payload: SharedPlaylistPayload = {
+      id: shareId,
+      createdAt: new Date().toISOString(),
+      ...cleanInput,
+    };
+
+    if (sharedPlaylistsStore.size >= MAX_SHARED_PLAYLISTS) {
+      const oldestKey = sharedPlaylistsStore.keys().next().value;
+      if (oldestKey !== undefined) sharedPlaylistsStore.delete(oldestKey);
+    }
+    sharedPlaylistsStore.set(shareId, payload);
+    persistSharedPlaylistsToDisk();
+
+    res.status(201).json({ shareId, playlist: payload });
+  });
+
+  app.get('/api/playlists/share/:id', (req: Request, res: Response) => {
+    const shareId = String(req.params.id || '').trim();
+    if (!SHARE_ID_REGEX.test(shareId)) {
+      res.status(400).json({ error: 'Invalid shared playlist ID.' });
+      return;
+    }
+    const found = sharedPlaylistsStore.get(shareId);
+    if (!found) {
+      res.status(404).json({ error: 'Shared playlist link not found or expired.' });
+      return;
+    }
+    res.json({ playlist: found });
+  });
+
   app.get('/api/party/exists/:code', (req: Request, res: Response) => {
     const code = String(req.params.code || '');
     res.json({ exists: partyRoomExists(code) });
@@ -2822,11 +3051,18 @@ async function createApp() {
     res.status(404).json({ error: 'API route not found.' });
   });
 
+  const httpServer = http.createServer(app);
+  attachPartyWebSocketServer(httpServer);
+
   // Serve Vite dev middleware in development or built static dist/ in production
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2839,9 +3075,6 @@ async function createApp() {
       });
     }
   }
-
-  const httpServer = http.createServer(app);
-  attachPartyWebSocketServer(httpServer);
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Vesper server listening on http://localhost:${PORT}`);

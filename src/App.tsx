@@ -111,13 +111,23 @@ import {
   DeletePlaylistModal,
   ImportCsvModal,
   LinkUnmatchedModal,
+  SharePlaylistModal,
+  SharedPlaylistPreviewModal,
   SpotifyHandoffModal,
 } from './components/Modals';
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 import { YouTubeMiniDock } from './components/YouTubeMiniDock';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PartyDrawer } from './components/PartyDrawer';
+import {
+  PartyDrawer,
+  type PartyCreateSourceOptions,
+  type PartyLoadPlaylistOptions,
+} from './components/PartyDrawer';
 import { partyClient, type PartyConnectionStatus } from './services/partyClient';
+import {
+  checkSpotifyPlaylistUpdates,
+  importFromSpotifyUrl,
+} from './services/spotifyImportService';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   clearAllOfflineMedia,
@@ -142,6 +152,21 @@ import {
   type CloudUserInfo,
 } from './utils/cloudSync';
 import {
+  isPlaylistDueForSync,
+  mergeSyncedPlaylistTracks,
+  normalizePlaylistSyncInterval,
+} from './utils/playlistSync';
+import {
+  buildSharedPlaylistUrl,
+  extractSharedPlaylistIdFromInput,
+  extractSharedPlaylistIdFromSearch,
+  materializeSharedPlaylist,
+  playlistToShareRequest,
+  SHARED_PLAYLIST_QUERY_PARAM,
+  sharedTrackToTrack,
+  type SharedPlaylistPayload,
+} from './utils/playlistShare';
+import {
   buildMergedOfflineTrack,
   formatBytes,
   isTrackAvailableOffline,
@@ -160,6 +185,7 @@ import {
   type PartyReactionEmoji,
   type PartyRoomState,
   type PartySyncSnapshot,
+  type PartyTrack,
 } from './utils/partySync';
 
 const PLAY_COUNTS_KEY = 'vesper_play_counts_v1';
@@ -278,6 +304,24 @@ export default function App() {
   const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
   const [playCounts, setPlayCounts] = useState<Record<string, number>>(() => loadPlayCounts());
   const [deletePlaylistTarget, setDeletePlaylistTarget] = useState<Playlist | null>(null);
+  const [sharePlaylistTarget, setSharePlaylistTarget] = useState<{ playlist: Playlist; tracks: Track[] } | null>(null);
+  const [sharePlaylistUrl, setSharePlaylistUrl] = useState<string | null>(null);
+  const [sharePlaylistLoading, setSharePlaylistLoading] = useState(false);
+  const [sharePlaylistError, setSharePlaylistError] = useState<string | null>(null);
+  const [sharePlaylistAuthor, setSharePlaylistAuthor] = useState<string>(() => loadPartyDisplayName());
+  const [incomingSharedState, setIncomingSharedState] = useState<{
+    open: boolean;
+    shared: SharedPlaylistPayload | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    open: false,
+    shared: null,
+    loading: false,
+    error: null,
+  });
+  const [syncingPlaylistId, setSyncingPlaylistId] = useState<string | null>(null);
+  const syncingPlaylistRef = useRef<string | null>(null);
   const [clearOfflineConfirmTarget, setClearOfflineConfirmTarget] = useState<
     (ClearOfflineConfirmTarget & { trackIds?: string[]; playlistId?: string }) | null
   >(null);
@@ -1679,11 +1723,62 @@ export default function App() {
     [startEngineForTrack, effectiveOffline]
   );
 
+  const clearSharedPlaylistQueryParam = useCallback(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has(SHARED_PLAYLIST_QUERY_PARAM) || url.searchParams.has('playlistShare')) {
+        url.searchParams.delete(SHARED_PLAYLIST_QUERY_PARAM);
+        url.searchParams.delete('playlistShare');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore history errors
+    }
+  }, []);
+
   useEffect(() => {
     const inviteCode = extractPartyCodeFromSearch(window.location.search);
     if (inviteCode) {
       setPartyInitialJoinCode(inviteCode);
       setPartyOpen(true);
+    }
+
+    const shareId = extractSharedPlaylistIdFromSearch(window.location.search);
+    if (shareId) {
+      let cancelled = false;
+      setIncomingSharedState({ open: true, shared: null, loading: true, error: null });
+      fetch(`/api/playlists/share/${encodeURIComponent(shareId)}`, {
+        headers: { Accept: 'application/json' },
+      })
+        .then(async (resp) => {
+          const body = (await resp.json().catch(() => null)) as
+            | { playlist?: SharedPlaylistPayload; error?: string }
+            | null;
+          if (!resp.ok || !body?.playlist) {
+            throw new Error(body?.error || 'Shared playlist link not found or expired.');
+          }
+          if (!cancelled) {
+            setIncomingSharedState({
+              open: true,
+              shared: body.playlist,
+              loading: false,
+              error: null,
+            });
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setIncomingSharedState({
+              open: true,
+              shared: null,
+              loading: false,
+              error: err instanceof Error ? err.message : 'Could not load shared playlist.',
+            });
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
     }
   }, []);
 
@@ -1734,11 +1829,189 @@ export default function App() {
     savePartyDisplayName(name);
   };
 
-  const handleCreateParty = (hostOnly: boolean, roomName?: string) => {
+  const resolvePlaylistToPartyTracks = useCallback(
+    async (opts: {
+      source: 'playlist' | 'link';
+      playlistId?: string;
+      playlistUrl?: string;
+    }): Promise<{
+      ok: boolean;
+      playlistName: string;
+      partyTracks: PartyTrack[];
+      message: string;
+    }> => {
+      const convertTracksForParty = async (
+        sourceTracks: Track[],
+        label: string
+      ): Promise<{ ok: boolean; playlistName: string; partyTracks: PartyTrack[]; message: string }> => {
+        let working = sourceTracks;
+        const unmatched = working.filter((t) => !t.playable && t.source === 'imported');
+        if (unmatched.length > 0 && !effectiveOffline) {
+          try {
+            const summary = await autoMatchUnmatchedTracks(unmatched.slice(0, 20), tracksRef.current);
+            if (summary.matches.length > 0) {
+              const matchMap = new Map(summary.matches.map((m) => [m.unmatchedId, m.matchedTrack]));
+              working = working.map((t) => {
+                const hit = matchMap.get(t.id);
+                return hit ? musicService.linkUnmatchedTrack(t, { mode: 'audius', matchedTrack: hit }) : t;
+              });
+              const resolvedList = working.filter((t) => matchMap.has(t.id));
+              if (resolvedList.length > 0) {
+                setTracks((prev) => {
+                  const byId = new Map(resolvedList.map((r) => [r.id, r]));
+                  return prev.map((t) => byId.get(t.id) ?? t);
+                });
+              }
+            }
+          } catch {
+            // Continue with already-playable tracks
+          }
+        }
+
+        const localOnlyCount = working.filter((t) => t.source === 'local').length;
+        const converted: PartyTrack[] = [];
+        const seen = new Set<string>();
+        for (const t of working) {
+          const pt = trackToPartyTrack(t);
+          if (!pt || seen.has(pt.id)) continue;
+          seen.add(pt.id);
+          converted.push(pt);
+          if (converted.length >= 50) break;
+        }
+
+        if (converted.length === 0) {
+          return {
+            ok: false,
+            playlistName: label,
+            partyTracks: [],
+            message:
+              localOnlyCount > 0
+                ? 'Local-only audio files cannot play for remote party guests.'
+                : 'No playable online tracks were found in that playlist.',
+          };
+        }
+
+        const skippedNote =
+          localOnlyCount > 0 ? ` (${localOnlyCount} local file${localOnlyCount === 1 ? '' : 's'} skipped)` : '';
+        return {
+          ok: true,
+          playlistName: label,
+          partyTracks: converted,
+          message: `Ready: ${converted.length} tracks from "${label}"${skippedNote}.`,
+        };
+      };
+
+      if (opts.source === 'playlist') {
+        const pl = playlistsRef.current.find((p) => p.id === opts.playlistId);
+        if (!pl) {
+          return { ok: false, playlistName: 'Playlist', partyTracks: [], message: 'Choose a playlist first.' };
+        }
+        const byId = new Map(tracksRef.current.map((t) => [t.id, t]));
+        const plTracks = pl.trackIds.map((id) => byId.get(id)).filter((t): t is Track => Boolean(t));
+        return convertTracksForParty(plTracks, pl.name);
+      }
+
+      const rawUrl = (opts.playlistUrl || '').trim();
+      if (!rawUrl) {
+        return { ok: false, playlistName: 'Playlist Link', partyTracks: [], message: 'Paste a playlist link first.' };
+      }
+
+      const shareId = extractSharedPlaylistIdFromInput(rawUrl);
+      if (shareId) {
+        try {
+          const resp = await fetch(`/api/playlists/share/${encodeURIComponent(shareId)}`, {
+            headers: { Accept: 'application/json' },
+          });
+          const body = (await resp.json().catch(() => null)) as
+            | { playlist?: SharedPlaylistPayload; error?: string }
+            | null;
+          if (!resp.ok || !body?.playlist) {
+            return {
+              ok: false,
+              playlistName: 'Shared Playlist',
+              partyTracks: [],
+              message: body?.error || 'Shared playlist link not found or expired.',
+            };
+          }
+          const resolvedTracks = body.playlist.tracks.map(sharedTrackToTrack);
+          handleAddOnlineTracks(resolvedTracks.filter((t) => t.playable));
+          return convertTracksForParty(resolvedTracks, body.playlist.name);
+        } catch {
+          return {
+            ok: false,
+            playlistName: 'Shared Playlist',
+            partyTracks: [],
+            message: 'Could not reach the shared playlist service.',
+          };
+        }
+      }
+
+      if (effectiveOffline) {
+        return {
+          ok: false,
+          playlistName: 'Spotify Link',
+          partyTracks: [],
+          message: 'Turn off Offline Mode to load an online playlist link.',
+        };
+      }
+
+      const result = await importFromSpotifyUrl(rawUrl, tracksRef.current);
+      if (result.error || !result.preview) {
+        return {
+          ok: false,
+          playlistName: 'Spotify Playlist',
+          partyTracks: [],
+          message: result.error || 'Could not resolve tracks from that playlist link.',
+        };
+      }
+
+      if (result.matchedNewTracks.length > 0) {
+        handleAddOnlineTracks(result.matchedNewTracks);
+      }
+      const matchedTracks = result.preview.results
+        .map((r) => r.matchedTrack)
+        .filter((t): t is Track => Boolean(t && t.playable));
+      return convertTracksForParty(matchedTracks, result.metadata?.name || 'Spotify Playlist');
+    },
+    [effectiveOffline, handleAddOnlineTracks]
+  );
+
+  const handleCreateParty = async (
+    hostOnly: boolean,
+    roomName?: string,
+    source?: PartyCreateSourceOptions
+  ) => {
     const safeName = partyDisplayName.trim() || 'Host';
     savePartyDisplayName(safeName);
     setPartyDisplayName(safeName);
     setPartyError(null);
+
+    if (source && (source.mode === 'playlist' || source.mode === 'link')) {
+      const resolved = await resolvePlaylistToPartyTracks({
+        source: source.mode,
+        playlistId: source.playlistId,
+        playlistUrl: source.playlistUrl,
+      });
+      if (!resolved.ok || resolved.partyTracks.length === 0) {
+        setPartyError(resolved.message);
+        showToast(resolved.message);
+        return;
+      }
+      const [firstTrack, ...restTracks] = resolved.partyTracks;
+      partyClient.createRoom({
+        displayName: safeName,
+        roomName: roomName || resolved.playlistName || `${safeName}'s Party`,
+        hostOnly,
+        initialTrack: firstTrack,
+        initialQueue: restTracks.slice(0, 50),
+        positionSec: 0,
+        isPlaying: true,
+        playbackRate,
+      });
+      showToast(`Started party with "${resolved.playlistName}".`);
+      return;
+    }
+
     const initialTrack = trackToPartyTrack(currentTrack);
     const initialQueue = queueTracks
       .filter((t) => !initialTrack || t.id !== initialTrack.id)
@@ -1756,6 +2029,33 @@ export default function App() {
       playbackRate,
     });
   };
+
+  const handleLoadPlaylistToParty = useCallback(
+    async (opts: PartyLoadPlaylistOptions): Promise<{ ok: boolean; message: string }> => {
+      if (!partyRoomRef.current) {
+        return { ok: false, message: 'Join or start a listening party first.' };
+      }
+      const resolved = await resolvePlaylistToPartyTracks({
+        source: opts.source,
+        playlistId: opts.playlistId,
+        playlistUrl: opts.playlistUrl,
+      });
+      if (!resolved.ok || resolved.partyTracks.length === 0) {
+        return { ok: false, message: resolved.message };
+      }
+      const sent = partyClient.sendQueueBatch(resolved.partyTracks, opts.mode, resolved.playlistName);
+      if (!sent) {
+        return { ok: false, message: 'Party connection is reconnecting. Try again in a moment.' };
+      }
+      const actionMsg =
+        opts.mode === 'play_now'
+          ? `Started "${resolved.playlistName}" (${resolved.partyTracks.length} tracks).`
+          : `Sent ${resolved.partyTracks.length} tracks from "${resolved.playlistName}" to queue.`;
+      showToast(actionMsg);
+      return { ok: true, message: actionMsg };
+    },
+    [resolvePlaylistToPartyTracks, showToast]
+  );
 
   const handleJoinParty = (code: string) => {
     const safeName = partyDisplayName.trim() || 'Guest';
@@ -2523,6 +2823,249 @@ export default function App() {
     );
   };
 
+  const createShareLinkForPlaylist = useCallback(
+    async (playlist: Playlist, orderedTracks: Track[], authorName?: string) => {
+      if (orderedTracks.length === 0) {
+        setSharePlaylistError('Add at least one track before sharing.');
+        return;
+      }
+      setSharePlaylistLoading(true);
+      setSharePlaylistError(null);
+      try {
+        const requestBody = playlistToShareRequest(playlist, orderedTracks, authorName);
+        const resp = await fetch('/api/playlists/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        });
+        const body = (await resp.json().catch(() => null)) as
+          | { shareId?: string; error?: string }
+          | null;
+        if (!resp.ok || !body?.shareId) {
+          throw new Error(body?.error || 'Could not generate share link.');
+        }
+        const url = buildSharedPlaylistUrl(
+          `${window.location.origin}${window.location.pathname}`,
+          body.shareId
+        );
+        setSharePlaylistUrl(url);
+      } catch (err) {
+        setSharePlaylistError(err instanceof Error ? err.message : 'Could not create playlist link.');
+      } finally {
+        setSharePlaylistLoading(false);
+      }
+    },
+    []
+  );
+
+  const handleOpenSharePlaylist = useCallback(
+    (playlist: Playlist, orderedTracks: Track[]) => {
+      const defaultAuthor = sharePlaylistAuthor || partyDisplayName || user?.displayName || '';
+      if (defaultAuthor && !sharePlaylistAuthor) setSharePlaylistAuthor(defaultAuthor);
+      setSharePlaylistTarget({ playlist, tracks: orderedTracks });
+      setSharePlaylistUrl(null);
+      setSharePlaylistError(null);
+      void createShareLinkForPlaylist(playlist, orderedTracks, defaultAuthor);
+    },
+    [createShareLinkForPlaylist, partyDisplayName, sharePlaylistAuthor, user?.displayName]
+  );
+
+  const handleSaveSharedPlaylist = useCallback(
+    (shared: SharedPlaylistPayload, autoPlay = false) => {
+      const { playlist, newTracks } = materializeSharedPlaylist(shared, tracksRef.current);
+      if (newTracks.length > 0) {
+        setTracks((prev) => {
+          const seen = new Set(prev.map((t) => t.id));
+          const toAdd = newTracks.filter((t) => !seen.has(t.id));
+          return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+        });
+      }
+      setPlaylists((prev) => [playlist, ...prev]);
+      setIncomingSharedState({ open: false, shared: null, loading: false, error: null });
+      clearSharedPlaylistQueryParam();
+      navigate({ view: 'playlist', playlistId: playlist.id });
+
+      if (autoPlay) {
+        const mergedMap = new Map(tracksRef.current.map((t) => [t.id, t]));
+        for (const t of newTracks) mergedMap.set(t.id, t);
+        const playable = playlist.trackIds
+          .map((id) => mergedMap.get(id))
+          .filter((t): t is Track => Boolean(t && t.playable));
+        if (playable[0]) {
+          playTrack(playable[0], playable, playlist.name);
+        } else {
+          showToast(`Saved "${playlist.name}". Click Auto-Match to find online streams.`);
+        }
+        return;
+      }
+
+      showToast(`Saved shared playlist "${playlist.name}" (${playlist.trackIds.length} tracks).`);
+    },
+    [clearSharedPlaylistQueryParam, navigate, playTrack, showToast]
+  );
+
+  const handleStartPartyWithPlaylistTarget = useCallback(
+    async (playlist: Playlist, orderedTracks: Track[], label?: string) => {
+      let working = orderedTracks;
+      const unmatched = working.filter((t) => !t.playable && t.source === 'imported');
+      if (unmatched.length > 0 && !effectiveOffline) {
+        try {
+          const summary = await autoMatchUnmatchedTracks(unmatched.slice(0, 20), tracksRef.current);
+          if (summary.matches.length > 0) {
+            const matchMap = new Map(summary.matches.map((m) => [m.unmatchedId, m.matchedTrack]));
+            working = working.map((t) => {
+              const hit = matchMap.get(t.id);
+              return hit ? musicService.linkUnmatchedTrack(t, { mode: 'audius', matchedTrack: hit }) : t;
+            });
+          }
+        } catch {
+          // Continue with already-playable tracks
+        }
+      }
+      handleAddOnlineTracks(working.filter((t) => t.playable));
+      const ptList = working
+        .map((t) => trackToPartyTrack(t))
+        .filter((pt): pt is PartyTrack => Boolean(pt))
+        .slice(0, 50);
+
+      if (ptList.length === 0) {
+        showToast('No playable online tracks in that playlist yet.');
+        return;
+      }
+
+      setSharePlaylistTarget(null);
+      setIncomingSharedState({ open: false, shared: null, loading: false, error: null });
+      clearSharedPlaylistQueryParam();
+
+      if (partyRoomRef.current) {
+        partyClient.sendQueueBatch(ptList, 'play_now', label || playlist.name);
+        setPartyOpen(true);
+        showToast(`Loaded "${label || playlist.name}" into your listening party.`);
+        return;
+      }
+
+      const safeName = partyDisplayName.trim() || user?.displayName || 'Host';
+      savePartyDisplayName(safeName);
+      setPartyDisplayName(safeName);
+      const [first, ...rest] = ptList;
+      partyClient.createRoom({
+        displayName: safeName,
+        roomName: label || playlist.name,
+        hostOnly: false,
+        initialTrack: first,
+        initialQueue: rest,
+        positionSec: 0,
+        isPlaying: true,
+        playbackRate,
+      });
+      setPartyOpen(true);
+    },
+    [clearSharedPlaylistQueryParam, effectiveOffline, handleAddOnlineTracks, partyDisplayName, playbackRate, showToast, user?.displayName]
+  );
+
+  const handleCheckPlaylistUpdates = useCallback(
+    async (playlistId: string, silent = false) => {
+      if (syncingPlaylistRef.current || effectiveOffline) return;
+      const target = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!target || !target.sourceUrl || !target.sourceUrl.includes('/playlist/')) {
+        if (!silent) showToast('This playlist has no Spotify source link to sync.');
+        return;
+      }
+
+      syncingPlaylistRef.current = playlistId;
+      setSyncingPlaylistId(playlistId);
+      try {
+        const byId = new Map(tracksRef.current.map((t) => [t.id, t]));
+        const existingTracks = target.trackIds
+          .map((id) => byId.get(id))
+          .filter((t): t is Track => Boolean(t));
+        const res = await checkSpotifyPlaylistUpdates(target.sourceUrl, existingTracks, tracksRef.current);
+        if (res.error) {
+          if (!silent) showToast(res.error);
+          return;
+        }
+
+        let addedTrackIds: string[] = [];
+        if (res.preview && res.addedRows.length > 0) {
+          const existingIds = new Set(tracksRef.current.map((t) => t.id));
+          const additions = res.matchedNewTracks.filter((t) => !existingIds.has(t.id));
+          const baseTracks = additions.length > 0 ? [...tracksRef.current, ...additions] : tracksRef.current;
+          const materialized = musicService.materializeImport(res.preview, baseTracks);
+          const allNewTracks = [...additions, ...materialized.newTracks];
+          if (allNewTracks.length > 0) {
+            setTracks((prev) => {
+              const seen = new Set(prev.map((t) => t.id));
+              const append = allNewTracks.filter((t) => !seen.has(t.id));
+              return append.length > 0 ? [...prev, ...append] : prev;
+            });
+          }
+          addedTrackIds = materialized.playlist.trackIds;
+        }
+
+        setPlaylists((prev) =>
+          prev.map((pl) =>
+            pl.id === playlistId
+              ? {
+                  ...pl,
+                  trackIds:
+                    addedTrackIds.length > 0
+                      ? mergeSyncedPlaylistTracks(pl.trackIds, addedTrackIds)
+                      : pl.trackIds,
+                  lastSyncedAt: res.checkedAt,
+                  updatedAt:
+                    addedTrackIds.length > 0 ? new Date().toISOString().slice(0, 10) : pl.updatedAt,
+                }
+              : pl
+          )
+        );
+
+        if (addedTrackIds.length > 0) {
+          showToast(
+            `Synced "${target.name}" — added ${addedTrackIds.length} new ${addedTrackIds.length === 1 ? 'track' : 'tracks'}.`
+          );
+        } else if (!silent) {
+          showToast(`"${target.name}" is up to date.`);
+        }
+      } finally {
+        syncingPlaylistRef.current = null;
+        setSyncingPlaylistId(null);
+      }
+    },
+    [effectiveOffline, showToast]
+  );
+
+  const handleTogglePlaylistAutoSync = useCallback(
+    (playlistId: string, enabled: boolean) => {
+      setPlaylists((prev) =>
+        prev.map((pl) => (pl.id === playlistId ? { ...pl, autoSync: enabled } : pl))
+      );
+      showToast(enabled ? 'Spotify playlist auto-sync enabled.' : 'Spotify playlist auto-sync paused.');
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    if (!hydrated || effectiveOffline || settings.playlistSyncIntervalMin <= 0) return;
+    const runDueCheck = () => {
+      if (syncingPlaylistRef.current) return;
+      const nowMs = Date.now();
+      const due = playlistsRef.current.find(
+        (pl) =>
+          pl.origin === 'spotify_link' &&
+          isPlaylistDueForSync(pl, nowMs, settings.playlistSyncIntervalMin)
+      );
+      if (due) {
+        void handleCheckPlaylistUpdates(due.id, true);
+      }
+    };
+    const initialTimer = window.setTimeout(runDueCheck, 6000);
+    const interval = window.setInterval(runDueCheck, 60_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+    };
+  }, [hydrated, effectiveOffline, settings.playlistSyncIntervalMin, handleCheckPlaylistUpdates]);
+
   const handleAddLocalTracks = (newTracks: Track[]) => {
     setTracks((prev) => [...newTracks, ...prev]);
     navigate({ view: 'library', sourceFilter: 'local' });
@@ -3109,6 +3652,10 @@ export default function App() {
               ...prev,
               crossfadeSec: lib.settings.crossfadeSec ?? prev.crossfadeSec,
               autoplay: lib.settings.autoPlayNext ?? prev.autoplay,
+              playlistSyncIntervalMin:
+                lib.settings.playlistSyncIntervalMin !== undefined
+                  ? normalizePlaylistSyncInterval(lib.settings.playlistSyncIntervalMin)
+                  : prev.playlistSyncIntervalMin,
             }));
           }
         }
@@ -3156,6 +3703,7 @@ export default function App() {
           offlineMode: settings.offlineMode,
           startScreen,
           lyricsOffsetSec: activeLyricsOffsetSec,
+          playlistSyncIntervalMin: settings.playlistSyncIntervalMin,
         });
         cloudCreatedAtCacheRef.current = await saveCloudLibraryState(
           statePayload,
@@ -3255,6 +3803,7 @@ export default function App() {
         offlineMode: settings.offlineMode,
         startScreen,
         lyricsOffsetSec: activeLyricsOffsetSec,
+        playlistSyncIntervalMin: settings.playlistSyncIntervalMin,
       });
       cloudCreatedAtCacheRef.current = await saveCloudLibraryState(
         statePayload,
@@ -3455,6 +4004,7 @@ export default function App() {
                 onSmartShufflePlay={handleSmartShufflePlay}
                 onNavigate={navigate}
                 onOpenSpotify={setSpotifyTrack}
+                onOpenAlbumForTrack={handleOpenAlbumForTrack}
                 onMoreLikeThis={(t) => void handleMoreLikeThis(t)}
               />
             )}
@@ -3480,6 +4030,7 @@ export default function App() {
                 onOpenSpotify={setSpotifyTrack}
                 onLinkTrack={setLinkTrackTarget}
                 onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
+                onOpenAlbumForTrack={handleOpenAlbumForTrack}
                 onNavigate={navigate}
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
@@ -3519,6 +4070,8 @@ export default function App() {
                 onClearOfflineTracks={requestClearAllOfflineTracks}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
                 downloadingTrackId={downloadingTrackId}
+                onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+                onOpenAlbumForTrack={handleOpenAlbumForTrack}
               />
             )}
 
@@ -3537,6 +4090,7 @@ export default function App() {
                   navigate({ view: 'explore' });
                 }}
                 onAddOnlineTracks={handleAddOnlineTracks}
+                onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
               />
             )}
 
@@ -3550,6 +4104,7 @@ export default function App() {
                 isPlaying={isPlaying}
                 onBack={goBack}
                 onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
+                onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
                 onSmartShufflePlay={handleSmartShufflePlay}
@@ -3605,6 +4160,12 @@ export default function App() {
                 isEphemeralMix={currentRoute.view === 'mix'}
                 mixTracks={currentRoute.view === 'mix' ? currentRoute.tracks : undefined}
                 onSaveMixToLibrary={handleSaveMixToLibrary}
+                onSharePlaylist={handleOpenSharePlaylist}
+                onCheckPlaylistUpdates={(id) => void handleCheckPlaylistUpdates(id)}
+                onTogglePlaylistAutoSync={handleTogglePlaylistAutoSync}
+                syncingPlaylistId={syncingPlaylistId}
+                onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+                onOpenAlbumForTrack={handleOpenAlbumForTrack}
               />
             )}
 
@@ -3634,6 +4195,7 @@ export default function App() {
                 onOpenSpotify={setSpotifyTrack}
                 onLinkTrack={setLinkTrackTarget}
                 onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
+                onOpenAlbumForTrack={handleOpenAlbumForTrack}
                 onNavigate={navigate}
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
@@ -3699,6 +4261,7 @@ export default function App() {
               isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
               onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
               onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+              onOpenAlbum={handleOpenAlbumForTrack}
               onTabChange={setRightPanelTab}
               onClose={() => setRightPanelOpen(false)}
               onSeek={handleSeek}
@@ -3895,6 +4458,55 @@ export default function App() {
         />
       )}
 
+      {sharePlaylistTarget && (
+        <SharePlaylistModal
+          playlist={sharePlaylistTarget.playlist}
+          tracks={sharePlaylistTarget.tracks}
+          shareUrl={sharePlaylistUrl}
+          loading={sharePlaylistLoading}
+          error={sharePlaylistError}
+          sharedBy={sharePlaylistAuthor}
+          onSharedByChange={setSharePlaylistAuthor}
+          onCreateLink={() =>
+            void createShareLinkForPlaylist(
+              sharePlaylistTarget.playlist,
+              sharePlaylistTarget.tracks,
+              sharePlaylistAuthor
+            )
+          }
+          onStartParty={() =>
+            void handleStartPartyWithPlaylistTarget(
+              sharePlaylistTarget.playlist,
+              sharePlaylistTarget.tracks
+            )
+          }
+          onClose={() => setSharePlaylistTarget(null)}
+        />
+      )}
+
+      {incomingSharedState.open && (
+        <SharedPlaylistPreviewModal
+          shared={incomingSharedState.shared}
+          loading={incomingSharedState.loading}
+          error={incomingSharedState.error}
+          onSaveToPlaylists={(shared) => handleSaveSharedPlaylist(shared, false)}
+          onPlayNow={(shared) => handleSaveSharedPlaylist(shared, true)}
+          onStartParty={(shared) => {
+            const { playlist, newTracks } = materializeSharedPlaylist(shared, tracksRef.current);
+            const merged = [...tracksRef.current, ...newTracks];
+            const byId = new Map(merged.map((t) => [t.id, t]));
+            const ordered = playlist.trackIds
+              .map((id) => byId.get(id))
+              .filter((t): t is Track => Boolean(t));
+            void handleStartPartyWithPlaylistTarget(playlist, ordered, shared.name);
+          }}
+          onClose={() => {
+            setIncomingSharedState({ open: false, shared: null, loading: false, error: null });
+            clearSharedPlaylistQueryParam();
+          }}
+        />
+      )}
+
       {clearOfflineConfirmTarget && (
         <ClearOfflineModal
           target={clearOfflineConfirmTarget}
@@ -3923,6 +4535,7 @@ export default function App() {
         displayName={partyDisplayName}
         initialJoinCode={partyInitialJoinCode}
         currentTrack={currentTrack}
+        playlists={playlists}
         errorMessage={partyError}
         onDisplayNameChange={handlePartyDisplayNameChange}
         onCreateParty={handleCreateParty}
@@ -3945,6 +4558,7 @@ export default function App() {
         onKickMember={(targetMemberId) => partyClient.sendKick(targetMemberId)}
         onSearchTracks={handlePartySearchTracks}
         onQueueTrack={handleQueueTrackToParty}
+        onLoadPlaylistToParty={handleLoadPlaylistToParty}
         onSaveQueueAsPlaylist={handleSavePartyQueueAsPlaylist}
         onSendChat={(text) => partyClient.sendChat(text)}
         onSendReaction={handlePartyReaction}

@@ -21,6 +21,7 @@ import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/fo
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
 import { theAudioDbService } from '../services/theAudioDbService';
+import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 
 const RIGHT_PANEL_STORAGE_KEY = 'vesper_right_panel_state_v1';
@@ -93,6 +94,7 @@ interface RightPanelProps {
   isLiked?: boolean;
   onToggleLike?: () => void;
   onOpenArtist?: (artistName: string) => void;
+  onOpenAlbum?: (track: Track) => void;
   onTabChange: (tab: RightPanelTab) => void;
   onClose: () => void;
   onSeek: (sec: number) => void;
@@ -122,6 +124,7 @@ export function RightPanel({
   isLiked = false,
   onToggleLike,
   onOpenArtist,
+  onOpenAlbum,
   onTabChange,
   onClose,
   onSeek,
@@ -599,22 +602,26 @@ export function RightPanel({
               {/* Track Title, Artist & Favorite Toggle */}
               <div className="flex items-start justify-between gap-3 pt-0.5">
                 <div className="min-w-0 flex-1">
-                  <h2 className="line-clamp-2 font-display text-[20px] leading-[1.15] font-bold tracking-tight text-[#FCFCFC]">
-                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
-                  </h2>
-                  {onOpenArtist && primaryArtistName ? (
+                  {onOpenAlbum && !currentTrack.isLive ? (
                     <button
                       type="button"
-                      onClick={() => onOpenArtist(primaryArtistName)}
-                      className="mt-1 block max-w-full truncate text-left text-[13.5px] font-medium text-[#A8A8B2] transition-colors hover:text-[#FCFCFC] hover:underline"
+                      onClick={() => onOpenAlbum(currentTrack)}
+                      className="line-clamp-2 cursor-pointer text-left font-display text-[20px] leading-[1.15] font-bold tracking-tight text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
                     >
-                      {formatDisplayArtist(currentTrack.artist)}
+                      {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
                     </button>
                   ) : (
-                    <p className="mt-1 truncate text-[13.5px] font-medium text-[#A8A8B2]">
-                      {formatDisplayArtist(currentTrack.artist)}
-                    </p>
+                    <h2 className="line-clamp-2 font-display text-[20px] leading-[1.15] font-bold tracking-tight text-[#FCFCFC]">
+                      {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
+                    </h2>
                   )}
+                  <div className="mt-1 truncate text-[13.5px] font-medium text-[#A8A8B2]">
+                    {onOpenArtist && !currentTrack.isLive ? (
+                      <ArtistLinks artist={currentTrack.artist} onOpenArtist={onOpenArtist} />
+                    ) : (
+                      formatDisplayArtist(currentTrack.artist)
+                    )}
+                  </div>
                 </div>
 
                 {onToggleLike && (
@@ -805,13 +812,19 @@ export function RightPanel({
                   {currentTrack.title}
                 </p>
                 <div className="mt-0.5 flex items-center justify-between gap-2">
-                  <p className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-[#7e7e88]">
-                    <span className="truncate">{currentTrack.artist}</span>
+                  <div className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-[#7e7e88]">
+                    <span className="min-w-0 truncate">
+                      {onOpenArtist && !currentTrack.isLive ? (
+                        <ArtistLinks artist={currentTrack.artist} onOpenArtist={onOpenArtist} />
+                      ) : (
+                        currentTrack.artist
+                      )}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="shrink-0 font-mono tabular-nums">
                       {formatTime(currentTrack.durationSec)}
                     </span>
-                  </p>
+                  </div>
                   {onAdjustLyricsOffset && (
                     <div
                       className="flex shrink-0 items-center gap-0.5 rounded-full bg-[#16161d] px-1 py-0.5"
@@ -939,7 +952,13 @@ export function RightPanel({
                   <p className="truncate text-[14px] font-semibold text-[#F06078]">
                     {currentTrack.title}
                   </p>
-                  <p className="truncate text-[12.5px] text-[#9898a2]">{currentTrack.artist}</p>
+                  <div className="truncate text-[12.5px] text-[#9898a2]">
+                    {onOpenArtist && !currentTrack.isLive ? (
+                      <ArtistLinks artist={currentTrack.artist} onOpenArtist={onOpenArtist} />
+                    ) : (
+                      currentTrack.artist
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1026,16 +1045,22 @@ export function RightPanel({
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onPlayFromQueue(track)}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <p className="truncate text-[13.5px] font-medium text-[#FCFCFC] group-hover:text-[#F06078]">
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => onPlayFromQueue(track)}
+                        className="block max-w-full cursor-pointer truncate text-left text-[13.5px] font-medium text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
+                      >
                         {track.title}
-                      </p>
-                      <p className="truncate text-[12px] text-[#80808a]">{track.artist}</p>
-                    </button>
+                      </button>
+                      <div className="truncate text-[12px] text-[#80808a]">
+                        {onOpenArtist && !track.isLive ? (
+                          <ArtistLinks artist={track.artist} onOpenArtist={onOpenArtist} />
+                        ) : (
+                          track.artist
+                        )}
+                      </div>
+                    </div>
 
                     <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                       <span
@@ -1092,13 +1117,17 @@ export function RightPanel({
               {recentTracks.map((track) => {
                 const isCurrent = currentTrack?.id === track.id;
                 return (
-                  <button
+                  <div
                     key={track.id}
-                    type="button"
-                    onClick={() => (onPlayRecent ? onPlayRecent(track) : onPlayFromQueue(track))}
-                    className="group flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-[#17171f]"
+                    className="group relative flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-[#17171f]"
                   >
-                    <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded">
+                    <button
+                      type="button"
+                      onClick={() => (onPlayRecent ? onPlayRecent(track) : onPlayFromQueue(track))}
+                      aria-label={`Play ${track.title}`}
+                      className="absolute inset-0 z-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                    />
+                    <div className="pointer-events-none relative z-10 h-10 w-10 shrink-0 overflow-hidden rounded">
                       <Artwork
                         artwork={track.artwork}
                         alt={track.album}
@@ -1109,7 +1138,7 @@ export function RightPanel({
                         <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                       </span>
                     </div>
-                    <div className="min-w-0 flex-1">
+                    <div className="pointer-events-none relative z-10 min-w-0 flex-1">
                       <p
                         className={`truncate text-[13.5px] font-medium ${
                           isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC] group-hover:text-[#F06078]'
@@ -1117,12 +1146,18 @@ export function RightPanel({
                       >
                         {track.title}
                       </p>
-                      <p className="truncate text-[12px] text-[#80808a]">{track.artist}</p>
+                      <div className="pointer-events-auto relative z-20 truncate text-[12px] text-[#80808a]">
+                        {onOpenArtist && !track.isLive ? (
+                          <ArtistLinks artist={track.artist} onOpenArtist={onOpenArtist} />
+                        ) : (
+                          track.artist
+                        )}
+                      </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11.5px] text-[#707070] tabular-nums">
+                    <span className="pointer-events-none relative z-10 shrink-0 font-mono text-[11.5px] text-[#707070] tabular-nums">
                       {track.isLive ? 'Live' : formatTime(track.durationSec)}
                     </span>
-                  </button>
+                  </div>
                 );
               })}
             </div>

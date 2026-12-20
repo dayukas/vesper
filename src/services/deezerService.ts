@@ -1,5 +1,6 @@
 import type { AlbumSummary, AlbumTrackItem, Track } from '../types/music';
 import { normalizeText } from '../utils/formatters';
+import { matchesArtistName } from '../utils/artistMatch';
 
 const CACHE_KEY = 'vesper_deezer_cache_v1';
 const CACHE_TTL_MS = 1000 * 60 * 30; // 30 minutes
@@ -59,6 +60,11 @@ export function isGlobalChartQuery(query: string): boolean {
   return GLOBAL_CHART_QUERY_PATTERN.test(norm);
 }
 
+export interface DeezerRelatedArtistItem {
+  name: string;
+  pictureUrl?: string;
+}
+
 export interface DeezerService {
   fetchCharts(limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
   fetchChartAlbums(limit?: number, signal?: AbortSignal): Promise<{ albums: AlbumSummary[]; online: boolean }>;
@@ -72,6 +78,11 @@ export interface DeezerService {
     artistName: string,
     signal?: AbortSignal
   ): Promise<{ tracks: Track[]; albums: AlbumSummary[]; online: boolean }>;
+  fetchRelatedMix(
+    artistName: string,
+    limit?: number,
+    signal?: AbortSignal
+  ): Promise<{ relatedArtists: DeezerRelatedArtistItem[]; tracks: Track[]; online: boolean }>;
   clearCache(): void;
 }
 
@@ -211,22 +222,48 @@ export function createDeezerService(): DeezerService {
       if (!clean) return { tracks: [], albums: [], online: true };
 
       const [tracksRes, albumsRes] = await Promise.all([
-        this.searchTracks(clean, 12, signal),
-        this.searchAlbums(clean, 8, signal),
+        this.searchTracks(clean, 14, signal),
+        this.searchAlbums(clean, 10, signal),
       ]);
-      const norm = normalizeText(clean);
-      const filteredTracks = tracksRes.tracks.filter(
-        (t) => normalizeText(t.artist).includes(norm) || norm.includes(normalizeText(t.artist))
-      );
-      const filteredAlbums = albumsRes.albums.filter(
-        (a) => normalizeText(a.artist).includes(norm) || norm.includes(normalizeText(a.artist))
-      );
+      const filteredTracks = tracksRes.tracks.filter((t) => matchesArtistName(t.artist, clean));
+      const filteredAlbums = albumsRes.albums.filter((a) => matchesArtistName(a.artist, clean));
 
       return {
-        tracks: filteredTracks.length > 0 ? filteredTracks : tracksRes.tracks,
-        albums: filteredAlbums.length > 0 ? filteredAlbums : albumsRes.albums,
+        tracks: filteredTracks,
+        albums: filteredAlbums,
         online: tracksRes.online || albumsRes.online,
       };
+    },
+
+    async fetchRelatedMix(artistName: string, limit = 5, signal?: AbortSignal) {
+      const clean = artistName.trim();
+      if (!clean) return { relatedArtists: [], tracks: [], online: true };
+
+      const cacheKey = `dzr:related:${normalizeText(clean)}:${limit}`;
+      const cached = readCache<{ relatedArtists: DeezerRelatedArtistItem[]; tracks: Track[] }>(cacheKey);
+      if (cached) return { ...cached, online: true };
+
+      try {
+        const params = new URLSearchParams({ artist: clean, limit: String(limit) });
+        const res = await fetch(`/api/deezer/related?${params.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return { relatedArtists: [], tracks: [], online: false };
+        const json = (await res.json()) as {
+          relatedArtists?: DeezerRelatedArtistItem[];
+          tracks?: Track[];
+          online?: boolean;
+        };
+        const relatedArtists = Array.isArray(json.relatedArtists) ? json.relatedArtists : [];
+        const tracks = Array.isArray(json.tracks) ? json.tracks : [];
+        if (relatedArtists.length > 0 || tracks.length > 0) {
+          writeCache(cacheKey, { relatedArtists, tracks });
+        }
+        return { relatedArtists, tracks, online: json.online !== false };
+      } catch {
+        return { relatedArtists: [], tracks: [], online: false };
+      }
     },
 
     clearCache() {

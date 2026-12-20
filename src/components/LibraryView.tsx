@@ -28,6 +28,7 @@ import { formatTotalDuration, normalizeText } from '../utils/formatters';
 import { formatBytes } from '../utils/offline';
 import { buildLibraryAlbums } from '../services/musicService';
 import { musicBrainzService } from '../services/musicBrainzService';
+import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { TrackTable } from './TrackTable';
 
@@ -59,6 +60,8 @@ interface LibraryViewProps {
   onClearOfflineTracks?: () => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
+  onOpenArtist?: (artistName: string) => void;
+  onOpenAlbumForTrack?: (track: Track) => void;
 }
 
 type ProviderFilterId = Exclude<LibrarySourceFilter, 'recent' | 'albums' | 'liked' | 'unmatched' | 'imported' | 'offline'>;
@@ -118,6 +121,8 @@ export function LibraryView({
   onClearOfflineTracks,
   onDownloadTrackFile,
   downloadingTrackId = null,
+  onOpenArtist,
+  onOpenAlbumForTrack,
 }: LibraryViewProps) {
   const [localFilter, setLocalFilter] = useState('');
   const [sortField, setSortField] = useState<SortField>('source');
@@ -692,13 +697,17 @@ export function LibraryView({
                 ) : (
                   <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
                     {mbResults.map((album) => (
-                      <button
+                      <div
                         key={album.id}
-                        type="button"
-                        onClick={() => onOpenAlbum(album)}
-                        className="vesper-card-lift group flex flex-col text-left"
+                        className="vesper-card-lift group relative flex flex-col text-left"
                       >
-                        <div className="w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
+                        <button
+                          type="button"
+                          onClick={() => onOpenAlbum(album)}
+                          aria-label={`Open album ${album.title}`}
+                          className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                        />
+                        <div className="pointer-events-none relative z-10 w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
                           <div className="w-full transition-transform duration-300 group-hover:scale-[1.03]">
                             <Artwork
                               artwork={{
@@ -713,13 +722,15 @@ export function LibraryView({
                             />
                           </div>
                         </div>
-                        <span className="mt-2.5 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                        <span className="pointer-events-none relative z-10 mt-2.5 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
                           {album.title}
                         </span>
-                        <span className="mt-0.5 truncate text-[12px] text-[#B8B8C0]">
-                          {album.artist}
+                        <span className="pointer-events-none relative z-10 mt-0.5 truncate text-[12px] text-[#B8B8C0]">
+                          <span className="pointer-events-auto relative z-20 inline-block max-w-full truncate">
+                            <ArtistLinks artist={album.artist} onOpenArtist={onOpenArtist} />
+                          </span>
                         </span>
-                        <span className="mt-1 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">
+                        <span className="pointer-events-none relative z-10 mt-1 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">
                           <span className="text-[#F06078]">MusicBrainz</span>
                           {album.year && (
                             <>
@@ -728,7 +739,7 @@ export function LibraryView({
                             </>
                           )}
                         </span>
-                      </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -748,13 +759,17 @@ export function LibraryView({
             ) : (
               <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
                 {filteredLocalAlbums.map((album) => (
-                  <button
+                  <div
                     key={album.id}
-                    type="button"
-                    onClick={() => onOpenAlbum(album)}
-                    className="vesper-card-lift group flex flex-col text-left"
+                    className="vesper-card-lift group relative flex flex-col text-left"
                   >
-                    <div className="w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
+                    <button
+                      type="button"
+                      onClick={() => onOpenAlbum(album)}
+                      aria-label={`Open album ${album.title}`}
+                      className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                    />
+                    <div className="pointer-events-none relative z-10 w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
                       <div className="w-full transition-transform duration-300 group-hover:scale-[1.03]">
                         <Artwork
                           artwork={{
@@ -769,13 +784,15 @@ export function LibraryView({
                         />
                       </div>
                     </div>
-                    <span className="mt-2.5 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                    <span className="pointer-events-none relative z-10 mt-2.5 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
                       {album.title}
                     </span>
-                    <span className="mt-0.5 truncate text-[12px] text-[#B8B8C0]">
-                      {album.artist}
+                    <span className="pointer-events-none relative z-10 mt-0.5 truncate text-[12px] text-[#B8B8C0]">
+                      <span className="pointer-events-auto relative z-20 inline-block max-w-full truncate">
+                        <ArtistLinks artist={album.artist} onOpenArtist={onOpenArtist} />
+                      </span>
                     </span>
-                    <span className="mt-1 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">
+                    <span className="pointer-events-none relative z-10 mt-1 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">
                       <span className="capitalize">{album.source}</span>
                       <span aria-hidden="true">·</span>
                       <span>{album.trackCount} {album.trackCount === 1 ? 'track' : 'tracks'}</span>
@@ -786,7 +803,7 @@ export function LibraryView({
                         </>
                       )}
                     </span>
-                  </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -848,6 +865,8 @@ export function LibraryView({
             onRemoveOfflineTrack={onRemoveOfflineTrack}
             onDownloadTrackFile={onDownloadTrackFile}
             downloadingTrackId={downloadingTrackId}
+            onOpenArtist={onOpenArtist}
+            onOpenAlbum={onOpenAlbumForTrack}
             directOfflineRemove={sourceFilter === 'offline'}
             emptyMessage={
               sourceFilter === 'recent'

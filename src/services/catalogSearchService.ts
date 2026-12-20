@@ -1,5 +1,6 @@
 import type { AlbumSummary, AlbumTrackItem, ArtworkVariant, Track } from '../types/music';
 import { normalizeText } from '../utils/formatters';
+import { matchesArtistName } from '../utils/artistMatch';
 import { deezerService } from './deezerService';
 
 const ITUNES_BASE = 'https://itunes.apple.com';
@@ -322,25 +323,18 @@ export function createCatalogSearchService(): CatalogSearchService {
       const clean = artistName.trim();
       if (!clean) return { tracks: [], albums: [], online: true };
 
-      const cacheKey = `artist:${normalizeText(clean)}`;
+      const cacheKey = `artist_v2:${normalizeText(clean)}`;
       const cached = readCache<{ tracks: Track[]; albums: AlbumSummary[] }>(cacheKey);
       if (cached) return { ...cached, online: true };
 
       const [tracksRes, albumsRes] = await Promise.all([
         this.searchTracks(clean, 15, signal),
-        this.searchAlbums(clean, 8, signal),
+        this.searchAlbums(clean, 10, signal),
       ]);
 
-      const normArtist = normalizeText(clean);
-      const tracks = tracksRes.tracks.filter(
-        (t) => normalizeText(t.artist).includes(normArtist) || normArtist.includes(normalizeText(t.artist))
-      );
-      const albums = albumsRes.albums.filter(
-        (a) => normalizeText(a.artist).includes(normArtist) || normArtist.includes(normalizeText(a.artist))
-      );
+      const finalTracks = tracksRes.tracks.filter((t) => matchesArtistName(t.artist, clean));
+      const finalAlbums = albumsRes.albums.filter((a) => matchesArtistName(a.artist, clean));
 
-      const finalTracks = tracks.length > 0 ? tracks : tracksRes.tracks;
-      const finalAlbums = albums.length > 0 ? albums : albumsRes.albums;
       const online = tracksRes.online || albumsRes.online;
       if (online && (finalTracks.length > 0 || finalAlbums.length > 0)) {
         writeCache(cacheKey, { tracks: finalTracks, albums: finalAlbums });

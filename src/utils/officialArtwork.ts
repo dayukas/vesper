@@ -370,12 +370,14 @@ export async function fetchArtistPortrait(name: string): Promise<string | null> 
         const exact = list.find(
           (a) => isUsablePortraitUrl(a.pictureUrl) && normalizeText(a.name || '') === key
         );
-        const partial = list.find(
-          (a) =>
-            isUsablePortraitUrl(a.pictureUrl) &&
-            (normalizeText(a.name || '').includes(key) || key.includes(normalizeText(a.name || '')))
-        );
-        const best = exact ?? partial ?? list.find((a) => isUsablePortraitUrl(a.pictureUrl));
+        const strict = list.find((a) => {
+          if (!isUsablePortraitUrl(a.pictureUrl)) return false;
+          const aKey = normalizeText(a.name || '');
+          const cleanNoThe = key.replace(/^the\s+/, '');
+          const aNoThe = aKey.replace(/^the\s+/, '');
+          return aNoThe.length >= 3 && aNoThe === cleanNoThe && (key.startsWith('the ') || aKey.startsWith('the '));
+        });
+        const best = exact ?? strict;
         if (best && isUsablePortraitUrl(best.pictureUrl)) {
           memArtistCache.set(key, best.pictureUrl);
           writeDiskArtistCache(key, best.pictureUrl);
@@ -383,19 +385,21 @@ export async function fetchArtistPortrait(name: string): Promise<string | null> 
         }
       }
 
-      // Fallback: grab official square release artwork from a track by this artist
-      const trRes = await fetch(`/api/deezer/search/tracks?q=${encodeURIComponent(clean)}&limit=4`, {
+      // Fallback: grab official square release artwork from a track genuinely credited to this artist
+      const trRes = await fetch(`/api/deezer/search/tracks?q=${encodeURIComponent(clean)}&limit=6`, {
         headers: { Accept: 'application/json' },
       });
       if (trRes.ok) {
         const trJson = (await trRes.json()) as { tracks?: Track[] };
         const trList = Array.isArray(trJson.tracks) ? trJson.tracks : [];
-        const matchedTrack =
-          trList.find(
-            (t) =>
-              isUsablePortraitUrl(t.artwork?.imageUrl) &&
-              (normalizeText(t.artist).includes(key) || key.includes(normalizeText(t.artist)))
-          ) ?? trList.find((t) => isUsablePortraitUrl(t.artwork?.imageUrl));
+        const matchedTrack = trList.find((t) => {
+          if (!isUsablePortraitUrl(t.artwork?.imageUrl)) return false;
+          const parts = (t.artist || '')
+            .split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+            .map((p) => normalizeText(p))
+            .filter(Boolean);
+          return normalizeText(t.artist) === key || parts.includes(key);
+        });
         if (matchedTrack && isUsablePortraitUrl(matchedTrack.artwork?.imageUrl)) {
           memArtistCache.set(key, matchedTrack.artwork.imageUrl);
           writeDiskArtistCache(key, matchedTrack.artwork.imageUrl);

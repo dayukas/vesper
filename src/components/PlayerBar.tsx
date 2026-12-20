@@ -33,6 +33,7 @@ import {
   type ShuffleMode,
   type SleepTimerMode,
 } from '../utils/playbackTools';
+import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 import { EqualizerPopover } from './EqualizerPopover';
@@ -288,14 +289,9 @@ export function PlayerBar({
               </div>
               <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-[#B8B8C0]">
                 {onOpenArtist && !currentTrack.isLive ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenArtist(currentTrack.artist)}
-                    title={`Open artist: ${formatDisplayArtist(currentTrack.artist)}`}
-                    className="truncate transition-colors hover:text-[#FCFCFC] hover:underline"
-                  >
-                    {formatDisplayArtist(currentTrack.artist)}
-                  </button>
+                  <div className="min-w-0 truncate">
+                    <ArtistLinks artist={currentTrack.artist} onOpenArtist={onOpenArtist} />
+                  </div>
                 ) : (
                   <span className="truncate">{formatDisplayArtist(currentTrack.artist)}</span>
                 )}

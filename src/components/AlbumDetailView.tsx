@@ -16,6 +16,7 @@ import { musicBrainzService } from '../services/musicBrainzService';
 import { catalogSearchService } from '../services/catalogSearchService';
 import { deezerService } from '../services/deezerService';
 import { resolveFullTrack } from '../services/fullTrackResolverService';
+import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 
 interface AlbumDetailViewProps {
@@ -29,6 +30,7 @@ interface AlbumDetailViewProps {
   onSmartShufflePlay: (contextTracks: Track[]) => void;
   onSearchAudius: (query: string) => void;
   onAddOnlineTracks?: (newTracks: Track[]) => void;
+  onOpenArtist?: (artistName: string) => void;
 }
 
 export function AlbumDetailView({
@@ -42,6 +44,7 @@ export function AlbumDetailView({
   onSmartShufflePlay,
   onSearchAudius,
   onAddOnlineTracks,
+  onOpenArtist,
 }: AlbumDetailViewProps) {
   const [tracks, setTracks] = useState<AlbumTrackItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -238,7 +241,9 @@ export function AlbumDetailView({
           <h1 className="mt-1.5 text-balance font-display text-[36px] leading-tight font-bold tracking-tight text-[#FCFCFC]">
             {album.title}
           </h1>
-          <p className="mt-1.5 text-[16px] font-medium text-[#B8B8C0]">{album.artist}</p>
+          <p className="mt-1.5 text-[16px] font-medium text-[#B8B8C0]">
+            <ArtistLinks artist={album.artist} onOpenArtist={onOpenArtist} />
+          </p>
 
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-[#707070] tabular-nums">
             {year && <span>{year}</span>}
@@ -377,14 +382,25 @@ export function AlbumDetailView({
                     </div>
 
                     <div className="min-w-0">
-                      <p
-                        className={`truncate text-[13.5px] font-medium ${
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (item.track) {
+                            if (isCurrent) onTogglePlay();
+                            else onPlayTrack(item.track, playableTracks);
+                          } else {
+                            void handleResolveAndPlay(item);
+                          }
+                        }}
+                        className={`block max-w-full cursor-pointer truncate text-left text-[13.5px] font-medium transition-colors hover:underline ${
                           isCurrent ? 'text-[#F06078]' : item.track ? 'text-[#FCFCFC]' : 'text-[#B8B8C0]'
                         }`}
                       >
                         {item.title}
-                      </p>
-                      <p className="truncate text-[12px] text-[#707070]">{item.artist}</p>
+                      </button>
+                      <div className="truncate text-[12px] text-[#707070]">
+                        <ArtistLinks artist={item.artist} onOpenArtist={onOpenArtist} />
+                      </div>
                     </div>
 
                     <div>

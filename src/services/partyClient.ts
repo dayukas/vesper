@@ -270,6 +270,19 @@ class PartyClient {
     this.sendRaw({ type: 'party:queueAdd', track });
   }
 
+  sendQueueBatch(
+    tracks: PartyTrack[],
+    mode: 'append' | 'replace' | 'play_now' = 'append',
+    playlistName?: string
+  ): boolean {
+    return this.sendRaw({
+      type: 'party:queueBatch',
+      tracks,
+      mode,
+      playlistName,
+    });
+  }
+
   sendQueueRemove(index: number): void {
     this.sendRaw({ type: 'party:queueRemove', index });
   }

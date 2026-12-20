@@ -30,7 +30,7 @@ import {
   Vote,
   X,
 } from 'lucide-react';
-import type { Track } from '../types/music';
+import type { Playlist, Track } from '../types/music';
 import type { PartyConnectionStatus } from '../services/partyClient';
 import {
   PARTY_REACTIONS,
@@ -45,6 +45,19 @@ import { partyClient } from '../services/partyClient';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { Artwork } from './Artwork';
 
+export interface PartyCreateSourceOptions {
+  mode: 'current' | 'playlist' | 'link';
+  playlistId?: string;
+  playlistUrl?: string;
+}
+
+export interface PartyLoadPlaylistOptions {
+  mode: 'append' | 'play_now';
+  source: 'playlist' | 'link';
+  playlistId?: string;
+  playlistUrl?: string;
+}
+
 interface PartyDrawerProps {
   open: boolean;
   onClose: () => void;
@@ -54,9 +67,14 @@ interface PartyDrawerProps {
   displayName: string;
   initialJoinCode?: string;
   currentTrack: Track | null;
+  playlists?: Playlist[];
   errorMessage?: string | null;
   onDisplayNameChange: (name: string) => void;
-  onCreateParty: (hostOnly: boolean, roomName?: string) => void;
+  onCreateParty: (
+    hostOnly: boolean,
+    roomName?: string,
+    source?: PartyCreateSourceOptions
+  ) => Promise<void> | void;
   onJoinParty: (code: string) => void;
   onLeaveParty: () => void;
   onForceSync: () => void;
@@ -76,6 +94,7 @@ interface PartyDrawerProps {
   onKickMember?: (targetMemberId: string) => void;
   onSearchTracks?: (query: string) => Promise<Track[]>;
   onQueueTrack?: (track: Track) => void;
+  onLoadPlaylistToParty?: (opts: PartyLoadPlaylistOptions) => Promise<{ ok: boolean; message: string }>;
   onSaveQueueAsPlaylist?: () => void;
   onSendChat: (text: string) => void;
   onSendReaction: (emoji: PartyReactionEmoji) => void;
@@ -91,6 +110,7 @@ export function PartyDrawer({
   displayName,
   initialJoinCode = '',
   currentTrack,
+  playlists = [],
   errorMessage,
   onDisplayNameChange,
   onCreateParty,
@@ -113,6 +133,7 @@ export function PartyDrawer({
   onKickMember,
   onSearchTracks,
   onQueueTrack,
+  onLoadPlaylistToParty,
   onSaveQueueAsPlaylist,
   onSendChat,
   onSendReaction,
@@ -121,6 +142,10 @@ export function PartyDrawer({
   const [joinCode, setJoinCode] = useState(initialJoinCode);
   const [roomNameDraft, setRoomNameDraft] = useState('');
   const [hostOnlyDraft, setHostOnlyDraft] = useState(false);
+  const [lobbySourceMode, setLobbySourceMode] = useState<'current' | 'playlist' | 'link'>('current');
+  const [lobbyPlaylistId, setLobbyPlaylistId] = useState('');
+  const [lobbyPlaylistUrl, setLobbyPlaylistUrl] = useState('');
+  const [lobbyCreating, setLobbyCreating] = useState(false);
   const [editingRoomName, setEditingRoomName] = useState(false);
   const [renameInput, setRenameInput] = useState('');
   const [activeTab, setActiveTab] = useState<'chat' | 'queue'>('chat');
@@ -131,9 +156,25 @@ export function PartyDrawer({
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
   const [queueSearchResults, setQueueSearchResults] = useState<Track[]>([]);
   const [queueSearching, setQueueSearching] = useState(false);
+  const [queueSourceOpen, setQueueSourceOpen] = useState(false);
+  const [queueSourceMode, setQueueSourceMode] = useState<'playlist' | 'link'>('playlist');
+  const [queuePlaylistId, setQueuePlaylistId] = useState('');
+  const [queuePlaylistUrl, setQueuePlaylistUrl] = useState('');
+  const [queueLoadingPlaylist, setQueueLoadingPlaylist] = useState(false);
+  const [queuePlaylistFeedback, setQueuePlaylistFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [memberMenuId, setMemberMenuId] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const nonEmptyPlaylists = playlists.filter((pl) => pl.trackIds.length > 0);
+  const effectiveLobbyPlaylistId =
+    lobbyPlaylistId && nonEmptyPlaylists.some((p) => p.id === lobbyPlaylistId)
+      ? lobbyPlaylistId
+      : nonEmptyPlaylists[0]?.id ?? '';
+  const effectiveQueuePlaylistId =
+    queuePlaylistId && nonEmptyPlaylists.some((p) => p.id === queuePlaylistId)
+      ? queuePlaylistId
+      : nonEmptyPlaylists[0]?.id ?? '';
 
   useEffect(() => {
     if (initialJoinCode) {
@@ -418,6 +459,85 @@ export function PartyDrawer({
                 />
               </div>
 
+              {/* Start-from source selector: Current Track, Your Playlist, or Playlist Link */}
+              <div className="mb-3.5">
+                <p className="mb-1.5 text-[11.5px] font-medium text-[#9898a2]">
+                  Start playing from
+                </p>
+                <div
+                  role="tablist"
+                  aria-label="Party starting source"
+                  className="grid grid-cols-3 gap-1 rounded-lg bg-[#171720] p-1"
+                >
+                  {(
+                    [
+                      { id: 'current', label: 'Current' },
+                      { id: 'playlist', label: 'Your Playlist' },
+                      { id: 'link', label: 'Playlist Link' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={lobbySourceMode === opt.id}
+                      onClick={() => setLobbySourceMode(opt.id)}
+                      className={`h-7.5 rounded-md px-2 text-[11.5px] font-medium transition-colors ${
+                        lobbySourceMode === opt.id
+                          ? 'bg-[#D01840]/25 text-[#FCFCFC]'
+                          : 'text-[#8e8e98] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {lobbySourceMode === 'current' && (
+                  <p className="mt-2 truncate text-[11.5px] text-[#7c7c88]">
+                    {currentTrack
+                      ? `Now playing: ${formatDisplayTitle(currentTrack.title, currentTrack.artist)}`
+                      : 'Starts an open room — add songs or playlists anytime.'}
+                  </p>
+                )}
+
+                {lobbySourceMode === 'playlist' && (
+                  <div className="mt-2">
+                    {nonEmptyPlaylists.length === 0 ? (
+                      <p className="rounded-lg border border-white/[0.06] bg-[#171720] px-3 py-2 text-[11.5px] text-[#8e8e98]">
+                        No playlists with tracks yet. Create a playlist or switch to Playlist Link.
+                      </p>
+                    ) : (
+                      <select
+                        aria-label="Choose a Vesper playlist for the party"
+                        value={effectiveLobbyPlaylistId}
+                        onChange={(e) => setLobbyPlaylistId(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#181822] px-2.5 text-[12.5px] text-[#FCFCFC] focus:border-[#F06078]/60 focus:outline-none"
+                      >
+                        {nonEmptyPlaylists.map((pl) => (
+                          <option key={pl.id} value={pl.id}>
+                            {pl.name} ({pl.trackIds.length} tracks)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+
+                {lobbySourceMode === 'link' && (
+                  <div className="mt-2">
+                    <input
+                      type="url"
+                      aria-label="Vesper or Spotify playlist link"
+                      value={lobbyPlaylistUrl}
+                      onChange={(e) => setLobbyPlaylistUrl(e.target.value)}
+                      placeholder="Paste Vesper share link or open.spotify.com/playlist/..."
+                      className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#181822] px-3 text-[12px] text-[#FCFCFC] placeholder-[#5f5f6b] focus:border-[#F06078]/60 focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
               <label className="mb-3.5 flex cursor-pointer items-center justify-between gap-3 rounded-lg bg-white/[0.03] px-3 py-2 text-[12px] text-[#d5d5de]">
                 <span className="flex items-center gap-2">
                   <Shield className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
@@ -433,12 +553,38 @@ export function PartyDrawer({
 
               <button
                 type="button"
-                disabled={status === 'connecting'}
-                onClick={() => onCreateParty(hostOnlyDraft, roomNameDraft.trim() || undefined)}
-                className="vesper-crimson-glow flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#D01840] text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e1204b] disabled:opacity-60"
+                disabled={
+                  status === 'connecting' ||
+                  lobbyCreating ||
+                  (lobbySourceMode === 'playlist' && !effectiveLobbyPlaylistId) ||
+                  (lobbySourceMode === 'link' && !lobbyPlaylistUrl.trim())
+                }
+                onClick={async () => {
+                  setLobbyCreating(true);
+                  try {
+                    await onCreateParty(hostOnlyDraft, roomNameDraft.trim() || undefined, {
+                      mode: lobbySourceMode,
+                      playlistId: lobbySourceMode === 'playlist' ? effectiveLobbyPlaylistId : undefined,
+                      playlistUrl: lobbySourceMode === 'link' ? lobbyPlaylistUrl.trim() : undefined,
+                    });
+                  } finally {
+                    setLobbyCreating(false);
+                  }
+                }}
+                className="vesper-crimson-glow flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#D01840] text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e1204b] disabled:opacity-55"
               >
-                <Users className="h-4 w-4" aria-hidden="true" />
-                <span>{status === 'connecting' ? 'Starting...' : 'Start Party'}</span>
+                {lobbyCreating || status === 'connecting' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Users className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>
+                  {lobbyCreating
+                    ? 'Loading playlist...'
+                    : status === 'connecting'
+                    ? 'Starting...'
+                    : 'Start Party'}
+                </span>
               </button>
             </div>
 
@@ -929,13 +1075,176 @@ export function PartyDrawer({
                   <button
                     type="button"
                     onClick={onShareCurrentTrack}
-                    className="mb-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#F06078]/40 bg-[#D01840]/10 text-[12px] font-medium text-[#ffb0c0] transition-colors hover:bg-[#D01840]/20"
+                    className="mb-2.5 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#F06078]/40 bg-[#D01840]/10 text-[12px] font-medium text-[#ffb0c0] transition-colors hover:bg-[#D01840]/20"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="truncate px-1">
                       Queue current: &ldquo;{formatDisplayTitle(currentTrack.title, currentTrack.artist)}&rdquo;
                     </span>
                   </button>
+                )}
+
+                {/* Load Your Playlist or Playlist Link into Party */}
+                {onLoadPlaylistToParty && (
+                  <div className="mb-3 rounded-xl border border-white/[0.07] bg-[#121219]">
+                    <button
+                      type="button"
+                      aria-expanded={queueSourceOpen}
+                      onClick={() => setQueueSourceOpen((prev) => !prev)}
+                      className="flex w-full items-center justify-between px-3 py-2 text-[12px] font-medium text-[#d5d5de] hover:text-[#FCFCFC]"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <ListPlus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                        <span>Add playlist or link</span>
+                      </span>
+                      {queueSourceOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5 text-[#8e8e98]" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-[#8e8e98]" aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {queueSourceOpen && (
+                      <div className="space-y-2.5 border-t border-white/[0.06] px-3 py-2.5">
+                        <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#191922] p-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQueueSourceMode('playlist');
+                              setQueuePlaylistFeedback(null);
+                            }}
+                            className={`h-7 rounded-md text-[11.5px] font-medium transition-colors ${
+                              queueSourceMode === 'playlist'
+                                ? 'bg-[#D01840]/25 text-[#FCFCFC]'
+                                : 'text-[#8e8e98] hover:text-[#FCFCFC]'
+                            }`}
+                          >
+                            Your Playlist
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQueueSourceMode('link');
+                              setQueuePlaylistFeedback(null);
+                            }}
+                            className={`h-7 rounded-md text-[11.5px] font-medium transition-colors ${
+                              queueSourceMode === 'link'
+                                ? 'bg-[#D01840]/25 text-[#FCFCFC]'
+                                : 'text-[#8e8e98] hover:text-[#FCFCFC]'
+                            }`}
+                          >
+                            Playlist Link
+                          </button>
+                        </div>
+
+                        {queueSourceMode === 'playlist' ? (
+                          nonEmptyPlaylists.length === 0 ? (
+                            <p className="text-[11.5px] text-[#8e8e98]">
+                              You don&apos;t have any playlists with tracks yet.
+                            </p>
+                          ) : (
+                            <select
+                              aria-label="Select one of your playlists"
+                              value={effectiveQueuePlaylistId}
+                              onChange={(e) => setQueuePlaylistId(e.target.value)}
+                              className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#181822] px-2.5 text-[12px] text-[#FCFCFC] focus:border-[#F06078]/60 focus:outline-none"
+                            >
+                              {nonEmptyPlaylists.map((pl) => (
+                                <option key={pl.id} value={pl.id}>
+                                  {pl.name} ({pl.trackIds.length} tracks)
+                                </option>
+                              ))}
+                            </select>
+                          )
+                        ) : (
+                          <input
+                            type="url"
+                            aria-label="Paste Vesper share link or Spotify playlist URL"
+                            value={queuePlaylistUrl}
+                            onChange={(e) => setQueuePlaylistUrl(e.target.value)}
+                            placeholder="Paste ?sharedPlaylist=... or open.spotify.com/..."
+                            className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#181822] px-2.5 text-[12px] text-[#FCFCFC] placeholder-[#5f5f6b] focus:border-[#F06078]/60 focus:outline-none"
+                          />
+                        )}
+
+                        {queuePlaylistFeedback && (
+                          <p
+                            className={`text-[11px] ${
+                              queuePlaylistFeedback.ok ? 'text-[#86efac]' : 'text-[#ff9bb0]'
+                            }`}
+                          >
+                            {queuePlaylistFeedback.message}
+                          </p>
+                        )}
+
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={
+                              queueLoadingPlaylist ||
+                              (queueSourceMode === 'playlist' && !effectiveQueuePlaylistId) ||
+                              (queueSourceMode === 'link' && !queuePlaylistUrl.trim())
+                            }
+                            onClick={async () => {
+                              setQueueLoadingPlaylist(true);
+                              setQueuePlaylistFeedback(null);
+                              try {
+                                const res = await onLoadPlaylistToParty({
+                                  mode: 'append',
+                                  source: queueSourceMode,
+                                  playlistId: queueSourceMode === 'playlist' ? effectiveQueuePlaylistId : undefined,
+                                  playlistUrl: queueSourceMode === 'link' ? queuePlaylistUrl.trim() : undefined,
+                                });
+                                setQueuePlaylistFeedback(res);
+                                if (res.ok && queueSourceMode === 'link') setQueuePlaylistUrl('');
+                              } finally {
+                                setQueueLoadingPlaylist(false);
+                              }
+                            }}
+                            className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#1b1b25] px-2.5 text-[11.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#252532] disabled:opacity-50"
+                          >
+                            {queueLoadingPlaylist ? (
+                              <Loader2 className="h-3 w-3 animate-spin text-[#F06078]" aria-hidden="true" />
+                            ) : (
+                              <Plus className="h-3 w-3 text-[#F06078]" aria-hidden="true" />
+                            )}
+                            <span>Add to Queue</span>
+                          </button>
+
+                          {canControl && (
+                            <button
+                              type="button"
+                              disabled={
+                                queueLoadingPlaylist ||
+                                (queueSourceMode === 'playlist' && !effectiveQueuePlaylistId) ||
+                                (queueSourceMode === 'link' && !queuePlaylistUrl.trim())
+                              }
+                              onClick={async () => {
+                                setQueueLoadingPlaylist(true);
+                                setQueuePlaylistFeedback(null);
+                                try {
+                                  const res = await onLoadPlaylistToParty({
+                                    mode: 'play_now',
+                                    source: queueSourceMode,
+                                    playlistId: queueSourceMode === 'playlist' ? effectiveQueuePlaylistId : undefined,
+                                    playlistUrl: queueSourceMode === 'link' ? queuePlaylistUrl.trim() : undefined,
+                                  });
+                                  setQueuePlaylistFeedback(res);
+                                  if (res.ok && queueSourceMode === 'link') setQueuePlaylistUrl('');
+                                } finally {
+                                  setQueueLoadingPlaylist(false);
+                                }
+                              }}
+                              className="flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg bg-[#D01840] px-3 text-[11.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-50"
+                            >
+                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                              <span>Play Now</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Queue toolbar */}

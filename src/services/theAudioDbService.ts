@@ -1,4 +1,5 @@
 import type { ArtistProfile } from '../types/music';
+import { isAudioDbArtistMatch } from '../utils/artistMatch';
 import { normalizeText } from '../utils/formatters';
 
 const CACHE_KEY = 'vesper_audiodb_cache_v1';
@@ -76,7 +77,13 @@ export function createTheAudioDbService(): TheAudioDbService {
 
       const cacheKey = normalizeText(clean);
       const cached = readCache(cacheKey);
-      if (cached) return { artist: cached.profile, online: true };
+      if (cached) {
+        const validCached =
+          cached.profile && isAudioDbArtistMatch(cached.profile.name, clean)
+            ? cached.profile
+            : null;
+        return { artist: validCached, online: true };
+      }
 
       try {
         const res = await fetch(`/api/audiodb/artist?name=${encodeURIComponent(clean)}`, {
@@ -86,7 +93,7 @@ export function createTheAudioDbService(): TheAudioDbService {
         if (!res.ok) return { artist: null, online: false };
         const json = (await res.json()) as { artist?: Partial<ArtistProfile> | null; online?: boolean };
         const raw = json.artist;
-        if (!raw || !raw.name) {
+        if (!raw || !raw.name || !isAudioDbArtistMatch(raw.name, clean)) {
           if (json.online !== false) writeCache(cacheKey, null);
           return { artist: null, online: json.online !== false };
         }

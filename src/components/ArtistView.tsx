@@ -17,7 +17,15 @@ import { deezerService } from '../services/deezerService';
 import { internetArchiveService } from '../services/internetArchiveService';
 import { theAudioDbService } from '../services/theAudioDbService';
 import { formatTime, normalizeText } from '../utils/formatters';
+import {
+  dedupeAndRankArtistTracks,
+  filterAndDedupeArtistAlbums,
+  isAudioDbArtistMatch,
+  matchesArtistName,
+} from '../utils/artistMatch';
 import { Artwork } from './Artwork';
+import { ArtistLinks } from './ArtistLinks';
+import { fetchArtistPortrait } from '../utils/officialArtwork';
 
 const FOLLOWED_ARTISTS_KEY = 'vesper_followed_artists_v1';
 
@@ -59,6 +67,7 @@ interface ArtistViewProps {
   isPlaying: boolean;
   onBack: () => void;
   onOpenAlbum: (album: AlbumSummary) => void;
+  onOpenArtist?: (artistName: string) => void;
   onPlayTrack: (track: Track, contextTracks: Track[], contextLabel?: string) => void;
   onTogglePlay: () => void;
   onSmartShufflePlay: (contextTracks: Track[], contextLabel?: string) => void;
@@ -82,6 +91,7 @@ export function ArtistView({
   isPlaying,
   onBack,
   onOpenAlbum,
+  onOpenArtist,
   onPlayTrack,
   onTogglePlay,
   onSmartShufflePlay,
@@ -97,6 +107,7 @@ export function ArtistView({
   const [artistTracks, setArtistTracks] = useState<Track[]>([]);
   const [artistAlbums, setArtistAlbums] = useState<AlbumSummary[]>([]);
   const [artistProfile, setArtistProfile] = useState<ArtistProfile | null>(null);
+  const [deezerPortrait, setDeezerPortrait] = useState<string | null>(null);
   const [bioExpanded, setBioExpanded] = useState(false);
   const [showAllTracks, setShowAllTracks] = useState(false);
   const [showAllDiscography, setShowAllDiscography] = useState(false);
@@ -121,85 +132,70 @@ export function ArtistView({
 
   useEffect(() => {
     const controller = new AbortController();
+    const localMatches = catalog.filter(
+      (t) => t.source !== 'radio' && !t.isLive && matchesArtistName(t.artist, artistName)
+    );
+
     setLoading(true);
     setOfflineNote(null);
     setArtistProfile(null);
+    setDeezerPortrait(null);
+    setArtistTracks(localMatches);
+    setArtistAlbums([]);
     setBioExpanded(false);
     setShowAllTracks(false);
     setShowAllDiscography(false);
     setDiscographyFilter('popular');
     setMenuTrackId(null);
 
-    const norm = normalizeText(artistName);
-    const localMatches = catalog.filter(
-      (t) => t.source !== 'radio' && normalizeText(t.artist).includes(norm)
-    );
+    fetchArtistPortrait(artistName)
+      .then((portraitUrl) => {
+        if (!controller.signal.aborted && portraitUrl) {
+          setDeezerPortrait(portraitUrl);
+        }
+      })
+      .catch(() => {
+        // Fallback to AudioDB or track cover
+      });
 
     Promise.all([
       theAudioDbService.fetchArtistProfile(artistName, controller.signal),
-      youtubeService.searchTracks(artistName, 10, controller.signal),
-      onlineStreamingService.searchAudiusTracks(artistName, 8, controller.signal),
-      onlineStreamingService.searchJamendoTracks(artistName, 6, controller.signal),
-      internetArchiveService.searchTracks(artistName, 4, controller.signal),
+      youtubeService.searchTracks(artistName, 14, controller.signal),
+      onlineStreamingService.searchAudiusTracks(artistName, 10, controller.signal),
+      onlineStreamingService.searchJamendoTracks(artistName, 8, controller.signal),
+      internetArchiveService.searchTracks(artistName, 6, controller.signal),
       deezerService.fetchArtistCatalog(artistName, controller.signal),
       catalogSearchService.fetchArtistCatalog(artistName, controller.signal),
     ])
       .then(([audioDbRes, ytRes, audiusRes, jamendoRes, archiveRes, deezerRes, itunesRes]) => {
         if (controller.signal.aborted) return;
 
-        if (audioDbRes.artist) {
+        if (audioDbRes.artist && isAudioDbArtistMatch(audioDbRes.artist.name, artistName)) {
           setArtistProfile(audioDbRes.artist);
         }
 
-        const seen = new Set<string>();
-        const merged: Track[] = [];
-        const addUnique = (items: Track[]) => {
-          for (const t of items) {
-            if (seen.has(t.id)) continue;
-            seen.add(t.id);
-            merged.push(t);
-          }
-        };
-
-        // Full streams first (YouTube -> Audius -> Jamendo -> Internet Archive -> Local),
-        // then official 30s previews (Deezer -> iTunes)
-        addUnique(ytRes.tracks);
-        addUnique(audiusRes.tracks);
-        addUnique(jamendoRes.tracks);
-        addUnique(archiveRes.tracks);
-        addUnique(
-          localMatches.filter(
-            (t) =>
-              t.source === 'youtube' ||
-              t.source === 'audius' ||
-              t.source === 'jamendo' ||
-              t.source === 'archive' ||
-              t.source === 'local'
-          )
-        );
-        addUnique(deezerRes.tracks);
-        addUnique(itunesRes.tracks);
-        addUnique(localMatches);
-
-        const mergedAlbums = [...deezerRes.albums, ...itunesRes.albums];
-        const uniqueAlbums = mergedAlbums.filter(
-          (alb, idx, arr) =>
-            arr.findIndex(
-              (other) => normalizeText(other.title) === normalizeText(alb.title)
-            ) === idx
-        );
-
-        setArtistTracks(merged);
-        setArtistAlbums(uniqueAlbums);
-
-        const onlineNew = [
+        const rawCombined = [
           ...ytRes.tracks,
           ...audiusRes.tracks,
           ...jamendoRes.tracks,
           ...archiveRes.tracks,
+          ...localMatches,
           ...deezerRes.tracks,
           ...itunesRes.tracks,
         ];
+
+        const strictTracks = dedupeAndRankArtistTracks(rawCombined, artistName);
+        const uniqueAlbums = filterAndDedupeArtistAlbums(
+          [...deezerRes.albums, ...itunesRes.albums],
+          artistName
+        );
+
+        setArtistTracks(strictTracks);
+        setArtistAlbums(uniqueAlbums);
+
+        const onlineNew = strictTracks.filter(
+          (t) => t.source !== 'local' && t.source !== 'imported'
+        );
         if (onlineNew.length > 0) onAddOnlineTracks(onlineNew);
 
         if (
@@ -253,6 +249,7 @@ export function ArtistView({
 
   const heroArt =
     artistProfile?.thumbUrl ||
+    deezerPortrait ||
     artistAlbums[0]?.coverUrl ||
     artistTracks.find((t) => t.artwork.imageUrl)?.artwork.imageUrl;
   const heroBanner = artistProfile?.bannerUrl || artistProfile?.fanartUrl || heroArt;
@@ -472,39 +469,52 @@ export function ArtistView({
                             )}
                           </div>
 
-                          {/* Artwork + Title + Artist */}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              isCurrent
-                                ? onTogglePlay()
-                                : onPlayTrack(track, playableTracks, queueContextLabel)
-                            }
-                            className="flex min-w-0 items-center gap-3 text-left"
-                          >
-                            <Artwork
-                              artwork={track.artwork}
-                              alt={track.album}
-                              sizeClass="w-10 h-10 shrink-0"
-                              roundedClass="rounded"
-                              priority={idx < 5}
-                              targetPx={240}
-                              fallbackImageUrl={
-                                track.youtubeVideoId
-                                  ? `https://i.ytimg.com/vi/${track.youtubeVideoId}/hqdefault.jpg`
-                                  : undefined
+                          {/* Artwork + Title + Clickable Artist Credits */}
+                          <div className="flex min-w-0 items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                isCurrent
+                                  ? onTogglePlay()
+                                  : onPlayTrack(track, playableTracks, queueContextLabel)
                               }
-                            />
+                              aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
+                              className="shrink-0 rounded focus-visible:outline-2 focus-visible:outline-[#F06078]"
+                            >
+                              <Artwork
+                                artwork={track.artwork}
+                                alt={track.album}
+                                sizeClass="w-10 h-10 shrink-0"
+                                roundedClass="rounded"
+                                priority={idx < 5}
+                                targetPx={240}
+                                fallbackImageUrl={
+                                  track.youtubeVideoId
+                                    ? `https://i.ytimg.com/vi/${track.youtubeVideoId}/hqdefault.jpg`
+                                    : undefined
+                                }
+                              />
+                            </button>
                             <div className="min-w-0 flex-1">
-                              <p
-                                className={`truncate text-[14.5px] font-medium ${
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  isCurrent
+                                    ? onTogglePlay()
+                                    : onPlayTrack(track, playableTracks, queueContextLabel)
+                                }
+                                className={`block max-w-full truncate text-left text-[14.5px] font-medium hover:underline ${
                                   isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                                 }`}
                               >
                                 {track.title}
-                              </p>
+                              </button>
                               <p className="flex items-center gap-1.5 truncate text-[12.5px] text-[#80808a]">
-                                <span className="truncate">{track.artist}</span>
+                                <ArtistLinks
+                                  artist={track.artist}
+                                  onOpenArtist={onOpenArtist}
+                                  className="truncate"
+                                />
                                 {track.offlineCached && (
                                   <span className="inline-flex shrink-0 items-center rounded bg-[#18241d] px-1.5 py-0.5 text-[10px] font-medium text-[#70d69c]">
                                     Offline
@@ -512,7 +522,7 @@ export function ArtistView({
                                 )}
                               </p>
                             </div>
-                          </button>
+                          </div>
 
                           {/* Plays (when available) */}
                           <span className="hidden text-right font-mono text-[12.5px] text-[#80808a] tabular-nums sm:block">

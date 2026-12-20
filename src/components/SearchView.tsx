@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import type { AlbumSummary, NavRoute, Playlist, Track } from '../types/music';
 import type { UnifiedSearchSnapshot } from '../services/unifiedSearchService';
-import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
+import { formatDisplayTitle, formatTime } from '../utils/formatters';
+import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
@@ -43,6 +44,7 @@ interface SearchViewProps {
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
   onOpenAlbum: (album: AlbumSummary) => void;
+  onOpenAlbumForTrack?: (track: Track) => void;
   onNavigate: (route: NavRoute) => void;
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
@@ -115,6 +117,7 @@ export function SearchView({
   onOpenSpotify,
   onLinkTrack,
   onOpenAlbum,
+  onOpenAlbumForTrack,
   onNavigate,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
@@ -126,6 +129,7 @@ export function SearchView({
 
   const trimmedQuery = query.trim();
   const contextLabel = trimmedQuery ? `Search: ${trimmedQuery}` : 'Search';
+  const openArtist = (artistName: string) => onNavigate({ view: 'artist', artistName });
 
   const visibleTracks = useMemo(() => {
     const raw = snapshot?.tracks ?? [];
@@ -222,25 +226,29 @@ export function SearchView({
               {globalHits.slice(0, 8).map((track, idx) => {
                 const isCurrent = track.id === currentTrackId;
                 return (
-                  <button
+                  <div
                     key={track.id}
-                    type="button"
-                    onClick={() => {
-                      if (isCurrent) onTogglePlay();
-                      else onPlayTrack(track, globalHits, 'Global Top Hits');
-                    }}
-                    className={`group flex w-full cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                    className={`group relative flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
                       isCurrent ? 'bg-[#1d1217]' : 'hover:bg-white/[0.04]'
                     }`}
                   >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isCurrent) onTogglePlay();
+                        else onPlayTrack(track, globalHits, 'Global Top Hits');
+                      }}
+                      aria-label={isCurrent && isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
+                      className="absolute inset-0 z-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                    />
                     <span
-                      className={`w-5 shrink-0 text-center font-mono text-[12px] font-semibold tabular-nums ${
+                      className={`pointer-events-none relative z-10 w-5 shrink-0 text-center font-mono text-[12px] font-semibold tabular-nums ${
                         idx < 3 ? 'text-[#F06078]' : 'text-[#707078]'
                       }`}
                     >
                       {idx + 1}
                     </span>
-                    <span className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md">
+                    <span className="pointer-events-none relative z-10 h-10 w-10 shrink-0 overflow-hidden rounded-md">
                       <Artwork
                         artwork={track.artwork}
                         alt={track.title}
@@ -259,7 +267,7 @@ export function SearchView({
                         )}
                       </span>
                     </span>
-                    <span className="min-w-0 flex-1">
+                    <span className="pointer-events-none relative z-10 min-w-0 flex-1">
                       <span
                         className={`block truncate text-[13.5px] font-medium ${
                           isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
@@ -267,12 +275,14 @@ export function SearchView({
                       >
                         {track.title}
                       </span>
-                      <span className="block truncate text-[12px] text-[#808088]">{track.artist}</span>
+                      <span className="pointer-events-auto relative z-20 block max-w-full truncate text-[12px] text-[#808088]">
+                        <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
+                      </span>
                     </span>
-                    <span className="font-mono text-[11.5px] text-[#707078] tabular-nums">
+                    <span className="pointer-events-none relative z-10 font-mono text-[11.5px] text-[#707078] tabular-nums">
                       {formatTime(track.fullDurationSec ?? track.durationSec)}
                     </span>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -326,13 +336,17 @@ export function SearchView({
             </div>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
               {freshReleases.slice(0, 10).map((alb, idx) => (
-                <button
+                <div
                   key={alb.id}
-                  type="button"
-                  onClick={() => onOpenAlbum(alb)}
-                  className="group flex flex-col text-left"
+                  className="group relative flex flex-col text-left"
                 >
-                  <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => onOpenAlbum(alb)}
+                    aria-label={`Open release ${alb.title}`}
+                    className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                  />
+                  <div className="pointer-events-none relative z-10 aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
                     <Artwork
                       artwork={{
                         imageUrl: alb.coverUrl,
@@ -349,13 +363,16 @@ export function SearchView({
                       <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                     </span>
                   </div>
-                  <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                  <span className="pointer-events-none relative z-10 mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                     {alb.title}
                   </span>
-                  <span className="mt-0.5 truncate text-[12px] text-[#808088]">
-                    {[alb.artist, alb.year].filter(Boolean).join(' · ')}
+                  <span className="pointer-events-none relative z-10 mt-0.5 truncate text-[12px] text-[#808088]">
+                    <span className="pointer-events-auto relative z-20">
+                      <ArtistLinks artist={alb.artist} onOpenArtist={openArtist} />
+                    </span>
+                    {alb.year ? ` · ${alb.year}` : ''}
                   </span>
-                </button>
+                </div>
               ))}
             </div>
           </section>
@@ -486,7 +503,10 @@ export function SearchView({
               {alb.title}
             </h3>
             <p className="mt-1.5 truncate text-[13px] text-[#9b9ba6]">
-              <span className="font-medium text-[#d4d4dc]">Album</span> · {alb.artist}
+              <span className="font-medium text-[#d4d4dc]">Album</span> ·{' '}
+              <span className="pointer-events-auto relative z-20">
+                <ArtistLinks artist={alb.artist} onOpenArtist={openArtist} />
+              </span>
               {alb.year ? ` · ${alb.year}` : ''}
             </p>
           </div>
@@ -534,13 +554,9 @@ export function SearchView({
               {tr.isPreview ? 'Preview' : 'Song'}
             </span>
             <span>·</span>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'artist', artistName: tr.artist })}
-              className="pointer-events-auto relative z-20 truncate hover:text-[#FCFCFC] hover:underline"
-            >
-              {formatDisplayArtist(tr.artist)}
-            </button>
+            <span className="pointer-events-auto relative z-20 truncate">
+              <ArtistLinks artist={tr.artist} onOpenArtist={openArtist} />
+            </span>
           </p>
         </div>
         <button
@@ -695,6 +711,8 @@ export function SearchView({
                 onRemoveOfflineTrack={onRemoveOfflineTrack}
                 onDownloadTrackFile={onDownloadTrackFile}
                 downloadingTrackId={downloadingTrackId}
+                onOpenArtist={openArtist}
+                onOpenAlbum={onOpenAlbumForTrack}
               />
             </section>
           )}
@@ -796,13 +814,9 @@ export function SearchView({
                                   {formatDisplayTitle(track.title, track.artist)}
                                 </p>
                                 <div className="mt-0.5 flex items-center gap-2 text-[12px] text-[#858590]">
-                                  <button
-                                    type="button"
-                                    onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                                    className="pointer-events-auto relative z-20 truncate hover:text-[#FCFCFC] hover:underline"
-                                  >
-                                    {formatDisplayArtist(track.artist)}
-                                  </button>
+                                  <span className="pointer-events-auto relative z-20 truncate">
+                                    <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
+                                  </span>
                                   {track.isPreview && (
                                     <span className="shrink-0 text-[10.5px] text-[#F06078]/85">
                                       30s preview
@@ -914,13 +928,17 @@ export function SearchView({
                   </div>
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
                     {albums.slice(0, 5).map((alb) => (
-                      <button
+                      <div
                         key={alb.id}
-                        type="button"
-                        onClick={() => onOpenAlbum(alb)}
-                        className="group flex flex-col text-left"
+                        className="group relative flex flex-col text-left"
                       >
-                        <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
+                        <button
+                          type="button"
+                          onClick={() => onOpenAlbum(alb)}
+                          aria-label={`Open album ${alb.title}`}
+                          className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                        />
+                        <div className="pointer-events-none relative z-10 aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
                           <Artwork
                             artwork={{
                               imageUrl: alb.coverUrl,
@@ -936,13 +954,16 @@ export function SearchView({
                             <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                           </span>
                         </div>
-                        <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                        <span className="pointer-events-none relative z-10 mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                           {alb.title}
                         </span>
-                        <span className="mt-0.5 truncate text-[12px] text-[#808088]">
-                          {[alb.artist, alb.year].filter(Boolean).join(' · ')}
+                        <span className="pointer-events-none relative z-10 mt-0.5 truncate text-[12px] text-[#808088]">
+                          <span className="pointer-events-auto relative z-20">
+                            <ArtistLinks artist={alb.artist} onOpenArtist={openArtist} />
+                          </span>
+                          {alb.year ? ` · ${alb.year}` : ''}
                         </span>
-                      </button>
+                      </div>
                     ))}
                   </div>
                 </section>
@@ -1011,6 +1032,8 @@ export function SearchView({
                   onRemoveOfflineTrack={onRemoveOfflineTrack}
                   onDownloadTrackFile={onDownloadTrackFile}
                   downloadingTrackId={downloadingTrackId}
+                  onOpenArtist={openArtist}
+                  onOpenAlbum={onOpenAlbumForTrack}
                 />
               )}
             </section>
@@ -1057,13 +1080,17 @@ export function SearchView({
               ) : (
                 <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
                   {albums.map((alb) => (
-                    <button
+                    <div
                       key={alb.id}
-                      type="button"
-                      onClick={() => onOpenAlbum(alb)}
-                      className="group flex flex-col text-left"
+                      className="group relative flex flex-col text-left"
                     >
-                      <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
+                      <button
+                        type="button"
+                        onClick={() => onOpenAlbum(alb)}
+                        aria-label={`Open album ${alb.title}`}
+                        className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                      />
+                      <div className="pointer-events-none relative z-10 aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
                         <Artwork
                           artwork={{
                             imageUrl: alb.coverUrl,
@@ -1079,13 +1106,16 @@ export function SearchView({
                           <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                         </span>
                       </div>
-                      <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                      <span className="pointer-events-none relative z-10 mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                         {alb.title}
                       </span>
-                      <span className="mt-0.5 truncate text-[12px] text-[#808088]">
-                        {[alb.artist, alb.year].filter(Boolean).join(' · ')}
+                      <span className="pointer-events-none relative z-10 mt-0.5 truncate text-[12px] text-[#808088]">
+                        <span className="pointer-events-auto relative z-20">
+                          <ArtistLinks artist={alb.artist} onOpenArtist={openArtist} />
+                        </span>
+                        {alb.year ? ` · ${alb.year}` : ''}
                       </span>
-                    </button>
+                    </div>
                   ))}
                 </div>
               )}

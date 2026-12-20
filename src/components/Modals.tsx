@@ -13,13 +13,17 @@ import {
   Loader2,
   Pause,
   Play,
+  Plus,
   Search,
+  Share2,
   Trash2,
   Unlink,
+  Users,
   X,
 } from 'lucide-react';
 import type { ImportPreview, Playlist, Track, UnmatchedLinkPayload } from '../types/music';
 import { formatTime, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl } from '../utils/formatters';
+import { sharedTrackToTrack, type SharedPlaylistPayload } from '../utils/playlistShare';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import {
   spotifyImportService,
@@ -1575,6 +1579,387 @@ export function ClearOfflineModal({
             <span>{target.mode === 'playlist' ? 'Remove Offline' : 'Remove All'}</span>
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+interface SharePlaylistModalProps {
+  playlist: Playlist;
+  tracks: Track[];
+  shareUrl: string | null;
+  loading: boolean;
+  error: string | null;
+  sharedBy: string;
+  onSharedByChange: (name: string) => void;
+  onCreateLink: () => void;
+  onStartParty?: () => void;
+  onClose: () => void;
+}
+
+export function SharePlaylistModal({
+  playlist,
+  tracks,
+  shareUrl,
+  loading,
+  error,
+  sharedBy,
+  onSharedByChange,
+  onCreateLink,
+  onStartParty,
+  onClose,
+}: SharePlaylistModalProps) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const localCount = tracks.filter((t) => t.source === 'local').length;
+  const playableOnlineCount = tracks.filter((t) => t.playable && t.source !== 'local').length;
+
+  const handleCopy = async () => {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard fallback handled cleanly by selecting the input
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 sm:p-6 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="share-playlist-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[480px] overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D01840]/20 text-[#F06078]">
+              <Share2 className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 id="share-playlist-title" className="font-display text-[16px] font-bold text-[#FCFCFC]">
+                Share Playlist
+              </h2>
+              <p className="text-[11.5px] text-[#8e8e98]">
+                Send a link so friends can preview, save, or start a party
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close share playlist dialog"
+            className="rounded-full p-1.5 text-[#787884] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="space-y-4 px-5 py-5">
+          <div className="flex items-center gap-3.5 rounded-xl border border-white/[0.06] bg-[#14141c] p-3">
+            <Artwork
+              artwork={playlist.artwork}
+              alt={playlist.name}
+              sizeClass="h-12 w-12 shrink-0"
+              roundedClass="rounded-lg"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[14px] font-semibold text-[#FCFCFC]">{playlist.name}</p>
+              <p className="text-[12px] text-[#9898a2] tabular-nums">
+                {tracks.length} {tracks.length === 1 ? 'track' : 'tracks'} · {playableOnlineCount} playable online
+              </p>
+            </div>
+          </div>
+
+          {localCount > 0 && (
+            <p className="rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2 text-[11.5px] text-[#b4b4c0]">
+              {localCount} local audio {localCount === 1 ? 'file is' : 'files are'} shared as song metadata only — friends can auto-match them online or play them in Vesper.
+            </p>
+          )}
+
+          <div>
+            <label htmlFor="share-playlist-author" className="mb-1.5 block text-[12px] font-medium text-[#B8B8C0]">
+              Shared by (optional)
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="share-playlist-author"
+                type="text"
+                maxLength={40}
+                value={sharedBy}
+                onChange={(e) => onSharedByChange(e.target.value)}
+                placeholder="Your name"
+                className="h-9.5 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#16161f] px-3 text-[13px] text-[#FCFCFC] placeholder-[#686872] focus:border-[#F06078] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={loading || tracks.length === 0}
+                onClick={onCreateLink}
+                className="h-9.5 shrink-0 rounded-lg border border-white/[0.1] bg-[#1c1c26] px-3.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#262632] disabled:opacity-50"
+              >
+                {loading ? 'Generating…' : shareUrl ? 'Refresh Link' : 'Create Link'}
+              </button>
+            </div>
+          </div>
+
+          {error && (
+            <div className="rounded-lg border border-[#F06078]/35 bg-[#D01840]/15 px-3 py-2 text-[12px] text-[#ffd4dc]">
+              {error}
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="share-playlist-url" className="mb-1.5 block text-[12px] font-medium text-[#B8B8C0]">
+              Shareable link
+            </label>
+            {loading && !shareUrl ? (
+              <div className="flex h-10 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#14141b] px-3 text-[12.5px] text-[#9898a2]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
+                <span>Creating share link…</span>
+              </div>
+            ) : shareUrl ? (
+              <div className="flex gap-2">
+                <input
+                  id="share-playlist-url"
+                  type="text"
+                  readOnly
+                  value={shareUrl}
+                  onFocus={(e) => e.target.select()}
+                  className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[12px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Copy Link</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <p className="text-[12px] text-[#7a7a86]">
+                Click Create Link to generate a shareable playlist URL.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] px-5 py-3.5">
+          {onStartParty ? (
+            <button
+              type="button"
+              onClick={onStartParty}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.07] px-3.5 py-2 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
+            >
+              <Users className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+              <span>Start Party with Playlist</span>
+            </button>
+          ) : (
+            <span />
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg px-4 py-2 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC]"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface SharedPlaylistPreviewModalProps {
+  shared: SharedPlaylistPayload | null;
+  loading: boolean;
+  error: string | null;
+  onSaveToPlaylists: (shared: SharedPlaylistPayload) => void;
+  onPlayNow: (shared: SharedPlaylistPayload) => void;
+  onStartParty: (shared: SharedPlaylistPayload) => void;
+  onClose: () => void;
+}
+
+export function SharedPlaylistPreviewModal({
+  shared,
+  loading,
+  error,
+  onSaveToPlaylists,
+  onPlayNow,
+  onStartParty,
+  onClose,
+}: SharedPlaylistPreviewModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const previewTracks = useMemo(
+    () => (shared ? shared.tracks.map(sharedTrackToTrack) : []),
+    [shared]
+  );
+  const playableCount = previewTracks.filter((t) => t.playable).length;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 sm:p-6 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="shared-preview-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="flex max-h-[86vh] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D01840]/20 text-[#F06078]">
+              <Link2 className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <h2 id="shared-preview-title" className="font-display text-[16px] font-bold text-[#FCFCFC]">
+              Shared Playlist
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close shared playlist dialog"
+            className="rounded-full p-1.5 text-[#787884] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+          {loading ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+              <Loader2 className="h-6 w-6 animate-spin text-[#F06078]" aria-hidden="true" />
+              <p className="text-[13px] text-[#9898a2]">Loading shared playlist…</p>
+            </div>
+          ) : error || !shared ? (
+            <div className="rounded-xl border border-[#F06078]/35 bg-[#D01840]/12 p-4 text-[13px] text-[#ffd4dc]">
+              {error || 'This shared playlist could not be loaded.'}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-center gap-4 rounded-xl border border-white/[0.06] bg-[#14141c] p-3.5">
+                <Artwork
+                  artwork={{
+                    imageUrl: shared.coverUrl,
+                    palette: shared.palette,
+                    motif: shared.motif,
+                    monogram: shared.name.slice(0, 2).toUpperCase(),
+                  }}
+                  alt={shared.name}
+                  sizeClass="h-16 w-16 shrink-0"
+                  roundedClass="rounded-lg"
+                />
+                <div className="min-w-0 flex-1">
+                  {shared.sharedBy && (
+                    <p className="text-[11px] font-medium text-[#F06078]">
+                      Shared by {shared.sharedBy}
+                    </p>
+                  )}
+                  <h3 className="truncate font-display text-[18px] font-bold text-[#FCFCFC]">
+                    {shared.name}
+                  </h3>
+                  {shared.description && (
+                    <p className="mt-0.5 line-clamp-2 text-[12px] text-[#9898a2]">
+                      {shared.description}
+                    </p>
+                  )}
+                  <p className="mt-1 text-[11.5px] text-[#7c7c88] tabular-nums">
+                    {shared.tracks.length} tracks · {playableCount} playable
+                  </p>
+                </div>
+              </div>
+
+              <div className="max-h-[280px] space-y-1 overflow-y-auto rounded-xl border border-white/[0.06] bg-[#111117] p-2">
+                {previewTracks.map((t, idx) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 hover:bg-white/[0.04]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <span className="w-5 shrink-0 text-right font-mono text-[11px] text-[#666672]">
+                        {idx + 1}
+                      </span>
+                      <Artwork
+                        artwork={t.artwork}
+                        alt={t.title}
+                        sizeClass="h-8 w-8 shrink-0"
+                        roundedClass="rounded"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[12.5px] font-medium text-[#FCFCFC]">{t.title}</p>
+                        <p className="truncate text-[11px] text-[#8e8e98]">{t.artist}</p>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] text-[#7a7a86] tabular-nums">
+                      {formatTime(t.durationSec)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {shared && !loading && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] px-5 py-3.5">
+            <button
+              type="button"
+              onClick={() => onStartParty(shared)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.07] px-3.5 py-2 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
+            >
+              <Users className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+              <span>Start Party</span>
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSaveToPlaylists(shared)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#1a1a23] px-3.5 py-2 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#252530]"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                <span>Save to Playlists</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onPlayNow(shared)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D01840] px-4 py-2 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                <span>Play Now</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -41,6 +41,7 @@ import { getCacheShardBucket, formatCacheSize } from './cacheSharding';
 import { buildDailyMixes, filterTracksByMood } from './mixGenerator';
 import {
   buildArtistMixSubtitle,
+  buildLocalArtistMixSeed,
   buildTasteDiscoveryQueries,
   buildTasteProfile,
   extractRelatedArtistNames,
@@ -50,6 +51,15 @@ import {
   isNonArtistCredit,
   splitArtistNames,
 } from './taste';
+import {
+  dedupeAndRankArtistTracks,
+  filterAndDedupeArtistAlbums,
+  isAudioDbArtistMatch,
+  matchesArtistName,
+  parseArtistCreditParts,
+  pickMatchingAudioDbArtist,
+  splitArtistCredits,
+} from './artistMatch';
 import {
   clampLyricsOffset,
   clampPlaybackRate,
@@ -90,6 +100,7 @@ import {
   buildPartyInviteUrl,
   computeExpectedPartyPosition,
   computeSkipVoteThreshold,
+  filterAppendablePartyTracks,
   extractPartyCodeFromSearch,
   isValidRoomCode,
   normalizeRoomCode,
@@ -103,6 +114,20 @@ import {
   trackToPartyTrack,
   type PartyTrack,
 } from './partySync';
+import {
+  buildSharedPlaylistUrl,
+  extractSharedPlaylistIdFromInput,
+  extractSharedPlaylistIdFromSearch,
+  materializeSharedPlaylist,
+  playlistToShareRequest,
+  sanitizeSharedPlaylistInput,
+} from './playlistShare';
+import {
+  diffImportedPlaylistRows,
+  isPlaylistDueForSync,
+  mergeSyncedPlaylistTracks,
+  normalizePlaylistSyncInterval,
+} from './playlistSync';
 import {
   BLUEPRINT_ID_REGEX,
   BLUEPRINT_LIMITS,
@@ -1460,6 +1485,7 @@ test('backup export/import round-trips state, excludes Jamendo tracks, and rejec
       youtubeMiniPlayerMode: 'audio',
       youtubeMiniPlayerCorner: 'bottom-right',
       offlineMode: false,
+      playlistSyncIntervalMin: 30,
     },
     volume: 0.8,
     smartShuffle: true,
@@ -2796,6 +2822,319 @@ test('buildMergedOfflineTrack upgrades a 30s preview track when full offline aud
   assert.equal(fallbackMerged.offlineIsPreview, true);
   assert.equal(fallbackMerged.source, 'youtube');
 });
+
+test('playlistShare builds URLs, extracts share IDs, sanitizes local/unsafe tracks, and materializes playlists', () => {
+  const shareUrl = buildSharedPlaylistUrl('https://vesper.example/?party=ABCD12', 'vp_abc123XYZ');
+  assert.equal(shareUrl, 'https://vesper.example/?sharedPlaylist=vp_abc123XYZ');
+  assert.equal(extractSharedPlaylistIdFromSearch('?sharedPlaylist=vp_abc123XYZ'), 'vp_abc123XYZ');
+  assert.equal(extractSharedPlaylistIdFromSearch('?sharedPlaylist=bad!id'), null);
+  assert.equal(extractSharedPlaylistIdFromInput(shareUrl), 'vp_abc123XYZ');
+  assert.equal(extractSharedPlaylistIdFromInput('vp_abc123XYZ'), 'vp_abc123XYZ');
+  assert.equal(extractSharedPlaylistIdFromInput('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M'), null);
+
+  const localTrack = makeTrack({
+    id: 'loc-file-1',
+    title: 'My Voice Memo',
+    artist: 'Me',
+    source: 'local',
+    playable: true,
+    blobUrl: 'blob:https://vesper.example/1234',
+  });
+  const ytTrack = makeTrack({
+    id: 'yt-1',
+    title: 'Midnight City',
+    artist: 'M83',
+    source: 'youtube',
+    playable: true,
+    youtubeVideoId: 'dX3k_QDnzHE',
+    artwork: {
+      imageUrl: 'https://i.ytimg.com/vi/dX3k_QDnzHE/hqdefault.jpg',
+      palette: ['#101018', '#301020', '#D01840'],
+      motif: 'waves',
+    },
+  });
+  const pl = {
+    id: 'pl-share-1',
+    name: 'Late Drive',
+    description: 'Night vibes',
+    trackIds: ['loc-file-1', 'yt-1'],
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+    origin: 'user' as const,
+    artwork: { palette: ['#101018', '#301020', '#D01840'] as [string, string, string], motif: 'prism' as const },
+  };
+
+  const req = playlistToShareRequest(pl, [localTrack, ytTrack], 'Alex');
+  const sanitized = sanitizeSharedPlaylistInput(req);
+  assert.ok(sanitized);
+  assert.equal(sanitized.tracks.length, 2);
+  // Local blob track must downgrade safely to non-playable imported metadata
+  assert.equal(sanitized.tracks[0].source, 'imported');
+  assert.equal(sanitized.tracks[0].playable, false);
+  assert.equal(sanitized.tracks[0].streamUrl, undefined);
+  // Online YouTube track remains playable
+  assert.equal(sanitized.tracks[1].source, 'youtube');
+  assert.equal(sanitized.tracks[1].playable, true);
+  assert.equal(sanitized.tracks[1].youtubeVideoId, 'dX3k_QDnzHE');
+
+  const materialized = materializeSharedPlaylist(
+    {
+      id: 'vp_abc123XYZ',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      ...sanitized,
+    },
+    []
+  );
+  assert.equal(materialized.playlist.name, 'Late Drive');
+  assert.equal(materialized.playlist.trackIds.length, 2);
+  assert.equal(materialized.newTracks.length, 2);
+  assert.equal(materialized.newTracks[1].playable, true);
+});
+
+test('filterAppendablePartyTracks deduplicates currentTrack and queue items and respects queue limit', () => {
+  const mkPt = (id: string): PartyTrack => ({
+    id,
+    title: `Track ${id}`,
+    artist: 'Artist',
+    album: 'Album',
+    durationSec: 180,
+    source: 'youtube',
+    youtubeVideoId: `vid_${id}_00`,
+    palette: ['#070709', '#3a0d1c', '#D01840'],
+  });
+
+  const existing = [mkPt('a'), mkPt('b')];
+  const incoming = [mkPt('cur'), mkPt('b'), mkPt('c'), mkPt('c'), mkPt('d'), mkPt('e')];
+  const filtered = filterAppendablePartyTracks(existing, 'cur', incoming, 4);
+  assert.deepEqual(
+    filtered.map((t) => t.id),
+    ['c', 'd']
+  );
+});
+
+test('playlistSync normalizes intervals, detects due playlists, diffs additions, and merges IDs cleanly', () => {
+  assert.equal(normalizePlaylistSyncInterval(undefined), 30);
+  assert.equal(normalizePlaylistSyncInterval(0), 0);
+  assert.equal(normalizePlaylistSyncInterval(12), 15);
+  assert.equal(normalizePlaylistSyncInterval(45), 60);
+
+  const now = Date.parse('2026-12-20T12:00:00.000Z');
+  assert.equal(
+    isPlaylistDueForSync(
+      {
+        sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        autoSync: true,
+        lastSyncedAt: '2026-12-20T11:20:00.000Z',
+      },
+      now,
+      30
+    ),
+    true
+  );
+  assert.equal(
+    isPlaylistDueForSync(
+      {
+        sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        autoSync: true,
+        lastSyncedAt: '2026-12-20T11:45:00.000Z',
+      },
+      now,
+      30
+    ),
+    false
+  );
+  assert.equal(
+    isPlaylistDueForSync(
+      {
+        sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        autoSync: false,
+      },
+      now,
+      30
+    ),
+    false
+  );
+
+  const existing = [
+    makeTrack({
+      id: 't1',
+      title: 'Blinding Lights',
+      artist: 'The Weeknd',
+      spotifyUri: 'spotify:track:0VjIjW4GlUZAMYd2vXMi3b',
+    }),
+  ];
+  const incomingRows = [
+    { trackName: 'Blinding Lights', artistNames: 'The Weeknd', albumName: 'After Hours', durationMs: 200000, trackUri: 'spotify:track:0VjIjW4GlUZAMYd2vXMi3b' },
+    { trackName: 'Starboy', artistNames: 'The Weeknd, Daft Punk', albumName: 'Starboy', durationMs: 230000 },
+    { trackName: 'Starboy (feat. Daft Punk)', artistNames: 'The Weeknd', albumName: 'Starboy', durationMs: 230000 },
+  ];
+  const added = diffImportedPlaylistRows(incomingRows, existing);
+  assert.equal(added.length, 1);
+  assert.equal(added[0].trackName, 'Starboy');
+  assert.deepEqual(mergeSyncedPlaylistTracks(['t1', 't2'], ['t2', 't3']), ['t1', 't2', 't3']);
+});
+
+test('strict artist matching rejects title-only matches like SNK SOUND TEAM and partial substring collisions like Lil Nas X', () => {
+  // Never leak tracks whose title contains the artist name when artist credit is unrelated
+  assert.equal(matchesArtistName('SNK SOUND TEAM', 'Stormy'), false);
+  assert.equal(matchesArtistName('Stormy Weather Band', 'Stormy'), false);
+  assert.equal(matchesArtistName('Lil Nas X', 'Nas'), false);
+
+  // Correctly match primary and collaborator credits (including parenthesized feat.)
+  assert.equal(matchesArtistName('Stormy', 'Stormy'), true);
+  assert.equal(matchesArtistName('Stormy, Draganov', 'Stormy'), true);
+  assert.equal(matchesArtistName('Stormy, Draganov', 'Draganov'), true);
+  assert.equal(matchesArtistName('Stormy (feat. Tagne)', 'Tagne'), true);
+  assert.equal(matchesArtistName('The Weeknd - Topic', 'The Weeknd'), true);
+});
+
+test('parseArtistCreditParts splits collaborators cleanly while protecting compound artist names', () => {
+  const collab = parseArtistCreditParts('Stormy, Draganov');
+  assert.equal(collab.length, 2);
+  assert.equal(collab[0].name, 'Stormy');
+  assert.equal(collab[0].separator, ', ');
+  assert.equal(collab[0].clickable, true);
+  assert.equal(collab[1].name, 'Draganov');
+  assert.equal(collab[1].clickable, true);
+
+  const ewf = parseArtistCreditParts('Earth, Wind & Fire');
+  assert.deepEqual(ewf.map((p) => p.name), ['Earth, Wind & Fire']);
+
+  const tyler = parseArtistCreditParts('Tyler, The Creator');
+  assert.deepEqual(tyler.map((p) => p.name), ['Tyler, The Creator']);
+
+  const duoWithGuest = parseArtistCreditParts('Earth, Wind & Fire feat. The Emotions');
+  assert.deepEqual(splitArtistCredits('Earth, Wind & Fire feat. The Emotions'), [
+    'Earth, Wind & Fire',
+    'The Emotions',
+  ]);
+  assert.equal(duoWithGuest[0].clickable, true);
+
+  const nonArtist = parseArtistCreditParts('Various Artists');
+  assert.equal(nonArtist[0].clickable, false);
+});
+
+test('dedupeAndRankArtistTracks excludes unrelated tracks and merges official cover + max plays across providers', () => {
+  const input: Track[] = [
+    makeTrack({
+      id: 'yt-snk',
+      title: 'Stormy Saxphone (Iori Yagami)',
+      artist: 'SNK SOUND TEAM',
+      source: 'youtube',
+      youtubeVideoId: 'snk123',
+      plays: 900000,
+    }),
+    makeTrack({
+      id: 'yt-elvis',
+      title: 'ELVIS',
+      artist: 'Stormy, Draganov',
+      source: 'youtube',
+      youtubeVideoId: 'elv123',
+      plays: 0,
+      artwork: {
+        imageUrl: 'https://i.ytimg.com/vi/elv123/hqdefault.jpg',
+        palette: ['#070709', '#242428', '#D01840'],
+        motif: 'rings',
+      },
+    }),
+    makeTrack({
+      id: 'dz-elvis',
+      title: 'ELVIS',
+      artist: 'Stormy, Draganov',
+      source: 'deezer',
+      isPreview: true,
+      plays: 540000,
+      artwork: {
+        imageUrl: 'https://e-cdns-images.dzcdn.net/images/cover/elvis/500x500-000000-80-0-0.jpg',
+        palette: ['#070709', '#242428', '#D01840'],
+        motif: 'rings',
+      },
+    }),
+    makeTrack({
+      id: 'yt-kilowat',
+      title: 'KILOWAT',
+      artist: 'Stormy',
+      source: 'youtube',
+      youtubeVideoId: 'kil123',
+      plays: 800000,
+    }),
+  ];
+
+  const ranked = dedupeAndRankArtistTracks(input, 'Stormy');
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked.some((t) => t.artist === 'SNK SOUND TEAM'), false);
+  // KILOWAT (solo primary hit, 800k) then ELVIS (full YT merged with Deezer square cover & 540k plays)
+  assert.equal(ranked[0].title, 'KILOWAT');
+  assert.equal(ranked[1].title, 'ELVIS');
+  assert.equal(ranked[1].source, 'youtube');
+  assert.equal(ranked[1].plays, 540000);
+  assert.match(ranked[1].artwork.imageUrl ?? '', /dzcdn\.net/);
+
+  const albums = filterAndDedupeArtistAlbums(
+    [
+      {
+        id: 'a1',
+        title: 'ICEBERG',
+        artist: 'Stormy',
+        year: 2024,
+        palette: ['#070709', '#242428', '#D01840'],
+        motif: 'rings',
+        source: 'deezer',
+      },
+      {
+        id: 'a2',
+        title: 'The King of Fighters 95',
+        artist: 'SNK SOUND TEAM',
+        year: 1995,
+        palette: ['#070709', '#242428', '#D01840'],
+        motif: 'rings',
+        source: 'deezer',
+      },
+    ],
+    'Stormy'
+  );
+  assert.equal(albums.length, 1);
+  assert.equal(albums[0].title, 'ICEBERG');
+});
+
+test('pickMatchingAudioDbArtist selects exact match and rejects unrelated homonyms', () => {
+  const candidates = [
+    { strArtist: 'Stormy Monday', idArtist: '1' },
+    { strArtist: 'Stormy', idArtist: '2' },
+  ];
+  assert.equal(pickMatchingAudioDbArtist(candidates, 'Stormy')?.idArtist, '2');
+  assert.equal(pickMatchingAudioDbArtist([{ strArtist: 'SNK SOUND TEAM', idArtist: '3' }], 'Stormy'), null);
+  assert.equal(isAudioDbArtistMatch('The Weeknd', 'Weeknd'), true);
+  assert.equal(isAudioDbArtistMatch('Stormy Blues', 'Stormy'), false);
+});
+
+test('buildLocalArtistMixSeed builds mix tracks and related artists from playlist co-occurrence and genre peers', () => {
+  const catalog: Track[] = [
+    makeTrack({ id: 'w1', title: 'Last Christmas', artist: 'Wham!', genre: 'Pop' }),
+    makeTrack({ id: 'r1', title: 'Habibi', artist: 'Ricky Rich, ARAM Mafia', genre: 'Pop' }),
+    makeTrack({ id: 't1', title: 'Habiba', artist: 'Theodora', genre: 'Hip-Hop' }),
+    makeTrack({ id: 'm1', title: 'Fallait pas', artist: 'Marwa Loud', genre: 'French Pop' }),
+  ];
+  const playlists = [
+    {
+      id: 'pl-deaduo',
+      name: 'Deaduo',
+      description: 'Spotify link',
+      trackIds: ['w1', 'r1', 't1', 'm1'],
+      createdAt: '2026-12-20',
+      updatedAt: 'Today',
+      origin: 'spotify_link' as const,
+      artwork: { palette: ['#070709', '#242428', '#D01840'] as [string, string, string], motif: 'rings' as const },
+    },
+  ];
+
+  const seed = buildLocalArtistMixSeed('Marwa Loud', catalog, playlists);
+  assert.ok(seed.tracks.length >= 3);
+  assert.ok(seed.relatedArtists.includes('Wham!'));
+  assert.ok(seed.relatedArtists.includes('Ricky Rich'));
+  assert.match(buildArtistMixSubtitle('Marwa Loud', seed.relatedArtists), /^With /);
+});
+
 
 
 

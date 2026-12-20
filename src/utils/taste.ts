@@ -8,6 +8,7 @@ import {
   isJunkHomeTrack,
 } from './officialArtwork';
 import { isArtistBlocked, type VibeBoostEntry } from './playbackTools';
+import { matchesArtistName, splitArtistCredits } from './artistMatch';
 
 const GENERIC_GENRES_RE =
   /\b(unknown|other|general|creative commons|imported|youtube music|music|playlist|spotify|audio)\b/i;
@@ -28,15 +29,11 @@ export interface TasteProfile {
 }
 
 /**
- * Splits multi-artist credits like "Ricky Rich, ARAM Mafia feat. Guest" into clean individual names.
+ * Splits multi-artist credits like "Ricky Rich, ARAM Mafia feat. Guest" into clean individual names,
+ * while keeping compound artist names like "Earth, Wind & Fire" intact.
  */
 export function splitArtistNames(raw: string): string[] {
-  if (!raw) return [];
-  const cleaned = formatDisplayArtist(raw);
-  return cleaned
-    .split(/\s*(?:,|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2 && s.length <= 48 && !/^various artists?$/i.test(s));
+  return splitArtistCredits(raw).filter((s) => !/^various artists?$/i.test(s));
 }
 
 function getPrimaryArtist(raw: string): string {
@@ -605,4 +602,83 @@ export function buildArtistMixSubtitle(
   if (clean.length === 2) return `With ${clean[0]}, ${clean[1]}`;
   return `With ${clean[0]}, ${clean[1]}, ${clean[2]} and more`;
 }
+
+/**
+ * Builds a guaranteed mix seed from playlists, collaborations, and matching genres in the catalog
+ * whenever external similar-track discovery is sparse or offline.
+ */
+export function buildLocalArtistMixSeed(
+  seedArtist: string,
+  catalog: Track[],
+  playlists: Playlist[] = [],
+  blockedTrackIds: ReadonlySet<string> = new Set(),
+  blockedArtistKeys: ReadonlySet<string> = new Set(),
+  limit = 12
+): { tracks: Track[]; relatedArtists: string[] } {
+  const seedKey = normalizeText(getPrimaryArtist(seedArtist));
+  if (!seedKey) return { tracks: [], relatedArtists: [] };
+
+  const byId = new Map(catalog.map((t) => [t.id, t]));
+  const useRealOnly = catalog.some((t) => !isDemoSeedTrack(t) && t.playable);
+  const seedGenres = new Set<string>();
+  const seedOwnTracks: Track[] = [];
+
+  for (const t of catalog) {
+    if (useRealOnly && isDemoSeedTrack(t)) continue;
+    if (!matchesArtistName(t.artist, seedArtist)) continue;
+    if (t.playable && t.source !== 'radio' && !t.isLive && !isJunkHomeTrack(t)) {
+      seedOwnTracks.push(t);
+    }
+    const g = normalizeText(getValidGenre(t.genre));
+    if (g) seedGenres.add(g);
+  }
+
+  const coTracks: Track[] = [];
+  for (const pl of playlists) {
+    if (pl.origin === 'curated') continue;
+    const plItems = pl.trackIds
+      .map((id) => byId.get(id))
+      .filter((t): t is Track => Boolean(t));
+    const hasSeed = plItems.some((t) => matchesArtistName(t.artist, seedArtist));
+    if (!hasSeed) continue;
+    for (const t of plItems) {
+      if (t.playable && t.source !== 'radio' && !t.isLive && !isJunkHomeTrack(t)) {
+        coTracks.push(t);
+      }
+    }
+  }
+
+  const genrePeers: Track[] = [];
+  if (seedGenres.size > 0) {
+    for (const t of catalog) {
+      if (useRealOnly && isDemoSeedTrack(t)) continue;
+      if (!t.playable || t.source === 'radio' || t.isLive || isJunkHomeTrack(t)) continue;
+      const g = normalizeText(getValidGenre(t.genre));
+      if (g && seedGenres.has(g) && !matchesArtistName(t.artist, seedArtist)) {
+        genrePeers.push(t);
+      }
+    }
+  }
+
+  const combined = [...seedOwnTracks.slice(0, 3), ...coTracks, ...genrePeers];
+  const seenKeys = new Set<string>();
+  const seenIds = new Set<string>();
+  const tracks: Track[] = [];
+
+  for (const t of combined) {
+    if (seenIds.has(t.id)) continue;
+    if (blockedTrackIds.has(t.id)) continue;
+    if (blockedArtistKeys.size > 0 && isArtistBlocked(t.artist, blockedArtistKeys)) continue;
+    const coreKey = getCoreTrackKey(t);
+    if (!coreKey || seenKeys.has(coreKey)) continue;
+    seenIds.add(t.id);
+    seenKeys.add(coreKey);
+    tracks.push(t);
+    if (tracks.length >= limit) break;
+  }
+
+  const relatedArtists = extractRelatedArtistNames(seedArtist, tracks, 3);
+  return { tracks, relatedArtists };
+}
+
 

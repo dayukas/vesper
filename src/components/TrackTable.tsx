@@ -20,6 +20,7 @@ import {
 import type { Playlist, SortDirection, SortField, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { formatBytes } from '../utils/offline';
+import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 
@@ -39,6 +40,8 @@ interface TrackTableProps {
   onAddToPlaylist: (trackId: string, playlistId: string) => void;
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
+  onOpenArtist?: (artistName: string) => void;
+  onOpenAlbum?: (track: Track) => void;
   showPlaylistOrderControls?: boolean;
   onMoveTrack?: (index: number, direction: 'up' | 'down') => void;
   onReorderTrack?: (fromIndex: number, toIndex: number) => void;
@@ -67,6 +70,8 @@ export function TrackTable({
   onAddToPlaylist,
   onOpenSpotify,
   onLinkTrack,
+  onOpenArtist,
+  onOpenAlbum,
   showPlaylistOrderControls = false,
   onMoveTrack,
   onReorderTrack,
@@ -286,8 +291,14 @@ export function TrackTable({
                       </span>
                     )}
                   </div>
-                  <p className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-[#707070]">
-                    <span className="truncate">{formatDisplayArtist(track.artist)}</span>
+                  <div className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-[#707070]">
+                    <span className="min-w-0 truncate">
+                      {onOpenArtist && !track.isLive ? (
+                        <ArtistLinks artist={track.artist} onOpenArtist={onOpenArtist} />
+                      ) : (
+                        formatDisplayArtist(track.artist)
+                      )}
+                    </span>
                     {track.offlineCached && (
                       <>
                         <span className="text-[#52525c]" aria-hidden="true">·</span>
@@ -314,7 +325,7 @@ export function TrackTable({
                         · Unmatched
                       </span>
                     )}
-                  </p>
+                  </div>
                 </div>
               </div>
 
@@ -323,8 +334,21 @@ export function TrackTable({
                 {track.album &&
                 track.album !== 'YouTube Music' &&
                 track.album !== 'Spotify Playlist' &&
-                track.album !== 'Spotify Import' ? (
-                  track.album
+                track.album !== 'Spotify Import' &&
+                track.album !== 'Offline Archive' &&
+                track.album !== 'Local Import' ? (
+                  onOpenAlbum && !track.isLive ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAlbum(track)}
+                      title={`Open album: ${track.album}`}
+                      className="block max-w-full cursor-pointer truncate text-left transition-colors hover:text-[#FCFCFC] hover:underline"
+                    >
+                      {track.album}
+                    </button>
+                  ) : (
+                    track.album
+                  )
                 ) : (
                   <span className="text-[#52525c]">—</span>
                 )}

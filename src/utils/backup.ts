@@ -1,4 +1,5 @@
 import type { AppSettings, EQSettings, Playlist, RepeatMode, Track } from '../types/music';
+import { normalizePlaylistSyncInterval } from './playlistSync';
 
 export const BACKUP_FORMAT_VERSION = 1;
 const MAX_BACKUP_BYTES = 5 * 1024 * 1024; // 5 MB safety limit
@@ -166,7 +167,19 @@ export function parseAndValidateBackup(
       recentlyPlayedIds,
       followedArtists,
       eq: obj.eq && typeof obj.eq === 'object' ? (obj.eq as EQSettings) : undefined,
-      settings: obj.settings && typeof obj.settings === 'object' ? (obj.settings as Partial<AppSettings>) : undefined,
+      settings:
+        obj.settings && typeof obj.settings === 'object'
+          ? {
+              ...(obj.settings as Partial<AppSettings>),
+              ...((obj.settings as Record<string, unknown>).playlistSyncIntervalMin !== undefined
+                ? {
+                    playlistSyncIntervalMin: normalizePlaylistSyncInterval(
+                      (obj.settings as Record<string, unknown>).playlistSyncIntervalMin
+                    ),
+                  }
+                : {}),
+            }
+          : undefined,
       volume: typeof obj.volume === 'number' ? Math.max(0, Math.min(1, obj.volume)) : undefined,
       smartShuffle: typeof obj.smartShuffle === 'boolean' ? obj.smartShuffle : undefined,
       repeatMode: obj.repeatMode === 'off' || obj.repeatMode === 'all' || obj.repeatMode === 'one' ? obj.repeatMode : undefined,

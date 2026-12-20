@@ -5,6 +5,7 @@ import {
   PARTY_REACTIONS,
   computeExpectedPartyPosition,
   computeSkipVoteThreshold,
+  filterAppendablePartyTracks,
   normalizeRoomCode,
   reorderPartyQueue,
   sanitizePartyDisplayName,
@@ -317,13 +318,24 @@ export function partyRoomExists(rawCode: string): boolean {
 
 export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketServer {
   const wss = new WebSocketServer({
-    server: httpServer,
-    path: '/ws/party',
+    noServer: true,
     maxPayload: 64 * 1024,
-    verifyClient: ({ req }: { req: IncomingMessage }) => {
-      const hostHeader = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
-      return isOriginAllowed(req.headers.origin, hostHeader);
-    },
+  });
+
+  httpServer.on('upgrade', (req: IncomingMessage, socket, head) => {
+    const reqPath = (req.url || '').split('?')[0];
+    if (reqPath !== '/ws/party') return;
+
+    const hostHeader = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
+    if (!isOriginAllowed(req.headers.origin, hostHeader)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
   });
 
   // Periodic lightweight clock sync + empty-room garbage collection
@@ -428,14 +440,18 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
         const initialTrack = rawInitialTrack
           ? { ...rawInitialTrack, addedBy: displayName, votes: 0, votedBy: [] }
           : null;
-        const initialQueue = Array.isArray(msg.initialQueue)
+        const sanitizedQueueCandidates = Array.isArray(msg.initialQueue)
           ? msg.initialQueue
               .map(sanitizeIncomingTrack)
               .filter((t): t is PartyTrack => Boolean(t))
-              .filter((t) => !initialTrack || t.id !== initialTrack.id)
-              .slice(0, MAX_QUEUE_LENGTH)
               .map((t) => ({ ...t, addedBy: displayName, votes: 0, votedBy: [] }))
           : [];
+        const initialQueue = filterAppendablePartyTracks(
+          [],
+          initialTrack?.id,
+          sanitizedQueueCandidates,
+          MAX_QUEUE_LENGTH
+        );
 
         const room: InternalRoom = {
           code,
@@ -671,6 +687,86 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
           pushSystemMessage(room, `${member.name} queued "${track.title}".`);
         }
         broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        return;
+      }
+
+      if (msg.type === 'party:queueBatch') {
+        if (now - sock.lastActionAt < 180) return;
+        const mode =
+          msg.mode === 'play_now' || msg.mode === 'replace' ? msg.mode : 'append';
+        if ((mode === 'play_now' || mode === 'replace') && !canControl(room, member.id)) {
+          sendJson(ws, { type: 'party:error', message: 'Only the host can replace party playback right now.' });
+          return;
+        }
+        const rawList = Array.isArray(msg.tracks) ? msg.tracks : [];
+        const sanitizedTracks = rawList
+          .map(sanitizeIncomingTrack)
+          .filter((t): t is PartyTrack => Boolean(t))
+          .map((t) => ({ ...t, addedBy: member.name, votes: 0, votedBy: [] as string[] }));
+        if (sanitizedTracks.length === 0) {
+          sendJson(ws, { type: 'party:error', message: 'No playable online tracks found in that playlist.' });
+          return;
+        }
+
+        sock.lastActionAt = now;
+        const label =
+          typeof msg.playlistName === 'string' && msg.playlistName.trim()
+            ? sanitizeRoomName(msg.playlistName)
+            : 'a playlist';
+
+        if (mode === 'play_now' || mode === 'replace') {
+          const [first, ...rest] = sanitizedTracks;
+          if (room.currentTrack && room.currentTrack.id !== first.id) {
+            const archived: PartyTrack = { ...room.currentTrack, votes: 0, votedBy: [] };
+            room.history = [...room.history, archived].slice(-MAX_HISTORY);
+          }
+          room.currentTrack = first;
+          room.queue = filterAppendablePartyTracks([], first.id, rest, MAX_QUEUE_LENGTH);
+          room.positionSec = 0;
+          room.isPlaying = true;
+          room.stateUpdatedAt = now;
+          room.skipVotes.clear();
+          pushSystemMessage(
+            room,
+            `${member.name} started "${label}" (${1 + room.queue.length} ${1 + room.queue.length === 1 ? 'track' : 'tracks'}).`
+          );
+          broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+          return;
+        }
+
+        // 'append' mode
+        let tracksToQueue = sanitizedTracks;
+        let startedFirst = false;
+        if (!room.currentTrack) {
+          const [first, ...rest] = sanitizedTracks;
+          room.currentTrack = first;
+          room.isPlaying = true;
+          room.positionSec = 0;
+          room.stateUpdatedAt = now;
+          room.skipVotes.clear();
+          tracksToQueue = rest;
+          startedFirst = true;
+        }
+        const appendable = filterAppendablePartyTracks(
+          room.queue,
+          room.currentTrack?.id,
+          tracksToQueue,
+          MAX_QUEUE_LENGTH
+        );
+        room.queue = [...room.queue, ...appendable].slice(0, MAX_QUEUE_LENGTH);
+        const totalAdded = appendable.length + (startedFirst ? 1 : 0);
+        if (totalAdded > 0) {
+          pushSystemMessage(
+            room,
+            `${member.name} queued ${totalAdded} ${totalAdded === 1 ? 'track' : 'tracks'} from "${label}".`
+          );
+          broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        } else {
+          sendJson(ws, {
+            type: 'party:error',
+            message: 'Those playlist tracks are already in the party queue or the queue is full (50).',
+          });
+        }
         return;
       }
 

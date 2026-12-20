@@ -109,6 +109,12 @@ export type PartyClientEvent =
   | { type: 'party:next' }
   | { type: 'party:prev' }
   | { type: 'party:queueAdd'; track: PartyTrack }
+  | {
+      type: 'party:queueBatch';
+      tracks: PartyTrack[];
+      mode: 'append' | 'replace' | 'play_now';
+      playlistName?: string;
+    }
   | { type: 'party:queueRemove'; index: number }
   | { type: 'party:queueVote'; index: number }
   | { type: 'party:queueMove'; fromIndex: number; toIndex: number }
@@ -188,6 +194,26 @@ export function sortPartyQueueByVotes(queue: PartyTrack[]): PartyTrack[] {
       return a.idx - b.idx;
     })
     .map((entry) => entry.track);
+}
+
+export function filterAppendablePartyTracks(
+  existingQueue: PartyTrack[],
+  currentTrackId: string | null | undefined,
+  incomingTracks: PartyTrack[],
+  maxQueueLength = 50
+): PartyTrack[] {
+  const remainingSlots = Math.max(0, maxQueueLength - existingQueue.length);
+  if (remainingSlots === 0) return [];
+  const seen = new Set<string>(existingQueue.map((t) => t.id));
+  if (currentTrackId) seen.add(currentTrackId);
+  const accepted: PartyTrack[] = [];
+  for (const t of incomingTracks) {
+    if (!t?.id || seen.has(t.id)) continue;
+    seen.add(t.id);
+    accepted.push(t);
+    if (accepted.length >= remainingSlots) break;
+  }
+  return accepted;
 }
 
 export function sanitizePartyUrl(raw?: string): string | undefined {

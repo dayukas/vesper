@@ -8,6 +8,8 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
+  Share2,
   Shuffle,
   Sparkles,
   Trash2,
@@ -22,6 +24,7 @@ import {
 } from '../utils/offline';
 import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
 import { findDuplicateTrackIndices } from '../utils/playbackTools';
+import { formatLastSyncedLabel } from '../utils/playlistSync';
 import { Artwork } from './Artwork';
 import { TrackTable } from './TrackTable';
 
@@ -59,6 +62,12 @@ interface PlaylistViewProps {
   isEphemeralMix?: boolean;
   mixTracks?: Track[];
   onSaveMixToLibrary?: (playlist: Playlist, tracks: Track[]) => void;
+  onSharePlaylist?: (playlist: Playlist, orderedTracks: Track[]) => void;
+  onCheckPlaylistUpdates?: (playlistId: string) => void;
+  onTogglePlaylistAutoSync?: (playlistId: string, enabled: boolean) => void;
+  syncingPlaylistId?: string | null;
+  onOpenArtist?: (artistName: string) => void;
+  onOpenAlbumForTrack?: (track: Track) => void;
 }
 
 export function PlaylistView({
@@ -95,6 +104,12 @@ export function PlaylistView({
   isEphemeralMix = false,
   mixTracks,
   onSaveMixToLibrary,
+  onSharePlaylist,
+  onCheckPlaylistUpdates,
+  onTogglePlaylistAutoSync,
+  syncingPlaylistId = null,
+  onOpenArtist,
+  onOpenAlbumForTrack,
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
   const [isEditing, setIsEditing] = useState(false);
@@ -219,6 +234,17 @@ export function PlaylistView({
                   </span>
                 </>
               )}
+              {!isEphemeralMix &&
+                playlist.origin === 'spotify_link' &&
+                Boolean(playlist.sourceUrl?.includes('/playlist/')) && (
+                  <>
+                    <span className="text-[#565660]" aria-hidden="true">·</span>
+                    <span className="text-[#9898a6]">
+                      {playlist.autoSync !== false ? 'Auto-sync on' : 'Auto-sync paused'} ·{' '}
+                      {formatLastSyncedLabel(playlist.lastSyncedAt)}
+                    </span>
+                  </>
+                )}
             </div>
 
             {isEditing ? (
@@ -385,6 +411,55 @@ export function PlaylistView({
                 </button>
               )}
 
+              {onSharePlaylist && orderedTracks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onSharePlaylist(playlist, orderedTracks)}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  <span>Share</span>
+                </button>
+              )}
+
+              {!isEphemeralMix &&
+                playlist.origin === 'spotify_link' &&
+                Boolean(playlist.sourceUrl?.includes('/playlist/')) &&
+                onCheckPlaylistUpdates && (
+                  <button
+                    type="button"
+                    disabled={syncingPlaylistId === playlist.id}
+                    onClick={() => onCheckPlaylistUpdates(playlist.id)}
+                    className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] disabled:opacity-55 whitespace-nowrap"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 text-[#F06078] ${
+                        syncingPlaylistId === playlist.id ? 'animate-spin' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{syncingPlaylistId === playlist.id ? 'Checking…' : 'Check updates'}</span>
+                  </button>
+                )}
+
+              {!isEphemeralMix &&
+                playlist.origin === 'spotify_link' &&
+                Boolean(playlist.sourceUrl?.includes('/playlist/')) &&
+                onTogglePlaylistAutoSync && (
+                  <button
+                    type="button"
+                    aria-pressed={playlist.autoSync !== false}
+                    onClick={() => onTogglePlaylistAutoSync(playlist.id, playlist.autoSync === false)}
+                    className={`inline-flex h-9.5 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      playlist.autoSync !== false
+                        ? 'bg-[#221218] text-[#F06078] hover:bg-[#2d161f]'
+                        : 'bg-white/[0.05] text-[#8e8e9a] hover:bg-white/[0.1] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    <span>{playlist.autoSync !== false ? 'Auto-sync: On' : 'Auto-sync: Off'}</span>
+                  </button>
+                )}
+
               {/* Quiet utility icon controls (only for saved library playlists) */}
               {!isEphemeralMix && (
                 <div className="flex items-center gap-0.5 pl-1">
@@ -508,6 +583,8 @@ export function PlaylistView({
         onRemoveOfflineTrack={onRemoveOfflineTrack}
         onDownloadTrackFile={onDownloadTrackFile}
         downloadingTrackId={downloadingTrackId}
+        onOpenArtist={onOpenArtist}
+        onOpenAlbum={onOpenAlbumForTrack}
         emptyMessage="This playlist is empty. Add tracks from your Library or import an Exportify CSV."
       />
     </div>
