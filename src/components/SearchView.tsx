@@ -43,7 +43,6 @@ interface SearchViewProps {
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
   onOpenAlbum: (album: AlbumSummary) => void;
-  onPlayPlaylist?: (playlist: Playlist) => void;
   onNavigate: (route: NavRoute) => void;
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
@@ -116,7 +115,6 @@ export function SearchView({
   onOpenSpotify,
   onLinkTrack,
   onOpenAlbum,
-  onPlayPlaylist,
   onNavigate,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
@@ -231,8 +229,8 @@ export function SearchView({
                       if (isCurrent) onTogglePlay();
                       else onPlayTrack(track, globalHits, 'Global Top Hits');
                     }}
-                    className={`group flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
-                      isCurrent ? 'bg-[#1d1217]' : 'bg-[#0e0e13] hover:bg-[#17171f]'
+                    className={`group flex w-full cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                      isCurrent ? 'bg-[#1d1217]' : 'hover:bg-white/[0.04]'
                     }`}
                   >
                     <span
@@ -326,15 +324,15 @@ export function SearchView({
                 <Loader2 className="h-4 w-4 animate-spin text-[#F06078]" aria-hidden="true" />
               )}
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-              {freshReleases.slice(0, 12).map((alb, idx) => (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+              {freshReleases.slice(0, 10).map((alb, idx) => (
                 <button
                   key={alb.id}
                   type="button"
                   onClick={() => onOpenAlbum(alb)}
-                  className="group flex flex-col rounded-xl bg-[#0e0e13] p-2 text-left transition-colors hover:bg-[#17171f]"
+                  className="group flex flex-col text-left"
                 >
-                  <div className="relative aspect-square w-full overflow-hidden rounded-lg">
+                  <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
                     <Artwork
                       artwork={{
                         imageUrl: alb.coverUrl,
@@ -345,16 +343,16 @@ export function SearchView({
                       alt={alb.title}
                       sizeClass="w-full h-full"
                       roundedClass="rounded-lg"
-                      priority={idx < 6}
+                      priority={idx < 5}
                     />
-                    <span className="absolute right-2 bottom-2 flex h-8 w-8 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
-                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span className="absolute right-2 bottom-2 flex h-9 w-9 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
+                      <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                     </span>
                   </div>
-                  <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                  <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                     {alb.title}
                   </span>
-                  <span className="mt-0.5 truncate text-[11.5px] text-[#808088]">
+                  <span className="mt-0.5 truncate text-[12px] text-[#808088]">
                     {[alb.artist, alb.year].filter(Boolean).join(' · ')}
                   </span>
                 </button>
@@ -871,24 +869,24 @@ export function SearchView({
                       </button>
                     )}
                   </div>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-                    {artists.slice(0, 6).map((artist) => (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+                    {artists.slice(0, 5).map((artist) => (
                       <button
                         key={artist.name}
                         type="button"
                         onClick={() => onNavigate({ view: 'artist', artistName: artist.name })}
-                        className="group flex flex-col items-center rounded-xl bg-[#0e0e13] p-3 text-center transition-colors hover:bg-[#17171f]"
+                        className="group flex flex-col items-center text-center"
                       >
                         <ArtistAvatar
                           src={artist.imageUrl}
                           alt={artist.name}
-                          sizeClass="h-[96px] w-[96px]"
-                          iconClass="h-8 w-8"
+                          sizeClass="h-[112px] w-[112px]"
+                          iconClass="h-9 w-9"
                         />
-                        <span className="mt-2.5 w-full truncate font-display text-[13.5px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                        <span className="mt-3 w-full truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                           {artist.name}
                         </span>
-                        <span className="mt-0.5 text-[11.5px] text-[#808088]">Artist</span>
+                        <span className="mt-0.5 text-[12px] text-[#808088]">Artist</span>
                       </button>
                     ))}
                   </div>
@@ -904,7 +902,7 @@ export function SearchView({
                     >
                       Albums
                     </h2>
-                    {albums.length > 6 && (
+                    {albums.length > 5 && (
                       <button
                         type="button"
                         onClick={() => setActiveTab('albums')}
@@ -914,15 +912,15 @@ export function SearchView({
                       </button>
                     )}
                   </div>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-                    {albums.slice(0, 6).map((alb) => (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+                    {albums.slice(0, 5).map((alb) => (
                       <button
                         key={alb.id}
                         type="button"
                         onClick={() => onOpenAlbum(alb)}
-                        className="group flex flex-col rounded-xl bg-[#0e0e13] p-2 text-left transition-colors hover:bg-[#17171f]"
+                        className="group flex flex-col text-left"
                       >
-                        <div className="relative aspect-square w-full overflow-hidden rounded-lg">
+                        <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
                           <Artwork
                             artwork={{
                               imageUrl: alb.coverUrl,
@@ -934,14 +932,14 @@ export function SearchView({
                             sizeClass="w-full h-full"
                             roundedClass="rounded-lg"
                           />
-                          <span className="absolute right-2 bottom-2 flex h-8 w-8 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
-                            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                          <span className="absolute right-2 bottom-2 flex h-9 w-9 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
+                            <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                           </span>
                         </div>
-                        <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                        <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                           {alb.title}
                         </span>
-                        <span className="mt-0.5 truncate text-[11.5px] text-[#808088]">
+                        <span className="mt-0.5 truncate text-[12px] text-[#808088]">
                           {[alb.artist, alb.year].filter(Boolean).join(' · ')}
                         </span>
                       </button>
@@ -958,44 +956,29 @@ export function SearchView({
                   >
                     Playlists
                   </h2>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-5">
                     {matchingPlaylists.map((pl) => (
-                      <div
+                      <button
                         key={pl.id}
-                        className="vesper-card-lift group relative flex flex-col rounded-xl bg-[#0e0e13] p-2 transition-colors hover:bg-[#17171f]"
+                        type="button"
+                        onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
+                        className="group flex flex-col text-left"
                       >
-                        <button
-                          type="button"
-                          onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
-                          className="flex flex-1 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
-                        >
+                        <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
                           <Artwork
                             artwork={pl.artwork}
                             alt={pl.name}
-                            sizeClass="w-full aspect-square"
-                            roundedClass="rounded-lg"
+                            sizeClass="w-full h-full"
+                            roundedClass="rounded-xl"
                           />
-                          <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
-                            {pl.name}
-                          </span>
-                          <span className="mt-0.5 text-[11.5px] text-[#808088] tabular-nums">
-                            {pl.trackIds.length} tracks
-                          </span>
-                        </button>
-                        {onPlayPlaylist && pl.trackIds.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onPlayPlaylist(pl);
-                            }}
-                            aria-label={`Play ${pl.name}`}
-                            className="vesper-crimson-glow absolute right-3.5 bottom-[54px] z-10 flex h-8 w-8 translate-y-1 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]"
-                          >
-                            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
+                        </div>
+                        <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                          {pl.name}
+                        </span>
+                        <span className="mt-0.5 text-[12px] text-[#808088] tabular-nums">
+                          {pl.trackIds.length} tracks
+                        </span>
+                      </button>
                     ))}
                   </div>
                 </section>
@@ -1039,24 +1022,24 @@ export function SearchView({
               {artists.length === 0 ? (
                 <p className="py-12 text-center text-[13.5px] text-[#808088]">No matching artists.</p>
               ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
                   {artists.map((artist) => (
                     <button
                       key={artist.name}
                       type="button"
                       onClick={() => onNavigate({ view: 'artist', artistName: artist.name })}
-                      className="group flex flex-col items-center rounded-xl bg-[#0e0e13] p-3.5 text-center transition-colors hover:bg-[#17171f]"
+                      className="group flex flex-col items-center text-center"
                     >
                       <ArtistAvatar
                         src={artist.imageUrl}
                         alt={artist.name}
-                        sizeClass="h-[104px] w-[104px]"
-                        iconClass="h-9 w-9"
+                        sizeClass="h-[124px] w-[124px]"
+                        iconClass="h-10 w-10"
                       />
-                      <span className="mt-2.5 w-full truncate font-display text-[13.5px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                      <span className="mt-3 w-full truncate font-display text-[15px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                         {artist.name}
                       </span>
-                      <span className="mt-0.5 truncate text-[11.5px] text-[#808088]">
+                      <span className="mt-0.5 truncate text-[12px] text-[#808088]">
                         {artist.genre || 'Artist'}
                       </span>
                     </button>
@@ -1072,15 +1055,15 @@ export function SearchView({
               {albums.length === 0 ? (
                 <p className="py-12 text-center text-[13.5px] text-[#808088]">No matching albums.</p>
               ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
                   {albums.map((alb) => (
                     <button
                       key={alb.id}
                       type="button"
                       onClick={() => onOpenAlbum(alb)}
-                      className="group flex flex-col rounded-xl bg-[#0e0e13] p-2 text-left transition-colors hover:bg-[#17171f]"
+                      className="group flex flex-col text-left"
                     >
-                      <div className="relative aspect-square w-full overflow-hidden rounded-lg">
+                      <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
                         <Artwork
                           artwork={{
                             imageUrl: alb.coverUrl,
@@ -1092,14 +1075,14 @@ export function SearchView({
                           sizeClass="w-full h-full"
                           roundedClass="rounded-lg"
                         />
-                        <span className="absolute right-2 bottom-2 flex h-8 w-8 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
-                          <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        <span className="absolute right-2 bottom-2 flex h-9 w-9 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
+                          <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                         </span>
                       </div>
-                      <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                      <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                         {alb.title}
                       </span>
-                      <span className="mt-0.5 truncate text-[11.5px] text-[#808088]">
+                      <span className="mt-0.5 truncate text-[12px] text-[#808088]">
                         {[alb.artist, alb.year].filter(Boolean).join(' · ')}
                       </span>
                     </button>
@@ -1115,44 +1098,29 @@ export function SearchView({
               {matchingPlaylists.length === 0 ? (
                 <p className="py-12 text-center text-[13.5px] text-[#808088]">No matching playlists.</p>
               ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-5">
                   {matchingPlaylists.map((pl) => (
-                    <div
+                    <button
                       key={pl.id}
-                      className="vesper-card-lift group relative flex flex-col rounded-xl bg-[#0e0e13] p-2 transition-colors hover:bg-[#17171f]"
+                      type="button"
+                      onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
+                      className="group flex flex-col text-left"
                     >
-                      <button
-                        type="button"
-                        onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
-                        className="flex flex-1 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
-                      >
+                      <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06]">
                         <Artwork
                           artwork={pl.artwork}
                           alt={pl.name}
-                          sizeClass="w-full aspect-square"
-                          roundedClass="rounded-lg"
+                          sizeClass="w-full h-full"
+                          roundedClass="rounded-xl"
                         />
-                        <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
-                          {pl.name}
-                        </span>
-                        <span className="mt-0.5 text-[11.5px] text-[#808088] tabular-nums">
-                          {pl.trackIds.length} tracks
-                        </span>
-                      </button>
-                      {onPlayPlaylist && pl.trackIds.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPlayPlaylist(pl);
-                          }}
-                          aria-label={`Play ${pl.name}`}
-                          className="vesper-crimson-glow absolute right-3.5 bottom-[54px] z-10 flex h-8 w-8 translate-y-1 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]"
-                        >
-                          <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
+                      </div>
+                      <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                        {pl.name}
+                      </span>
+                      <span className="mt-0.5 text-[12px] text-[#808088] tabular-nums">
+                        {pl.trackIds.length} tracks
+                      </span>
+                    </button>
                   ))}
                 </div>
               )}

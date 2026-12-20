@@ -1472,3 +1472,110 @@ export function DeletePlaylistModal({
   );
 }
 
+export interface ClearOfflineConfirmTarget {
+  mode: 'all' | 'playlist';
+  playlistName?: string;
+  count: number;
+  totalBytes: number;
+}
+
+interface ClearOfflineModalProps {
+  target: ClearOfflineConfirmTarget;
+  formatBytes: (bytes: number) => string;
+  onConfirm: () => void;
+  onClose: () => void;
+}
+
+export function ClearOfflineModal({
+  target,
+  formatBytes,
+  onConfirm,
+  onClose,
+}: ClearOfflineModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const title =
+    target.mode === 'playlist'
+      ? `Remove offline downloads?`
+      : 'Remove all offline music?';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="clear-offline-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[420px] overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+          <h2 id="clear-offline-title" className="font-display text-[16.5px] font-bold text-[#FCFCFC]">
+            {title}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close remove offline dialog"
+            className="rounded-full p-1.5 text-[#787884] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="space-y-3 px-5 py-5">
+          <p className="text-[13.5px] leading-relaxed text-[#B8B8C0]">
+            {target.mode === 'playlist' ? (
+              <>
+                Remove{' '}
+                <span className="font-semibold text-[#FCFCFC]">
+                  {target.count} offline {target.count === 1 ? 'track' : 'tracks'}
+                </span>
+                {target.totalBytes > 0 ? ` (${formatBytes(target.totalBytes)})` : ''} saved from{' '}
+                <span className="font-semibold text-[#FCFCFC]">&ldquo;{target.playlistName}&rdquo;</span>?
+                Your playlist tracks and favorites stay intact for online streaming.
+              </>
+            ) : (
+              <>
+                This will remove all{' '}
+                <span className="font-semibold text-[#FCFCFC]">
+                  {target.count} saved offline {target.count === 1 ? 'track' : 'tracks'}
+                </span>
+                {target.totalBytes > 0 ? ` (${formatBytes(target.totalBytes)})` : ''} from in-app offline storage. Your playlists and liked tracks stay untouched.
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-white/[0.06] px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg px-4 py-2 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            autoFocus
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#D01840] px-4 py-2 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F85038]"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{target.mode === 'playlist' ? 'Remove Offline' : 'Remove All'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

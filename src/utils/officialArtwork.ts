@@ -336,10 +336,13 @@ export async function fetchArtistPortrait(name: string): Promise<string | null> 
   if (!key) return null;
   if (DEMO_SEED_ARTISTS.has(key)) return null;
 
-  if (memArtistCache.has(key)) return memArtistCache.get(key) ?? null;
+  if (memArtistCache.has(key)) {
+    const cachedMem = memArtistCache.get(key) ?? null;
+    if (cachedMem) return cachedMem;
+  }
 
   const disk = readDiskArtistCache();
-  if (key in disk) {
+  if (key in disk && disk[key]) {
     memArtistCache.set(key, disk[key]);
     return disk[key];
   }
@@ -347,24 +350,61 @@ export async function fetchArtistPortrait(name: string): Promise<string | null> 
   const inflight = inflightArtists.get(key);
   if (inflight) return inflight;
 
+  const isUsablePortraitUrl = (raw?: string): raw is string =>
+    Boolean(
+      raw &&
+        /^https:\/\//i.test(raw) &&
+        !/\/images\/(?:artist|cover)\/\//i.test(raw)
+    );
+
   const task = (async () => {
     try {
-      const res = await fetch(`/api/deezer/search/artists?q=${encodeURIComponent(clean)}&limit=3`, {
+      const res = await fetch(`/api/deezer/search/artists?q=${encodeURIComponent(clean)}&limit=5`, {
         headers: { Accept: 'application/json' },
       });
-      if (!res.ok) return null;
-      const json = (await res.json()) as {
-        artists?: Array<{ name?: string; pictureUrl?: string; nbFan?: number }>;
-      };
-      const list = Array.isArray(json.artists) ? json.artists : [];
-      const exact = list.find(
-        (a) => a.pictureUrl && normalizeText(a.name || '') === key
-      );
-      const best = exact ?? list.find((a) => Boolean(a.pictureUrl));
-      const url = best?.pictureUrl && /^https:\/\//i.test(best.pictureUrl) ? best.pictureUrl : null;
-      memArtistCache.set(key, url);
-      writeDiskArtistCache(key, url);
-      return url;
+      if (res.ok) {
+        const json = (await res.json()) as {
+          artists?: Array<{ name?: string; pictureUrl?: string; nbFan?: number }>;
+        };
+        const list = Array.isArray(json.artists) ? json.artists : [];
+        const exact = list.find(
+          (a) => isUsablePortraitUrl(a.pictureUrl) && normalizeText(a.name || '') === key
+        );
+        const partial = list.find(
+          (a) =>
+            isUsablePortraitUrl(a.pictureUrl) &&
+            (normalizeText(a.name || '').includes(key) || key.includes(normalizeText(a.name || '')))
+        );
+        const best = exact ?? partial ?? list.find((a) => isUsablePortraitUrl(a.pictureUrl));
+        if (best && isUsablePortraitUrl(best.pictureUrl)) {
+          memArtistCache.set(key, best.pictureUrl);
+          writeDiskArtistCache(key, best.pictureUrl);
+          return best.pictureUrl;
+        }
+      }
+
+      // Fallback: grab official square release artwork from a track by this artist
+      const trRes = await fetch(`/api/deezer/search/tracks?q=${encodeURIComponent(clean)}&limit=4`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (trRes.ok) {
+        const trJson = (await trRes.json()) as { tracks?: Track[] };
+        const trList = Array.isArray(trJson.tracks) ? trJson.tracks : [];
+        const matchedTrack =
+          trList.find(
+            (t) =>
+              isUsablePortraitUrl(t.artwork?.imageUrl) &&
+              (normalizeText(t.artist).includes(key) || key.includes(normalizeText(t.artist)))
+          ) ?? trList.find((t) => isUsablePortraitUrl(t.artwork?.imageUrl));
+        if (matchedTrack && isUsablePortraitUrl(matchedTrack.artwork?.imageUrl)) {
+          memArtistCache.set(key, matchedTrack.artwork.imageUrl);
+          writeDiskArtistCache(key, matchedTrack.artwork.imageUrl);
+          return matchedTrack.artwork.imageUrl;
+        }
+      }
+
+      memArtistCache.set(key, null);
+      return null;
     } catch {
       return null;
     } finally {

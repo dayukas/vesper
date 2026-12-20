@@ -19,6 +19,7 @@ import {
   SlidersHorizontal,
   SquarePlay,
   Timer,
+  Trash2,
   Video,
   VideoOff,
   Volume2,
@@ -85,6 +86,7 @@ interface PlayerBarProps {
   onBlockCurrentArtist?: () => void;
   onMoreLikeThis?: () => void;
   onSaveTrackOffline?: (track: Track) => void;
+  onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
 }
@@ -137,6 +139,7 @@ export function PlayerBar({
   onBlockCurrentArtist,
   onMoreLikeThis,
   onSaveTrackOffline,
+  onRemoveOfflineTrack,
   onDownloadTrackFile,
   downloadingTrackId = null,
 }: PlayerBarProps) {
@@ -209,7 +212,7 @@ export function PlayerBar({
 
   return (
     <footer
-      className="vesper-ambient-bar relative z-30 flex h-[76px] shrink-0 items-center justify-between gap-2 border-t border-white/[0.07] px-3 backdrop-blur-md md:grid md:h-[84px] md:grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] md:gap-3 md:px-4 lg:gap-4 lg:px-5"
+      className="vesper-ambient-bar relative z-30 flex h-[74px] shrink-0 items-center justify-between gap-2 border-t border-white/[0.06] px-3 backdrop-blur-md md:grid md:h-[80px] md:grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] md:gap-3 md:px-4 lg:gap-4 lg:px-5"
       aria-label="Audio transport controls"
     >
       {/* Slim mobile progress line */}
@@ -691,7 +694,7 @@ export function PlayerBar({
           )}
         </div>
 
-        {currentTrack && (onSaveTrackOffline || onDownloadTrackFile) && (
+        {currentTrack && (onSaveTrackOffline || onRemoveOfflineTrack || onDownloadTrackFile) && (
           <div className="relative">
             <button
               type="button"
@@ -727,7 +730,20 @@ export function PlayerBar({
                 <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
                   Download &amp; Offline
                 </p>
-                {onSaveTrackOffline && !currentTrack.offlineCached && (
+                {currentTrack.offlineCached && onRemoveOfflineTrack ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onRemoveOfflineTrack(currentTrack.id);
+                      setDownloadMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
+                  >
+                    <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Remove offline copy</span>
+                  </button>
+                ) : onSaveTrackOffline && !currentTrack.offlineCached ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -740,7 +756,7 @@ export function PlayerBar({
                     <HardDriveDownload className="h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
                     <span>Save in app (Offline)</span>
                   </button>
-                )}
+                ) : null}
                 {onDownloadTrackFile && (
                   <button
                     type="button"

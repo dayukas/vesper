@@ -68,6 +68,9 @@ interface ArtistViewProps {
   onAddOnlineTracks: (newTracks: Track[]) => void;
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
+  onSaveTrackOffline?: (track: Track) => void;
+  onRemoveOfflineTrack?: (trackId: string) => void;
+  onDownloadTrackFile?: (track: Track) => void;
 }
 
 export function ArtistView({
@@ -87,6 +90,9 @@ export function ArtistView({
   onAddToPlaylist,
   onAddOnlineTracks,
   onOpenSpotify,
+  onSaveTrackOffline,
+  onRemoveOfflineTrack,
+  onDownloadTrackFile,
 }: ArtistViewProps) {
   const [artistTracks, setArtistTracks] = useState<Track[]>([]);
   const [artistAlbums, setArtistAlbums] = useState<AlbumSummary[]>([]);
@@ -497,8 +503,13 @@ export function ArtistView({
                               >
                                 {track.title}
                               </p>
-                              <p className="truncate text-[12.5px] text-[#80808a]">
-                                {track.artist}
+                              <p className="flex items-center gap-1.5 truncate text-[12.5px] text-[#80808a]">
+                                <span className="truncate">{track.artist}</span>
+                                {track.offlineCached && (
+                                  <span className="inline-flex shrink-0 items-center rounded bg-[#18241d] px-1.5 py-0.5 text-[10px] font-medium text-[#70d69c]">
+                                    Offline
+                                  </span>
+                                )}
                               </p>
                             </div>
                           </button>
@@ -564,6 +575,44 @@ export function ArtistView({
                                   >
                                     Open in Spotify
                                   </button>
+                                  {track.offlineCached && onRemoveOfflineTrack ? (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onRemoveOfflineTrack(track.id);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#B8B8C0] hover:bg-[#22222a] hover:text-[#F85038]"
+                                    >
+                                      Remove offline copy
+                                    </button>
+                                  ) : onSaveTrackOffline ? (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onSaveTrackOffline(track);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#FCFCFC] hover:bg-[#22222a]"
+                                    >
+                                      Save offline in app
+                                    </button>
+                                  ) : null}
+                                  {onDownloadTrackFile && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onDownloadTrackFile(track);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#70d69c] hover:bg-[#22222a]"
+                                    >
+                                      Download file
+                                    </button>
+                                  )}
                                   {playlists.length > 0 && (
                                     <div className="my-1 border-t border-white/[0.06]" />
                                   )}

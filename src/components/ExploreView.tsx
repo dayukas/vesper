@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Flame,
   Loader2,
   Pause,
   Play,
   RefreshCw,
   Shuffle,
+  Sparkles,
 } from 'lucide-react';
 import type { AlbumSummary, NavRoute, Playlist, Track } from '../types/music';
-import { formatCount, formatTime, normalizeText } from '../utils/formatters';
+import { formatCount, formatDisplayArtist, formatDisplayTitle, formatTime, normalizeText } from '../utils/formatters';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import { listenBrainzService } from '../services/listenBrainzService';
 import { filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
@@ -55,7 +57,6 @@ interface ExploreViewProps {
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
   onOpenAlbum?: (album: AlbumSummary) => void;
-  onOpenPlaylist?: (playlist: Playlist) => void;
   onNavigate: (route: NavRoute) => void;
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
@@ -83,7 +84,6 @@ export function ExploreView({
   onOpenSpotify,
   onLinkTrack,
   onOpenAlbum,
-  onOpenPlaylist,
   onNavigate,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
@@ -264,78 +264,134 @@ export function ExploreView({
     else onNavigate({ view: 'album', album });
   };
 
+  const topForYou = forYouTracks[0];
+  const topChart = rankedCharts[0];
+  const stageBackdropUrl =
+    activeTab === 'charts'
+      ? topChart?.artwork?.imageUrl
+      : activeTab === 'for-you'
+      ? topForYou?.artwork?.imageUrl
+      : activeTab === 'releases'
+      ? freshReleases[0]?.coverUrl
+      : moodTracks[0]?.artwork?.imageUrl;
+
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-7 px-5 py-6 pb-14 xl:px-6">
-      {/* Clean Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="font-display text-[30px] font-bold tracking-tight text-[#FCFCFC]">
-            Explore
-          </h1>
-          <p className="mt-1 text-[13.5px] text-[#858590]">
-            Global top hits, mood playlists, and new releases.
-          </p>
-        </div>
+    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-6 px-5 pb-14 xl:px-6">
+      {/* Edge-to-Edge Atmospheric Stage Header */}
+      <header className="relative -mx-5 overflow-hidden px-5 pt-7 pb-6 xl:-mx-6 xl:px-6">
+        {stageBackdropUrl && (
+          <img
+            src={stageBackdropUrl}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover object-center opacity-18 blur-3xl saturate-150 transition-opacity duration-700"
+          />
+        )}
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 68% 95% at 15% 15%, rgba(var(--vesper-ambient-rgb, 208, 24, 64), 0.18) 0%, transparent 65%), linear-gradient(180deg, rgba(16,10,16,0.35) 0%, rgba(7,7,9,0.72) 68%, #070709 100%)',
+          }}
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-white/[0.08] to-transparent"
+          aria-hidden="true"
+        />
 
-        <div className="flex items-center gap-2.5">
-          {activeTab === 'for-you' && (
-            <>
+        <div className="relative z-10 flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-0">
+            <p className="mb-1.5 text-[11.5px] font-semibold tracking-[0.14em] text-[#F06078] uppercase">
+              Discovery
+            </p>
+            <h1 className="font-display text-[clamp(1.7rem,2.7vw,2.25rem)] leading-[1.06] font-bold tracking-[-0.03em] text-[#FCFCFC]">
+              Explore
+            </h1>
+            <p className="mt-1.5 text-[13.5px] text-[#9696a4]">
+              {activeTab === 'for-you'
+                ? tasteProfile.summaryLabel
+                : activeTab === 'charts'
+                ? 'Global top tracks and trending playlists right now.'
+                : activeTab === 'moods'
+                ? 'Curated atmospheres tuned to your listening history.'
+                : 'Recent albums and singles curated via ListenBrainz.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {activeTab === 'for-you' && (
+              <>
+                <button
+                  type="button"
+                  disabled={tasteLoading || !tasteProfile.hasSignal}
+                  onClick={() => void loadForYou(true)}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#E0E0E8] backdrop-blur-md transition-colors hover:bg-white/[0.13] hover:text-[#FCFCFC] disabled:opacity-45 whitespace-nowrap"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${tasteLoading ? 'animate-spin text-[#F06078]' : ''}`} aria-hidden="true" />
+                  <span>Refresh</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={forYouTracks.length === 0}
+                  onClick={() => onSmartShufflePlay(forYouTracks)}
+                  className="vesper-crimson-glow inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Shuffle For You</span>
+                </button>
+              </>
+            )}
+
+            {activeTab === 'charts' && (
+              <>
+                <button
+                  type="button"
+                  disabled={chartLoading}
+                  onClick={() => void loadCharts()}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#E0E0E8] backdrop-blur-md transition-colors hover:bg-white/[0.13] hover:text-[#FCFCFC] disabled:opacity-45 whitespace-nowrap"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${chartLoading ? 'animate-spin text-[#F06078]' : ''}`} aria-hidden="true" />
+                  <span>Refresh</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={rankedCharts.length === 0}
+                  onClick={() => onSmartShufflePlay(rankedCharts)}
+                  className="vesper-crimson-glow inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Shuffle Chart</span>
+                </button>
+              </>
+            )}
+
+            {activeTab === 'moods' && moodTracks.length > 0 && (
               <button
                 type="button"
-                disabled={tasteLoading || !tasteProfile.hasSignal}
-                onClick={() => void loadForYou(true)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#16161d] px-4 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-[#23232c] hover:text-[#FCFCFC] disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${tasteLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>Refresh</span>
-              </button>
-              <button
-                type="button"
-                disabled={forYouTracks.length === 0}
-                onClick={() => onSmartShufflePlay(forYouTracks)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e01e4a] disabled:opacity-40"
+                onClick={() => onSmartShufflePlay(moodTracks)}
+                className="vesper-crimson-glow inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
               >
                 <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Shuffle For You</span>
+                <span>Shuffle Mood</span>
               </button>
-            </>
-          )}
+            )}
 
-          {activeTab === 'charts' && (
-            <>
+            {activeTab === 'releases' && (
               <button
                 type="button"
-                disabled={chartLoading}
-                onClick={() => void loadCharts()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#16161d] px-4 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-[#23232c] hover:text-[#FCFCFC] disabled:opacity-50"
+                disabled={releasesLoading}
+                onClick={() => void loadFreshReleases()}
+                className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#E0E0E8] backdrop-blur-md transition-colors hover:bg-white/[0.13] hover:text-[#FCFCFC] disabled:opacity-45 whitespace-nowrap"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${chartLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <RefreshCw className={`h-3.5 w-3.5 ${releasesLoading ? 'animate-spin text-[#F06078]' : ''}`} aria-hidden="true" />
                 <span>Refresh</span>
               </button>
-              <button
-                type="button"
-                disabled={rankedCharts.length === 0}
-                onClick={() => onSmartShufflePlay(rankedCharts)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e01e4a] disabled:opacity-40"
-              >
-                <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Shuffle Chart</span>
-              </button>
-            </>
-          )}
-
-          {activeTab === 'moods' && moodTracks.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onSmartShufflePlay(moodTracks)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e01e4a]"
-            >
-              <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Shuffle Mood</span>
-            </button>
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      </header>
 
       {/* Single Underline Tab Bar */}
       <nav
@@ -364,7 +420,96 @@ export function ExploreView({
 
       {/* 0. FOR YOU TAB (taste-matched discoveries) */}
       {activeTab === 'for-you' && (
-        <section aria-labelledby="for-you-heading" className="space-y-5">
+        <section aria-labelledby="for-you-heading" className="space-y-6">
+          {/* Unboxed Featured Taste Pick */}
+          {topForYou && (
+            <div className="flex flex-col gap-4 border-b border-white/[0.06] pb-6 sm:flex-row sm:items-center sm:gap-6">
+              <button
+                type="button"
+                onClick={() =>
+                  currentTrackId === topForYou.id
+                    ? onTogglePlay()
+                    : onPlayTrack(topForYou, forYouTracks, 'Matched To Your Taste')
+                }
+                aria-label={
+                  currentTrackId === topForYou.id && isPlaying
+                    ? `Pause ${topForYou.title}`
+                    : `Play ${topForYou.title}`
+                }
+                className="group/art relative h-[112px] w-[112px] shrink-0 overflow-hidden rounded-xl bg-[#111116] ring-1 ring-white/[0.1] shadow-[0_18px_36px_-14px_rgba(0,0,0,0.85)]"
+              >
+                <Artwork
+                  artwork={topForYou.artwork}
+                  alt={topForYou.title}
+                  sizeClass="h-full w-full"
+                  roundedClass="rounded-xl"
+                  priority
+                  targetPx={320}
+                />
+                <span
+                  className={`absolute inset-0 flex items-center justify-center bg-black/45 text-[#FCFCFC] transition-opacity ${
+                    currentTrackId === topForYou.id && isPlaying
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover/art:opacity-100'
+                  }`}
+                >
+                  {currentTrackId === topForYou.id && isPlaying ? (
+                    <Pause className="h-6 w-6 fill-current" aria-hidden="true" />
+                  ) : (
+                    <Play className="ml-0.5 h-6 w-6 fill-current" aria-hidden="true" />
+                  )}
+                </span>
+              </button>
+
+              <div className="min-w-0 flex-1">
+                <p className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold tracking-wider text-[#F06078] uppercase">
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Top Match For You</span>
+                </p>
+                <h2 className="mt-1 truncate font-display text-[22px] font-bold tracking-tight text-[#FCFCFC]">
+                  {formatDisplayTitle(topForYou.title, topForYou.artist)}
+                </h2>
+                <p className="mt-0.5 truncate text-[13.5px] text-[#9c9ca8]">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ view: 'artist', artistName: topForYou.artist })}
+                    className="hover:text-[#FCFCFC] hover:underline"
+                  >
+                    {formatDisplayArtist(topForYou.artist)}
+                  </button>
+                  {tasteProfile.hasSignal &&
+                  (() => {
+                    const reason = getTasteMatchReason(topForYou, tasteProfile);
+                    return reason && reason.toLowerCase() !== formatDisplayArtist(topForYou.artist).toLowerCase() ? (
+                      <span className="text-[#727280]"> · {reason}</span>
+                    ) : null;
+                  })()}
+                </p>
+                <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      currentTrackId === topForYou.id
+                        ? onTogglePlay()
+                        : onPlayTrack(topForYou, forYouTracks, 'Matched To Your Taste')
+                    }
+                    className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                  >
+                    {currentTrackId === topForYou.id && isPlaying ? (
+                      <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    ) : (
+                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    )}
+                    <span>{currentTrackId === topForYou.id && isPlaying ? 'Pause' : 'Play Now'}</span>
+                  </button>
+                  <span className="font-mono text-[11.5px] text-[#70707c] tabular-nums">
+                    {topForYou.isPreview ? '0:30' : formatTime(topForYou.durationSec)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-end justify-between gap-2">
             <div>
               <h2 id="for-you-heading" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
@@ -383,12 +528,13 @@ export function ExploreView({
           </div>
 
           {forYouTracks.length === 0 ? (
-            <p className="rounded-xl bg-[#0e0e13] px-6 py-12 text-center text-[13.5px] text-[#808088]">
+            <p className="py-14 text-center text-[13.5px] text-[#808088]">
               Play, like, or import a few songs and Vesper will tailor this feed to your taste.
             </p>
-          ) : (
+          ) : forYouTracks.length === 1 ? null : (
             <div className="space-y-0.5">
-              {forYouTracks.map((track, idx) => {
+              {forYouTracks.slice(1).map((track, idx) => {
+                const rank = idx + 2;
                 const isCurrent = track.id === currentTrackId;
                 const liked = likedTrackIds.has(track.id);
                 const reason = tasteProfile.hasSignal ? getTasteMatchReason(track, tasteProfile) : '';
@@ -413,7 +559,7 @@ export function ExploreView({
                     }`}
                   >
                     <span className="w-6 shrink-0 text-center font-mono text-[12px] text-[#707078] tabular-nums">
-                      {idx + 1}
+                      {rank}
                     </span>
                     <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md">
                       <Artwork
@@ -478,6 +624,90 @@ export function ExploreView({
       {/* 1. CHARTS TAB */}
       {activeTab === 'charts' && (
         <div className="space-y-8">
+          {topChart && (
+            <div className="flex flex-col gap-4 border-b border-white/[0.06] pb-6 sm:flex-row sm:items-center sm:gap-6">
+              <button
+                type="button"
+                onClick={() =>
+                  currentTrackId === topChart.id
+                    ? onTogglePlay()
+                    : onPlayTrack(topChart, rankedCharts, 'Top Charts')
+                }
+                aria-label={
+                  currentTrackId === topChart.id && isPlaying
+                    ? `Pause ${topChart.title}`
+                    : `Play ${topChart.title}`
+                }
+                className="group/art relative h-[112px] w-[112px] shrink-0 overflow-hidden rounded-xl bg-[#111116] ring-1 ring-white/[0.1] shadow-[0_18px_36px_-14px_rgba(0,0,0,0.85)]"
+              >
+                <Artwork
+                  artwork={topChart.artwork}
+                  alt={topChart.title}
+                  sizeClass="h-full w-full"
+                  roundedClass="rounded-xl"
+                  priority
+                  targetPx={320}
+                />
+                <span
+                  className={`absolute inset-0 flex items-center justify-center bg-black/45 text-[#FCFCFC] transition-opacity ${
+                    currentTrackId === topChart.id && isPlaying
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover/art:opacity-100'
+                  }`}
+                >
+                  {currentTrackId === topChart.id && isPlaying ? (
+                    <Pause className="h-6 w-6 fill-current" aria-hidden="true" />
+                  ) : (
+                    <Play className="ml-0.5 h-6 w-6 fill-current" aria-hidden="true" />
+                  )}
+                </span>
+              </button>
+
+              <div className="min-w-0 flex-1">
+                <p className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold tracking-wider text-[#F06078] uppercase">
+                  <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>#1 On Global Charts</span>
+                </p>
+                <h2 className="mt-1 truncate font-display text-[22px] font-bold tracking-tight text-[#FCFCFC]">
+                  {formatDisplayTitle(topChart.title, topChart.artist)}
+                </h2>
+                <p className="mt-0.5 truncate text-[13.5px] text-[#9c9ca8]">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ view: 'artist', artistName: topChart.artist })}
+                    className="hover:text-[#FCFCFC] hover:underline"
+                  >
+                    {formatDisplayArtist(topChart.artist)}
+                  </button>
+                  {topChart.plays > 0 && (
+                    <span className="font-mono text-[12px] text-[#727280] tabular-nums">
+                      {' '}
+                      · {formatCount(topChart.plays)} plays
+                    </span>
+                  )}
+                </p>
+                <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      currentTrackId === topChart.id
+                        ? onTogglePlay()
+                        : onPlayTrack(topChart, rankedCharts, 'Top Charts')
+                    }
+                    className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                  >
+                    {currentTrackId === topChart.id && isPlaying ? (
+                      <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    ) : (
+                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    )}
+                    <span>{currentTrackId === topChart.id && isPlaying ? 'Pause' : 'Play #1'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <section aria-labelledby="charts-top-heading">
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 id="charts-top-heading" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
@@ -492,12 +722,13 @@ export function ExploreView({
             </div>
 
             {rankedCharts.length === 0 && !chartLoading ? (
-              <p className="rounded-xl bg-[#0e0e13] px-6 py-12 text-center text-[13.5px] text-[#808088]">
+              <p className="py-14 text-center text-[13.5px] text-[#808088]">
                 No chart tracks available yet. Try Refresh or play from your library.
               </p>
-            ) : (
+            ) : rankedCharts.length <= 1 ? null : (
               <div className="space-y-0.5">
-                {rankedCharts.map((track, idx) => {
+                {rankedCharts.slice(1).map((track, idx) => {
+                  const rank = idx + 2;
                   const isCurrent = track.id === currentTrackId;
                   const liked = likedTrackIds.has(track.id);
                   return (
@@ -522,10 +753,10 @@ export function ExploreView({
                     >
                       <span
                         className={`w-7 shrink-0 text-center font-mono text-[13px] font-semibold tabular-nums ${
-                          idx < 3 ? 'text-[#F06078]' : 'text-[#707078]'
+                          rank <= 3 ? 'text-[#F06078]' : 'text-[#707078]'
                         }`}
                       >
-                        {idx + 1}
+                        {rank}
                       </span>
 
                       <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md">
@@ -592,59 +823,62 @@ export function ExploreView({
 
           {chartPlaylists.length > 0 && (
             <section aria-labelledby="charts-playlists-heading">
-              <h2 id="charts-playlists-heading" className="mb-3.5 font-display text-[19px] font-semibold text-[#FCFCFC]">
+              <h2 id="charts-playlists-heading" className="mb-4 font-display text-[20px] font-semibold text-[#FCFCFC]">
                 Trending Playlists
               </h2>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-                {chartPlaylists.slice(0, 6).map((pl) => {
+              <div className="grid grid-cols-2 gap-5 lg:grid-cols-4">
+                {chartPlaylists.slice(0, 4).map((pl) => {
                   const plTracks = pl.trackIds
                     .map((id) => tracks.find((t) => t.id === id))
                     .filter((t): t is Track => Boolean(t && t.playable));
                   const first = plTracks[0];
                   const active = first && currentTrackId === first.id && isPlaying;
-                  const openPl = () => {
-                    if (onOpenPlaylist) onOpenPlaylist(pl);
-                    else onNavigate({ view: 'playlist', playlistId: pl.id });
-                  };
+                  const openChartPlaylist = () =>
+                    onNavigate({ view: 'mix', playlist: pl, tracks: plTracks });
                   return (
                     <div
                       key={pl.id}
-                      className="vesper-card-lift group relative flex flex-col rounded-xl bg-[#0e0e13] p-2 transition-colors hover:bg-[#17171f]"
+                      className="vesper-card-lift group flex flex-col"
                     >
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={openChartPlaylist}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openChartPlaylist();
+                          }
+                        }}
+                        aria-label={`Open ${pl.name}`}
+                        className="relative aspect-square w-full cursor-pointer overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]"
+                      >
+                        <Artwork artwork={pl.artwork} alt={pl.name} sizeClass="w-full h-full" roundedClass="rounded-xl" />
+                        {first && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (active) onTogglePlay();
+                              else onPlayTrack(first, plTracks, pl.name);
+                            }}
+                            aria-label={active ? `Pause ${pl.name}` : `Play ${pl.name}`}
+                            className="vesper-crimson-glow absolute right-3 bottom-3 flex h-10 w-10 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#F06078] hover:text-[#070709]"
+                          >
+                            {active ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
+                          </button>
+                        )}
+                      </div>
                       <button
                         type="button"
-                        onClick={openPl}
-                        aria-label={`Open playlist ${pl.name}`}
-                        className="flex flex-1 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
+                        onClick={openChartPlaylist}
+                        className="mt-2.5 truncate text-left font-display text-[14.5px] font-semibold text-[#FCFCFC] hover:text-[#F06078]"
                       >
-                        <div className="relative aspect-square w-full overflow-hidden rounded-lg">
-                          <Artwork artwork={pl.artwork} alt={pl.name} sizeClass="w-full h-full" roundedClass="rounded-lg" />
-                        </div>
-                        <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
-                          {pl.name}
-                        </span>
-                        <span className="mt-0.5 text-[11.5px] text-[#808088] tabular-nums">
-                          {pl.trackIds.length} tracks
-                        </span>
+                        {pl.name}
                       </button>
-                      {first && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (active) onTogglePlay();
-                            else onPlayTrack(first, plTracks, pl.name);
-                          }}
-                          aria-label={active ? `Pause ${pl.name}` : `Play ${pl.name}`}
-                          className={`vesper-crimson-glow absolute right-3.5 bottom-[54px] z-10 flex h-8 w-8 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] transition-all duration-150 ${
-                            active
-                              ? 'opacity-100'
-                              : 'translate-y-1 opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#e01e4a]'
-                          }`}
-                        >
-                          {active ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />}
-                        </button>
-                      )}
+                      <p className="mt-0.5 text-[12px] text-[#808088] tabular-nums">
+                        {pl.trackIds.length} tracks
+                      </p>
                     </div>
                   );
                 })}
@@ -721,19 +955,19 @@ export function ExploreView({
               <span>Loading new releases...</span>
             </div>
           ) : freshReleases.length === 0 ? (
-            <p className="rounded-xl bg-[#0e0e13] px-6 py-12 text-center text-[13.5px] text-[#808088]">
+            <p className="py-14 text-center text-[13.5px] text-[#808088]">
               No fresh releases loaded right now.
             </p>
           ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
               {freshReleases.map((alb) => (
                 <button
                   key={alb.id}
                   type="button"
                   onClick={() => handleOpenAlbum(alb)}
-                  className="vesper-card-lift group flex flex-col rounded-xl bg-[#0e0e13] p-2 text-left transition-colors hover:bg-[#17171f]"
+                  className="vesper-card-lift group flex flex-col text-left"
                 >
-                  <div className="relative aspect-square w-full overflow-hidden rounded-lg">
+                  <div className="relative aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
                     <Artwork
                       artwork={{
                         imageUrl: alb.coverUrl,
@@ -743,16 +977,16 @@ export function ExploreView({
                       }}
                       alt={alb.title}
                       sizeClass="w-full h-full"
-                      roundedClass="rounded-lg"
+                      roundedClass="rounded-xl"
                     />
-                    <span className="absolute right-2 bottom-2 flex h-8 w-8 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
-                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span className="absolute right-2.5 bottom-2.5 flex h-9 w-9 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
+                      <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
                     </span>
                   </div>
-                  <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                  <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                     {alb.title}
                   </span>
-                  <span className="mt-0.5 truncate text-[11.5px] text-[#808088]">
+                  <span className="mt-0.5 truncate text-[12px] text-[#808088]">
                     {[alb.artist, alb.year].filter(Boolean).join(' · ')}
                   </span>
                 </button>

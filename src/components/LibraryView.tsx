@@ -12,6 +12,7 @@ import {
   Shuffle,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { AutoMatchProgress } from './HomeView';
@@ -24,6 +25,7 @@ import type {
   Track,
 } from '../types/music';
 import { formatTotalDuration, normalizeText } from '../utils/formatters';
+import { formatBytes } from '../utils/offline';
 import { buildLibraryAlbums } from '../services/musicService';
 import { musicBrainzService } from '../services/musicBrainzService';
 import { Artwork } from './Artwork';
@@ -54,9 +56,9 @@ interface LibraryViewProps {
   onOpenAddLocal: () => void;
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
+  onClearOfflineTracks?: () => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
-  onClearRecentTracks?: () => void;
 }
 
 type ProviderFilterId = Exclude<LibrarySourceFilter, 'recent' | 'albums' | 'liked' | 'unmatched' | 'imported' | 'offline'>;
@@ -113,9 +115,9 @@ export function LibraryView({
   onOpenAddLocal,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
+  onClearOfflineTracks,
   onDownloadTrackFile,
   downloadingTrackId = null,
-  onClearRecentTracks,
 }: LibraryViewProps) {
   const [localFilter, setLocalFilter] = useState('');
   const [sortField, setSortField] = useState<SortField>('source');
@@ -282,6 +284,11 @@ export function LibraryView({
   };
 
   const playableFiltered = filteredTracks.filter((t) => t.playable);
+  const savedOfflineTracks = useMemo(() => tracks.filter((t) => Boolean(t.offlineCached)), [tracks]);
+  const savedOfflineBytes = useMemo(
+    () => savedOfflineTracks.reduce((sum, t) => sum + (t.offlineSizeBytes ?? 0), 0),
+    [savedOfflineTracks]
+  );
 
   const filteredLocalAlbums = useMemo(() => {
     const q = normalizeText(localFilter);
@@ -329,99 +336,139 @@ export function LibraryView({
 
   const matchingBusy = Boolean(autoMatchProgress?.running);
 
+  const headerBackdropUrl = useMemo(() => {
+    const firstCover = filteredTracks.find((t) => t.artwork?.imageUrl)?.artwork?.imageUrl;
+    return firstCover ?? localAlbums.find((a) => a.coverUrl)?.coverUrl ?? null;
+  }, [filteredTracks, localAlbums]);
+
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-5 px-5 py-6 pb-12 xl:px-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="font-display text-[28px] font-bold tracking-tight text-[#FCFCFC]">
-            {pageTitle}
-          </h1>
-          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#787882] tabular-nums">
-            {sourceFilter === 'albums' ? (
-              <>
-                <span className="whitespace-nowrap">{localAlbums.length} library albums</span>
-                {mbResults.length > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="whitespace-nowrap">{mbResults.length} online results</span>
-                  </>
-                )}
-              </>
-            ) : (
-              <>
-                <span className="whitespace-nowrap">
-                  {filteredTracks.length} {filteredTracks.length === 1 ? 'track' : 'tracks'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">{playableFiltered.length} playable</span>
-                <span aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">{formatTotalDuration(filteredTracks)}</span>
-                {isProviderFiltered && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="whitespace-nowrap text-[#F06078]">
-                      {PROVIDER_SHORT_LABELS[sourceFilter] ?? sourceFilter}
-                    </span>
-                  </>
-                )}
-              </>
+    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-5 px-5 pb-12 xl:px-6">
+      {/* Edge-to-Edge Atmospheric Stage Header */}
+      <header className="relative -mx-5 overflow-hidden px-5 pt-7 pb-6 xl:-mx-6 xl:px-6">
+        {headerBackdropUrl && (
+          <img
+            src={headerBackdropUrl}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover object-center opacity-16 blur-3xl saturate-150 transition-opacity duration-700"
+          />
+        )}
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 68% 95% at 15% 15%, rgba(var(--vesper-ambient-rgb, 208, 24, 64), 0.16) 0%, transparent 65%), linear-gradient(180deg, rgba(16,10,16,0.35) 0%, rgba(7,7,9,0.72) 68%, #070709 100%)',
+          }}
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-white/[0.08] to-transparent"
+          aria-hidden="true"
+        />
+
+        <div className="relative z-10 flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-0">
+            <p className="mb-1.5 text-[11.5px] font-semibold tracking-[0.14em] text-[#F06078] uppercase">
+              Collection
+            </p>
+            <h1 className="font-display text-[clamp(1.7rem,2.7vw,2.25rem)] leading-[1.06] font-bold tracking-[-0.03em] text-[#FCFCFC]">
+              {pageTitle}
+            </h1>
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#9696a4] tabular-nums">
+              {sourceFilter === 'albums' ? (
+                <>
+                  <span className="whitespace-nowrap">{localAlbums.length} library albums</span>
+                  {mbResults.length > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="whitespace-nowrap">{mbResults.length} online results</span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="whitespace-nowrap">
+                    {filteredTracks.length} {filteredTracks.length === 1 ? 'track' : 'tracks'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="whitespace-nowrap">{playableFiltered.length} playable</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="whitespace-nowrap">{formatTotalDuration(filteredTracks)}</span>
+                  {sourceFilter === 'offline' && savedOfflineBytes > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="whitespace-nowrap text-[#70d69c]">
+                        {formatBytes(savedOfflineBytes)} saved
+                      </span>
+                    </>
+                  )}
+                  {isProviderFiltered && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="whitespace-nowrap text-[#F06078]">
+                        {PROVIDER_SHORT_LABELS[sourceFilter] ?? sourceFilter}
+                      </span>
+                    </>
+                  )}
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenAddLocal}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#d4d4de] backdrop-blur-md transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
+            >
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Files</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenPasteSpotifyLink}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#d4d4de] backdrop-blur-md transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
+            >
+              <Link2 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+              <span>Paste Link</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenImportCsv}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#d4d4de] backdrop-blur-md transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
+            >
+              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Import CSV</span>
+            </button>
+
+            {sourceFilter === 'offline' && onClearOfflineTracks && savedOfflineTracks.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearOfflineTracks}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840]/15 px-3.5 text-[12.5px] font-medium text-[#ff7b89] transition-colors hover:bg-[#D01840]/30 hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Remove All ({savedOfflineTracks.length})</span>
+              </button>
             )}
-          </p>
+
+            {sourceFilter !== 'albums' && (
+              <button
+                type="button"
+                onClick={() => playableFiltered[0] && onPlayTrack(playableFiltered[0], playableFiltered)}
+                disabled={playableFiltered.length === 0}
+                className="vesper-crimson-glow ml-1 inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-all hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 disabled:shadow-none whitespace-nowrap"
+              >
+                <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                <span>Play All</span>
+              </button>
+            )}
+          </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenAddLocal}
-            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-[#28282C] bg-[#16161b] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:border-[#3a3a42] hover:bg-[#242428] whitespace-nowrap"
-          >
-            <FolderPlus className="h-3.5 w-3.5 text-[#B8B8C0]" aria-hidden="true" />
-            <span>Add Files</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenPasteSpotifyLink}
-            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-[#3a1f28] bg-[#1a1116] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#24161e] whitespace-nowrap"
-          >
-            <Link2 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-            <span>Paste Link</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenImportCsv}
-            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-[#28282C] bg-[#16161b] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:border-[#3a3a42] hover:bg-[#242428] whitespace-nowrap"
-          >
-            <FileUp className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-            <span>Import CSV</span>
-          </button>
-
-          {sourceFilter === 'recent' && recentOrdered.length > 0 && onClearRecentTracks && (
-            <button
-              type="button"
-              onClick={onClearRecentTracks}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#16161b] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] whitespace-nowrap"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Clear History</span>
-            </button>
-          )}
-
-          {sourceFilter !== 'albums' && (
-            <button
-              type="button"
-              onClick={() => playableFiltered[0] && onPlayTrack(playableFiltered[0], playableFiltered)}
-              disabled={playableFiltered.length === 0}
-              className="vesper-crimson-glow inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-all hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 disabled:shadow-none whitespace-nowrap"
-            >
-              <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-              <span>Play All</span>
-            </button>
-          )}
-        </div>
-      </div>
+      </header>
 
       {/* Clean Single-Row Underline Tabs */}
       <div className="border-b border-white/[0.07]">
@@ -487,7 +534,7 @@ export function LibraryView({
             value={localFilter}
             onChange={(e) => setLocalFilter(e.target.value)}
             placeholder={sourceFilter === 'albums' ? 'Filter your albums...' : 'Filter tracks, artists, albums...'}
-            className="h-9 w-full rounded-full border border-[#242428] bg-[#121216] pr-3 pl-9 text-[12.5px] text-[#FCFCFC] placeholder-[#707070] transition-colors focus:border-[#D01840]/60 focus:bg-[#1b1b22] focus:outline-none"
+            className="h-9 w-full rounded-full border border-white/[0.07] bg-white/[0.045] pr-3 pl-9 text-[12.5px] text-[#FCFCFC] placeholder-[#707078] transition-colors focus:border-[#D01840]/60 focus:bg-white/[0.07] focus:outline-none"
           />
         </div>
 
@@ -504,7 +551,7 @@ export function LibraryView({
                   className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
                     isProviderFiltered
                       ? 'border-[#D01840]/50 bg-[#24161b] text-[#FCFCFC]'
-                      : 'border-[#242428] bg-[#121216] text-[#B8B8C0] hover:border-[#3a3a42] hover:bg-[#1b1b22] hover:text-[#FCFCFC]'
+                      : 'border-white/[0.07] bg-white/[0.045] text-[#C8C8D2] hover:border-white/[0.14] hover:bg-white/[0.08] hover:text-[#FCFCFC]'
                   }`}
                 >
                   <SlidersHorizontal
@@ -527,7 +574,7 @@ export function LibraryView({
                     }}
                     title="Clear source filter"
                     aria-label="Clear source filter"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#242428] bg-[#121216] text-[#9e9ea8] transition-colors hover:border-[#3a3a42] hover:bg-[#242428] hover:text-[#FCFCFC]"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/[0.07] bg-white/[0.045] text-[#9e9ea8] transition-colors hover:border-white/[0.14] hover:bg-white/[0.09] hover:text-[#FCFCFC]"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -583,7 +630,7 @@ export function LibraryView({
               disabled={playableFiltered.length < 2}
               aria-label="Smart shuffle filtered tracks"
               title="Smart Shuffle"
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[#242428] bg-[#121216] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#3a3a42] hover:bg-[#242428] hover:text-[#F06078] disabled:opacity-35 whitespace-nowrap"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.07] bg-white/[0.045] px-3.5 text-[12.5px] font-medium text-[#C8C8D2] transition-colors hover:border-white/[0.14] hover:bg-white/[0.09] hover:text-[#F06078] disabled:opacity-35 whitespace-nowrap"
             >
               <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Shuffle</span>
@@ -595,14 +642,14 @@ export function LibraryView({
       {/* Albums View (Library + Online MusicBrainz / Cover Art Archive) */}
       {sourceFilter === 'albums' ? (
         <div className="space-y-8">
-          {/* MusicBrainz Online Album Search */}
-          <section className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5">
+          {/* MusicBrainz Online Album Search (unboxed canvas strip) */}
+          <section className="border-b border-white/[0.06] pb-7">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-[17px] font-semibold text-[#FCFCFC]">
                   Discover Albums Online
                 </h2>
-                <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                <p className="mt-0.5 text-[12.5px] text-[#80808c]">
                   Search real albums, release years, tracklists, and cover art via MusicBrainz &amp; Cover Art Archive.
                 </p>
               </div>
@@ -643,16 +690,16 @@ export function LibraryView({
                     No online albums returned. You may be offline or try a different search term.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
                     {mbResults.map((album) => (
                       <button
                         key={album.id}
                         type="button"
                         onClick={() => onOpenAlbum(album)}
-                        className="vesper-card-lift group flex flex-col rounded-xl border border-white/[0.06] bg-[#121217] p-2 text-left hover:border-[#F06078]/45 hover:bg-[#181820]"
+                        className="vesper-card-lift group flex flex-col text-left"
                       >
-                        <div className="w-full overflow-hidden rounded-lg">
-                          <div className="w-full transition-transform duration-300 group-hover:scale-[1.04]">
+                        <div className="w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
+                          <div className="w-full transition-transform duration-300 group-hover:scale-[1.03]">
                             <Artwork
                               artwork={{
                                 imageUrl: album.coverUrl,
@@ -662,14 +709,14 @@ export function LibraryView({
                               }}
                               alt={album.title}
                               sizeClass="w-full aspect-square"
-                              roundedClass="rounded-lg"
+                              roundedClass="rounded-xl"
                             />
                           </div>
                         </div>
-                        <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                        <span className="mt-2.5 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
                           {album.title}
                         </span>
-                        <span className="mt-0.5 truncate text-[11.5px] text-[#B8B8C0]">
+                        <span className="mt-0.5 truncate text-[12px] text-[#B8B8C0]">
                           {album.artist}
                         </span>
                         <span className="mt-1 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">
@@ -691,24 +738,24 @@ export function LibraryView({
 
           {/* Local / Library Albums Grid */}
           <section>
-            <h2 className="mb-3 font-display text-[19px] font-semibold text-[#FCFCFC]">
+            <h2 className="mb-4 font-display text-[19px] font-semibold text-[#FCFCFC]">
               In Your Library
             </h2>
             {filteredLocalAlbums.length === 0 ? (
-              <p className="rounded-2xl border border-white/[0.06] bg-[#0e0e13] py-12 text-center text-[13px] text-[#707070]">
+              <p className="py-12 text-center text-[13px] text-[#7c7c88]">
                 No library albums match your filter.
               </p>
             ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
                 {filteredLocalAlbums.map((album) => (
                   <button
                     key={album.id}
                     type="button"
                     onClick={() => onOpenAlbum(album)}
-                    className="vesper-card-lift group flex flex-col rounded-xl border border-white/[0.06] bg-[#0f0f14] p-2 text-left hover:border-white/[0.14] hover:bg-[#17171f]"
+                    className="vesper-card-lift group flex flex-col text-left"
                   >
-                    <div className="w-full overflow-hidden rounded-lg">
-                      <div className="w-full transition-transform duration-300 group-hover:scale-[1.04]">
+                    <div className="w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
+                      <div className="w-full transition-transform duration-300 group-hover:scale-[1.03]">
                         <Artwork
                           artwork={{
                             imageUrl: album.coverUrl,
@@ -718,14 +765,14 @@ export function LibraryView({
                           }}
                           alt={album.title}
                           sizeClass="w-full aspect-square"
-                          roundedClass="rounded-lg"
+                          roundedClass="rounded-xl"
                         />
                       </div>
                     </div>
-                    <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                    <span className="mt-2.5 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
                       {album.title}
                     </span>
-                    <span className="mt-0.5 truncate text-[11.5px] text-[#B8B8C0]">
+                    <span className="mt-0.5 truncate text-[12px] text-[#B8B8C0]">
                       {album.artist}
                     </span>
                     <span className="mt-1 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">
@@ -801,6 +848,7 @@ export function LibraryView({
             onRemoveOfflineTrack={onRemoveOfflineTrack}
             onDownloadTrackFile={onDownloadTrackFile}
             downloadingTrackId={downloadingTrackId}
+            directOfflineRemove={sourceFilter === 'offline'}
             emptyMessage={
               sourceFilter === 'recent'
                 ? 'Nothing played yet. Play any track to build your listening history.'

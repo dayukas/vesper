@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { Playlist, SortDirection, SortField, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
+import { formatBytes } from '../utils/offline';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 
@@ -46,6 +47,7 @@ interface TrackTableProps {
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
+  directOfflineRemove?: boolean;
   emptyMessage?: string;
 }
 
@@ -73,6 +75,7 @@ export function TrackTable({
   onRemoveOfflineTrack,
   onDownloadTrackFile,
   downloadingTrackId = null,
+  directOfflineRemove = false,
   emptyMessage = 'No tracks match your current filter.',
 }: TrackTableProps) {
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
@@ -80,11 +83,11 @@ export function TrackTable({
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
   const canDragReorder = Boolean(showPlaylistOrderControls && onReorderTrack);
-  const hasDownloadHandlers = Boolean(onSaveTrackOffline || onDownloadTrackFile);
+  const hasDownloadHandlers = Boolean(onSaveTrackOffline || onDownloadTrackFile || onRemoveOfflineTrack);
 
   if (tracks.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-2xl border border-[#202024] bg-[#0d0d12] px-6 py-16 text-center">
+      <div className="flex flex-col items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.02] px-6 py-16 text-center">
         <p className="text-[14px] text-[#B8B8C0]">{emptyMessage}</p>
       </div>
     );
@@ -116,7 +119,7 @@ export function TrackTable({
   };
 
   const gridColsClass =
-    'grid-cols-[28px_minmax(0,1fr)_44px_76px] @xl:grid-cols-[28px_minmax(0,1fr)_96px_46px_104px] @4xl:grid-cols-[32px_minmax(0,2.2fr)_minmax(0,1fr)_104px_48px_122px]';
+    'grid-cols-[28px_minmax(0,1fr)_44px_82px] @xl:grid-cols-[28px_minmax(0,1fr)_96px_48px_136px] @4xl:grid-cols-[32px_minmax(0,2.2fr)_minmax(0,1fr)_104px_52px_156px]';
 
   return (
     <div className="@container w-full" role="table" aria-label="Track list">
@@ -286,12 +289,25 @@ export function TrackTable({
                   <p className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-[#707070]">
                     <span className="truncate">{formatDisplayArtist(track.artist)}</span>
                     {track.offlineCached && (
-                      <span
-                        title="Saved for offline listening"
-                        className="inline-flex shrink-0 items-center gap-1 rounded bg-[#18241d] px-1.5 py-0.5 text-[10px] font-medium text-[#70d69c]"
-                      >
-                        Offline
-                      </span>
+                      <>
+                        <span className="text-[#52525c]" aria-hidden="true">·</span>
+                        <span
+                          title={
+                            track.offlineIsPreview
+                              ? 'Saved offline as official 30s preview (full stream unavailable for direct download)'
+                              : 'Full track saved for offline listening'
+                          }
+                          className={`inline-flex shrink-0 items-center gap-1 font-medium ${
+                            track.offlineIsPreview ? 'text-[#f0b35e]' : 'text-[#70d69c]'
+                          }`}
+                        >
+                          <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            {track.offlineIsPreview ? '30s Preview' : 'Offline'}
+                            {track.offlineSizeBytes ? ` · ${formatBytes(track.offlineSizeBytes)}` : ''}
+                          </span>
+                        </span>
+                      </>
                     )}
                     {isUnmatched && (
                       <span className="shrink-0 text-[11px] font-medium text-[#F85038]/85 @xl:hidden">
@@ -392,88 +408,117 @@ export function TrackTable({
                         onClick={() => onPlayNext(track.id)}
                         title="Play next"
                         aria-label={`Play ${track.title} next`}
-                        className="hidden rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC] @xl:inline-flex"
+                        className="hidden rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC] @4xl:inline-flex"
                       >
                         <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
 
-                      {hasDownloadHandlers && (
-                        <div className="relative hidden @xl:block">
+                      {directOfflineRemove && track.offlineCached && onRemoveOfflineTrack ? (
+                        <>
+                          {onDownloadTrackFile && (
+                            <button
+                              type="button"
+                              onClick={() => onDownloadTrackFile(track)}
+                              title="Download file to device"
+                              aria-label={`Download ${track.title} file`}
+                              className="hidden rounded-full p-1.5 text-[#707070] opacity-70 transition-colors group-hover:opacity-100 hover:bg-[#242428] hover:text-[#70d69c] @xl:inline-flex"
+                            >
+                              {downloadingTrackId === track.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => {
-                              setDownloadMenuTrackId(downloadMenuTrackId === track.id ? null : track.id);
-                              setMenuTrackId(null);
-                            }}
-                            title={track.offlineCached ? 'Saved offline — Download options' : 'Save offline or download file'}
-                            aria-label={`Download options for ${track.title}`}
-                            className={`rounded-full p-1.5 transition-colors ${
-                              track.offlineCached
-                                ? 'text-[#70d69c]'
-                                : 'text-[#707070] opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
-                            }`}
+                            onClick={() => onRemoveOfflineTrack(track.id)}
+                            title="Remove from offline"
+                            aria-label={`Remove ${track.title} from offline`}
+                            className="rounded-full p-1.5 text-[#70d69c] transition-colors hover:bg-[#F85038]/15 hover:text-[#F85038]"
                           >
-                            {downloadingTrackId === track.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
-                            ) : track.offlineCached ? (
-                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                            ) : (
-                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
-                          {!showPlaylistOrderControls && downloadMenuTrackId === track.id && (
-                            <div
-                              className="absolute right-0 top-8 z-30 w-52 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
-                              role="menu"
+                        </>
+                      ) : (
+                        hasDownloadHandlers && (
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDownloadMenuTrackId(downloadMenuTrackId === track.id ? null : track.id);
+                                setMenuTrackId(null);
+                              }}
+                              title={track.offlineCached ? 'Saved offline — Remove or download' : 'Save offline or download file'}
+                              aria-label={`Download options for ${track.title}`}
+                              className={`rounded-full p-1.5 transition-colors ${
+                                track.offlineCached
+                                  ? 'text-[#70d69c]'
+                                  : 'text-[#707070] opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
+                              }`}
                             >
-                              {track.offlineCached ? (
-                                onRemoveOfflineTrack && (
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      onRemoveOfflineTrack(track.id);
-                                      setDownloadMenuTrackId(null);
-                                    }}
-                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                    <span>Remove offline copy</span>
-                                  </button>
-                                )
+                              {downloadingTrackId === track.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
+                              ) : track.offlineCached ? (
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
                               ) : (
-                                onSaveTrackOffline && (
+                                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                            {downloadMenuTrackId === track.id && (
+                              <div
+                                className="absolute right-0 top-8 z-30 w-52 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
+                                role="menu"
+                              >
+                                {track.offlineCached ? (
+                                  onRemoveOfflineTrack && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onRemoveOfflineTrack(track.id);
+                                        setDownloadMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                      <span>Remove offline copy</span>
+                                    </button>
+                                  )
+                                ) : (
+                                  onSaveTrackOffline && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onSaveTrackOffline(track);
+                                        setDownloadMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                                    >
+                                      <HardDriveDownload className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+                                      <span>Save in app (Offline)</span>
+                                    </button>
+                                  )
+                                )}
+                                {onDownloadTrackFile && (
                                   <button
                                     type="button"
                                     role="menuitem"
                                     onClick={() => {
-                                      onSaveTrackOffline(track);
+                                      onDownloadTrackFile(track);
                                       setDownloadMenuTrackId(null);
                                     }}
                                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
                                   >
-                                    <HardDriveDownload className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
-                                    <span>Save in app (Offline)</span>
+                                    <Download className="h-3.5 w-3.5 shrink-0 text-[#70d69c]" aria-hidden="true" />
+                                    <span>Download file to device</span>
                                   </button>
-                                )
-                              )}
-                              {onDownloadTrackFile && (
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    onDownloadTrackFile(track);
-                                    setDownloadMenuTrackId(null);
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
-                                >
-                                  <Download className="h-3.5 w-3.5 shrink-0 text-[#70d69c]" aria-hidden="true" />
-                                  <span>Download file to device</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )
                       )}
 
                       <div className="relative">
@@ -618,6 +663,35 @@ export function TrackTable({
                         >
                           <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
+                        {hasDownloadHandlers && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (track.offlineCached && onRemoveOfflineTrack) {
+                                onRemoveOfflineTrack(track.id);
+                              } else if (onSaveTrackOffline) {
+                                onSaveTrackOffline(track);
+                              }
+                            }}
+                            title={track.offlineCached ? 'Remove offline copy' : 'Save offline in app'}
+                            aria-label={
+                              track.offlineCached
+                                ? `Remove offline copy of ${track.title}`
+                                : `Save ${track.title} offline`
+                            }
+                            className={`rounded-full p-1 transition-colors hover:bg-white/[0.1] ${
+                              track.offlineCached ? 'text-[#70d69c] hover:text-[#F85038]' : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+                            }`}
+                          >
+                            {downloadingTrackId === track.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
+                            ) : track.offlineCached ? (
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                        )}
                         <div className="relative">
                           <button
                             type="button"
@@ -651,6 +725,51 @@ export function TrackTable({
                                   {pl.name}
                                 </button>
                               ))}
+                              {hasDownloadHandlers && (
+                                <div className="mt-1 border-t border-white/[0.06] pt-1">
+                                  {track.offlineCached && onRemoveOfflineTrack ? (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onRemoveOfflineTrack(track.id);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
+                                    >
+                                      <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                      <span>Remove offline copy</span>
+                                    </button>
+                                  ) : onSaveTrackOffline ? (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onSaveTrackOffline(track);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                                    >
+                                      <HardDriveDownload className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
+                                      <span>Save Offline in App</span>
+                                    </button>
+                                  ) : null}
+                                  {onDownloadTrackFile && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onDownloadTrackFile(track);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                                    >
+                                      <Download className="h-3 w-3 shrink-0 text-[#70d69c]" aria-hidden="true" />
+                                      <span>Download File</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>

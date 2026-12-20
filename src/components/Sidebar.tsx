@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { NavRoute, Playlist, Track } from '../types/music';
+import { getPlaylistOfflineSummary, type PlaylistDownloadProgress } from '../utils/offline';
 import { Artwork } from './Artwork';
 
 const SIDEBAR_STORAGE_KEY = 'vesper_sidebar_state_v1';
@@ -62,6 +63,7 @@ interface SidebarProps {
   onOpenCreatePlaylist: () => void;
   onOpenAddLocal: () => void;
   onDeletePlaylist?: (playlistId: string) => void;
+  playlistDownloadProgress?: PlaylistDownloadProgress;
 }
 
 export function Sidebar({
@@ -76,6 +78,7 @@ export function Sidebar({
   onOpenPasteSpotifyLink,
   onOpenCreatePlaylist,
   onDeletePlaylist,
+  playlistDownloadProgress,
 }: SidebarProps) {
   const [sidebarState, setSidebarState] = useState<SavedSidebarState>(() => loadSidebarState());
   const [dragging, setDragging] = useState(false);
@@ -348,15 +351,6 @@ export function Sidebar({
                 </button>
                 <button
                   type="button"
-                  onClick={onOpenImportCsv}
-                  title="Import Exportify CSV"
-                  aria-label="Import Exportify CSV playlist"
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
-                >
-                  <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
                   onClick={toggleWide}
                   title={isWide ? 'Shrink Library' : 'Expand Library'}
                   aria-label={isWide ? 'Shrink Library width' : 'Expand Library width'}
@@ -371,7 +365,7 @@ export function Sidebar({
               </div>
             </div>
 
-            {/* Compact Spotify-style filter pills */}
+            {/* Quiet segmented filter tabs */}
             <div className="flex items-center gap-1.5 px-1" role="group" aria-label="Filter library sidebar">
               {(
                 [
@@ -386,10 +380,10 @@ export function Sidebar({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setLibraryChip(active ? 'all' : chip.id)}
-                    className={`rounded-full px-3 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
                       active
-                        ? 'bg-[#FCFCFC] text-[#070709]'
-                        : 'bg-white/[0.07] text-[#D4D4DC] hover:bg-white/[0.12] hover:text-[#FCFCFC]'
+                        ? 'bg-white/[0.16] text-[#FCFCFC]'
+                        : 'bg-white/[0.05] text-[#9c9ca8] hover:bg-white/[0.09] hover:text-[#FCFCFC]'
                     }`}
                   >
                     {chip.label}
@@ -514,6 +508,10 @@ export function Sidebar({
                   const t = trackById.get(id);
                   return t && !t.playable;
                 }).length;
+                const offlineSummary = getPlaylistOfflineSummary(pl.trackIds, trackById);
+                const isDownloadingPl = Boolean(
+                  playlistDownloadProgress?.running && playlistDownloadProgress.playlistId === pl.id
+                );
 
                 const originLabel =
                   pl.origin === 'exportify'
@@ -528,7 +526,9 @@ export function Sidebar({
                       type="button"
                       onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
                       aria-current={active ? 'page' : undefined}
-                      title={`${pl.name} · ${pl.trackIds.length} tracks`}
+                      title={`${pl.name} · ${pl.trackIds.length} tracks${
+                        offlineSummary.status === 'full' ? ' · Offline' : ''
+                      }`}
                       aria-label={pl.name}
                       className={`relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
                         collapsed
@@ -550,20 +550,29 @@ export function Sidebar({
                           className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
                         />
                       )}
-                      <Artwork
-                        artwork={pl.artwork}
-                        alt={pl.name}
-                        sizeClass="h-11 w-11 shrink-0"
-                        roundedClass="rounded-md"
-                        targetPx={140}
-                        className={`transition-shadow duration-150 ${
-                          active
-                            ? collapsed
-                              ? 'ring-2 ring-[#F06078]/75'
-                              : 'ring-1 ring-[#F06078]/45'
-                            : 'ring-1 ring-white/[0.05] group-hover/pl:ring-white/[0.14]'
-                        }`}
-                      />
+                      <div className="relative shrink-0">
+                        <Artwork
+                          artwork={pl.artwork}
+                          alt={pl.name}
+                          sizeClass="h-11 w-11 shrink-0"
+                          roundedClass="rounded-md"
+                          targetPx={140}
+                          className={`transition-shadow duration-150 ${
+                            active
+                              ? collapsed
+                                ? 'ring-2 ring-[#F06078]/75'
+                                : 'ring-1 ring-[#F06078]/45'
+                              : 'ring-1 ring-white/[0.05] group-hover/pl:ring-white/[0.14]'
+                          }`}
+                        />
+                        {offlineSummary.status === 'full' && (
+                          <span
+                            title="Available offline"
+                            className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border border-[#08080c] bg-[#70d69c]"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
                       {!collapsed && (
                         <div className="min-w-0 flex-1">
                           <p
@@ -577,6 +586,28 @@ export function Sidebar({
                             <span>{originLabel}</span>
                             <span aria-hidden="true">·</span>
                             <span>{pl.trackIds.length} tracks</span>
+                            {isDownloadingPl ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate font-medium text-[#F06078]">
+                                  Saving {playlistDownloadProgress?.done}/{playlistDownloadProgress?.total}
+                                </span>
+                              </>
+                            ) : offlineSummary.status === 'full' ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate font-medium text-[#70d69c]">
+                                  Offline
+                                </span>
+                              </>
+                            ) : offlineSummary.status === 'partial' ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate font-medium text-[#70d69c]/85">
+                                  {offlineSummary.availableOfflineCount}/{offlineSummary.totalCount} offline
+                                </span>
+                              </>
+                            ) : null}
                             {isWide && missingInPlaylist > 0 && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -654,7 +685,7 @@ export function Sidebar({
             onClick={onOpenPasteSpotifyLink}
             title="Paste a public Spotify link"
             aria-label="Paste Spotify link"
-            className="flex h-9 w-full items-center justify-center rounded-lg border border-[#D01840]/30 bg-[#D01840]/[0.12] text-[#F06078] transition-colors hover:border-[#F06078]/60 hover:bg-[#D01840]/[0.22]"
+            className="flex h-9 w-full items-center justify-center rounded-lg bg-white/[0.05] text-[#F06078] transition-colors hover:bg-white/[0.1]"
           >
             <Link2 className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -664,7 +695,7 @@ export function Sidebar({
               type="button"
               onClick={onOpenPasteSpotifyLink}
               title="Paste a public Spotify link"
-              className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#D01840]/30 bg-[#D01840]/[0.1] px-2 text-[11.5px] font-semibold text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#D01840]/[0.2] whitespace-nowrap"
+              className="flex h-8 items-center justify-center gap-1.5 rounded-lg bg-white/[0.05] px-2 text-[11.5px] font-medium text-[#E0E0E8] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] whitespace-nowrap"
             >
               <Link2 className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
               <span>Paste Link</span>
@@ -674,9 +705,9 @@ export function Sidebar({
               type="button"
               onClick={onOpenImportCsv}
               title="Import Exportify CSV"
-              className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 text-[11.5px] font-medium text-[#D4D4DC] transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-[#FCFCFC] whitespace-nowrap"
+              className="flex h-8 items-center justify-center gap-1.5 rounded-lg bg-white/[0.04] px-2 text-[11.5px] font-medium text-[#B8B8C4] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#9c9ca8]" aria-hidden="true" />
               <span>Import CSV</span>
             </button>
           </div>

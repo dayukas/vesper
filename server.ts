@@ -2767,8 +2767,21 @@ async function createApp() {
         return;
       }
 
+      const asciiFilename =
+        safeFilename
+          .normalize('NFKD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^\x20-\x7e]+/g, ' ')
+          .replace(/["\\]+/g, '')
+          .replace(/\s+/g, ' ')
+          .trim() || 'vesper-track.mp3';
+      const utf8Filename = encodeURIComponent(safeFilename);
+
       res.setHeader('Content-Type', contentType || 'audio/mpeg');
-      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${asciiFilename}"; filename*=UTF-8''${utf8Filename}`
+      );
       if (clHeader > 0) res.setHeader('Content-Length', String(clHeader));
 
       if (!upstream.body) {

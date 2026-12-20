@@ -85,6 +85,7 @@ export function normalizeText(input: string): string {
     .replace(/\((feat\.?|ft\.?|remaster(?:ed)?|live|edit|version|bonus|mono|stereo)[^)]*\)/gi, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\b(feat\.?|ft\.?)\b.*$/i, ' ')
+    .replace(/['’`´]/g, '')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();

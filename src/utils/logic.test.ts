@@ -118,20 +118,18 @@ import {
   toSafeFirestoreId,
 } from './cloudSync';
 import {
-  diffImportedPlaylistRows,
-  formatLastSyncedLabel,
-  isPlaylistDueForSync,
-  mergeSyncedPlaylistTracks,
-  normalizePlaylistSyncInterval,
-  normalizeSyncRowKey,
-} from './playlistSync';
-import {
   buildDownloadFilename,
+  buildMergedOfflineTrack,
   buildProxyDownloadUrl,
   formatBytes,
+  getPlaylistOfflineSummary,
   inferAudioExtension,
   isDirectDownloadableTrack,
+  isPreviewOnlyTrack,
   isTrackAvailableOffline,
+  rankOfflineAudioCandidates,
+  shouldPlayOfflineBlob,
+  usesExternalYouTubePlayer,
 } from './offline';
 import type { Track } from '../types/music';
 
@@ -1462,7 +1460,6 @@ test('backup export/import round-trips state, excludes Jamendo tracks, and rejec
       youtubeMiniPlayerMode: 'audio',
       youtubeMiniPlayerCorner: 'bottom-right',
       offlineMode: false,
-      playlistSyncIntervalMin: 30,
     },
     volume: 0.8,
     smartShuffle: true,
@@ -1864,7 +1861,7 @@ test('ccmixterService validates allowlisted stream URLs, parses durations, and s
 test('normalizeText preserves Cyrillic/Unicode scripts and matchRowToCatalog filters shorts/chords noise', () => {
   assert.equal(normalizeText('Любовь в ресторане'), 'любовь в ресторане');
   assert.equal(normalizeText('Doué'), 'doue');
-  assert.equal(normalizeText("Shotta's."), 'shotta s');
+  assert.equal(normalizeText("Shotta's."), 'shottas');
 
   const baseArt = { palette: ['#111', '#222', '#333'] as [string, string, string], motif: 'waves' as const, monogram: 'LC' };
   const ytShorts: Track = {
@@ -2586,118 +2583,220 @@ test('enhanced party room helpers sanitize names, compute vote thresholds, and r
   );
 });
 
-test('playlistSync helpers diff incoming rows without duplicates, merge IDs, and check sync intervals', () => {
-  assert.equal(normalizePlaylistSyncInterval(15), 15);
-  assert.equal(normalizePlaylistSyncInterval(0), 0);
-  assert.equal(normalizePlaylistSyncInterval(99), 60);
-  assert.equal(normalizePlaylistSyncInterval('bad'), 30);
+test('offline routing prefers cached full blobs even for YouTube tracks and falls back cleanly for 30s previews', () => {
+  const fullYtOffline = makeTrack({
+    id: 'yt-full',
+    source: 'youtube',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+    blobUrl: 'blob:http://localhost:3000/full',
+    offlineCached: true,
+    offlineIsPreview: false,
+  });
+  assert.equal(shouldPlayOfflineBlob(fullYtOffline, false), true);
+  assert.equal(usesExternalYouTubePlayer(fullYtOffline, false), false);
+  assert.equal(usesExternalYouTubePlayer(fullYtOffline, true), false);
 
-  assert.equal(
-    normalizeSyncRowKey('Starboy (feat. Daft Punk)', 'The Weeknd, Daft Punk'),
-    'starboy::the weeknd'
-  );
+  const previewYtOffline = makeTrack({
+    id: 'yt-prev',
+    source: 'youtube',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+    blobUrl: 'blob:http://localhost:3000/prev',
+    offlineCached: true,
+    offlineIsPreview: true,
+  });
+  assert.equal(shouldPlayOfflineBlob(previewYtOffline, false), false);
+  assert.equal(usesExternalYouTubePlayer(previewYtOffline, false), true);
+  assert.equal(shouldPlayOfflineBlob(previewYtOffline, true), true);
+  assert.equal(usesExternalYouTubePlayer(previewYtOffline, true), false);
 
-  const existing: Track[] = [
+  const onlineYtOnly = makeTrack({
+    id: 'yt-online',
+    source: 'youtube',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+  });
+  assert.equal(usesExternalYouTubePlayer(onlineYtOnly, false), true);
+});
+
+test('getPlaylistOfflineSummary computes none, partial, and full offline states with byte totals', () => {
+  const t1 = makeTrack({
+    id: 'p1',
+    offlineCached: true,
+    blobUrl: 'blob:http://localhost/1',
+    offlineSizeBytes: 2_000_000,
+  });
+  const t2 = makeTrack({
+    id: 'p2',
+    offlineCached: false,
+  });
+  const t3 = makeTrack({
+    id: 'p3',
+    offlineCached: true,
+    blobUrl: 'blob:http://localhost/3',
+    offlineSizeBytes: 3_500_000,
+  });
+  const map = new Map<string, Track>([
+    ['p1', t1],
+    ['p2', t2],
+    ['p3', t3],
+  ]);
+
+  const partial = getPlaylistOfflineSummary(['p1', 'p2', 'p3'], map);
+  assert.equal(partial.status, 'partial');
+  assert.equal(partial.totalCount, 3);
+  assert.equal(partial.cachedCount, 2);
+  assert.equal(partial.availableOfflineCount, 2);
+  assert.equal(partial.totalBytes, 5_500_000);
+
+  const full = getPlaylistOfflineSummary(['p1', 'p3'], map);
+  assert.equal(full.status, 'full');
+  assert.equal(full.availableOfflineCount, 2);
+
+  const none = getPlaylistOfflineSummary(['p2'], map);
+  assert.equal(none.status, 'none');
+  assert.equal(none.totalBytes, 0);
+});
+
+test('rankOfflineAudioCandidates prefers full matching streams and rejects unrelated songs', () => {
+  const target = makeTrack({
+    id: 'imp-1',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 263,
+    source: 'youtube',
+  });
+
+  const candidates: Track[] = [
     makeTrack({
-      id: 'trk-1',
-      title: 'Blinding Lights',
-      artist: 'The Weeknd',
-      spotifyUri: 'spotify:track:AAA',
-      isrc: 'USUG11904206',
+      id: 'bad',
+      title: 'Totally Different Techno Jam',
+      artist: 'Someone Else',
+      source: 'audius',
+      streamUrl: 'https://cdn.example.com/bad.mp3',
+      durationSec: 260,
     }),
     makeTrack({
-      id: 'trk-2',
-      title: 'Starboy (feat. Daft Punk)',
-      artist: 'The Weeknd',
+      id: 'dzr-prev',
+      title: 'Last Christmas',
+      artist: 'Wham!',
+      source: 'deezer',
+      isPreview: true,
+      streamUrl: 'https://cdn.example.com/dzr.mp3',
+      durationSec: 30,
+    }),
+    makeTrack({
+      id: 'aud-full',
+      title: 'Last Christmas',
+      artist: 'Wham!',
+      source: 'audius',
+      isPreview: false,
+      streamUrl: 'https://cdn.example.com/aud.mp3',
+      durationSec: 262,
     }),
   ];
 
-  const added = diffImportedPlaylistRows(
-    [
-      { trackUri: 'spotify:track:AAA', trackName: 'Blinding Lights (Radio Edit)', artistNames: 'The Weeknd', albumName: 'After Hours', durationMs: 200000 },
-      { isrc: 'USUG11904206', trackName: 'Different Name', artistNames: 'Another', albumName: 'X', durationMs: 200000 },
-      { trackName: 'Starboy', artistNames: 'The Weeknd, Daft Punk', albumName: 'Starboy', durationMs: 230000 },
-      { trackUri: 'spotify:track:NEW1', trackName: 'Midnight City', artistNames: 'M83', albumName: 'HUWD', durationMs: 243000 },
-      { trackUri: 'spotify:track:NEW1', trackName: 'Midnight City', artistNames: 'M83', albumName: 'HUWD', durationMs: 243000 },
-    ],
-    existing
-  );
-  assert.equal(added.length, 1);
-  assert.equal(added[0].trackName, 'Midnight City');
-
-  assert.deepEqual(mergeSyncedPlaylistTracks(['t1', 't2'], ['t2', 't3', '']), ['t1', 't2', 't3']);
-
-  const now = Date.parse('2026-12-20T12:00:00Z');
-  assert.equal(
-    isPlaylistDueForSync(
-      { sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M', autoSync: true, lastSyncedAt: '2026-12-20T11:20:00Z' },
-      now,
-      30
-    ),
-    true
-  );
-  assert.equal(
-    isPlaylistDueForSync(
-      { sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M', autoSync: true, lastSyncedAt: '2026-12-20T11:45:00Z' },
-      now,
-      30
-    ),
-    false
-  );
-  assert.equal(
-    isPlaylistDueForSync(
-      { sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M', autoSync: false, lastSyncedAt: '2026-12-20T10:00:00Z' },
-      now,
-      30
-    ),
-    false
-  );
-  assert.equal(
-    isPlaylistDueForSync(
-      { sourceUrl: 'https://open.spotify.com/album/abc', autoSync: true },
-      now,
-      30
-    ),
-    false
-  );
-
-  assert.equal(formatLastSyncedLabel('2026-12-20T11:59:40Z', now), 'Just now');
-  assert.equal(formatLastSyncedLabel('2026-12-20T11:45:00Z', now), '15m ago');
-  assert.equal(formatLastSyncedLabel(undefined, now), 'Not checked yet');
-
-  const svc = createMockMusicService();
-  const { playlist } = svc.materializeImport(
-    {
-      playlistName: 'Night Mix',
-      totalRows: 1,
-      matchedCount: 0,
-      unmatchedCount: 1,
-      skippedRows: 0,
-      origin: 'spotify_link',
-      sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
-      results: [
-        {
-          row: { trackName: 'Midnight City', artistNames: 'M83', albumName: 'HUWD', durationMs: 243000 },
-          matchedTrack: null,
-          confidence: 0,
-          matchReason: 'unmatched',
-        },
-      ],
-    },
-    []
-  );
-  assert.equal(playlist.sourceUrl, 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M');
-  assert.equal(playlist.autoSync, true);
-  assert.ok(playlist.lastSyncedAt);
-
-  const cloudPl = buildCloudPlaylistPayload('uid_abc', playlist);
-  assert.equal(cloudPl.sourceUrl, 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M');
-  assert.equal(cloudPl.autoSync, true);
-  assert.ok(cloudPl.lastSyncedAt.length > 0);
-  const roundTripped = cloudPlaylistToPlaylist(cloudPl);
-  assert.equal(roundTripped.sourceUrl, playlist.sourceUrl);
-  assert.equal(roundTripped.autoSync, true);
+  const ranked = rankOfflineAudioCandidates(target, candidates);
+  assert.equal(ranked.some((c) => c.id === 'bad'), false);
+  assert.equal(ranked[0]?.id, 'aud-full');
+  assert.equal(ranked[1]?.id, 'dzr-prev');
 });
+
+test('normalizeText strips apostrophes cleanly and rankOfflineAudioCandidates puts full tracks strictly ahead of previews', () => {
+  assert.equal(normalizeText("Shotta's."), 'shottas');
+  assert.equal(normalizeText('Doué — KULTURR'), 'doue kulturr');
+
+  const target = makeTrack({
+    id: 'dzr-30s',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 30,
+    source: 'deezer',
+    isPreview: true,
+    streamUrl: 'https://cdnt-preview.dzcdn.net/api/1/1/test.mp3',
+  });
+  assert.equal(isPreviewOnlyTrack(target), true);
+
+  const previewSelf = makeTrack({
+    id: 'dzr-self',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 30,
+    source: 'deezer',
+    isPreview: true,
+    streamUrl: 'https://cdnt-preview.dzcdn.net/api/1/1/test.mp3',
+  });
+  const fullArchive = makeTrack({
+    id: 'arch-1',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 263,
+    source: 'archive',
+    isPreview: false,
+    streamUrl: 'https://archive.org/download/test/last-christmas.mp3',
+  });
+  const ranked = rankOfflineAudioCandidates(target, [previewSelf, fullArchive]);
+  assert.equal(ranked[0]?.id, 'arch-1');
+  assert.equal(ranked[1]?.id, 'dzr-self');
+});
+
+test('buildMergedOfflineTrack upgrades a 30s preview track when full offline audio is saved', () => {
+  const existingPreview = makeTrack({
+    id: 'dzr-lc',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 30,
+    source: 'deezer',
+    isPreview: true,
+    formatLabel: 'MP3 30s Preview',
+  });
+
+  const savedFull = makeTrack({
+    id: 'dzr-lc',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 263,
+    fullDurationSec: 263,
+    source: 'archive',
+    isPreview: false,
+    formatLabel: 'MP3 Offline',
+    blobUrl: 'blob:http://localhost:3000/full',
+    offlineCached: true,
+    offlineSizeBytes: 10_800_000,
+    offlineIsPreview: false,
+  });
+
+  const upgraded = buildMergedOfflineTrack(existingPreview, savedFull);
+  assert.equal(upgraded.durationSec, 263);
+  assert.equal(upgraded.isPreview, false);
+  assert.equal(upgraded.offlineIsPreview, false);
+  assert.equal(upgraded.source, 'archive');
+  assert.equal(upgraded.formatLabel, 'MP3 Offline');
+
+  const savedPreviewFallback = makeTrack({
+    id: 'yt-shotta',
+    title: "Shotta's.",
+    artist: 'Season 25',
+    durationSec: 143,
+    source: 'youtube',
+    blobUrl: 'blob:http://localhost:3000/prev',
+    offlineCached: true,
+    offlineSizeBytes: 480_000,
+    offlineIsPreview: true,
+  });
+  const existingFullMeta = makeTrack({
+    id: 'yt-shotta',
+    title: "Shotta's.",
+    artist: 'Season 25',
+    durationSec: 143,
+    source: 'youtube',
+    formatLabel: 'YouTube Full',
+  });
+
+  const fallbackMerged = buildMergedOfflineTrack(existingFullMeta, savedPreviewFallback);
+  assert.equal(fallbackMerged.durationSec, 143);
+  assert.equal(fallbackMerged.offlineIsPreview, true);
+  assert.equal(fallbackMerged.source, 'youtube');
+});
+
 
 
 

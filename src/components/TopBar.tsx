@@ -77,27 +77,27 @@ export function TopBar({
   const effectivelyOffline = offlineMode || !isOnline;
 
   return (
-    <header className="relative z-20 flex h-[64px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] bg-[#09090E]/92 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:gap-4 lg:px-6">
+    <header className="relative z-20 flex h-[60px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.05] bg-[#070709]/85 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:gap-4 lg:px-6">
       {/* Left: Mobile Menu + History Navigation + Instant Search */}
-      <div className="flex min-w-0 flex-1 items-center gap-2 lg:gap-4">
+      <div className="flex min-w-0 flex-1 items-center gap-2 lg:gap-3.5">
         {onOpenMobileMenu && (
           <button
             type="button"
             onClick={onOpenMobileMenu}
             aria-label="Open navigation menu"
             title="Menu"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/[0.06] bg-[#16161b] text-[#FCFCFC] transition-colors hover:bg-[#242428] md:hidden"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] md:hidden"
           >
             <Menu className="h-4 w-4" aria-hidden="true" />
           </button>
         )}
-        <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
+        <div className="hidden shrink-0 items-center gap-1 sm:flex">
           <button
             type="button"
             onClick={onGoBack}
             disabled={!canGoBack}
             aria-label="Go back"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.05] bg-[#16161b] text-[#FCFCFC] transition-all hover:bg-[#242428] disabled:cursor-not-allowed disabled:opacity-30"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:cursor-not-allowed disabled:opacity-25"
           >
             <ChevronLeft className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -106,7 +106,7 @@ export function TopBar({
             onClick={onGoForward}
             disabled={!canGoForward}
             aria-label="Go forward"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.05] bg-[#16161b] text-[#FCFCFC] transition-all hover:bg-[#242428] disabled:cursor-not-allowed disabled:opacity-30"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:cursor-not-allowed disabled:opacity-25"
           >
             <ChevronRight className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -117,14 +117,14 @@ export function TopBar({
             e.preventDefault();
             onSearchSubmit(searchQuery);
           }}
-          className="relative min-w-0 max-w-[460px] flex-1"
+          className="relative min-w-0 max-w-[440px] flex-1"
           role="search"
         >
           <label htmlFor="vesper-global-search" className="sr-only">
             Search tracks, artists, albums, and playlists
           </label>
           <Search
-            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#707070]"
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#767684]"
             aria-hidden="true"
           />
           <input
@@ -134,21 +134,21 @@ export function TopBar({
             value={searchQuery}
             onFocus={() => onSearchFocus?.()}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={effectivelyOffline ? 'Search saved offline songs...' : 'What do you want to play?'}
-            className="h-10 w-full min-w-0 rounded-full border border-white/[0.06] bg-[#15151a] pr-9 pl-10 text-[13px] text-[#FCFCFC] placeholder-[#707070] transition-all focus:border-[#F06078]/60 focus:bg-[#1c1c23] focus:shadow-[0_0_0_3px_rgba(208,24,64,0.16)] focus:outline-none md:pr-14"
+            placeholder={effectivelyOffline ? 'Search saved offline songs...' : 'Search songs, artists, or playlists...'}
+            className="h-9 w-full min-w-0 rounded-full border border-white/[0.06] bg-white/[0.05] pr-9 pl-10 text-[13px] text-[#FCFCFC] placeholder-[#787886] transition-colors focus:border-white/[0.18] focus:bg-white/[0.08] focus:outline-none md:pr-14"
           />
           {searchQuery ? (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-[#707070] hover:bg-[#28282C] hover:text-[#FCFCFC]"
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-[#787886] hover:bg-white/[0.1] hover:text-[#FCFCFC]"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           ) : (
             <kbd
-              className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 rounded border border-white/[0.08] bg-[#1f1f26] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#8e8e98] md:inline-block"
+              className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 font-mono text-[10.5px] leading-none text-[#787886] md:inline-block"
               aria-hidden="true"
             >
               ⌘K
@@ -157,8 +157,8 @@ export function TopBar({
         </form>
       </div>
 
-      {/* Right: Install App + Offline + Party + Add Files + Account */}
-      <div className="flex shrink-0 items-center gap-1.5 lg:gap-2">
+      {/* Right: Quiet utility controls + Account */}
+      <div className="flex shrink-0 items-center gap-1 lg:gap-1.5">
         <PWAInstallButton compact />
 
         {onToggleOfflineMode && (
@@ -173,14 +173,14 @@ export function TopBar({
                 ? 'Browser is offline'
                 : 'Switch to Offline Mode'
             }
-            className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium transition-all whitespace-nowrap lg:px-3 ${
+            className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-medium transition-colors whitespace-nowrap lg:px-3 ${
               effectivelyOffline
-                ? 'border-[#F06078]/50 bg-[#D01840]/20 text-[#F06078] hover:bg-[#D01840]/30'
-                : 'border-white/[0.06] bg-[#1e1e24] text-[#B8B8C0] hover:border-white/[0.12] hover:bg-[#282830] hover:text-[#FCFCFC]'
+                ? 'bg-[#D01840]/20 text-[#F06078] ring-1 ring-[#F06078]/40 hover:bg-[#D01840]/30'
+                : 'text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
             }`}
           >
             <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden lg:inline">{offlineMode ? 'Offline' : 'Offline'}</span>
+            <span className="hidden lg:inline">Offline</span>
           </button>
         )}
 
@@ -189,16 +189,16 @@ export function TopBar({
             type="button"
             onClick={onToggleParty}
             title={partyActive ? `Listening Party (${partyMemberCount} listening)` : 'Listen together with friends'}
-            className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-full border px-2.5 text-[13px] font-medium transition-all whitespace-nowrap lg:px-3.5 ${
+            className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-medium transition-colors whitespace-nowrap lg:px-3 ${
               partyActive
-                ? 'border-[#F06078]/50 bg-[#D01840]/20 text-[#FCFCFC] hover:bg-[#D01840]/30'
-                : 'border-white/[0.06] bg-[#1e1e24] text-[#FCFCFC] hover:border-white/[0.12] hover:bg-[#282830]'
+                ? 'bg-[#D01840]/20 text-[#FCFCFC] ring-1 ring-[#F06078]/40 hover:bg-[#D01840]/30'
+                : 'text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
             }`}
           >
             {partyActive ? (
               <span className="h-2 w-2 rounded-full bg-[#F06078] shadow-[0_0_8px_#F06078]" aria-hidden="true" />
             ) : (
-              <Users className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+              <Users className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             <span className="hidden sm:inline">
               {partyActive ? `Party · ${partyMemberCount}` : 'Party'}
@@ -210,9 +210,9 @@ export function TopBar({
           type="button"
           onClick={onOpenAddLocal}
           title="Add local audio files"
-          className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-white/[0.06] bg-[#1e1e24] px-2.5 text-[13px] font-medium text-[#FCFCFC] transition-all hover:border-white/[0.12] hover:bg-[#282830] whitespace-nowrap lg:px-3.5"
+          className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-medium text-[#a2a2ae] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC] whitespace-nowrap lg:px-3"
         >
-          <FolderPlus className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+          <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
           <span className="hidden xl:inline">Add Files</span>
         </button>
 
@@ -222,7 +222,7 @@ export function TopBar({
             onClick={onOpenAccount}
             aria-label={`Account & sync (${user.displayName})`}
             title={`Signed in as ${user.displayName}${cloudSyncing ? ' (syncing...)' : ''}`}
-            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-white/[0.08] bg-[#1a1a22] pr-3 pl-1.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/40 hover:bg-[#24242d] whitespace-nowrap"
+            className="ml-1 inline-flex h-8.5 shrink-0 items-center gap-2 rounded-full bg-white/[0.06] pr-3 pl-1 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.11] whitespace-nowrap"
           >
             {user.photoUrl ? (
               <img
@@ -247,7 +247,7 @@ export function TopBar({
             aria-label="Sign in with Google"
             title="Sign in with Google"
             data-testid="google-signin-btn"
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-3 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-55 whitespace-nowrap"
+            className="ml-1 inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-3.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-55 whitespace-nowrap"
           >
             {authBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

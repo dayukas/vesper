@@ -64,6 +64,7 @@ export type NavRoute =
   | { view: 'explore' }
   | { view: 'library'; sourceFilter?: LibrarySourceFilter }
   | { view: 'playlist'; playlistId: string }
+  | { view: 'mix'; playlist: Playlist; tracks: Track[] }
   | { view: 'album'; album: AlbumSummary }
   | { view: 'artist'; artistName: string }
   | { view: 'search'; query: string }
@@ -197,6 +198,8 @@ export interface Track {
   offlineCached?: boolean;
   /** Size in bytes of the offline cached audio asset */
   offlineSizeBytes?: number;
+  /** True when the cached offline audio is a 30s official preview fallback while the primary track is full length */
+  offlineIsPreview?: boolean;
 }
 
 export interface Playlist {
