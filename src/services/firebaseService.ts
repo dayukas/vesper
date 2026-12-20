@@ -1,0 +1,374 @@
+import { initializeApp } from 'firebase/app';
+import {
+  GoogleAuthProvider,
+  getAuth,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+import type { Playlist, Track } from '../types/music';
+import {
+  buildCloudPlaylistPayload,
+  buildCloudTrackPayload,
+  buildUserPrivateAccountPayload,
+  buildUserPublicProfilePayload,
+  cloudPlaylistToPlaylist,
+  cloudTrackToTrack,
+  toSafeFirestoreId,
+  type CloudUserInfo,
+  type SerializedCloudLibraryState,
+  type SerializedCloudPlaylist,
+  type SerializedCloudTrack,
+} from '../utils/cloudSync';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  void testConnection();
+}
+
+export function toCloudUserInfo(user: User | null): CloudUserInfo | null {
+  if (!user) return null;
+  return {
+    uid: user.uid,
+    displayName: user.displayName || user.email?.split('@')[0] || 'Vesper Listener',
+    email: user.email || '',
+    photoUrl: user.photoURL || '',
+    emailVerified: user.emailVerified,
+  };
+}
+
+export function subscribeAuthState(
+  onChange: (user: CloudUserInfo | null) => void
+): () => void {
+  return onAuthStateChanged(auth, (fbUser) => {
+    onChange(toCloudUserInfo(fbUser));
+  });
+}
+
+export async function signInWithGoogle(): Promise<CloudUserInfo> {
+  const cred = await signInWithPopup(auth, googleProvider);
+  const info = toCloudUserInfo(cred.user);
+  if (!info) {
+    throw new Error('Google sign-in did not return an authenticated user.');
+  }
+  await ensureUserRootDocuments(info);
+  return info;
+}
+
+export async function signOutAccount(): Promise<void> {
+  await signOut(auth);
+}
+
+/**
+ * Ensures both `/users/{uid}` and isolated `/users/{uid}/private/account` exist cleanly
+ * so Master Gate checks in Firestore rules succeed for all child collections.
+ */
+export async function ensureUserRootDocuments(user: CloudUserInfo): Promise<void> {
+  const uid = toSafeFirestoreId(user.uid, 'user');
+  const rootPath = `users/${uid}`;
+  const privatePath = `users/${uid}/private/account`;
+
+  try {
+    const rootRef = doc(db, 'users', uid);
+    const rootSnap = await getDoc(rootRef);
+    const publicPayload = buildUserPublicProfilePayload(user);
+    if (!rootSnap.exists()) {
+      await setDoc(rootRef, {
+        ...publicPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(
+        rootRef,
+        {
+          ...publicPayload,
+          createdAt: rootSnap.data().createdAt ?? serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    const privRef = doc(db, 'users', uid, 'private', 'account');
+    const privSnap = await getDoc(privRef);
+    const privPayload = buildUserPrivateAccountPayload(user);
+    if (!privSnap.exists()) {
+      await setDoc(privRef, {
+        ...privPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(
+        privRef,
+        {
+          ...privPayload,
+          createdAt: privSnap.data().createdAt ?? serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${rootPath} | ${privatePath}`);
+  }
+}
+
+export interface LoadedCloudSnapshot {
+  libraryState: SerializedCloudLibraryState | null;
+  playlists: Playlist[];
+  tracks: Track[];
+}
+
+export async function loadCloudSnapshot(uidRaw: string): Promise<LoadedCloudSnapshot> {
+  const uid = toSafeFirestoreId(uidRaw, 'user');
+  const libPath = `users/${uid}/library/state`;
+  const playlistsPath = `users/${uid}/playlists`;
+  const tracksPath = `users/${uid}/tracks`;
+
+  let libraryState: SerializedCloudLibraryState | null = null;
+  let playlists: Playlist[] = [];
+  let tracks: Track[] = [];
+
+  try {
+    const libSnap = await getDoc(doc(db, 'users', uid, 'library', 'state'));
+    if (libSnap.exists()) {
+      libraryState = libSnap.data() as SerializedCloudLibraryState;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, libPath);
+  }
+
+  try {
+    const plQuery = query(
+      collection(db, playlistsPath),
+      where('ownerId', '==', uid),
+      limit(100)
+    );
+    const plSnaps = await getDocs(plQuery);
+    playlists = plSnaps.docs.map((d) =>
+      cloudPlaylistToPlaylist(d.data() as SerializedCloudPlaylist)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, playlistsPath);
+  }
+
+  try {
+    const trkQuery = query(
+      collection(db, tracksPath),
+      where('ownerId', '==', uid),
+      limit(250)
+    );
+    const trkSnaps = await getDocs(trkQuery);
+    tracks = trkSnaps.docs.map((d) =>
+      cloudTrackToTrack(d.data() as SerializedCloudTrack)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, tracksPath);
+  }
+
+  return { libraryState, playlists, tracks };
+}
+
+export async function saveCloudLibraryState(
+  statePayload: SerializedCloudLibraryState,
+  createdAtCache?: unknown
+): Promise<unknown> {
+  const uid = statePayload.ownerId;
+  const path = `users/${uid}/library/state`;
+  const ref = doc(db, 'users', uid, 'library', 'state');
+  try {
+    let existingCreated = createdAtCache;
+    if (!existingCreated) {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        existingCreated = snap.data().createdAt;
+      }
+    }
+    await setDoc(ref, {
+      ...statePayload,
+      createdAt: existingCreated ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return existingCreated ?? true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncCloudPlaylistsAndTracks(params: {
+  uid: string;
+  playlists: Playlist[];
+  tracks: Track[];
+  deletedPlaylistIds?: string[];
+}): Promise<void> {
+  const uid = toSafeFirestoreId(params.uid, 'user');
+  const playlistsPath = `users/${uid}/playlists`;
+  const tracksPath = `users/${uid}/tracks`;
+
+  // Persist playlist documents + any tracks referenced in user playlists or custom saved tracks
+  const referencedIds = new Set<string>();
+  for (const pl of params.playlists) {
+    for (const tid of pl.trackIds) referencedIds.add(tid);
+  }
+
+  const syncTracks = params.tracks.filter(
+    (t) =>
+      t.source !== 'radio' &&
+      (referencedIds.has(t.id) || t.source === 'youtube' || t.source === 'imported')
+  ).slice(0, 180);
+
+  try {
+    const existingPlSnaps = await getDocs(
+      query(collection(db, playlistsPath), where('ownerId', '==', uid), limit(100))
+    );
+    const plCreatedMap = new Map<string, unknown>();
+    existingPlSnaps.forEach((d) => plCreatedMap.set(d.id, d.data().createdAt));
+
+    const existingTrkSnaps = await getDocs(
+      query(collection(db, tracksPath), where('ownerId', '==', uid), limit(250))
+    );
+    const trkCreatedMap = new Map<string, unknown>();
+    existingTrkSnaps.forEach((d) => trkCreatedMap.set(d.id, d.data().createdAt));
+
+    const batch = writeBatch(db);
+    let ops = 0;
+
+    for (const pl of params.playlists.slice(0, 60)) {
+      const payload = buildCloudPlaylistPayload(uid, pl);
+      const ref = doc(db, 'users', uid, 'playlists', payload.playlistId);
+      const createdAt = plCreatedMap.get(payload.playlistId) ?? serverTimestamp();
+      batch.set(ref, {
+        ...payload,
+        createdAt,
+        updatedAt: serverTimestamp(),
+      });
+      ops += 1;
+      if (ops >= 420) break;
+    }
+
+    for (const delId of params.deletedPlaylistIds ?? []) {
+      const safeId = toSafeFirestoreId(delId, 'pl');
+      if (plCreatedMap.has(safeId) && ops < 450) {
+        batch.delete(doc(db, 'users', uid, 'playlists', safeId));
+        ops += 1;
+      }
+    }
+
+    for (const trk of syncTracks) {
+      if (ops >= 480) break;
+      const payload = buildCloudTrackPayload(uid, trk);
+      const ref = doc(db, 'users', uid, 'tracks', payload.trackId);
+      const createdAt = trkCreatedMap.get(payload.trackId) ?? serverTimestamp();
+      batch.set(ref, {
+        ...payload,
+        createdAt,
+        updatedAt: serverTimestamp(),
+      });
+      ops += 1;
+    }
+
+    if (ops > 0) {
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${playlistsPath} | ${tracksPath}`);
+  }
+}
+
+export async function deleteCloudPlaylist(uidRaw: string, playlistIdRaw: string): Promise<void> {
+  const uid = toSafeFirestoreId(uidRaw, 'user');
+  const pid = toSafeFirestoreId(playlistIdRaw, 'pl');
+  const path = `users/${uid}/playlists/${pid}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'playlists', pid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

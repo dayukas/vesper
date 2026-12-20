@@ -2,12 +2,17 @@ import { useRef, useState } from 'react';
 import {
   Ban,
   Check,
+  Cloud,
   Download,
   Folder,
   FolderPlus,
   Globe,
   HardDrive,
+  HardDriveDownload,
   Infinity as InfinityIcon,
+  Loader2,
+  LogIn,
+  LogOut,
   MonitorPlay,
   RefreshCw,
   RotateCcw,
@@ -16,6 +21,7 @@ import {
   Trash2,
   Upload,
   Volume2,
+  WifiOff,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -23,11 +29,15 @@ import type {
   DiskCacheLimitMb,
   MiniPlayerCorner,
   ProviderStatus,
+  Track,
   YouTubeMiniPlayerMode,
 } from '../types/music';
 import { AUDIO_OUTPUT_DEVICES } from '../services/musicService';
 import { formatCacheSize } from '../utils/cacheSharding';
+import type { CloudUserInfo } from '../utils/cloudSync';
+import { formatBytes } from '../utils/offline';
 import type { BlockedTrackEntry, ShuffleMode, StartScreen } from '../utils/playbackTools';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -48,6 +58,19 @@ interface SettingsViewProps {
   blockedArtists?: string[];
   onUnblockArtist?: (artist: string) => void;
   onClearBlockedArtists?: () => void;
+  user?: CloudUserInfo | null;
+  authBusy?: boolean;
+  cloudSyncing?: boolean;
+  lastCloudSyncedAt?: string | null;
+  onSignIn?: () => void;
+  onSignOut?: () => void;
+  onSyncNow?: () => void;
+  isOnline?: boolean;
+  offlineTracks?: Track[];
+  offlineTotalBytes?: number;
+  onDownloadTrackFile?: (track: Track) => void;
+  onRemoveOfflineTrack?: (trackId: string) => void;
+  onClearOfflineTracks?: () => void;
 }
 
 const CACHE_LIMIT_OPTIONS: Array<{ value: DiskCacheLimitMb; label: string }> = [
@@ -86,6 +109,19 @@ export function SettingsView({
   blockedArtists = [],
   onUnblockArtist,
   onClearBlockedArtists,
+  user = null,
+  authBusy = false,
+  cloudSyncing = false,
+  lastCloudSyncedAt = null,
+  onSignIn,
+  onSignOut,
+  onSyncNow,
+  isOnline = true,
+  offlineTracks = [],
+  offlineTotalBytes = 0,
+  onDownloadTrackFile,
+  onRemoveOfflineTrack,
+  onClearOfflineTracks,
 }: SettingsViewProps) {
   const [newFolderPath, setNewFolderPath] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -137,6 +173,247 @@ export function SettingsView({
           Configure local library folders, cache limits, online streaming sources, audio output routing, and shuffle behavior.
         </p>
       </div>
+
+      {/* 0. Cloud Account & Cross-Device Sync */}
+      <section
+        aria-labelledby="settings-account-heading"
+        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1a1418] text-[#F06078]">
+              <Cloud className="h-4.5 w-4.5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2
+                id="settings-account-heading"
+                className="font-display text-[16px] font-semibold text-[#FCFCFC]"
+              >
+                Account &amp; Cloud Sync
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                Sign in with Google to save and sync your playlists, Favorites, listening history, EQ, and settings across devices. Guest listening stays local without login.
+              </p>
+            </div>
+          </div>
+
+          <PWAInstallButton />
+        </div>
+
+        <div className="mt-4 rounded-xl border border-[#202024] bg-[#131318] p-4">
+          {user ? (
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex min-w-0 items-center gap-3">
+                {user.photoUrl ? (
+                  <img
+                    src={user.photoUrl}
+                    alt={user.displayName}
+                    referrerPolicy="no-referrer"
+                    className="h-11 w-11 shrink-0 rounded-full border border-white/[0.1] object-cover"
+                  />
+                ) : (
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#D01840] font-display text-[15px] font-bold text-[#FCFCFC]">
+                    {user.displayName.slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="truncate text-[14px] font-semibold text-[#FCFCFC]">{user.displayName}</p>
+                    <span className="rounded-full bg-[#18241d] px-2 py-0.5 text-[10.5px] font-medium text-[#70d69c]">
+                      Cloud connected
+                    </span>
+                  </div>
+                  <p className="truncate text-[12px] text-[#707070]">{user.email}</p>
+                  {lastCloudSyncedAt && (
+                    <p className="mt-0.5 text-[11px] text-[#666670]">
+                      Last synced {lastCloudSyncedAt}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {onSyncNow && (
+                  <button
+                    type="button"
+                    disabled={cloudSyncing || !isOnline || settings.offlineMode}
+                    onClick={onSyncNow}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1a1a21] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#242428] disabled:opacity-45"
+                  >
+                    {cloudSyncing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                    )}
+                    <span>{cloudSyncing ? 'Syncing...' : 'Sync Now'}</span>
+                  </button>
+                )}
+                {onSignOut && (
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1a1a21] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Sign out</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="text-[13.5px] font-medium text-[#FCFCFC]">Not signed in</p>
+                <p className="mt-0.5 text-[12px] text-[#707070]">
+                  Sign in with Google to back up your Vesper library to Firebase Cloud Firestore.
+                </p>
+              </div>
+              {onSignIn && (
+                <button
+                  type="button"
+                  disabled={authBusy || !isOnline || settings.offlineMode}
+                  onClick={onSignIn}
+                  data-testid="settings-google-signin-btn"
+                  className="inline-flex h-9.5 shrink-0 items-center gap-2 rounded-full bg-[#D01840] px-4.5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-45"
+                >
+                  {authBusy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <LogIn className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span>Sign in with Google</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 0B. Offline Mode & Downloaded Music */}
+      <section
+        aria-labelledby="settings-offline-heading"
+        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1a1418] text-[#F06078]">
+              <HardDriveDownload className="h-4.5 w-4.5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2
+                id="settings-offline-heading"
+                className="font-display text-[16px] font-semibold text-[#FCFCFC]"
+              >
+                Offline Mode &amp; Saved Music
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                Save songs inside Vesper for airplane or zero-signal playback, or download audio files straight to your device.
+              </p>
+            </div>
+          </div>
+
+          {onClearOfflineTracks && offlineTracks.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearOfflineTracks}
+              className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1b1b22] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038]"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Clear Offline ({offlineTracks.length})</span>
+            </button>
+          )}
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium text-[#FCFCFC]">
+                  Offline Mode
+                </p>
+                <p className="mt-0.5 text-[12px] text-[#707070]">
+                  {isOnline
+                    ? 'Pauses online streaming queries and plays only saved offline and local songs.'
+                    : 'Your browser is currently offline — Vesper is running in offline mode automatically.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.offlineMode}
+              aria-label="Toggle Offline Mode"
+              onClick={() => onUpdateSettings({ offlineMode: !settings.offlineMode })}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-150 ${
+                settings.offlineMode ? 'bg-[#D01840]' : 'bg-[#242428]'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-[#FCFCFC] transition-transform duration-150 ${
+                  settings.offlineMode ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
+            <div className="flex items-center justify-between gap-2 text-[12.5px]">
+              <span className="font-medium text-[#FCFCFC]">
+                Saved in App ({offlineTracks.length} {offlineTracks.length === 1 ? 'track' : 'tracks'})
+              </span>
+              <span className="font-mono text-[#B8B8C0] tabular-nums">
+                {formatBytes(offlineTotalBytes)}
+              </span>
+            </div>
+
+            {offlineTracks.length === 0 ? (
+              <p className="mt-2 text-[12px] text-[#707070]">
+                No downloaded songs inside Vesper yet. Click the download button on any track in Library, Playlists, or the Player Bar to save it offline.
+              </p>
+            ) : (
+              <div className="mt-3 max-h-56 space-y-2 overflow-y-auto pr-1">
+                {offlineTracks.map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.05] bg-[#181820] px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-medium text-[#FCFCFC]">{t.title}</p>
+                      <p className="truncate text-[11.5px] text-[#707070]">
+                        {t.artist} · {formatBytes(t.offlineSizeBytes ?? 0)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {onDownloadTrackFile && (
+                        <button
+                          type="button"
+                          onClick={() => onDownloadTrackFile(t)}
+                          title="Save file to computer"
+                          className="inline-flex h-7.5 items-center gap-1 rounded-full border border-[#28282C] bg-[#141419] px-2.5 text-[11.5px] font-medium text-[#FCFCFC] transition-colors hover:border-[#70d69c]/50 hover:text-[#70d69c]"
+                        >
+                          <Download className="h-3 w-3" aria-hidden="true" />
+                          <span>Save File</span>
+                        </button>
+                      )}
+                      {onRemoveOfflineTrack && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveOfflineTrack(t.id)}
+                          aria-label={`Remove offline copy of ${t.title}`}
+                          className="flex h-7.5 w-7.5 items-center justify-center rounded-full text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* 1. Local Music Folders */}
       <section

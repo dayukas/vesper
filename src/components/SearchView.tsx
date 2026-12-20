@@ -44,6 +44,10 @@ interface SearchViewProps {
   onLinkTrack?: (track: Track) => void;
   onOpenAlbum: (album: AlbumSummary) => void;
   onNavigate: (route: NavRoute) => void;
+  onSaveTrackOffline?: (track: Track) => void;
+  onRemoveOfflineTrack?: (trackId: string) => void;
+  onDownloadTrackFile?: (track: Track) => void;
+  downloadingTrackId?: string | null;
 }
 
 const BROWSE_GENRES: Array<{ label: string; query: string; gradient: string }> = [
@@ -112,6 +116,10 @@ export function SearchView({
   onLinkTrack,
   onOpenAlbum,
   onNavigate,
+  onSaveTrackOffline,
+  onRemoveOfflineTrack,
+  onDownloadTrackFile,
+  downloadingTrackId = null,
 }: SearchViewProps) {
   const [activeTab, setActiveTab] = useState<SearchTab>('all');
   const [fullTracksOnly, setFullTracksOnly] = useState(false);
@@ -683,6 +691,10 @@ export function SearchView({
                 onAddToPlaylist={onAddToPlaylist}
                 onOpenSpotify={onOpenSpotify}
                 onLinkTrack={onLinkTrack}
+                onSaveTrackOffline={onSaveTrackOffline}
+                onRemoveOfflineTrack={onRemoveOfflineTrack}
+                onDownloadTrackFile={onDownloadTrackFile}
+                downloadingTrackId={downloadingTrackId}
               />
             </section>
           )}
@@ -993,6 +1005,10 @@ export function SearchView({
                   onAddToPlaylist={onAddToPlaylist}
                   onOpenSpotify={onOpenSpotify}
                   onLinkTrack={onLinkTrack}
+                  onSaveTrackOffline={onSaveTrackOffline}
+                  onRemoveOfflineTrack={onRemoveOfflineTrack}
+                  onDownloadTrackFile={onDownloadTrackFile}
+                  downloadingTrackId={downloadingTrackId}
                 />
               )}
             </section>

@@ -112,8 +112,32 @@ import {
 } from './components/Modals';
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 import { YouTubeMiniDock } from './components/YouTubeMiniDock';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PartyDrawer } from './components/PartyDrawer';
 import { partyClient, type PartyConnectionStatus } from './services/partyClient';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import {
+  clearAllOfflineMedia,
+  downloadTrackFileToDevice,
+  listOfflineTracks,
+  removeOfflineTrack,
+  saveTrackOffline,
+} from './services/offlineCacheService';
+import {
+  deleteCloudPlaylist,
+  loadCloudSnapshot,
+  saveCloudLibraryState,
+  signInWithGoogle,
+  signOutAccount,
+  subscribeAuthState,
+  syncCloudPlaylistsAndTracks,
+} from './services/firebaseService';
+import {
+  buildCloudLibraryStatePayload,
+  mergeCloudAndLocalIds,
+  type CloudUserInfo,
+} from './utils/cloudSync';
+import { formatBytes, isTrackAvailableOffline } from './utils/offline';
 import {
   computeExpectedPartyPosition,
   extractPartyCodeFromSearch,
@@ -244,6 +268,16 @@ export default function App() {
   const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
   const [playCounts, setPlayCounts] = useState<Record<string, number>>(() => loadPlayCounts());
   const [deletePlaylistTarget, setDeletePlaylistTarget] = useState<Playlist | null>(null);
+  const isOnline = useOnlineStatus();
+  const [downloadingTrackId, setDownloadingTrackId] = useState<string | null>(null);
+  const [user, setUser] = useState<CloudUserInfo | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<string | null>(null);
+  const cloudCreatedAtCacheRef = useRef<unknown>(null);
+  const skipNextCloudPushRef = useRef(false);
+  const deletedCloudPlaylistIdsRef = useRef<Set<string>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
   const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -300,10 +334,35 @@ export default function App() {
     []
   );
 
-  // Load initial state from MusicService (localStorage-backed mock ready for Tauri v2)
+  // Load initial state from MusicService and hydrate IndexedDB offline-cached tracks
   useEffect(() => {
-    musicService.loadInitialState().then((initial) => {
-      setTracks(initial.tracks);
+    let active = true;
+    (async () => {
+      const initial = await musicService.loadInitialState();
+      const cachedOffline = await listOfflineTracks().catch(() => ({ tracks: [] as Track[], totalBytes: 0 }));
+      if (!active) return;
+
+      const offlineById = new Map(cachedOffline.tracks.map((t) => [t.id, t]));
+      const mergedTracks = initial.tracks.map((t) => {
+        const cached = offlineById.get(t.id);
+        if (!cached) return t;
+        return {
+          ...t,
+          playable: true,
+          blobUrl: cached.blobUrl,
+          offlineCached: true,
+          offlineSizeBytes: cached.offlineSizeBytes,
+          artwork: cached.artwork?.imageUrl ? cached.artwork : t.artwork,
+        };
+      });
+      const existingIds = new Set(mergedTracks.map((t) => t.id));
+      for (const cached of cachedOffline.tracks) {
+        if (!existingIds.has(cached.id)) {
+          mergedTracks.push(cached);
+        }
+      }
+
+      setTracks(mergedTracks);
       setPlaylists(initial.playlists);
       setLikedTrackIds(new Set(initial.likedTrackIds));
       setRecentIds(initial.recentlyPlayedIds);
@@ -318,7 +377,26 @@ export default function App() {
       audioEngine.setAudioOutput(initial.settings.audioOutputDevice, initial.settings.wasapiExclusive);
       setCacheStats(musicService.getCacheStats());
       setHydrated(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const effectiveOffline = !isOnline || settings.offlineMode;
+  const offlineTracks = useMemo(() => tracks.filter((t) => isTrackAvailableOffline(t)), [tracks]);
+  const offlineTotalBytes = useMemo(
+    () => offlineTracks.reduce((acc, t) => acc + (t.offlineSizeBytes ?? 0), 0),
+    [offlineTracks]
+  );
+
+  // Firebase Authentication listener
+  useEffect(() => {
+    const unsub = subscribeAuthState((nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
     });
+    return unsub;
   }, []);
 
   // Merge ephemeral online tracks without duplicating IDs, upgrading to official studio covers when available
@@ -352,7 +430,7 @@ export default function App() {
   // Quietly upgrade YouTube 16:9 video stills & missing covers to official square studio album artwork
   const attemptedOfficialCoverIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || effectiveOffline) return;
     const targets = tracks
       .filter((t) => trackNeedsOfficialCover(t) && !attemptedOfficialCoverIdsRef.current.has(t.id))
       .slice(0, 20);
@@ -382,11 +460,15 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [hydrated, tracks]);
+  }, [hydrated, effectiveOffline, tracks]);
 
   // Fetch real live music on startup: YouTube trending, Audius 320kbps, Jamendo proxy, Deezer charts, iTunes previews
   useEffect(() => {
     if (!hydrated) return;
+    if (effectiveOffline) {
+      setLiveStatus('offline');
+      return;
+    }
     const controller = new AbortController();
     setLiveStatus('loading');
 
@@ -427,7 +509,7 @@ export default function App() {
       });
 
     return () => controller.abort();
-  }, [hydrated, handleAddOnlineTracks]);
+  }, [hydrated, effectiveOffline, handleAddOnlineTracks]);
 
   // Persist changes back through MusicService (skip transient online tracks unless liked or in a playlist)
   useEffect(() => {
@@ -481,7 +563,7 @@ export default function App() {
 
   // Fetch real synced lyrics from LRCLIB when playing a track without seeded lyrics
   useEffect(() => {
-    if (!currentTrack || currentTrack.isLive) return;
+    if (!currentTrack || currentTrack.isLive || effectiveOffline) return;
     const localSeed = musicService.getLyrics(currentTrack.id, currentTrack.durationSec);
     if (localSeed.length > 0 || remoteLyrics[currentTrack.id] !== undefined) return;
 
@@ -491,7 +573,7 @@ export default function App() {
       setRemoteLyrics((prev) => ({ ...prev, [currentTrack.id]: lines }));
     });
     return () => controller.abort();
-  }, [currentTrack, remoteLyrics]);
+  }, [currentTrack, remoteLyrics, effectiveOffline]);
 
   // Keep latest local tracks/playlists in refs so unified search never restarts mid-stream
   const tracksRef = useRef(tracks);
@@ -501,7 +583,7 @@ export default function App() {
 
   // Load ListenBrainz Fresh Releases lazily when the user visits Search
   useEffect(() => {
-    if (currentRoute.view !== 'search') return;
+    if (currentRoute.view !== 'search' || effectiveOffline) return;
     if (freshReleases.length > 0) return;
     const controller = new AbortController();
     setFreshReleasesLoading(true);
@@ -516,15 +598,41 @@ export default function App() {
         if (!controller.signal.aborted) setFreshReleasesLoading(false);
       });
     return () => controller.abort();
-  }, [currentRoute.view, freshReleases.length]);
+  }, [currentRoute.view, freshReleases.length, effectiveOffline]);
 
-  // Progressive parallel unified search across ALL legal music providers (180ms debounce)
+  // Progressive parallel unified search across ALL legal music providers (or strictly offline saved library when offline)
   const activeSearchQuery = currentRoute.view === 'search' ? currentRoute.query : '';
   useEffect(() => {
     if (currentRoute.view !== 'search') return;
     const q = activeSearchQuery.trim();
     if (q.length < 2) {
       setSearchSnapshot(null);
+      return;
+    }
+
+    if (effectiveOffline) {
+      const needle = q.toLowerCase();
+      const matchingTracks = tracksRef.current.filter((t) => {
+        if (!isTrackAvailableOffline(t) && t.source !== 'local') return false;
+        const hay = `${t.title} ${t.artist} ${t.album} ${t.genre}`.toLowerCase();
+        return hay.includes(needle);
+      });
+      const matchingPlaylists = playlistsRef.current.filter((pl) =>
+        `${pl.name} ${pl.description}`.toLowerCase().includes(needle)
+      );
+      setSearchSnapshot({
+        query: q,
+        tracks: matchingTracks,
+        artists: [],
+        albums: [],
+        playlists: matchingPlaylists,
+        stations: [],
+        topResult: matchingTracks[0] ? { kind: 'track', track: matchingTracks[0] } : null,
+        fallbackHits: [],
+        pendingSources: 0,
+        totalSources: 0,
+        offline: true,
+      });
       return;
     }
 
@@ -548,7 +656,7 @@ export default function App() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [currentRoute.view, activeSearchQuery, handleAddOnlineTracks]);
+  }, [currentRoute.view, activeSearchQuery, effectiveOffline, handleAddOnlineTracks]);
 
   const activeLyrics = useMemo(() => {
     if (!currentTrackId) return [];
@@ -623,7 +731,7 @@ export default function App() {
 
   // Quietly auto-resolve any unlinked "Metadata Only" imported tracks once per session
   useEffect(() => {
-    if (!hydrated || autoMatchProgress.running) return;
+    if (!hydrated || autoMatchProgress.running || effectiveOffline) return;
     const pending = tracks
       .filter(
         (t) =>
@@ -661,8 +769,16 @@ export default function App() {
 
   // Playback helpers
   const playTrack = useCallback((track: Track, contextTracks?: Track[], contextLabel?: string) => {
+    if (effectiveOffline && !isTrackAvailableOffline(track) && track.source !== 'local') {
+      showToast('You are offline — save tracks offline first or disable Offline Mode.');
+      return;
+    }
     if (!track.playable) {
       if (track.source === 'imported') {
+        if (effectiveOffline) {
+          showToast('Offline Mode is on — go online to match imported tracks.');
+          return;
+        }
         showToast(`Finding playable audio for "${track.title}"…`);
         autoMatchUnmatchedTracks([track], tracks)
           .then((summary) => {
@@ -804,7 +920,7 @@ export default function App() {
           // Preview keeps playing cleanly if background resolution fails
         });
     }
-  }, [startEngineForTrack, tracks, showToast, recordTrackPlay]);
+  }, [startEngineForTrack, tracks, showToast, recordTrackPlay, effectiveOffline]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -958,7 +1074,7 @@ export default function App() {
   // last item in the queue, quietly load real similar songs ahead of time so there is
   // zero silence when the song ends or the user clicks Next.
   useEffect(() => {
-    if (!settings.autoplay || !currentTrack || currentTrack.isLive) return;
+    if (!settings.autoplay || !currentTrack || currentTrack.isLive || effectiveOffline) return;
     if (repeatMode === 'one' || repeatMode === 'all') return;
     const idx = currentTrackId ? queueIds.indexOf(currentTrackId) : -1;
     const remainingAfter = idx >= 0 ? queueIds.length - 1 - idx : 0;
@@ -997,6 +1113,7 @@ export default function App() {
     recentIds,
     fetchSimilarForAutoplay,
     handleAddOnlineTracks,
+    effectiveOffline,
   ]);
 
   const handleNext = useCallback(() => {
@@ -1422,6 +1539,7 @@ export default function App() {
       const incomingTracks: Track[] = [];
       if (room.currentTrack) incomingTracks.push(partyTrackToTrack(room.currentTrack));
       for (const qt of room.queue) incomingTracks.push(partyTrackToTrack(qt));
+      for (const ht of room.history ?? []) incomingTracks.push(partyTrackToTrack(ht));
       if (incomingTracks.length > 0) {
         handleAddOnlineTracks(incomingTracks);
       }
@@ -1453,7 +1571,7 @@ export default function App() {
           setCurrentTrackId(targetTrack.id);
           setCurrentTimeSec(expectedPos);
           setIsPlaying(room.isPlaying);
-          setQueueContextLabel(`Party · ${room.code}`);
+          setQueueContextLabel(`${room.name || 'Party'} · ${room.code}`);
           const nextQueueIds = [
             targetTrack.id,
             ...room.queue.filter((q) => q.id !== targetTrack.id).map((q) => q.id),
@@ -1580,6 +1698,13 @@ export default function App() {
         setPartyError(msg);
         showToast(msg);
       },
+      onKicked: () => {
+        setPartyRoom(null);
+        partyRoomRef.current = null;
+        setPartySelfId(null);
+        partySelfIdRef.current = null;
+        showToast('You were removed from the listening party.');
+      },
     });
     return () => {
       partyClient.leaveRoom();
@@ -1591,7 +1716,7 @@ export default function App() {
     savePartyDisplayName(name);
   };
 
-  const handleCreateParty = (hostOnly: boolean) => {
+  const handleCreateParty = (hostOnly: boolean, roomName?: string) => {
     const safeName = partyDisplayName.trim() || 'Host';
     savePartyDisplayName(safeName);
     setPartyDisplayName(safeName);
@@ -1604,6 +1729,7 @@ export default function App() {
       .slice(0, 25);
     partyClient.createRoom({
       displayName: safeName,
+      roomName: roomName || `${safeName}'s Party`,
       hostOnly,
       initialTrack,
       initialQueue,
@@ -1651,6 +1777,81 @@ export default function App() {
   const handlePartyReaction = (emoji: PartyReactionEmoji) => {
     partyClient.sendReaction(emoji);
   };
+
+  const handlePartySearchTracks = useCallback(
+    async (rawQuery: string): Promise<Track[]> => {
+      const needle = rawQuery.trim().toLowerCase();
+      if (needle.length < 2) return [];
+      const localMatches = tracksRef.current.filter(
+        (t) =>
+          Boolean(trackToPartyTrack(t)) &&
+          `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(needle)
+      );
+      if (effectiveOffline) return localMatches.slice(0, 8);
+      const [ytRes, streamRes] = await Promise.all([
+        youtubeService.searchTracks(rawQuery, 6).catch(() => ({ tracks: [] as Track[] })),
+        onlineStreamingService.searchWithFallback(rawQuery, 6).catch(() => ({ tracks: [] as Track[] })),
+      ]);
+      const combined = [...ytRes.tracks, ...streamRes.tracks, ...localMatches].filter((t) =>
+        Boolean(trackToPartyTrack(t))
+      );
+      const unique: Track[] = [];
+      const seen = new Set<string>();
+      for (const t of combined) {
+        if (seen.has(t.id)) continue;
+        seen.add(t.id);
+        unique.push(t);
+        if (unique.length >= 10) break;
+      }
+      if (unique.length > 0) handleAddOnlineTracks(unique);
+      return unique;
+    },
+    [effectiveOffline, handleAddOnlineTracks]
+  );
+
+  const handleQueueTrackToParty = useCallback(
+    (track: Track) => {
+      const pt = trackToPartyTrack(track);
+      if (!pt) {
+        showToast('Only playable online tracks can be added to a listening party.');
+        return;
+      }
+      partyClient.sendQueueAdd(pt);
+      showToast(`Queued "${pt.title}" in the party.`);
+    },
+    [showToast]
+  );
+
+  const handleSavePartyQueueAsPlaylist = useCallback(() => {
+    const room = partyRoomRef.current;
+    if (!room) return;
+    const partyTracks = [
+      ...(room.currentTrack ? [room.currentTrack] : []),
+      ...room.queue,
+    ];
+    if (partyTracks.length === 0) return;
+    const converted = partyTracks.map((pt) => partyTrackToTrack(pt));
+    handleAddOnlineTracks(converted);
+    const ids = Array.from(new Set(converted.map((t) => t.id)));
+    const created: Playlist = {
+      id: `pl-party-${Date.now().toString(36)}`,
+      name: room.name || `Party ${room.code}`,
+      description: `Saved from Listening Party ${room.code} (${ids.length} tracks).`,
+      origin: 'user',
+      artwork: converted[0]?.artwork ?? {
+        palette: ['#180b12', '#4a1023', '#f06078'],
+        motif: 'waves',
+      },
+      trackIds: ids,
+      createdAt: new Date().toISOString().slice(0, 10),
+      updatedAt: new Date().toISOString().slice(0, 10),
+    };
+    setPlaylists((prev) => [created, ...prev]);
+    showToast(`Saved "${created.name}" (${ids.length} tracks).`, {
+      label: 'Open',
+      onClick: () => navigate({ view: 'playlist', playlistId: created.id }),
+    });
+  }, [handleAddOnlineTracks, navigate, showToast]);
 
   const handleSetLoopA = useCallback(
     (sec: number) => {
@@ -2009,12 +2210,14 @@ export default function App() {
       const liked = trackById.get(trackId);
       if (liked) {
         setVibeBoosts((prev) => recordVibeBoost(prev, liked));
-        const existingIds = new Set([...recentIds, ...queueIds, liked.id]);
-        void fetchSimilarForAutoplay(liked, existingIds, 6)
-          .then((picks) => {
-            if (picks.length > 0) handleAddOnlineTracks(picks);
-          })
-          .catch(() => {});
+        if (!effectiveOffline) {
+          const existingIds = new Set([...recentIds, ...queueIds, liked.id]);
+          void fetchSimilarForAutoplay(liked, existingIds, 6)
+            .then((picks) => {
+              if (picks.length > 0) handleAddOnlineTracks(picks);
+            })
+            .catch(() => {});
+        }
         showToast(`Liked — tuning your feed toward ${liked.artist}.`);
       }
     }
@@ -2185,12 +2388,17 @@ export default function App() {
       if (targetIndex < 0) return;
       const target = playlists[targetIndex];
       setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      deletedCloudPlaylistIdsRef.current.add(playlistId);
+      if (user && user.emailVerified && !effectiveOffline) {
+        void deleteCloudPlaylist(user.uid, playlistId).catch(() => {});
+      }
       if (currentRoute.view === 'playlist' && currentRoute.playlistId === playlistId) {
         navigate({ view: 'library', sourceFilter: 'all' });
       }
       showToast(`Removed "${target.name}"`, {
         label: 'Undo',
         onClick: () => {
+          deletedCloudPlaylistIdsRef.current.delete(playlistId);
           setPlaylists((prev) => {
             if (prev.some((p) => p.id === target.id)) return prev;
             const copy = [...prev];
@@ -2200,7 +2408,7 @@ export default function App() {
         },
       });
     },
-    [playlists, currentRoute, navigate, showToast]
+    [playlists, currentRoute, navigate, showToast, user, effectiveOffline]
   );
 
   const handleExportCsv = (playlist: Playlist) => {
@@ -2415,6 +2623,469 @@ export default function App() {
     );
   }, [showToast]);
 
+  // ── Offline Downloads & In-App IndexedDB Storage ─────────────────────────────
+  const handleSaveTrackOffline = useCallback(
+    async (track: Track) => {
+      if (downloadingTrackId) return;
+      setDownloadingTrackId(track.id);
+      try {
+        const saved = await saveTrackOffline(track);
+        setTracks((prev) => {
+          let found = false;
+          const next = prev.map((t) => {
+            if (t.id !== saved.id) return t;
+            found = true;
+            return {
+              ...t,
+              playable: true,
+              blobUrl: saved.blobUrl,
+              offlineCached: true,
+              offlineSizeBytes: saved.offlineSizeBytes,
+              artwork: saved.artwork?.imageUrl ? saved.artwork : t.artwork,
+            };
+          });
+          return found ? next : [saved, ...next];
+        });
+        showToast(
+          `Saved "${saved.title}" for offline playback${
+            saved.offlineSizeBytes ? ` (${formatBytes(saved.offlineSizeBytes)})` : ''
+          }.`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not save track offline.');
+      } finally {
+        setDownloadingTrackId(null);
+      }
+    },
+    [downloadingTrackId, showToast]
+  );
+
+  const handleRemoveOfflineTrack = useCallback(
+    async (trackId: string) => {
+      try {
+        await removeOfflineTrack(trackId);
+        setTracks((prev) =>
+          prev.map((t) => {
+            if (t.id !== trackId) return t;
+            if (t.blobUrl && t.source !== 'local') {
+              try {
+                URL.revokeObjectURL(t.blobUrl);
+              } catch {
+                // Ignore revoke errors
+              }
+            }
+            return {
+              ...t,
+              blobUrl: t.source === 'local' ? t.blobUrl : undefined,
+              offlineCached: false,
+              offlineSizeBytes: undefined,
+            };
+          })
+        );
+        showToast('Removed track from offline storage.');
+      } catch {
+        showToast('Could not remove offline track.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleClearOfflineTracks = useCallback(async () => {
+    try {
+      await clearAllOfflineMedia();
+      setTracks((prev) =>
+        prev.map((t) => {
+          if (t.blobUrl && t.source !== 'local') {
+            try {
+              URL.revokeObjectURL(t.blobUrl);
+            } catch {
+              // Ignore revoke errors
+            }
+          }
+          return {
+            ...t,
+            blobUrl: t.source === 'local' ? t.blobUrl : undefined,
+            offlineCached: false,
+            offlineSizeBytes: undefined,
+          };
+        })
+      );
+      showToast('Cleared all saved offline audio.');
+    } catch {
+      showToast('Could not clear offline storage.');
+    }
+  }, [showToast]);
+
+  const handleDownloadTrackFile = useCallback(
+    async (track: Track) => {
+      if (downloadingTrackId) return;
+      setDownloadingTrackId(track.id);
+      try {
+        const { filename } = await downloadTrackFileToDevice(track);
+        showToast(`Downloading "${filename}" to your device.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Download failed for this track.');
+      } finally {
+        setDownloadingTrackId(null);
+      }
+    },
+    [downloadingTrackId, showToast]
+  );
+
+  const handleSavePlaylistOffline = useCallback(
+    async (playlistTracks: Track[]) => {
+      const pending = playlistTracks.filter((t) => !isTrackAvailableOffline(t)).slice(0, 25);
+      if (pending.length === 0) {
+        showToast('All downloadable tracks in this playlist are already saved offline.');
+        return;
+      }
+      showToast(`Saving ${pending.length} track${pending.length === 1 ? '' : 's'} for offline playback...`);
+      let savedCount = 0;
+      for (const track of pending) {
+        setDownloadingTrackId(track.id);
+        try {
+          const saved = await saveTrackOffline(track);
+          savedCount += 1;
+          setTracks((prev) =>
+            prev.map((t) =>
+              t.id === saved.id
+                ? {
+                    ...t,
+                    playable: true,
+                    blobUrl: saved.blobUrl,
+                    offlineCached: true,
+                    offlineSizeBytes: saved.offlineSizeBytes,
+                  }
+                : t
+            )
+          );
+        } catch {
+          // Continue through remaining tracks cleanly
+        }
+      }
+      setDownloadingTrackId(null);
+      showToast(
+        savedCount > 0
+          ? `Saved ${savedCount} of ${pending.length} tracks offline.`
+          : 'No open downloadable audio found for these tracks.'
+      );
+    },
+    [showToast]
+  );
+
+  // ── Firebase Auth + Cloud Library Sync ───────────────────────────────────────
+  const cloudPullUidRef = useRef<string | null>(null);
+  const likedIdsRef = useRef(likedTrackIds);
+  likedIdsRef.current = likedTrackIds;
+  const recentIdsRef = useRef(recentIds);
+  recentIdsRef.current = recentIds;
+  const blockedTracksRef = useRef(blockedTracks);
+  blockedTracksRef.current = blockedTracks;
+  const blockedArtistsRef = useRef(blockedArtists);
+  blockedArtistsRef.current = blockedArtists;
+
+  useEffect(() => {
+    if (!hydrated || !authReady || !user || !user.emailVerified || effectiveOffline) {
+      if (!user) cloudPullUidRef.current = null;
+      return;
+    }
+    if (cloudPullUidRef.current === user.uid) return;
+    cloudPullUidRef.current = user.uid;
+
+    let cancelled = false;
+    setCloudSyncing(true);
+    loadCloudSnapshot(user.uid)
+      .then((snap) => {
+        if (cancelled) return;
+        skipNextCloudPushRef.current = true;
+
+        if (snap.tracks.length > 0) {
+          setTracks((prev) => {
+            const byId = new Map(prev.map((t) => [t.id, t]));
+            for (const ct of snap.tracks) {
+              const existing = byId.get(ct.id);
+              if (existing) {
+                byId.set(ct.id, {
+                  ...ct,
+                  blobUrl: existing.blobUrl,
+                  offlineCached: existing.offlineCached,
+                  offlineSizeBytes: existing.offlineSizeBytes,
+                  artwork: existing.artwork?.imageUrl ? existing.artwork : ct.artwork,
+                });
+              } else {
+                byId.set(ct.id, ct);
+              }
+            }
+            return Array.from(byId.values());
+          });
+        }
+
+        if (snap.playlists.length > 0) {
+          setPlaylists((prev) => {
+            const byId = new Map(prev.map((p) => [p.id, p]));
+            for (const cp of snap.playlists) {
+              if (!deletedCloudPlaylistIdsRef.current.has(cp.id)) {
+                byId.set(cp.id, cp);
+              }
+            }
+            return Array.from(byId.values());
+          });
+        }
+
+        if (snap.libraryState) {
+          const lib = snap.libraryState;
+          setLikedTrackIds(
+            new Set(mergeCloudAndLocalIds(lib.likedTrackIds ?? [], Array.from(likedIdsRef.current), 500))
+          );
+          setRecentIds(mergeCloudAndLocalIds(lib.recentlyPlayedIds ?? [], recentIdsRef.current, 24));
+
+          if (Array.isArray(lib.followedArtists) && lib.followedArtists.length > 0) {
+            const mergedFollowed = mergeCloudAndLocalIds(
+              lib.followedArtists,
+              loadFollowedArtistsFromStorage(),
+              200
+            );
+            saveFollowedArtistsToStorage(mergedFollowed);
+          }
+          if (Array.isArray(lib.blockedArtistNames) && lib.blockedArtistNames.length > 0) {
+            setBlockedArtists(mergeCloudAndLocalIds(lib.blockedArtistNames, blockedArtistsRef.current, 100));
+          }
+          if (Array.isArray(lib.blockedTrackIds) && lib.blockedTrackIds.length > 0) {
+            const mergedIds = mergeCloudAndLocalIds(
+              lib.blockedTrackIds,
+              blockedTracksRef.current.map((b) => b.id),
+              200
+            );
+            const existingMap = new Map(blockedTracksRef.current.map((b) => [b.id, b]));
+            setBlockedTracks(
+              mergedIds.map(
+                (id) =>
+                  existingMap.get(id) ?? {
+                    id,
+                    title: tracksRef.current.find((t) => t.id === id)?.title || id,
+                    artist: tracksRef.current.find((t) => t.id === id)?.artist || 'Artist',
+                    blockedAt: new Date().toISOString().slice(0, 10),
+                  }
+              )
+            );
+          }
+          if (lib.eq) {
+            const validPresets = new Set<EQSettings['preset']>([
+              'Flat',
+              'Warm',
+              'Bass Boost',
+              'Vocal',
+              'Late Night',
+              'Custom',
+            ]);
+            const syncedEq: EQSettings = {
+              enabled: lib.eq.preamp > -12,
+              preset: validPresets.has(lib.eq.preset as EQSettings['preset'])
+                ? (lib.eq.preset as EQSettings['preset'])
+                : 'Flat',
+              bassDb: lib.eq.low ?? 0,
+              midDb: lib.eq.mid ?? 0,
+              trebleDb: lib.eq.high ?? 0,
+            };
+            setEq(syncedEq);
+            audioEngine.setEq(syncedEq);
+          }
+          if (lib.settings) {
+            setVolume(lib.settings.volume ?? 0.72);
+            audioEngine.setVolume(lib.settings.volume ?? 0.72);
+            setSmartShuffle(Boolean(lib.settings.shuffle));
+            setRepeatMode(lib.settings.repeat ?? 'off');
+            setPlaybackRate(clampPlaybackRate(lib.settings.playbackRate ?? 1));
+            setStartScreen(lib.settings.startScreen ?? 'home');
+            setSettings((prev) => ({
+              ...prev,
+              crossfadeSec: lib.settings.crossfadeSec ?? prev.crossfadeSec,
+              autoplay: lib.settings.autoPlayNext ?? prev.autoplay,
+            }));
+          }
+        }
+        setLastCloudSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      })
+      .catch(() => {
+        // Non-blocking fallback — local state still works
+      })
+      .finally(() => {
+        if (!cancelled) setCloudSyncing(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, authReady, user, effectiveOffline]);
+
+  // Debounced auto-sync of user library, playlists & saved tracks to Firestore
+  useEffect(() => {
+    if (!hydrated || !authReady || !user || !user.emailVerified || effectiveOffline) return;
+    if (skipNextCloudPushRef.current) {
+      skipNextCloudPushRef.current = false;
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      setCloudSyncing(true);
+      try {
+        const statePayload = buildCloudLibraryStatePayload({
+          uid: user.uid,
+          likedTrackIds: Array.from(likedTrackIds),
+          recentlyPlayedIds: recentIds,
+          followedArtists: loadFollowedArtistsFromStorage(),
+          blockedArtistNames: blockedArtists,
+          blockedTrackIds: blockedTracks.map((b) => b.id),
+          eq,
+          volume,
+          smartShuffle,
+          repeatMode,
+          crossfadeSec: settings.crossfadeSec,
+          normalizeVolume: false,
+          autoplay: settings.autoplay,
+          playbackRate,
+          youtubeMiniPlayer: settings.youtubeMiniPlayerMode !== 'audio',
+          offlineMode: settings.offlineMode,
+          startScreen,
+          lyricsOffsetSec: activeLyricsOffsetSec,
+        });
+        cloudCreatedAtCacheRef.current = await saveCloudLibraryState(
+          statePayload,
+          cloudCreatedAtCacheRef.current
+        );
+        await syncCloudPlaylistsAndTracks({
+          uid: user.uid,
+          playlists,
+          tracks,
+          deletedPlaylistIds: Array.from(deletedCloudPlaylistIdsRef.current),
+        });
+        deletedCloudPlaylistIdsRef.current.clear();
+        setLastCloudSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      } catch {
+        // Local storage already persisted; retry next change
+      } finally {
+        setCloudSyncing(false);
+      }
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    hydrated,
+    authReady,
+    user,
+    effectiveOffline,
+    likedTrackIds,
+    recentIds,
+    blockedArtists,
+    blockedTracks,
+    eq,
+    volume,
+    smartShuffle,
+    repeatMode,
+    settings,
+    playbackRate,
+    startScreen,
+    activeLyricsOffsetSec,
+    playlists,
+    tracks,
+  ]);
+
+  const handleSignInWithGoogle = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      const signedIn = await signInWithGoogle();
+      showToast(`Signed in as ${signedIn.displayName} — syncing cloud library.`);
+    } catch {
+      showToast('Google sign-in was cancelled or blocked.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [showToast]);
+
+  const handleSignOutAccount = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await signOutAccount();
+      cloudCreatedAtCacheRef.current = null;
+      cloudPullUidRef.current = null;
+      setLastCloudSyncedAt(null);
+      showToast('Signed out — local library remains saved.');
+    } catch {
+      showToast('Could not sign out cleanly.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [showToast]);
+
+  const handleSyncNow = useCallback(async () => {
+    if (!user || !user.emailVerified) {
+      showToast('Sign in with Google first to sync to the cloud.');
+      return;
+    }
+    if (effectiveOffline) {
+      showToast('Turn off Offline Mode to sync with the cloud.');
+      return;
+    }
+    setCloudSyncing(true);
+    try {
+      const statePayload = buildCloudLibraryStatePayload({
+        uid: user.uid,
+        likedTrackIds: Array.from(likedTrackIds),
+        recentlyPlayedIds: recentIds,
+        followedArtists: loadFollowedArtistsFromStorage(),
+        blockedArtistNames: blockedArtists,
+        blockedTrackIds: blockedTracks.map((b) => b.id),
+        eq,
+        volume,
+        smartShuffle,
+        repeatMode,
+        crossfadeSec: settings.crossfadeSec,
+        normalizeVolume: false,
+        autoplay: settings.autoplay,
+        playbackRate,
+        youtubeMiniPlayer: settings.youtubeMiniPlayerMode !== 'audio',
+        offlineMode: settings.offlineMode,
+        startScreen,
+        lyricsOffsetSec: activeLyricsOffsetSec,
+      });
+      cloudCreatedAtCacheRef.current = await saveCloudLibraryState(
+        statePayload,
+        cloudCreatedAtCacheRef.current
+      );
+      await syncCloudPlaylistsAndTracks({
+        uid: user.uid,
+        playlists,
+        tracks,
+        deletedPlaylistIds: Array.from(deletedCloudPlaylistIdsRef.current),
+      });
+      deletedCloudPlaylistIdsRef.current.clear();
+      setLastCloudSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      showToast('Cloud library synced.');
+    } catch {
+      showToast('Cloud sync failed. Check your connection.');
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, [
+    user,
+    effectiveOffline,
+    likedTrackIds,
+    recentIds,
+    blockedArtists,
+    blockedTracks,
+    eq,
+    volume,
+    smartShuffle,
+    repeatMode,
+    settings,
+    playbackRate,
+    startScreen,
+    activeLyricsOffsetSec,
+    playlists,
+    tracks,
+    showToast,
+  ]);
+
   const handleOpenAlbumForTrack = useCallback(
     (track: Track) => {
       if (!track.album) {
@@ -2533,6 +3204,23 @@ export default function App() {
             partyActive={Boolean(partyRoom)}
             partyMemberCount={partyRoom?.members.length ?? 0}
             onToggleParty={() => setPartyOpen((prev) => !prev)}
+            offlineMode={settings.offlineMode}
+            isOnline={isOnline}
+            onToggleOfflineMode={() =>
+              handleUpdateSettings({ offlineMode: !settings.offlineMode })
+            }
+            user={user}
+            authBusy={authBusy}
+            cloudSyncing={cloudSyncing}
+            onSignIn={() => void handleSignInWithGoogle()}
+            onOpenAccount={() => navigate({ view: 'settings' })}
+          />
+
+          <OfflineIndicator
+            offlineMode={settings.offlineMode}
+            isOnline={isOnline}
+            offlineTrackCount={offlineTracks.length}
+            onDisableOfflineMode={() => handleUpdateSettings({ offlineMode: false })}
           />
 
           <main ref={mainScrollRef} className="vesper-ambient-canvas min-h-0 flex-1 overflow-y-auto">
@@ -2584,6 +3272,10 @@ export default function App() {
                 onLinkTrack={setLinkTrackTarget}
                 onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
                 onNavigate={navigate}
+                onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+                onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
+                onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                downloadingTrackId={downloadingTrackId}
               />
             )}
 
@@ -2613,6 +3305,10 @@ export default function App() {
                 onOpenImportCsv={() => setImportModalTab('csv')}
                 onOpenPasteSpotifyLink={() => setImportModalTab('link')}
                 onOpenAddLocal={() => setAddLocalOpen(true)}
+                onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+                onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
+                onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                downloadingTrackId={downloadingTrackId}
               />
             )}
 
@@ -2681,6 +3377,11 @@ export default function App() {
                 onRemoveDuplicates={handleRemovePlaylistDuplicates}
                 autoMatchProgress={autoMatchProgress}
                 onAutoMatchTracks={(targets) => void handleAutoMatchAll(targets)}
+                onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+                onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
+                onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                onSavePlaylistOffline={(list) => void handleSavePlaylistOffline(list)}
+                downloadingTrackId={downloadingTrackId}
               />
             )}
 
@@ -2711,6 +3412,10 @@ export default function App() {
                 onLinkTrack={setLinkTrackTarget}
                 onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
                 onNavigate={navigate}
+                onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+                onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
+                onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                downloadingTrackId={downloadingTrackId}
               />
             )}
 
@@ -2734,6 +3439,19 @@ export default function App() {
                 blockedArtists={blockedArtists}
                 onUnblockArtist={handleUnblockArtist}
                 onClearBlockedArtists={handleClearBlockedArtists}
+                user={user}
+                authBusy={authBusy}
+                cloudSyncing={cloudSyncing}
+                lastCloudSyncedAt={lastCloudSyncedAt}
+                onSignIn={() => void handleSignInWithGoogle()}
+                onSignOut={() => void handleSignOutAccount()}
+                onSyncNow={() => void handleSyncNow()}
+                isOnline={isOnline}
+                offlineTracks={offlineTracks}
+                offlineTotalBytes={offlineTotalBytes}
+                onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
+                onClearOfflineTracks={() => void handleClearOfflineTracks()}
               />
             )}
           </main>
@@ -2828,6 +3546,9 @@ export default function App() {
         onBlockCurrentTrack={handleBlockCurrentTrack}
         onBlockCurrentArtist={handleBlockCurrentArtist}
         onMoreLikeThis={currentTrack ? () => void handleMoreLikeThis(currentTrack) : undefined}
+        onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+        onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+        downloadingTrackId={downloadingTrackId}
       />
 
       {/* Persistent YouTube IFrame Host & Optional Draggable Mini-Player */}
@@ -2967,9 +3688,22 @@ export default function App() {
         onLeaveParty={handleLeaveParty}
         onForceSync={() => partyRoom && applyPartyRoomState(partyRoom, true)}
         onSetHostOnly={(hostOnly) => partyClient.sendSetHostOnly(hostOnly)}
+        onRenameRoom={(name) => partyClient.sendRename(name)}
         onShareCurrentTrack={handleShareCurrentTrackToParty}
         onPlayPartyTrack={handlePlayPartyTrackById}
         onRemoveQueueItem={(idx) => partyClient.sendQueueRemove(idx)}
+        onQueueVote={(idx) => partyClient.sendQueueVote(idx)}
+        onQueueMove={(fromIdx, toIdx) => partyClient.sendQueueMove(fromIdx, toIdx)}
+        onQueueClear={() => partyClient.sendQueueClear()}
+        onVoteSkip={() => partyClient.sendVoteSkip()}
+        onPrevTrack={() => partyClient.sendPrev()}
+        onNextTrack={() => partyClient.sendNext()}
+        onTogglePlayPause={handleTogglePlay}
+        onTransferHost={(targetMemberId) => partyClient.sendTransferHost(targetMemberId)}
+        onKickMember={(targetMemberId) => partyClient.sendKick(targetMemberId)}
+        onSearchTracks={handlePartySearchTracks}
+        onQueueTrack={handleQueueTrackToParty}
+        onSaveQueueAsPlaylist={handleSavePartyQueueAsPlaylist}
         onSendChat={(text) => partyClient.sendChat(text)}
         onSendReaction={handlePartyReaction}
         onClearError={() => setPartyError(null)}

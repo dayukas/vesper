@@ -89,15 +89,42 @@ import { internetArchiveService } from '../services/internetArchiveService';
 import {
   buildPartyInviteUrl,
   computeExpectedPartyPosition,
+  computeSkipVoteThreshold,
   extractPartyCodeFromSearch,
   isValidRoomCode,
   normalizeRoomCode,
   partyTrackToTrack,
+  reorderPartyQueue,
   sanitizePartyDisplayName,
   sanitizePartyUrl,
+  sanitizeRoomName,
   shouldResyncPosition,
+  sortPartyQueueByVotes,
   trackToPartyTrack,
+  type PartyTrack,
 } from './partySync';
+import {
+  BLUEPRINT_ID_REGEX,
+  BLUEPRINT_LIMITS,
+  buildCloudLibraryStatePayload,
+  buildCloudPlaylistPayload,
+  buildCloudTrackPayload,
+  buildUserPrivateAccountPayload,
+  buildUserPublicProfilePayload,
+  cloudPlaylistToPlaylist,
+  cloudTrackToTrack,
+  mergeCloudAndLocalIds,
+  sanitizeHttpUrlForCloud,
+  toSafeFirestoreId,
+} from './cloudSync';
+import {
+  buildDownloadFilename,
+  buildProxyDownloadUrl,
+  formatBytes,
+  inferAudioExtension,
+  isDirectDownloadableTrack,
+  isTrackAvailableOffline,
+} from './offline';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -1426,6 +1453,7 @@ test('backup export/import round-trips state, excludes Jamendo tracks, and rejec
       autoplay: true,
       youtubeMiniPlayerMode: 'audio',
       youtubeMiniPlayerCorner: 'bottom-right',
+      offlineMode: false,
     },
     volume: 0.8,
     smartShuffle: true,
@@ -2388,4 +2416,165 @@ test('isNonArtistCredit & isValidSearchArtistName strip platform, soundtrack, an
     ['Daft Punk']
   );
 });
+
+test('cloudSync enforces blueprint regexes, size limits, PII isolation, and zero undefined fields', () => {
+  const safeId = toSafeFirestoreId('pl/custom:2026?v=1', 'pl');
+  assert.match(safeId, BLUEPRINT_ID_REGEX);
+  assert.ok(safeId.length <= BLUEPRINT_LIMITS.idMax);
+
+  const pub = buildUserPublicProfilePayload({
+    uid: 'user:123',
+    displayName: 'A'.repeat(120),
+    photoUrl: 'https://lh3.googleusercontent.com/avatar.png',
+  });
+  assert.equal(pub.displayName.length, BLUEPRINT_LIMITS.displayNameMax);
+  assert.equal('email' in pub, false);
+
+  const priv = buildUserPrivateAccountPayload({
+    uid: 'user:123',
+    email: 'listener@example.com',
+  });
+  assert.equal(priv.email, 'listener@example.com');
+
+  assert.equal(sanitizeHttpUrlForCloud('blob:http://localhost/123', 400), '');
+  assert.equal(sanitizeHttpUrlForCloud('data:image/png;base64,abc', 400), '');
+  assert.equal(sanitizeHttpUrlForCloud('/api/jamendo/stream/42', 400), '/api/jamendo/stream/42');
+
+  const libPayload = buildCloudLibraryStatePayload({
+    uid: 'uid_abc',
+    likedTrackIds: ['t1', 't2', 't1'],
+    recentlyPlayedIds: Array.from({ length: 80 }, (_, i) => `r-${i}`),
+    followedArtists: ['Daft Punk'],
+    blockedArtistNames: [],
+    blockedTrackIds: [],
+    eq: { enabled: true, preset: 'Flat', bassDb: 40, midDb: 0, trebleDb: -30 },
+    volume: 1.5,
+    smartShuffle: true,
+    repeatMode: 'all',
+    crossfadeSec: 20,
+    normalizeVolume: false,
+    autoplay: true,
+    playbackRate: 4,
+    youtubeMiniPlayer: true,
+    offlineMode: false,
+    startScreen: 'home',
+    lyricsOffsetSec: -50,
+  });
+  assert.deepEqual(libPayload.likedTrackIds, ['t1', 't2']);
+  assert.equal(libPayload.recentlyPlayedIds.length, BLUEPRINT_LIMITS.recentlyPlayedIdsMax);
+  assert.equal(libPayload.eq.low, 24);
+  assert.equal(libPayload.settings.volume, 1);
+  assert.equal(libPayload.settings.crossfadeSec, 12);
+  assert.equal(libPayload.settings.playbackRate, 2);
+  assert.equal(libPayload.settings.lyricsOffsetSec, -15);
+
+  const plDoc = buildCloudPlaylistPayload('uid_abc', {
+    id: 'pl-1',
+    name: 'N'.repeat(160),
+    description: 'Desc',
+    origin: 'user',
+    trackIds: ['t1', 't2'],
+    createdAt: '2026-12-20',
+    updatedAt: '2026-12-20',
+    artwork: { palette: ['#070709', '#16161b', '#D01840'], motif: 'rings', monogram: 'PL' },
+  });
+  assert.equal(plDoc.name.length, BLUEPRINT_LIMITS.playlistNameMax);
+  for (const val of Object.values(plDoc)) {
+    assert.notEqual(val, undefined);
+  }
+  const restoredPl = cloudPlaylistToPlaylist(plDoc);
+  assert.equal(restoredPl.id, 'pl-1');
+
+  const trkDoc = buildCloudTrackPayload('uid_abc', {
+    ...makeTrack({ id: 'yt-abc', title: 'Midnight City', artist: 'M83', source: 'youtube', youtubeVideoId: 'dX3k_QDnzHE' }),
+    streamUrl: 'blob:http://localhost/xyz',
+  });
+  assert.equal(trkDoc.streamUrl, '');
+  for (const val of Object.values(trkDoc)) {
+    assert.notEqual(val, undefined);
+  }
+  const restoredTrk = cloudTrackToTrack(trkDoc);
+  assert.equal(restoredTrk.id, 'yt-abc');
+  assert.equal(restoredTrk.youtubeVideoId, 'dX3k_QDnzHE');
+
+  assert.deepEqual(mergeCloudAndLocalIds(['c1', 'c2'], ['l1', 'c1'], 3), ['l1', 'c1', 'c2']);
+});
+
+test('offline utilities format sizes, build safe filenames, and check downloadability', () => {
+  assert.equal(formatBytes(0), '0 KB');
+  assert.equal(formatBytes(512000), '500 KB');
+  assert.equal(formatBytes(3.5 * 1024 * 1024), '3.5 MB');
+
+  assert.equal(inferAudioExtension('audio/flac'), 'flac');
+  assert.equal(inferAudioExtension('https://cdn.example.com/song.m4a?token=1'), 'm4a');
+  assert.equal(inferAudioExtension('https://cdn.example.com/stream'), 'mp3');
+
+  assert.equal(
+    buildDownloadFilename({ artist: 'A/B: Artist', title: 'Song? *Test*' }, 'mp3'),
+    'A B Artist - Song Test .mp3'.replace(' .mp3', '.mp3')
+  );
+
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'audius',
+      playable: true,
+      streamUrl: 'https://cn.audius.co/track/1',
+    }),
+    true
+  );
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'youtube',
+      playable: true,
+      streamUrl: undefined,
+    }),
+    false
+  );
+  assert.equal(
+    isTrackAvailableOffline({ source: 'audius', offlineCached: true }),
+    true
+  );
+  assert.equal(
+    buildProxyDownloadUrl('/api/jamendo/stream/1', 'test.mp3'),
+    '/api/jamendo/stream/1'
+  );
+  assert.match(
+    buildProxyDownloadUrl('https://example.com/audio.mp3', 'Artist - Song.mp3'),
+    /^\/api\/audio\/download\?url=/
+  );
+});
+
+test('enhanced party room helpers sanitize names, compute vote thresholds, and reorder/sort queues', () => {
+  assert.equal(sanitizeRoomName('  <script>Late Night   Mix '), 'scriptLate Night Mix');
+  assert.equal(sanitizeRoomName('   '), 'Vesper Party');
+
+  assert.equal(computeSkipVoteThreshold(1), 1);
+  assert.equal(computeSkipVoteThreshold(2), 2);
+  assert.equal(computeSkipVoteThreshold(3), 2);
+  assert.equal(computeSkipVoteThreshold(4), 2);
+  assert.equal(computeSkipVoteThreshold(5), 3);
+
+  const mkPartyTrack = (id: string, votes: number): PartyTrack => ({
+    id,
+    title: id,
+    artist: 'Artist',
+    album: 'Album',
+    durationSec: 180,
+    source: 'audius',
+    streamUrl: `https://example.com/${id}.mp3`,
+    palette: ['#070709', '#16161b', '#D01840'],
+    votes,
+  });
+
+  const q = [mkPartyTrack('a', 0), mkPartyTrack('b', 3), mkPartyTrack('c', 1)];
+  assert.deepEqual(
+    sortPartyQueueByVotes(q).map((t) => t.id),
+    ['b', 'c', 'a']
+  );
+  assert.deepEqual(
+    reorderPartyQueue(q, 2, 0).map((t) => t.id),
+    ['c', 'a', 'b']
+  );
+});
+
 

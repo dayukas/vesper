@@ -29,6 +29,9 @@ export interface PartyTrack {
   genre?: string;
   artworkUrl?: string;
   palette: [string, string, string];
+  addedBy?: string;
+  votes?: number;
+  votedBy?: string[];
 }
 
 export interface PartyMessage {
@@ -50,6 +53,7 @@ export interface PartyReaction {
 
 export interface PartyRoomState {
   code: string;
+  name: string;
   hostId: string;
   hostOnly: boolean;
   members: PartyMember[];
@@ -59,6 +63,8 @@ export interface PartyRoomState {
   stateUpdatedAt: number;
   playbackRate: number;
   queue: PartyTrack[];
+  history: PartyTrack[];
+  skipVotes: string[];
   messages: PartyMessage[];
   serverTime: number;
 }
@@ -84,6 +90,7 @@ export type PartyClientEvent =
   | {
       type: 'party:create';
       displayName: string;
+      roomName?: string;
       hostOnly?: boolean;
       initialTrack?: PartyTrack | null;
       initialQueue?: PartyTrack[];
@@ -103,6 +110,13 @@ export type PartyClientEvent =
   | { type: 'party:prev' }
   | { type: 'party:queueAdd'; track: PartyTrack }
   | { type: 'party:queueRemove'; index: number }
+  | { type: 'party:queueVote'; index: number }
+  | { type: 'party:queueMove'; fromIndex: number; toIndex: number }
+  | { type: 'party:queueClear' }
+  | { type: 'party:voteSkip' }
+  | { type: 'party:rename'; name: string }
+  | { type: 'party:transferHost'; targetMemberId: string }
+  | { type: 'party:kick'; targetMemberId: string }
   | { type: 'party:chat'; text: string }
   | { type: 'party:reaction'; emoji: PartyReactionEmoji }
   | { type: 'party:setHostOnly'; hostOnly: boolean };
@@ -130,6 +144,50 @@ export function isValidRoomCode(raw: string): boolean {
 export function sanitizePartyDisplayName(raw: string): string {
   const cleaned = raw.replace(/\s+/g, ' ').replace(/[<>]/g, '').trim().slice(0, 24);
   return cleaned || 'Listener';
+}
+
+export function sanitizeRoomName(raw: string): string {
+  const cleaned = String(raw || '').replace(/\s+/g, ' ').replace(/[<>]/g, '').trim().slice(0, 40);
+  return cleaned || 'Vesper Party';
+}
+
+export function computeSkipVoteThreshold(memberCount: number): number {
+  const safeCount = Number.isFinite(memberCount) ? Math.max(1, Math.floor(memberCount)) : 1;
+  if (safeCount <= 2) return safeCount;
+  return Math.ceil(safeCount / 2);
+}
+
+export function reorderPartyQueue(
+  queue: PartyTrack[],
+  fromIndex: number,
+  toIndex: number
+): PartyTrack[] {
+  if (
+    !Array.isArray(queue) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= queue.length ||
+    toIndex >= queue.length ||
+    fromIndex === toIndex
+  ) {
+    return queue;
+  }
+  const copy = [...queue];
+  const [moved] = copy.splice(fromIndex, 1);
+  copy.splice(toIndex, 0, moved);
+  return copy;
+}
+
+export function sortPartyQueueByVotes(queue: PartyTrack[]): PartyTrack[] {
+  return queue
+    .map((track, idx) => ({ track, idx }))
+    .sort((a, b) => {
+      const votesA = a.track.votes ?? 0;
+      const votesB = b.track.votes ?? 0;
+      if (votesB !== votesA) return votesB - votesA;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.track);
 }
 
 export function sanitizePartyUrl(raw?: string): string | undefined {

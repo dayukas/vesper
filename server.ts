@@ -2655,6 +2655,149 @@ async function createApp() {
     }
   });
 
+  // ── 16. SSRF-safe audio download proxy for device file saves & IndexedDB offline caching ─
+  const isPrivateOrUnsafeIp = (ipRaw: string): boolean => {
+    const ip = ipRaw.trim().replace(/^\[|\]$/g, '').toLowerCase();
+    if (!ip) return true;
+    if (ip === '::1' || ip === '::' || ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) {
+      return true;
+    }
+    const v4 = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+    const parts = v4.split('.').map((n) => Number(n));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return !ip.includes(':'); // reject unknown IPv4, allow public IPv6 outsideULA/link-local
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  };
+
+  const assertSafePublicHttpsUrl = async (rawUrl: string): Promise<URL> => {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Only HTTPS audio URLs are permitted.');
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error('Credentials in URL are not allowed.');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^[\d.]+$/.test(host) ||
+      host.includes(':')
+    ) {
+      if (isPrivateOrUnsafeIp(host)) {
+        throw new Error('Blocked private or loopback host.');
+      }
+    }
+    const addrs = await dns.lookup(host, { all: true });
+    if (!addrs.length || addrs.some((a) => isPrivateOrUnsafeIp(a.address))) {
+      throw new Error('Blocked resolved private IP address.');
+    }
+    return parsed;
+  };
+
+  app.get('/api/audio/download', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '').trim();
+    const rawFilename = String(req.query.filename || 'vesper-track.mp3').trim();
+    const safeFilename =
+      rawFilename
+        .replace(/[\r\n"\\/:*?<>|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120) || 'vesper-track.mp3';
+
+    if (!rawUrl || rawUrl.length > 1500) {
+      res.status(400).json({ error: 'Invalid audio download URL.' });
+      return;
+    }
+
+    try {
+      let currentUrl = await assertSafePublicHttpsUrl(rawUrl);
+      let upstream: globalThis.Response | null = null;
+      for (let hop = 0; hop < 5; hop++) {
+        const resp = await fetch(currentUrl.toString(), {
+          redirect: 'manual',
+          headers: { 'User-Agent': VESPER_USER_AGENT },
+          signal: AbortSignal.timeout(25000),
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) throw new Error('Redirect missing location.');
+          const next = new URL(loc, currentUrl);
+          currentUrl = await assertSafePublicHttpsUrl(next.toString());
+          continue;
+        }
+        upstream = resp;
+        break;
+      }
+
+      if (!upstream || !upstream.ok) {
+        res.status(502).json({ error: 'Upstream audio stream unavailable.' });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const pathname = currentUrl.pathname.toLowerCase();
+      const looksAudioMime =
+        contentType.startsWith('audio/') ||
+        contentType.startsWith('application/octet-stream') ||
+        contentType.startsWith('binary/octet-stream') ||
+        contentType.startsWith('video/mp4') ||
+        /\.(mp3|m4a|aac|ogg|opus|flac|wav)$/i.test(pathname);
+      if (!looksAudioMime || contentType.includes('text/html')) {
+        res.status(415).json({ error: 'Upstream URL does not point to downloadable audio.' });
+        return;
+      }
+
+      const maxBytes = 65 * 1024 * 1024;
+      const clHeader = Number(upstream.headers.get('content-length') || 0);
+      if (clHeader > maxBytes) {
+        res.status(413).json({ error: 'Audio file exceeds 65 MB download limit.' });
+        return;
+      }
+
+      res.setHeader('Content-Type', contentType || 'audio/mpeg');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      if (clHeader > 0) res.setHeader('Content-Length', String(clHeader));
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      let written = 0;
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          written += value.byteLength;
+          if (written > maxBytes) {
+            await reader.cancel();
+            res.destroy();
+            return;
+          }
+          res.write(value);
+        }
+      }
+      res.end();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Blocked audio download URL.';
+      const status = msg.includes('Blocked') || msg.includes('HTTPS') ? 403 : 400;
+      if (!res.headersSent) res.status(status).json({ error: msg });
+      else res.end();
+    }
+  });
+
   app.get('/api/party/exists/:code', (req: Request, res: Response) => {
     const code = String(req.params.code || '');
     res.json({ exists: partyRoomExists(code) });

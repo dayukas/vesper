@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Download, Loader2, Pencil, Play, Shuffle, Sparkles, Trash2, X } from 'lucide-react';
+import { Check, Download, HardDriveDownload, Loader2, Pencil, Play, Shuffle, Sparkles, Trash2, X } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
 import { formatTotalDuration } from '../utils/formatters';
 import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
@@ -31,6 +31,11 @@ interface PlaylistViewProps {
   onRemoveDuplicates?: (playlistId: string) => void;
   autoMatchProgress?: { running: boolean; done: number; total: number };
   onAutoMatchTracks?: (targets: Track[]) => void;
+  onSaveTrackOffline?: (track: Track) => void;
+  onRemoveOfflineTrack?: (trackId: string) => void;
+  onDownloadTrackFile?: (track: Track) => void;
+  onSavePlaylistOffline?: (tracks: Track[]) => void;
+  downloadingTrackId?: string | null;
 }
 
 export function PlaylistView({
@@ -57,6 +62,11 @@ export function PlaylistView({
   onRemoveDuplicates,
   autoMatchProgress,
   onAutoMatchTracks,
+  onSaveTrackOffline,
+  onRemoveOfflineTrack,
+  onDownloadTrackFile,
+  onSavePlaylistOffline,
+  downloadingTrackId = null,
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
   const [isEditing, setIsEditing] = useState(false);
@@ -243,6 +253,17 @@ export function PlaylistView({
               <span>Export CSV</span>
             </button>
 
+            {onSavePlaylistOffline && playableTracks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onSavePlaylistOffline(playableTracks)}
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F06078]/45 hover:bg-white/[0.08] hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <HardDriveDownload className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                <span>Save Offline</span>
+              </button>
+            )}
+
             {onRemoveDuplicates && duplicateCount > 0 && (
               <button
                 type="button"
@@ -343,6 +364,10 @@ export function PlaylistView({
           onReorderTrack ? (fromIdx, toIdx) => onReorderTrack(playlist.id, fromIdx, toIdx) : undefined
         }
         onRemoveTrack={(trackId) => onRemoveTrack(playlist.id, trackId)}
+        onSaveTrackOffline={onSaveTrackOffline}
+        onRemoveOfflineTrack={onRemoveOfflineTrack}
+        onDownloadTrackFile={onDownloadTrackFile}
+        downloadingTrackId={downloadingTrackId}
         emptyMessage="This playlist is empty. Add tracks from your Library or import an Exportify CSV."
       />
     </div>

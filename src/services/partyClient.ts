@@ -17,6 +17,7 @@ export interface PartyClientCallbacks {
   onSync?: (sync: PartySyncSnapshot) => void;
   onReaction?: (reaction: PartyReaction) => void;
   onError?: (message: string) => void;
+  onKicked?: () => void;
 }
 
 class PartyClient {
@@ -145,11 +146,18 @@ class PartyClient {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       if (this.ws === ws) this.ws = null;
       if (this.pingTimer !== null) {
         window.clearInterval(this.pingTimer);
         this.pingTimer = null;
+      }
+      if (event.code === 4001) {
+        this.intentionalClose = true;
+        this.activeRoomCode = null;
+        this.setStatus('disconnected');
+        this.callbacks.onKicked?.();
+        return;
       }
       if (!this.intentionalClose && this.activeRoomCode && this.activeDisplayName) {
         this.scheduleReconnect();
@@ -188,6 +196,7 @@ class PartyClient {
 
   createRoom(params: {
     displayName: string;
+    roomName?: string;
     hostOnly?: boolean;
     initialTrack?: PartyTrack | null;
     initialQueue?: PartyTrack[];
@@ -199,6 +208,7 @@ class PartyClient {
     this.openSocket({
       type: 'party:create',
       displayName: params.displayName,
+      roomName: params.roomName,
       hostOnly: params.hostOnly,
       initialTrack: params.initialTrack ?? null,
       initialQueue: params.initialQueue ?? [],
@@ -274,6 +284,34 @@ class PartyClient {
 
   sendSetHostOnly(hostOnly: boolean): void {
     this.sendRaw({ type: 'party:setHostOnly', hostOnly });
+  }
+
+  sendRename(name: string): void {
+    this.sendRaw({ type: 'party:rename', name });
+  }
+
+  sendQueueVote(index: number): void {
+    this.sendRaw({ type: 'party:queueVote', index });
+  }
+
+  sendQueueMove(fromIndex: number, toIndex: number): void {
+    this.sendRaw({ type: 'party:queueMove', fromIndex, toIndex });
+  }
+
+  sendQueueClear(): void {
+    this.sendRaw({ type: 'party:queueClear' });
+  }
+
+  sendVoteSkip(): void {
+    this.sendRaw({ type: 'party:voteSkip' });
+  }
+
+  sendTransferHost(targetMemberId: string): void {
+    this.sendRaw({ type: 'party:transferHost', targetMemberId });
+  }
+
+  sendKick(targetMemberId: string): void {
+    this.sendRaw({ type: 'party:kick', targetMemberId });
   }
 }
 

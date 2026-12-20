@@ -1,17 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Crown,
+  History,
   Link2,
+  ListPlus,
+  Loader2,
   LogOut,
+  Pause,
+  Pencil,
+  Play,
   Plus,
-  Radio,
   RefreshCw,
+  Search,
   Send,
   Shield,
+  SkipBack,
+  SkipForward,
+  ThumbsUp,
   Trash2,
+  UserCheck,
+  UserX,
   Users,
+  Vote,
   X,
 } from 'lucide-react';
 import type { Track } from '../types/music';
@@ -19,10 +35,13 @@ import type { PartyConnectionStatus } from '../services/partyClient';
 import {
   PARTY_REACTIONS,
   buildPartyInviteUrl,
+  computeExpectedPartyPosition,
+  computeSkipVoteThreshold,
   normalizeRoomCode,
   type PartyReactionEmoji,
   type PartyRoomState,
 } from '../utils/partySync';
+import { partyClient } from '../services/partyClient';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { Artwork } from './Artwork';
 
@@ -37,14 +56,27 @@ interface PartyDrawerProps {
   currentTrack: Track | null;
   errorMessage?: string | null;
   onDisplayNameChange: (name: string) => void;
-  onCreateParty: (hostOnly: boolean) => void;
+  onCreateParty: (hostOnly: boolean, roomName?: string) => void;
   onJoinParty: (code: string) => void;
   onLeaveParty: () => void;
   onForceSync: () => void;
   onSetHostOnly: (hostOnly: boolean) => void;
+  onRenameRoom?: (name: string) => void;
   onShareCurrentTrack: () => void;
   onPlayPartyTrack: (trackId: string) => void;
   onRemoveQueueItem: (index: number) => void;
+  onQueueVote?: (index: number) => void;
+  onQueueMove?: (fromIndex: number, toIndex: number) => void;
+  onQueueClear?: () => void;
+  onVoteSkip?: () => void;
+  onPrevTrack?: () => void;
+  onNextTrack?: () => void;
+  onTogglePlayPause?: () => void;
+  onTransferHost?: (targetMemberId: string) => void;
+  onKickMember?: (targetMemberId: string) => void;
+  onSearchTracks?: (query: string) => Promise<Track[]>;
+  onQueueTrack?: (track: Track) => void;
+  onSaveQueueAsPlaylist?: () => void;
   onSendChat: (text: string) => void;
   onSendReaction: (emoji: PartyReactionEmoji) => void;
   onClearError: () => void;
@@ -66,19 +98,41 @@ export function PartyDrawer({
   onLeaveParty,
   onForceSync,
   onSetHostOnly,
+  onRenameRoom,
   onShareCurrentTrack,
   onPlayPartyTrack,
   onRemoveQueueItem,
+  onQueueVote,
+  onQueueMove,
+  onQueueClear,
+  onVoteSkip,
+  onPrevTrack,
+  onNextTrack,
+  onTogglePlayPause,
+  onTransferHost,
+  onKickMember,
+  onSearchTracks,
+  onQueueTrack,
+  onSaveQueueAsPlaylist,
   onSendChat,
   onSendReaction,
   onClearError,
 }: PartyDrawerProps) {
   const [joinCode, setJoinCode] = useState(initialJoinCode);
+  const [roomNameDraft, setRoomNameDraft] = useState('');
   const [hostOnlyDraft, setHostOnlyDraft] = useState(false);
+  const [editingRoomName, setEditingRoomName] = useState(false);
+  const [renameInput, setRenameInput] = useState('');
   const [activeTab, setActiveTab] = useState<'chat' | 'queue'>('chat');
   const [chatText, setChatText] = useState('');
   const [copied, setCopied] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [livePosSec, setLivePosSec] = useState(0);
+  const [queueSearchQuery, setQueueSearchQuery] = useState('');
+  const [queueSearchResults, setQueueSearchResults] = useState<Track[]>([]);
+  const [queueSearching, setQueueSearching] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [memberMenuId, setMemberMenuId] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -96,16 +150,81 @@ export function PartyDrawer({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (editingRoomName) {
+          setEditingRoomName(false);
+        } else if (memberMenuId) {
+          setMemberMenuId(null);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, editingRoomName, memberMenuId, onClose]);
+
+  useEffect(() => {
+    if (!room?.currentTrack) {
+      setLivePosSec(0);
+      return;
+    }
+    const update = () => {
+      setLivePosSec(
+        computeExpectedPartyPosition(
+          {
+            isPlaying: room.isPlaying,
+            positionSec: room.positionSec,
+            stateUpdatedAt: room.stateUpdatedAt,
+            playbackRate: room.playbackRate,
+            durationSec: room.currentTrack?.durationSec,
+          },
+          partyClient.getEstimatedServerNow()
+        )
+      );
+    };
+    update();
+    if (!open || !room.isPlaying) return;
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [open, room?.currentTrack, room?.isPlaying, room?.positionSec, room?.stateUpdatedAt, room?.playbackRate]);
+
+  useEffect(() => {
+    if (!onSearchTracks || activeTab !== 'queue') return;
+    const trimmed = queueSearchQuery.trim();
+    if (trimmed.length < 2) {
+      setQueueSearchResults([]);
+      setQueueSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setQueueSearching(true);
+    const timer = window.setTimeout(() => {
+      onSearchTracks(trimmed)
+        .then((res) => {
+          if (!cancelled) setQueueSearchResults(res.slice(0, 8));
+        })
+        .catch(() => {
+          if (!cancelled) setQueueSearchResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setQueueSearching(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [queueSearchQuery, activeTab, onSearchTracks]);
 
   if (!open) return null;
 
   const isHost = Boolean(room && selfId && room.hostId === selfId);
   const canControl = Boolean(room && (!room.hostOnly || isHost));
+  const skipVoteCount = room?.skipVotes?.length ?? 0;
+  const skipThreshold = room ? computeSkipVoteThreshold(room.members.length) : 1;
+  const hasVotedSkip = Boolean(room && selfId && room.skipVotes?.includes(selfId));
+  const historyList = room?.history ?? [];
 
   const copyInviteLink = async () => {
     if (!room) return;
@@ -138,6 +257,18 @@ export function PartyDrawer({
     setChatText('');
   };
 
+  const handleRenameSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = renameInput.trim();
+    if (clean && onRenameRoom) {
+      onRenameRoom(clean);
+    }
+    setEditingRoomName(false);
+  };
+
+  const trackDuration = room?.currentTrack?.durationSec ?? 0;
+  const progressPct = trackDuration > 0 ? Math.min(100, Math.max(0, (livePosSec / trackDuration) * 100)) : 0;
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <button
@@ -149,21 +280,66 @@ export function PartyDrawer({
       <aside
         role="dialog"
         aria-label="Listening Party"
-        className="relative z-10 flex h-full w-full max-w-[380px] flex-col border-l border-white/[0.08] bg-[#0b0b10] text-[#FCFCFC] shadow-[-18px_0_48px_rgba(0,0,0,0.72)]"
+        className="relative z-10 flex h-full w-full max-w-[400px] flex-col border-l border-white/[0.08] bg-[#0b0b10] text-[#FCFCFC] shadow-[-18px_0_48px_rgba(0,0,0,0.72)]"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D01840]/20 text-[#F06078]">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#D01840]/20 text-[#F06078]">
               <Users className="h-4 w-4" aria-hidden="true" />
             </div>
-            <div>
-              <h2 className="text-[15px] font-semibold tracking-tight text-[#FCFCFC]">
-                Listening Party
-              </h2>
+            <div className="min-w-0 flex-1">
+              {room && editingRoomName ? (
+                <form onSubmit={handleRenameSubmit} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={renameInput}
+                    onChange={(e) => setRenameInput(e.target.value)}
+                    maxLength={40}
+                    autoFocus
+                    aria-label="Party room name"
+                    className="h-7 min-w-0 flex-1 rounded-md border border-[#F06078]/60 bg-[#14141d] px-2 text-[13px] font-semibold text-[#FCFCFC] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Save party name"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#D01840] text-[#FCFCFC]"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingRoomName(false)}
+                    aria-label="Cancel rename"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/[0.06] text-[#9898a2]"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </form>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <h2 className="truncate text-[15px] font-semibold tracking-tight text-[#FCFCFC]">
+                    {room ? room.name || 'Listening Party' : 'Listening Party'}
+                  </h2>
+                  {room && isHost && onRenameRoom && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameInput(room.name || 'Vesper Party');
+                        setEditingRoomName(true);
+                      }}
+                      aria-label="Rename listening party"
+                      title="Rename listening party"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#7e7e8c] hover:bg-white/[0.06] hover:text-[#FCFCFC]"
+                    >
+                      <Pencil className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
               <p className="text-[11.5px] text-[#9898a2]">
                 {room
-                  ? `${room.members.length} listening together · ${status === 'reconnecting' ? 'reconnecting...' : 'live'}`
+                  ? `${room.members.length} listening together · ${status === 'reconnecting' ? 'reconnecting...' : 'live sync'}`
                   : 'Listen in sync with friends'}
               </p>
             </div>
@@ -172,7 +348,7 @@ export function PartyDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[#9898a2] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC]"
+            className="ml-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#9898a2] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -217,12 +393,30 @@ export function PartyDrawer({
             {/* Start a party */}
             <div className="rounded-xl border border-white/[0.07] bg-[#121218] p-4">
               <div className="mb-2 flex items-center gap-2 text-[13.5px] font-semibold text-[#FCFCFC]">
-                <Radio className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+                <Users className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
                 <span>Start a new party</span>
               </div>
               <p className="mb-3 text-[12px] leading-relaxed text-[#9898a2]">
-                Creates a private room with a shareable link. Friends hear the same track at the exact same moment.
+                Creates a synced room with shared queue voting, reactions, and live chat.
               </p>
+
+              <div className="mb-3">
+                <label
+                  htmlFor="party-room-name-draft"
+                  className="mb-1 block text-[11.5px] font-medium text-[#9898a2]"
+                >
+                  Room name (optional)
+                </label>
+                <input
+                  id="party-room-name-draft"
+                  type="text"
+                  maxLength={40}
+                  value={roomNameDraft}
+                  onChange={(e) => setRoomNameDraft(e.target.value)}
+                  placeholder="Late Night Mix"
+                  className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#181822] px-3 text-[12.5px] text-[#FCFCFC] placeholder-[#5f5f6b] focus:border-[#F06078]/60 focus:outline-none"
+                />
+              </div>
 
               <label className="mb-3.5 flex cursor-pointer items-center justify-between gap-3 rounded-lg bg-white/[0.03] px-3 py-2 text-[12px] text-[#d5d5de]">
                 <span className="flex items-center gap-2">
@@ -240,7 +434,7 @@ export function PartyDrawer({
               <button
                 type="button"
                 disabled={status === 'connecting'}
-                onClick={() => onCreateParty(hostOnlyDraft)}
+                onClick={() => onCreateParty(hostOnlyDraft, roomNameDraft.trim() || undefined)}
                 className="vesper-crimson-glow flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#D01840] text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e1204b] disabled:opacity-60"
               >
                 <Users className="h-4 w-4" aria-hidden="true" />
@@ -345,26 +539,70 @@ export function PartyDrawer({
 
               {/* Members */}
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                {room.members.map((m) => (
-                  <div
-                    key={m.id}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-[#171720] py-0.5 pr-2.5 pl-1 text-[11.5px] text-[#e8e8ee]"
-                  >
-                    <span
-                      className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-[#070709]"
-                      style={{ backgroundColor: m.color }}
-                    >
-                      {m.name.slice(0, 1).toUpperCase()}
-                    </span>
-                    <span className="max-w-[96px] truncate">
-                      {m.name}
-                      {m.id === selfId ? ' (you)' : ''}
-                    </span>
-                    {m.isHost && (
-                      <Crown className="h-3 w-3 text-[#FFD166]" aria-label="Host" />
-                    )}
-                  </div>
-                ))}
+                {room.members.map((m) => {
+                  const canManageMember = isHost && m.id !== selfId && (onTransferHost || onKickMember);
+                  const isMenuOpen = memberMenuId === m.id;
+                  return (
+                    <div key={m.id} className="relative">
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-[#171720] py-0.5 pr-2.5 pl-1 text-[11.5px] text-[#e8e8ee]">
+                        <span
+                          className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-[#070709]"
+                          style={{ backgroundColor: m.color }}
+                        >
+                          {m.name.slice(0, 1).toUpperCase()}
+                        </span>
+                        <span className="max-w-[96px] truncate">
+                          {m.name}
+                          {m.id === selfId ? ' (you)' : ''}
+                        </span>
+                        {m.isHost && (
+                          <Crown className="h-3 w-3 text-[#FFD166]" aria-label="Host" />
+                        )}
+                        {canManageMember && (
+                          <button
+                            type="button"
+                            onClick={() => setMemberMenuId(isMenuOpen ? null : m.id)}
+                            aria-label={`Manage ${m.name}`}
+                            className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[#8e8e98] hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+                          >
+                            <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+
+                      {canManageMember && isMenuOpen && (
+                        <div className="absolute top-full left-0 z-30 mt-1 w-40 rounded-lg border border-white/[0.1] bg-[#16161f] p-1 shadow-xl">
+                          {onTransferHost && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onTransferHost(m.id);
+                                setMemberMenuId(null);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-[#e6e6ee] hover:bg-white/[0.07]"
+                            >
+                              <UserCheck className="h-3.5 w-3.5 text-[#FFD166]" aria-hidden="true" />
+                              Make Host
+                            </button>
+                          )}
+                          {onKickMember && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onKickMember(m.id);
+                                setMemberMenuId(null);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-[#ff9bb0] hover:bg-[#D01840]/20"
+                            >
+                              <UserX className="h-3.5 w-3.5" aria-hidden="true" />
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               {isHost && (
@@ -383,45 +621,117 @@ export function PartyDrawer({
               )}
             </div>
 
-            {/* Active party track */}
+            {/* Active party track + live progress + party controls */}
             <div className="border-b border-white/[0.06] px-4 py-3">
               {room.currentTrack ? (
-                <div className="flex items-center gap-3">
-                  <Artwork
-                    artwork={{
-                      imageUrl: room.currentTrack.artworkUrl,
-                      palette: room.currentTrack.palette,
-                      motif: 'waves',
-                    }}
-                    alt={room.currentTrack.title}
-                    sizeClass="h-11 w-11 shrink-0"
-                    roundedClass="rounded-lg"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-semibold text-[#FCFCFC]">
-                      {formatDisplayTitle(room.currentTrack.title, room.currentTrack.artist)}
-                    </p>
-                    <p className="truncate text-[11.5px] text-[#9898a2]">
-                      {formatDisplayArtist(room.currentTrack.artist)} · {room.isPlaying ? 'Playing' : 'Paused'}
-                    </p>
+                <>
+                  <div className="flex items-center gap-3">
+                    <Artwork
+                      artwork={{
+                        imageUrl: room.currentTrack.artworkUrl,
+                        palette: room.currentTrack.palette,
+                        motif: 'waves',
+                      }}
+                      alt={room.currentTrack.title}
+                      sizeClass="h-11 w-11 shrink-0"
+                      roundedClass="rounded-lg"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-semibold text-[#FCFCFC]">
+                        {formatDisplayTitle(room.currentTrack.title, room.currentTrack.artist)}
+                      </p>
+                      <p className="truncate text-[11.5px] text-[#9898a2]">
+                        {formatDisplayArtist(room.currentTrack.artist)} ·{' '}
+                        {room.currentTrack.addedBy ? `picked by ${room.currentTrack.addedBy}` : room.isPlaying ? 'Playing' : 'Paused'}
+                      </p>
+                    </div>
+                    {currentTrack &&
+                      currentTrack.id !== room.currentTrack.id &&
+                      currentTrack.source !== 'local' && (
+                        <button
+                          type="button"
+                          onClick={onShareCurrentTrack}
+                          title="Queue your current track"
+                          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-white/[0.09] bg-[#1a1a22] px-2 text-[11.5px] text-[#e6e6ee] hover:border-[#F06078]/40"
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Add</span>
+                        </button>
+                      )}
                   </div>
-                  {currentTrack &&
-                    currentTrack.id !== room.currentTrack.id &&
-                    currentTrack.source !== 'local' && (
+
+                  {/* Live synced progress bar */}
+                  <div className="mt-2.5 flex items-center gap-2 text-[10.5px] text-[#8e8e98] tabular-nums">
+                    <span>{formatTime(livePosSec)}</span>
+                    <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
+                      <div
+                        className="h-full rounded-full bg-[#D01840] transition-[width] duration-300"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    <span>{formatTime(trackDuration)}</span>
+                  </div>
+
+                  {/* Transport & Vote-to-Skip row */}
+                  <div className="mt-2.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={onShareCurrentTrack}
-                        title="Queue your current track"
-                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-white/[0.09] bg-[#1a1a22] px-2 text-[11.5px] text-[#e6e6ee] hover:border-[#F06078]/40"
+                        onClick={onPrevTrack}
+                        disabled={!canControl || !onPrevTrack}
+                        aria-label="Party previous track"
+                        title={canControl ? 'Previous track' : 'Host-only mode enabled'}
+                        className="flex h-7 w-7 items-center justify-center rounded-md bg-white/[0.04] text-[#d5d5de] hover:bg-white/[0.09] disabled:cursor-not-allowed disabled:opacity-35"
                       >
-                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Add</span>
+                        <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onTogglePlayPause}
+                        disabled={!canControl || !onTogglePlayPause}
+                        aria-label={room.isPlaying ? 'Pause party playback' : 'Play party playback'}
+                        className="flex h-7 w-7 items-center justify-center rounded-md bg-[#D01840]/85 text-[#FCFCFC] hover:bg-[#e1204b] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {room.isPlaying ? (
+                          <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onNextTrack}
+                        disabled={!canControl || !onNextTrack || room.queue.length === 0}
+                        aria-label="Party next track"
+                        title={room.queue.length === 0 ? 'Queue is empty' : 'Next track'}
+                        className="flex h-7 w-7 items-center justify-center rounded-md bg-white/[0.04] text-[#d5d5de] hover:bg-white/[0.09] disabled:cursor-not-allowed disabled:opacity-35"
+                      >
+                        <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    {onVoteSkip && (
+                      <button
+                        type="button"
+                        onClick={onVoteSkip}
+                        aria-pressed={hasVotedSkip}
+                        className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+                          hasVotedSkip
+                            ? 'border-[#F06078]/60 bg-[#D01840]/25 text-[#ffd4dc]'
+                            : 'border-white/[0.08] bg-white/[0.04] text-[#c5c5d0] hover:bg-white/[0.08] hover:text-[#FCFCFC]'
+                        }`}
+                      >
+                        <Vote className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          Vote Skip ({skipVoteCount}/{skipThreshold})
+                        </span>
                       </button>
                     )}
-                </div>
+                  </div>
+                </>
               ) : (
                 <div className="flex items-center justify-between gap-2 text-[12px] text-[#9898a2]">
-                  <span>Nothing playing yet — pick any song to start.</span>
+                  <span>Nothing playing yet — pick or search a song.</span>
                   {currentTrack && currentTrack.source !== 'local' && (
                     <button
                       type="button"
@@ -435,14 +745,14 @@ export function PartyDrawer({
               )}
 
               {/* Reactions bar */}
-              <div className="mt-3 flex items-center justify-between gap-1 rounded-lg bg-white/[0.03] p-1">
+              <div className="mt-2.5 flex items-center justify-between gap-1 rounded-lg bg-white/[0.03] p-1">
                 {PARTY_REACTIONS.map((emoji) => (
                   <button
                     key={emoji}
                     type="button"
                     onClick={() => onSendReaction(emoji)}
                     aria-label={`React ${emoji}`}
-                    className="flex h-8 flex-1 items-center justify-center rounded-md text-[15px] transition-transform hover:scale-110 hover:bg-white/[0.07] active:scale-95"
+                    className="flex h-7 flex-1 items-center justify-center rounded-md text-[14px] transition-transform hover:scale-110 hover:bg-white/[0.07] active:scale-95"
                   >
                     {emoji}
                   </button>
@@ -483,10 +793,7 @@ export function PartyDrawer({
                 <div className="flex-1 space-y-2.5 overflow-y-auto px-4 py-3">
                   {room.messages.map((m) =>
                     m.system ? (
-                      <p
-                        key={m.id}
-                        className="text-center text-[11px] text-[#7a7a86]"
-                      >
+                      <p key={m.id} className="text-center text-[11px] text-[#7a7a86]">
                         {m.text}
                       </p>
                     ) : (
@@ -538,6 +845,86 @@ export function PartyDrawer({
               </>
             ) : (
               <div className="flex flex-1 flex-col overflow-y-auto px-3 py-3">
+                {/* Quick search & add to party queue */}
+                {onSearchTracks && onQueueTrack && (
+                  <div className="mb-3">
+                    <div className="relative">
+                      <Search
+                        className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#7a7a86]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        value={queueSearchQuery}
+                        onChange={(e) => setQueueSearchQuery(e.target.value)}
+                        placeholder="Search & queue a song..."
+                        aria-label="Search tracks to add to party queue"
+                        className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#14141d] pr-8 pl-8 text-[12px] text-[#FCFCFC] placeholder-[#6c6c78] focus:border-[#F06078]/60 focus:outline-none"
+                      />
+                      {queueSearching ? (
+                        <Loader2
+                          className="absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-[#F06078]"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        queueSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQueueSearchQuery('');
+                              setQueueSearchResults([]);
+                            }}
+                            aria-label="Clear party track search"
+                            className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#7a7a86] hover:text-[#FCFCFC]"
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    {queueSearchResults.length > 0 && (
+                      <div className="mt-1.5 max-h-44 space-y-1 overflow-y-auto rounded-lg border border-white/[0.08] bg-[#12121a] p-1.5">
+                        {queueSearchResults.map((track) => (
+                          <div
+                            key={track.id}
+                            className="flex items-center justify-between gap-2 rounded-md p-1.5 hover:bg-white/[0.05]"
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <Artwork
+                                artwork={track.artwork}
+                                alt={track.title}
+                                sizeClass="h-8 w-8 shrink-0"
+                                roundedClass="rounded"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-[12px] font-medium text-[#FCFCFC]">
+                                  {formatDisplayTitle(track.title, track.artist)}
+                                </p>
+                                <p className="truncate text-[10.5px] text-[#8e8e98]">
+                                  {formatDisplayArtist(track.artist)} · {formatTime(track.durationSec)}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onQueueTrack(track);
+                                setQueueSearchQuery('');
+                                setQueueSearchResults([]);
+                              }}
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[#D01840]/20 px-2 text-[11px] font-semibold text-[#ff9bb0] hover:bg-[#D01840] hover:text-[#FCFCFC]"
+                            >
+                              <Plus className="h-3 w-3" aria-hidden="true" />
+                              Queue
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {currentTrack && currentTrack.source !== 'local' && (
                   <button
                     type="button"
@@ -546,59 +933,185 @@ export function PartyDrawer({
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="truncate px-1">
-                      Add &ldquo;{formatDisplayTitle(currentTrack.title, currentTrack.artist)}&rdquo;
+                      Queue current: &ldquo;{formatDisplayTitle(currentTrack.title, currentTrack.artist)}&rdquo;
                     </span>
                   </button>
                 )}
 
+                {/* Queue toolbar */}
+                {room.queue.length > 0 && (onSaveQueueAsPlaylist || (canControl && onQueueClear)) && (
+                  <div className="mb-2 flex items-center justify-between gap-2 px-1">
+                    {onSaveQueueAsPlaylist ? (
+                      <button
+                        type="button"
+                        onClick={onSaveQueueAsPlaylist}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-[#d5d5de] hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+                      >
+                        <ListPlus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                        Save as playlist
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    {canControl && onQueueClear && (
+                      <button
+                        type="button"
+                        onClick={onQueueClear}
+                        className="text-[11px] text-[#8e8e98] hover:text-[#F06078]"
+                      >
+                        Clear queue
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {room.queue.length === 0 ? (
                   <p className="py-8 text-center text-[12px] text-[#7a7a86]">
-                    Shared queue is empty. Play any song or add your current track above.
+                    Shared queue is empty. Search above or add your current track.
                   </p>
                 ) : (
                   <div className="space-y-1">
-                    {room.queue.map((pt, idx) => (
-                      <div
-                        key={`${pt.id}-${idx}`}
-                        className="group flex items-center gap-2.5 rounded-lg p-1.5 transition-colors hover:bg-white/[0.05]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => canControl && onPlayPartyTrack(pt.id)}
-                          disabled={!canControl}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:cursor-default"
+                    {room.queue.map((pt, idx) => {
+                      const votes = pt.votes ?? 0;
+                      const userVoted = Boolean(selfId && pt.votedBy?.includes(selfId));
+                      return (
+                        <div
+                          key={`${pt.id}-${idx}`}
+                          className="group flex items-center gap-2 rounded-lg p-1.5 transition-colors hover:bg-white/[0.05]"
                         >
-                          <Artwork
-                            artwork={{
-                              imageUrl: pt.artworkUrl,
-                              palette: pt.palette,
-                              motif: 'waves',
-                            }}
-                            alt={pt.title}
-                            sizeClass="h-9 w-9 shrink-0"
-                            roundedClass="rounded"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-[12.5px] font-medium text-[#FCFCFC]">
-                              {formatDisplayTitle(pt.title, pt.artist)}
-                            </p>
-                            <p className="truncate text-[11px] text-[#8e8e98]">
-                              {formatDisplayArtist(pt.artist)} · {formatTime(pt.durationSec)}
-                            </p>
-                          </div>
-                        </button>
-                        {canControl && (
                           <button
                             type="button"
-                            onClick={() => onRemoveQueueItem(idx)}
-                            aria-label={`Remove ${pt.title} from party queue`}
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#7a7a86] opacity-70 hover:bg-white/[0.07] hover:text-[#F06078] hover:opacity-100"
+                            onClick={() => canControl && onPlayPartyTrack(pt.id)}
+                            disabled={!canControl}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:cursor-default"
                           >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <Artwork
+                              artwork={{
+                                imageUrl: pt.artworkUrl,
+                                palette: pt.palette,
+                                motif: 'waves',
+                              }}
+                              alt={pt.title}
+                              sizeClass="h-9 w-9 shrink-0"
+                              roundedClass="rounded"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-[12.5px] font-medium text-[#FCFCFC]">
+                                {formatDisplayTitle(pt.title, pt.artist)}
+                              </p>
+                              <p className="truncate text-[11px] text-[#8e8e98]">
+                                {formatDisplayArtist(pt.artist)} · {formatTime(pt.durationSec)}
+                                {pt.addedBy ? ` · ${pt.addedBy}` : ''}
+                              </p>
+                            </div>
                           </button>
-                        )}
+
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {onQueueVote && (
+                              <button
+                                type="button"
+                                onClick={() => onQueueVote(idx)}
+                                aria-pressed={userVoted}
+                                aria-label={`Upvote ${pt.title}`}
+                                title="Vote track up in queue"
+                                className={`inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors ${
+                                  userVoted
+                                    ? 'bg-[#D01840]/25 text-[#ff9bb0]'
+                                    : 'text-[#8e8e98] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+                                }`}
+                              >
+                                <ThumbsUp className="h-3 w-3" aria-hidden="true" />
+                                {votes > 0 && <span>{votes}</span>}
+                              </button>
+                            )}
+
+                            {canControl && onQueueMove && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => onQueueMove(idx, idx - 1)}
+                                  aria-label={`Move ${pt.title} up`}
+                                  className="flex h-7 w-6 items-center justify-center rounded-md text-[#7a7a86] hover:bg-white/[0.07] hover:text-[#FCFCFC] disabled:opacity-25"
+                                >
+                                  <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === room.queue.length - 1}
+                                  onClick={() => onQueueMove(idx, idx + 1)}
+                                  aria-label={`Move ${pt.title} down`}
+                                  className="flex h-7 w-6 items-center justify-center rounded-md text-[#7a7a86] hover:bg-white/[0.07] hover:text-[#FCFCFC] disabled:opacity-25"
+                                >
+                                  <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </>
+                            )}
+
+                            {canControl && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveQueueItem(idx)}
+                                aria-label={`Remove ${pt.title} from party queue`}
+                                className="flex h-7 w-7 items-center justify-center rounded-md text-[#7a7a86] opacity-70 hover:bg-white/[0.07] hover:text-[#F06078] hover:opacity-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Collapsible Party History */}
+                {historyList.length > 0 && (
+                  <div className="mt-4 border-t border-white/[0.06] pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setHistoryOpen((prev) => !prev)}
+                      className="flex w-full items-center justify-between px-1 py-1 text-[11.5px] font-medium text-[#9898a2] hover:text-[#FCFCFC]"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <History className="h-3.5 w-3.5" aria-hidden="true" />
+                        Played Earlier ({historyList.length})
+                      </span>
+                      {historyOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {historyOpen && (
+                      <div className="mt-1.5 space-y-1">
+                        {[...historyList].reverse().map((ht, idx) => (
+                          <div
+                            key={`${ht.id}-hist-${idx}`}
+                            className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 hover:bg-white/[0.04]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-[11.5px] text-[#d5d5de]">
+                                {formatDisplayTitle(ht.title, ht.artist)}
+                              </p>
+                              <p className="truncate text-[10.5px] text-[#7a7a86]">
+                                {formatDisplayArtist(ht.artist)}
+                              </p>
+                            </div>
+                            {canControl && onQueueTrack && (
+                              <button
+                                type="button"
+                                onClick={() => partyClient.sendSetTrack(ht, 0, true)}
+                                className="shrink-0 rounded bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-[#d5d5de] hover:bg-[#D01840] hover:text-[#FCFCFC]"
+                              >
+                                Replay
+                              </button>
+                            )}
+                          </div>
+                        ))}
                       </div>
-                    ))}
+                    )}
                   </div>
                 )}
               </div>

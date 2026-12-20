@@ -52,9 +52,13 @@ interface LibraryViewProps {
   onOpenImportCsv: () => void;
   onOpenPasteSpotifyLink: () => void;
   onOpenAddLocal: () => void;
+  onSaveTrackOffline?: (track: Track) => void;
+  onRemoveOfflineTrack?: (trackId: string) => void;
+  onDownloadTrackFile?: (track: Track) => void;
+  downloadingTrackId?: string | null;
 }
 
-type ProviderFilterId = Exclude<LibrarySourceFilter, 'recent' | 'albums' | 'liked' | 'unmatched' | 'imported'>;
+type ProviderFilterId = Exclude<LibrarySourceFilter, 'recent' | 'albums' | 'liked' | 'unmatched' | 'imported' | 'offline'>;
 
 const PROVIDER_OPTIONS: Array<{ id: ProviderFilterId; label: string }> = [
   { id: 'all', label: 'All sources' },
@@ -106,6 +110,10 @@ export function LibraryView({
   onOpenImportCsv,
   onOpenPasteSpotifyLink,
   onOpenAddLocal,
+  onSaveTrackOffline,
+  onRemoveOfflineTrack,
+  onDownloadTrackFile,
+  downloadingTrackId = null,
 }: LibraryViewProps) {
   const [localFilter, setLocalFilter] = useState('');
   const [sortField, setSortField] = useState<SortField>('source');
@@ -172,6 +180,7 @@ export function LibraryView({
       local: tracks.filter((t) => t.source === 'local').length,
       preview: tracks.filter((t) => t.source === 'preview').length,
       liked: tracks.filter((t) => likedTrackIds.has(t.id)).length,
+      offline: tracks.filter((t) => t.offlineCached || t.blobUrl || t.source === 'local').length,
       imported: tracks.filter((t) => t.source === 'imported').length,
       unmatched: tracks.filter((t) => !t.playable && t.source === 'imported').length,
     }),
@@ -183,15 +192,18 @@ export function LibraryView({
     sourceFilter !== 'recent' &&
     sourceFilter !== 'albums' &&
     sourceFilter !== 'liked' &&
+    sourceFilter !== 'offline' &&
     sourceFilter !== 'unmatched';
 
-  const activePrimaryTab: 'tracks' | 'recent' | 'albums' | 'liked' | 'unmatched' =
+  const activePrimaryTab: 'tracks' | 'recent' | 'albums' | 'liked' | 'offline' | 'unmatched' =
     sourceFilter === 'recent'
       ? 'recent'
       : sourceFilter === 'albums'
       ? 'albums'
       : sourceFilter === 'liked'
       ? 'liked'
+      : sourceFilter === 'offline'
+      ? 'offline'
       : sourceFilter === 'unmatched'
       ? 'unmatched'
       : 'tracks';
@@ -217,6 +229,7 @@ export function LibraryView({
       if (sourceFilter === 'imported' && t.source !== 'imported') return false;
       if (sourceFilter === 'unmatched' && (t.playable || t.source !== 'imported')) return false;
       if (sourceFilter === 'liked' && !likedTrackIds.has(t.id)) return false;
+      if (sourceFilter === 'offline' && !(t.offlineCached || t.blobUrl || t.source === 'local')) return false;
       if (!q) return true;
       return normalizeText(`${t.title} ${t.artist} ${t.album} ${t.genre}`).includes(q);
     });
@@ -275,7 +288,7 @@ export function LibraryView({
   }, [localAlbums, localFilter]);
 
   const primaryTabs: Array<{
-    id: 'tracks' | 'recent' | 'albums' | 'liked' | 'unmatched';
+    id: 'tracks' | 'recent' | 'albums' | 'liked' | 'offline' | 'unmatched';
     label: string;
     count: number;
     targetFilter: LibrarySourceFilter;
@@ -285,6 +298,7 @@ export function LibraryView({
     { id: 'recent', label: 'Recent', count: counts.recent, targetFilter: 'recent' },
     { id: 'albums', label: 'Albums', count: counts.albums, targetFilter: 'albums' },
     { id: 'liked', label: 'Favorites', count: counts.liked, targetFilter: 'liked' },
+    { id: 'offline', label: 'Offline', count: counts.offline, targetFilter: 'offline' },
     ...(counts.unmatched > 0 || sourceFilter === 'unmatched'
       ? [
           {
@@ -303,6 +317,8 @@ export function LibraryView({
       ? 'Recently Played'
       : sourceFilter === 'liked'
       ? 'Favorites'
+      : sourceFilter === 'offline'
+      ? 'Saved Offline'
       : sourceFilter === 'albums'
       ? 'Albums'
       : sourceFilter === 'unmatched'
@@ -332,7 +348,9 @@ export function LibraryView({
               </>
             ) : (
               <>
-                <span className="whitespace-nowrap">{filteredTracks.length} tracks</span>
+                <span className="whitespace-nowrap">
+                  {filteredTracks.length} {filteredTracks.length === 1 ? 'track' : 'tracks'}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span className="whitespace-nowrap">{playableFiltered.length} playable</span>
                 <span aria-hidden="true">·</span>
@@ -766,9 +784,15 @@ export function LibraryView({
             onAddToPlaylist={onAddToPlaylist}
             onOpenSpotify={onOpenSpotify}
             onLinkTrack={onLinkTrack}
+            onSaveTrackOffline={onSaveTrackOffline}
+            onRemoveOfflineTrack={onRemoveOfflineTrack}
+            onDownloadTrackFile={onDownloadTrackFile}
+            downloadingTrackId={downloadingTrackId}
             emptyMessage={
               sourceFilter === 'recent'
                 ? 'Nothing played yet. Play any track to build your listening history.'
+                : sourceFilter === 'offline'
+                ? 'No saved offline songs yet. Click the download icon on any Audius, Jamendo, Archive, ccMixter, or local track to save it for offline playback.'
                 : sourceFilter === 'unmatched'
                 ? 'No unmatched imported tracks. Everything is playable inside Vesper.'
                 : sourceFilter === 'youtube'

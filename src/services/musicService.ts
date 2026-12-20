@@ -61,6 +61,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoplay: true,
   youtubeMiniPlayerMode: 'audio',
   youtubeMiniPlayerCorner: 'bottom-right',
+  offlineMode: false,
 };
 
 /**
@@ -152,6 +153,10 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
         : DEFAULT_SETTINGS.autoplay,
     youtubeMiniPlayerMode: normalizeYouTubeMiniPlayerMode(saved?.youtubeMiniPlayerMode),
     youtubeMiniPlayerCorner: normalizeMiniPlayerCorner(saved?.youtubeMiniPlayerCorner),
+    offlineMode:
+      typeof saved?.offlineMode === 'boolean'
+        ? saved.offlineMode
+        : DEFAULT_SETTINGS.offlineMode,
   };
 }
 
@@ -173,8 +178,10 @@ export function createMockMusicService(): MusicService {
             .filter((t) => !isLegacyTestTrack(t))
             .map((t) => ({
               ...t,
-              // Blob URLs never survive page reloads
+              // Blob URLs never survive page reloads; IndexedDB offlineCacheService re-hydrates cached entries
               blobUrl: undefined,
+              offlineCached: false,
+              offlineSizeBytes: undefined,
             }))
         : [];
 
@@ -213,7 +220,9 @@ export function createMockMusicService(): MusicService {
 
     saveState(state: PersistedLibraryState) {
       try {
-        const sanitizedCustom = state.customTracks.map(({ blobUrl: _omit, ...rest }) => rest);
+        const sanitizedCustom = state.customTracks.map(
+          ({ blobUrl: _omitBlob, offlineCached: _omitOffline, offlineSizeBytes: _omitSize, ...rest }) => rest
+        );
         const payload: PersistedLibraryState = {
           ...state,
           customTracks: sanitizedCustom,

@@ -56,6 +56,10 @@ interface ExploreViewProps {
   onLinkTrack?: (track: Track) => void;
   onOpenAlbum?: (album: AlbumSummary) => void;
   onNavigate: (route: NavRoute) => void;
+  onSaveTrackOffline?: (track: Track) => void;
+  onRemoveOfflineTrack?: (trackId: string) => void;
+  onDownloadTrackFile?: (track: Track) => void;
+  downloadingTrackId?: string | null;
 }
 
 export function ExploreView({
@@ -79,6 +83,10 @@ export function ExploreView({
   onLinkTrack,
   onOpenAlbum,
   onNavigate,
+  onSaveTrackOffline,
+  onRemoveOfflineTrack,
+  onDownloadTrackFile,
+  downloadingTrackId = null,
 }: ExploreViewProps) {
   const [activeTab, setActiveTab] = useState<ExploreTab>('for-you');
   const [tasteOnlineTracks, setTasteOnlineTracks] = useState<Track[]>([]);
@@ -677,6 +685,10 @@ export function ExploreView({
               onAddToPlaylist={onAddToPlaylist}
               onOpenSpotify={onOpenSpotify}
               onLinkTrack={onLinkTrack}
+              onSaveTrackOffline={onSaveTrackOffline}
+              onRemoveOfflineTrack={onRemoveOfflineTrack}
+              onDownloadTrackFile={onDownloadTrackFile}
+              downloadingTrackId={downloadingTrackId}
             />
           </section>
         </div>

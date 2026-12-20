@@ -4,9 +4,13 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   PARTY_REACTIONS,
   computeExpectedPartyPosition,
+  computeSkipVoteThreshold,
   normalizeRoomCode,
+  reorderPartyQueue,
   sanitizePartyDisplayName,
   sanitizePartyUrl,
+  sanitizeRoomName,
+  sortPartyQueueByVotes,
   type PartyClientEvent,
   type PartyMember,
   type PartyMessage,
@@ -20,6 +24,7 @@ import {
 const MAX_ROOMS = 200;
 const MAX_MEMBERS_PER_ROOM = 25;
 const MAX_QUEUE_LENGTH = 50;
+const MAX_HISTORY = 25;
 const MAX_MESSAGES = 80;
 const EMPTY_ROOM_TTL_MS = 5 * 60 * 1000;
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -56,6 +61,7 @@ interface ConnectedSocket {
 
 interface InternalRoom {
   code: string;
+  name: string;
   hostId: string;
   hostOnly: boolean;
   members: Map<string, PartyMember>;
@@ -66,6 +72,8 @@ interface InternalRoom {
   stateUpdatedAt: number;
   playbackRate: number;
   queue: PartyTrack[];
+  history: PartyTrack[];
+  skipVotes: Set<string>;
   messages: PartyMessage[];
   emptySince: number | null;
 }
@@ -151,6 +159,7 @@ function clampPosition(raw: unknown, durationSec?: number): number {
 function snapshotRoom(room: InternalRoom): PartyRoomState {
   return {
     code: room.code,
+    name: room.name,
     hostId: room.hostId,
     hostOnly: room.hostOnly,
     members: Array.from(room.members.values()).sort((a, b) => a.joinedAt - b.joinedAt),
@@ -160,6 +169,8 @@ function snapshotRoom(room: InternalRoom): PartyRoomState {
     stateUpdatedAt: room.stateUpdatedAt,
     playbackRate: room.playbackRate,
     queue: room.queue,
+    history: room.history,
+    skipVotes: Array.from(room.skipVotes),
     messages: room.messages,
     serverTime: Date.now(),
   };
@@ -199,7 +210,7 @@ function canControl(room: InternalRoom, memberId: string): boolean {
   return !room.hostOnly || room.hostId === memberId;
 }
 
-function detachMemberFromRoom(sock: ConnectedSocket): void {
+function detachMemberFromRoom(sock: ConnectedSocket, silent = false): void {
   if (!sock.roomCode) return;
   const room = rooms.get(sock.roomCode);
   sock.roomCode = null;
@@ -208,6 +219,7 @@ function detachMemberFromRoom(sock: ConnectedSocket): void {
   const member = room.members.get(sock.memberId);
   room.members.delete(sock.memberId);
   room.sockets.delete(sock.memberId);
+  room.skipVotes.delete(sock.memberId);
 
   if (room.members.size === 0) {
     room.isPlaying = false;
@@ -215,7 +227,7 @@ function detachMemberFromRoom(sock: ConnectedSocket): void {
     return;
   }
 
-  if (member) {
+  if (member && !silent) {
     pushSystemMessage(room, `${member.name} left the party.`);
   }
 
@@ -234,15 +246,48 @@ function detachMemberFromRoom(sock: ConnectedSocket): void {
 function advanceRoomTrack(room: InternalRoom, direction: 'next' | 'prev'): void {
   const now = Date.now();
   if (direction === 'prev') {
+    const expected = room.currentTrack
+      ? computeExpectedPartyPosition(
+          {
+            isPlaying: room.isPlaying,
+            positionSec: room.positionSec,
+            stateUpdatedAt: room.stateUpdatedAt,
+            playbackRate: room.playbackRate,
+            durationSec: room.currentTrack.durationSec,
+          },
+          now
+        )
+      : 0;
+    if (expected <= 4 && room.history.length > 0) {
+      const prevTrack = room.history[room.history.length - 1];
+      room.history = room.history.slice(0, -1);
+      if (room.currentTrack) {
+        const returnedTrack: PartyTrack = { ...room.currentTrack, votes: 0, votedBy: [] };
+        room.queue = [returnedTrack, ...room.queue].slice(0, MAX_QUEUE_LENGTH);
+      }
+      room.currentTrack = prevTrack;
+      room.positionSec = 0;
+      room.isPlaying = true;
+      room.stateUpdatedAt = now;
+      room.skipVotes.clear();
+      return;
+    }
     room.positionSec = 0;
     room.stateUpdatedAt = now;
     return;
   }
+
   if (room.queue.length === 0) {
     room.isPlaying = false;
     room.positionSec = 0;
     room.stateUpdatedAt = now;
+    room.skipVotes.clear();
     return;
+  }
+
+  if (room.currentTrack) {
+    const archived: PartyTrack = { ...room.currentTrack, votes: 0, votedBy: [] };
+    room.history = [...room.history, archived].slice(-MAX_HISTORY);
   }
   const [next, ...rest] = room.queue;
   room.currentTrack = next;
@@ -250,6 +295,7 @@ function advanceRoomTrack(room: InternalRoom, direction: 'next' | 'prev'): void 
   room.positionSec = 0;
   room.isPlaying = true;
   room.stateUpdatedAt = now;
+  room.skipVotes.clear();
 }
 
 function isOriginAllowed(originHeader: string | undefined, hostHeader: string | undefined): boolean {
@@ -301,19 +347,24 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
           },
           now
         );
-        broadcast(room, {
-          type: 'party:sync',
-          sync: {
-            trackId: room.currentTrack.id,
-            isPlaying: room.isPlaying,
-            positionSec: expected,
-            stateUpdatedAt: now,
-            playbackRate: room.playbackRate,
-            serverTime: now,
-          },
-        });
-        room.positionSec = expected;
-        room.stateUpdatedAt = now;
+        if (room.currentTrack.durationSec > 5 && expected >= room.currentTrack.durationSec - 0.5) {
+          advanceRoomTrack(room, 'next');
+          broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        } else {
+          broadcast(room, {
+            type: 'party:sync',
+            sync: {
+              trackId: room.currentTrack.id,
+              isPlaying: room.isPlaying,
+              positionSec: expected,
+              stateUpdatedAt: now,
+              playbackRate: room.playbackRate,
+              serverTime: now,
+            },
+          });
+          room.positionSec = expected;
+          room.stateUpdatedAt = now;
+        }
       }
     }
   }, 4000);
@@ -363,6 +414,7 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
 
         const code = generateRoomCode();
         const displayName = sanitizePartyDisplayName(msg.displayName);
+        const roomName = sanitizeRoomName(typeof msg.roomName === 'string' ? msg.roomName : `${displayName}'s Party`);
         const color = MEMBER_COLORS[crypto.randomInt(MEMBER_COLORS.length)];
         const member: PartyMember = {
           id: sock.memberId,
@@ -372,17 +424,22 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
           joinedAt: now,
         };
 
-        const initialTrack = sanitizeIncomingTrack(msg.initialTrack);
+        const rawInitialTrack = sanitizeIncomingTrack(msg.initialTrack);
+        const initialTrack = rawInitialTrack
+          ? { ...rawInitialTrack, addedBy: displayName, votes: 0, votedBy: [] }
+          : null;
         const initialQueue = Array.isArray(msg.initialQueue)
           ? msg.initialQueue
               .map(sanitizeIncomingTrack)
               .filter((t): t is PartyTrack => Boolean(t))
               .filter((t) => !initialTrack || t.id !== initialTrack.id)
               .slice(0, MAX_QUEUE_LENGTH)
+              .map((t) => ({ ...t, addedBy: displayName, votes: 0, votedBy: [] }))
           : [];
 
         const room: InternalRoom = {
           code,
+          name: roomName,
           hostId: member.id,
           hostOnly: Boolean(msg.hostOnly),
           members: new Map([[member.id, member]]),
@@ -393,11 +450,13 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
           stateUpdatedAt: now,
           playbackRate: clampRate(msg.playbackRate),
           queue: initialQueue,
+          history: [],
+          skipVotes: new Set<string>(),
           messages: [],
           emptySince: null,
         };
 
-        pushSystemMessage(room, `${displayName} started the listening party.`);
+        pushSystemMessage(room, `${displayName} started "${roomName}".`);
         rooms.set(code, room);
         sock.roomCode = code;
         sendJson(ws, { type: 'party:joined', room: snapshotRoom(room), selfId: sock.memberId });
@@ -514,25 +573,128 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
         return;
       }
 
-      // Queue additions are allowed for all members even when hostOnly is enabled
+      if (msg.type === 'party:rename') {
+        if (room.hostId !== member.id) {
+          sendJson(ws, { type: 'party:error', message: 'Only the host can rename the party.' });
+          return;
+        }
+        const nextName = sanitizeRoomName(typeof msg.name === 'string' ? msg.name : '');
+        if (nextName !== room.name) {
+          room.name = nextName;
+          pushSystemMessage(room, `${member.name} renamed the party to "${nextName}".`);
+          broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        }
+        return;
+      }
+
+      if (msg.type === 'party:transferHost') {
+        if (room.hostId !== member.id) {
+          sendJson(ws, { type: 'party:error', message: 'Only the host can transfer host controls.' });
+          return;
+        }
+        const targetId = typeof msg.targetMemberId === 'string' ? msg.targetMemberId : '';
+        const target = room.members.get(targetId);
+        if (!target || target.id === member.id) return;
+        room.members.set(member.id, { ...member, isHost: false });
+        room.members.set(target.id, { ...target, isHost: true });
+        room.hostId = target.id;
+        pushSystemMessage(room, `${member.name} made ${target.name} the host.`);
+        broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        return;
+      }
+
+      if (msg.type === 'party:kick') {
+        if (room.hostId !== member.id) {
+          sendJson(ws, { type: 'party:error', message: 'Only the host can remove listeners.' });
+          return;
+        }
+        const targetId = typeof msg.targetMemberId === 'string' ? msg.targetMemberId : '';
+        if (!targetId || targetId === member.id) return;
+        const targetMember = room.members.get(targetId);
+        const targetSock = room.sockets.get(targetId);
+        if (!targetMember || !targetSock) return;
+        sendJson(targetSock.ws, {
+          type: 'party:error',
+          message: 'You were removed from the party by the host.',
+        });
+        pushSystemMessage(room, `${targetMember.name} was removed from the party.`);
+        detachMemberFromRoom(targetSock, true);
+        try {
+          targetSock.ws.close(4001, 'Kicked');
+        } catch {
+          // Ignore socket close races
+        }
+        return;
+      }
+
+      if (msg.type === 'party:voteSkip') {
+        if (!room.currentTrack) return;
+        if (now - sock.lastActionAt < 120) return;
+        sock.lastActionAt = now;
+        if (room.skipVotes.has(member.id)) {
+          room.skipVotes.delete(member.id);
+        } else {
+          room.skipVotes.add(member.id);
+        }
+        const needed = computeSkipVoteThreshold(room.members.size);
+        if (room.skipVotes.size >= needed) {
+          const skippedTitle = room.currentTrack.title;
+          pushSystemMessage(
+            room,
+            `Vote to skip passed (${room.skipVotes.size}/${needed}). Skipping "${skippedTitle}".`
+          );
+          advanceRoomTrack(room, 'next');
+        }
+        broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        return;
+      }
+
+      // Queue additions & votes are allowed for all members even when hostOnly is enabled
       if (msg.type === 'party:queueAdd') {
         if (now - sock.lastActionAt < 120) return;
-        const track = sanitizeIncomingTrack(msg.track);
-        if (!track) {
+        const rawTrack = sanitizeIncomingTrack(msg.track);
+        if (!rawTrack) {
           sendJson(ws, { type: 'party:error', message: 'Only playable online tracks can be added to a party.' });
           return;
         }
+        const track: PartyTrack = { ...rawTrack, addedBy: member.name, votes: 0, votedBy: [] };
         sock.lastActionAt = now;
         if (!room.currentTrack) {
           room.currentTrack = track;
           room.isPlaying = true;
           room.positionSec = 0;
           room.stateUpdatedAt = now;
+          room.skipVotes.clear();
           pushSystemMessage(room, `${member.name} started "${track.title}".`);
         } else if (!room.queue.some((q) => q.id === track.id)) {
           room.queue = [...room.queue, track].slice(0, MAX_QUEUE_LENGTH);
           pushSystemMessage(room, `${member.name} queued "${track.title}".`);
         }
+        broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        return;
+      }
+
+      if (msg.type === 'party:queueVote') {
+        if (now - sock.lastActionAt < 120) return;
+        const idx = Math.floor(Number(msg.index));
+        if (!Number.isFinite(idx) || idx < 0 || idx >= room.queue.length) return;
+        sock.lastActionAt = now;
+        const target = room.queue[idx];
+        const prevVoted = Array.isArray(target.votedBy) ? target.votedBy : [];
+        const hasVoted = prevVoted.includes(member.id);
+        const nextVotedBy = hasVoted
+          ? prevVoted.filter((id) => id !== member.id)
+          : [...prevVoted, member.id];
+        const updatedQueue = room.queue.map((item, i) =>
+          i === idx
+            ? {
+                ...item,
+                votedBy: nextVotedBy,
+                votes: nextVotedBy.length,
+              }
+            : item
+        );
+        room.queue = sortPartyQueueByVotes(updatedQueue);
         broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
         return;
       }
@@ -554,17 +716,42 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
         return;
       }
 
+      if (msg.type === 'party:queueMove') {
+        const fromIdx = Math.floor(Number(msg.fromIndex));
+        const toIdx = Math.floor(Number(msg.toIndex));
+        if (Number.isFinite(fromIdx) && Number.isFinite(toIdx)) {
+          room.queue = reorderPartyQueue(room.queue, fromIdx, toIdx);
+          broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        }
+        return;
+      }
+
+      if (msg.type === 'party:queueClear') {
+        if (room.queue.length > 0) {
+          room.queue = [];
+          pushSystemMessage(room, `${member.name} cleared the shared queue.`);
+          broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
+        }
+        return;
+      }
+
       if (msg.type === 'party:setTrack') {
-        const track = sanitizeIncomingTrack(msg.track);
-        if (!track) {
+        const rawTrack = sanitizeIncomingTrack(msg.track);
+        if (!rawTrack) {
           sendJson(ws, { type: 'party:error', message: 'Local-only tracks cannot be shared in a party.' });
           return;
+        }
+        const track: PartyTrack = { ...rawTrack, addedBy: rawTrack.addedBy || member.name, votes: 0, votedBy: [] };
+        if (room.currentTrack && room.currentTrack.id !== track.id) {
+          const archived: PartyTrack = { ...room.currentTrack, votes: 0, votedBy: [] };
+          room.history = [...room.history, archived].slice(-MAX_HISTORY);
         }
         room.currentTrack = track;
         room.queue = room.queue.filter((q) => q.id !== track.id);
         room.positionSec = clampPosition(msg.positionSec ?? 0, track.durationSec);
         room.isPlaying = msg.isPlaying !== false;
         room.stateUpdatedAt = now;
+        room.skipVotes.clear();
         broadcast(room, { type: 'party:state', room: snapshotRoom(room) });
         return;
       }

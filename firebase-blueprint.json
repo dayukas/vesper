@@ -1,0 +1,332 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public display profile for a signed-in Vesper user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "photoUrl", "createdAt", "updatedAt"]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Isolated PII document storing the user's verified account email.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "CloudLibraryState": {
+      "title": "CloudLibraryState",
+      "description": "Synced user preferences, EQ settings, liked track IDs, and listening recents.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "likedTrackIds": {
+          "type": "array"
+        },
+        "recentlyPlayedIds": {
+          "type": "array"
+        },
+        "followedArtists": {
+          "type": "array"
+        },
+        "blockedArtistNames": {
+          "type": "array"
+        },
+        "blockedTrackIds": {
+          "type": "array"
+        },
+        "eq": {
+          "type": "object"
+        },
+        "settings": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "likedTrackIds",
+        "recentlyPlayedIds",
+        "followedArtists",
+        "blockedArtistNames",
+        "blockedTrackIds",
+        "eq",
+        "settings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudPlaylist": {
+      "title": "CloudPlaylist",
+      "description": "A user-owned or imported playlist synced across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playlistId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "origin": {
+          "type": "string",
+          "enum": ["curated", "user", "exportify", "spotify_link"]
+        },
+        "trackIds": {
+          "type": "array"
+        },
+        "artworkImageUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "artworkPalette": {
+          "type": "array"
+        },
+        "artworkMotif": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "artworkMonogram": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "playlistId",
+        "name",
+        "description",
+        "origin",
+        "trackIds",
+        "artworkImageUrl",
+        "artworkPalette",
+        "artworkMotif",
+        "artworkMonogram",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudTrack": {
+      "title": "CloudTrack",
+      "description": "Track metadata stored in a user's synced cloud library (never raw audio blobs).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "playable": {
+          "type": "boolean"
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "spotifyUri": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isrc": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "streamUrl": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "formatLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "year": {
+          "type": "number"
+        },
+        "isPreview": {
+          "type": "boolean"
+        },
+        "artworkUrl": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "artworkPalette": {
+          "type": "array"
+        },
+        "artworkMotif": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "artworkMonogram": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "trackId",
+        "title",
+        "artist",
+        "album",
+        "durationSec",
+        "source",
+        "playable",
+        "youtubeVideoId",
+        "spotifyUri",
+        "isrc",
+        "streamUrl",
+        "formatLabel",
+        "genre",
+        "year",
+        "isPreview",
+        "artworkUrl",
+        "artworkPalette",
+        "artworkMotif",
+        "artworkMonogram",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserPublicProfile"
+      },
+      "description": "User profile document keyed by Firebase Auth UID (non-PII fields only)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateAccount"
+      },
+      "description": "Strictly isolated PII document containing verified email (docId = account)."
+    },
+    "/users/{userId}/library/{docId}": {
+      "schema": {
+        "$ref": "#/entities/CloudLibraryState"
+      },
+      "description": "Synced playback preferences, EQ, liked IDs, and recent track IDs (docId = state)."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": {
+        "$ref": "#/entities/CloudPlaylist"
+      },
+      "description": "User playlists synced to the cloud."
+    },
+    "/users/{userId}/tracks/{trackId}": {
+      "schema": {
+        "$ref": "#/entities/CloudTrack"
+      },
+      "description": "Synced track metadata belonging to the authenticated user."
+    }
+  }
+}

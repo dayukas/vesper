@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
+  Download,
+  HardDriveDownload,
   Heart,
   Infinity as InfinityIcon,
   ListMusic,
+  Loader2,
   Maximize2,
   Mic2,
   Pause,
@@ -80,6 +84,9 @@ interface PlayerBarProps {
   onBlockCurrentTrack?: () => void;
   onBlockCurrentArtist?: () => void;
   onMoreLikeThis?: () => void;
+  onSaveTrackOffline?: (track: Track) => void;
+  onDownloadTrackFile?: (track: Track) => void;
+  downloadingTrackId?: string | null;
 }
 
 export function PlayerBar({
@@ -129,23 +136,29 @@ export function PlayerBar({
   onBlockCurrentTrack,
   onBlockCurrentArtist,
   onMoreLikeThis,
+  onSaveTrackOffline,
+  onDownloadTrackFile,
+  downloadingTrackId = null,
 }: PlayerBarProps) {
   const [eqOpen, setEqOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const popoversRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!eqOpen && !toolsOpen) return;
+    if (!eqOpen && !toolsOpen && !downloadMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (popoversRef.current && !popoversRef.current.contains(e.target as Node)) {
         setEqOpen(false);
         setToolsOpen(false);
+        setDownloadMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setEqOpen(false);
         setToolsOpen(false);
+        setDownloadMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -154,7 +167,7 @@ export function PlayerBar({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [eqOpen, toolsOpen]);
+  }, [eqOpen, toolsOpen, downloadMenuOpen]);
 
   const toolsActive =
     sleepMode !== 'off' ||
@@ -656,6 +669,7 @@ export function PlayerBar({
             onClick={() => {
               setEqOpen((o) => !o);
               setToolsOpen(false);
+              setDownloadMenuOpen(false);
             }}
             aria-expanded={eqOpen}
             aria-label="Open equalizer"
@@ -676,6 +690,75 @@ export function PlayerBar({
             />
           )}
         </div>
+
+        {currentTrack && (onSaveTrackOffline || onDownloadTrackFile) && (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setDownloadMenuOpen((o) => !o);
+                setEqOpen(false);
+                setToolsOpen(false);
+              }}
+              aria-expanded={downloadMenuOpen}
+              aria-label="Download or save track offline"
+              title={currentTrack.offlineCached ? 'Saved offline — Download options' : 'Save offline or download file'}
+              className={`rounded-full p-2 transition-colors ${
+                downloadMenuOpen
+                  ? 'bg-[#242428] text-[#F06078]'
+                  : currentTrack.offlineCached
+                  ? 'text-[#70d69c] hover:bg-[#242428]'
+                  : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+              }`}
+            >
+              {downloadingTrackId === currentTrack.id ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[#F06078]" aria-hidden="true" />
+              ) : currentTrack.offlineCached ? (
+                <Check className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Download className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+            {downloadMenuOpen && (
+              <div
+                className="absolute right-0 bottom-11 z-40 w-56 rounded-2xl border border-[#28282C] bg-[#141419] p-1.5 shadow-2xl"
+                role="menu"
+              >
+                <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
+                  Download &amp; Offline
+                </p>
+                {onSaveTrackOffline && !currentTrack.offlineCached && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSaveTrackOffline(currentTrack);
+                      setDownloadMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                  >
+                    <HardDriveDownload className="h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
+                    <span>Save in app (Offline)</span>
+                  </button>
+                )}
+                {onDownloadTrackFile && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onDownloadTrackFile(currentTrack);
+                      setDownloadMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                  >
+                    <Download className="h-4 w-4 shrink-0 text-[#70d69c]" aria-hidden="true" />
+                    <span>Download file to device</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         </div>
 
         <div className="ml-1 hidden items-center gap-2 md:flex">

@@ -88,6 +88,7 @@ export interface AppSettings {
   autoplay: boolean;
   youtubeMiniPlayerMode: YouTubeMiniPlayerMode;
   youtubeMiniPlayerCorner: MiniPlayerCorner;
+  offlineMode: boolean;
 }
 
 export type UnmatchedLinkPayload =
@@ -118,7 +119,8 @@ export type LibrarySourceFilter =
   | 'local'
   | 'imported'
   | 'unmatched'
-  | 'liked';
+  | 'liked'
+  | 'offline';
 
 export type SortField = 'title' | 'artist' | 'album' | 'duration' | 'source' | 'plays';
 
@@ -190,6 +192,10 @@ export interface Track {
   /** Optional MusicBrainz IDs for album metadata linking */
   releaseGroupId?: string;
   mbid?: string;
+  /** True when the track audio is cached locally in IndexedDB for offline playback */
+  offlineCached?: boolean;
+  /** Size in bytes of the offline cached audio asset */
+  offlineSizeBytes?: number;
 }
 
 export interface Playlist {
