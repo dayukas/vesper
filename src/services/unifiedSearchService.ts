@@ -300,7 +300,19 @@ export function rankAndDeduplicateAlbums(albums: AlbumSummary[], query: string):
   });
 }
 
-function deriveArtists(
+export function isValidSearchArtistName(rawName: string): boolean {
+  const name = rawName.trim();
+  if (!name || name.length < 2 || name.length > 48) return false;
+  if (/^[$@#]/.test(name)) return false;
+  if (/\b(fantoken|fan\s*token|airdrop|crypto|giveaway|youtube\s*music)\b/i.test(name)) return false;
+  const norm = normalizeText(name);
+  if (!norm || norm === 'unknown artist' || norm === 'independent artist' || norm === 'youtube music') {
+    return false;
+  }
+  return true;
+}
+
+export function deriveArtists(
   tracks: Track[],
   albums: AlbumSummary[],
   query: string,
@@ -311,8 +323,8 @@ function deriveArtists(
 
   const touch = (rawName: string, imageUrl?: string, genre?: string) => {
     const name = rawName.split(',')[0].split('&')[0].trim();
+    if (!isValidSearchArtistName(name)) return;
     const norm = normalizeText(name);
-    if (!norm || norm === 'unknown artist' || norm === 'independent artist') return;
     const prev = map.get(norm);
     if (!prev) {
       map.set(norm, {

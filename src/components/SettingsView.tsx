@@ -247,7 +247,7 @@ export function SettingsView({
                 Disk Cache Limit
               </h2>
               <p className="mt-0.5 text-[12.5px] text-[#707070]">
-                Storage cap for offline Audius stream buffers, artwork thumbnails, and lyric files.
+                Storage cap for cached stream metadata, artwork thumbnails, and lyric files.
               </p>
             </div>
           </div>

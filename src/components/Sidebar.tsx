@@ -14,6 +14,7 @@ import {
   Plus,
   Settings,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { NavRoute, Playlist, Track } from '../types/music';
 import { Artwork } from './Artwork';
@@ -53,6 +54,8 @@ interface SidebarProps {
   tracks: Track[];
   playlists: Playlist[];
   likedCount: number;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
   onNavigate: (route: NavRoute) => void;
   onOpenImportCsv: () => void;
   onOpenPasteSpotifyLink: () => void;
@@ -66,6 +69,8 @@ export function Sidebar({
   tracks,
   playlists,
   likedCount,
+  mobileOpen = false,
+  onCloseMobile,
   onNavigate,
   onOpenImportCsv,
   onOpenPasteSpotifyLink,
@@ -80,7 +85,8 @@ export function Sidebar({
     sidebarState.width >= MIN_EXPANDED_WIDTH ? sidebarState.width : DEFAULT_WIDTH
   );
 
-  const { collapsed, width } = sidebarState;
+  const collapsed = mobileOpen ? false : sidebarState.collapsed;
+  const width = sidebarState.width;
   const isWide = !collapsed && width >= 340;
 
   useEffect(() => {
@@ -183,44 +189,67 @@ export function Sidebar({
   const appliedWidth = collapsed ? COLLAPSED_WIDTH : width;
 
   return (
-    <aside
-      style={{ width: `${appliedWidth}px` }}
-      className={`relative flex min-h-0 shrink-0 flex-col border-r border-white/[0.06] bg-[#08080c] select-none ${
-        dragging ? '' : 'transition-[width] duration-200 ease-out'
-      }`}
-      aria-label="Primary Sidebar"
-    >
-      {/* Brand Lockup */}
-      <div
-        className={`flex h-[58px] shrink-0 items-center ${
-          collapsed ? 'justify-center px-2' : 'justify-between px-4'
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/65 backdrop-blur-xs md:hidden"
+          aria-hidden="true"
+          onClick={onCloseMobile}
+        />
+      )}
+      <aside
+        style={{ '--sidebar-w': `${appliedWidth}px` } as React.CSSProperties}
+        className={`${
+          mobileOpen
+            ? 'fixed inset-y-0 left-0 z-50 flex w-[272px] shadow-2xl md:relative md:inset-auto md:z-auto md:w-[var(--sidebar-w)] md:shadow-none'
+            : 'relative hidden md:flex md:w-[var(--sidebar-w)]'
+        } min-h-0 shrink-0 flex-col border-r border-white/[0.06] bg-[#08080c] select-none ${
+          dragging ? '' : 'transition-[width] duration-200 ease-out'
         }`}
+        aria-label="Primary Sidebar"
       >
-        <button
-          type="button"
-          onClick={() => onNavigate({ view: 'home' })}
-          className="group flex items-center gap-2.5 text-left focus-visible:outline-offset-4"
-          aria-label="Vesper Home"
-          title="Vesper Home"
+        {/* Brand Lockup */}
+        <div
+          className={`flex h-[58px] shrink-0 items-center ${
+            collapsed ? 'justify-center px-2' : 'justify-between px-4'
+          }`}
         >
-          <span
-            className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#070709] transition-transform duration-200 group-hover:scale-105"
-            aria-hidden="true"
+          <button
+            type="button"
+            onClick={() => onNavigate({ view: 'home' })}
+            className="group flex items-center gap-2.5 text-left focus-visible:outline-offset-4"
+            aria-label="Vesper Home"
+            title="Vesper Home"
           >
-            <img
-              src="/assets/aistudio/image_4f65ae0c.png"
-              alt=""
-              className="h-full w-full scale-[1.55] object-cover mix-blend-lighten"
-              draggable={false}
-            />
-          </span>
-          {!collapsed && (
-            <span className="font-display text-[18px] font-bold tracking-[-0.02em] text-[#FCFCFC] whitespace-nowrap">
-              Vesper
+            <span
+              className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#070709] transition-transform duration-200 group-hover:scale-105"
+              aria-hidden="true"
+            >
+              <img
+                src="/assets/aistudio/image_4f65ae0c.png"
+                alt=""
+                className="h-full w-full scale-[1.55] object-cover mix-blend-lighten"
+                draggable={false}
+              />
             </span>
+            {!collapsed && (
+              <span className="font-display text-[18px] font-bold tracking-[-0.02em] text-[#FCFCFC] whitespace-nowrap">
+                Vesper
+              </span>
+            )}
+          </button>
+
+          {mobileOpen && onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close navigation menu"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC] md:hidden"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
           )}
-        </button>
-      </div>
+        </div>
 
       {/* Primary Navigation */}
       <div className={`shrink-0 ${collapsed ? 'px-2' : 'px-2.5'}`}>
@@ -654,7 +683,7 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Draggable Right-Edge Resize Handle */}
+      {/* Draggable Right-Edge Resize Handle (Desktop) */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -662,10 +691,11 @@ export function Sidebar({
         onPointerDown={startResize}
         onDoubleClick={toggleCollapsed}
         title="Drag to resize · Double-click to collapse/expand"
-        className={`group/resize absolute top-0 right-[-3px] bottom-0 z-20 w-[6px] cursor-col-resize ${
+        className={`group/resize absolute top-0 right-[-3px] bottom-0 z-20 hidden w-[6px] cursor-col-resize md:block ${
           dragging ? 'bg-[#D01840]/55' : 'hover:bg-[#D01840]/40'
         } transition-colors`}
       />
-    </aside>
+      </aside>
+    </>
   );
 }

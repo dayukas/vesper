@@ -184,6 +184,13 @@ export function HomeView({
   const fetchedSignatureRef = useRef<string>('');
   const mixFetchedRef = useRef<Set<string>>(new Set());
   const portraitAttemptedRef = useRef<Set<string>>(new Set());
+  const mixRailRef = useRef<HTMLDivElement>(null);
+
+  const scrollMixRail = (direction: -1 | 1) => {
+    const el = mixRailRef.current;
+    if (!el) return;
+    el.scrollBy({ left: direction * 392, behavior: 'smooth' });
+  };
 
   const showcasePlaylists = useMemo(
     () => getUserShowcasePlaylists(playlists),
@@ -296,10 +303,10 @@ export function HomeView({
     };
 
     const run = async () => {
-      // Process 2 artists at a time to stay snappy without flooding the proxy
-      for (let i = 0; i < toFetch.length; i += 2) {
+      // Process 3 artists at a time so Mixes For You populates quickly without flooding the proxy
+      for (let i = 0; i < toFetch.length; i += 3) {
         if (controller.signal.aborted) return;
-        const batch = toFetch.slice(i, i + 2);
+        const batch = toFetch.slice(i, i + 3);
         batch.forEach((name) => mixFetchedRef.current.add(name));
         await Promise.all(
           batch.map(async (artist) => {
@@ -1041,17 +1048,37 @@ export function HomeView({
                 Mixes For You
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'explore' })}
-              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#9898a2] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <span>See all</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            <div className="flex items-center gap-2">
+              <div className="hidden items-center gap-1 sm:flex">
+                <button
+                  type="button"
+                  onClick={() => scrollMixRail(-1)}
+                  aria-label="Scroll mixes left"
+                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.08] bg-[#131319] text-[#B8B8C0] transition-colors hover:bg-[#1e1e26] hover:text-[#FCFCFC]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollMixRail(1)}
+                  aria-label="Scroll mixes right"
+                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.08] bg-[#131319] text-[#B8B8C0] transition-colors hover:bg-[#1e1e26] hover:text-[#FCFCFC]"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate({ view: 'explore' })}
+                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#9898a2] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <span>See all</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
-          <div className="no-scrollbar flex gap-3.5 overflow-x-auto pb-1">
+          <div ref={mixRailRef} className="no-scrollbar flex gap-3.5 overflow-x-auto pb-1">
             {personalizedArtists.slice(0, 6).map((artist, idx) => {
               const palette = MIX_CARD_PALETTES[idx % MIX_CARD_PALETTES.length];
               const entry = mixData[artist];
@@ -1079,39 +1106,32 @@ export function HomeView({
 
               return (
                 <div key={`mix-${artist}`} className="group flex w-[176px] shrink-0 flex-col sm:w-[186px]">
-                  <div
-                    role="button"
-                    tabIndex={0}
+                  <button
+                    type="button"
                     aria-label={isMixPlaying ? `Pause ${artist} Mix` : `Play ${artist} Mix`}
                     onClick={() => void handlePlayArtistMix(artist)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        void handlePlayArtistMix(artist);
-                      }
-                    }}
                     className="vesper-card-lift relative flex aspect-square w-full cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-white/[0.08] p-3 text-left text-[#FCFCFC] select-none transition-colors hover:border-[#F06078]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F06078]"
                     style={{ background: palette.gradient }}
                   >
                     {/* Card top brand + MIX label */}
-                    <div className="relative z-10 flex items-center justify-between">
+                    <span className="relative z-10 flex w-full items-center justify-between">
                       <VesperMixMark color={palette.mark} />
                       <span className="text-[10px] font-bold tracking-[0.16em] text-[#FCFCFC]/75 uppercase">
                         MIX
                       </span>
-                    </div>
+                    </span>
 
                     {/* 3 overlapping circular portraits */}
-                    <div className="relative flex flex-1 items-center justify-center py-1">
+                    <span className="relative flex w-full flex-1 items-center justify-center py-1">
                       {/* Soft ambient bloom behind center portrait */}
-                      <div
+                      <span
                         className="pointer-events-none absolute h-20 w-20 rounded-full opacity-25 blur-xl"
                         style={{ backgroundColor: palette.mark }}
                         aria-hidden="true"
                       />
 
                       {/* Left flanking portrait */}
-                      <div
+                      <span
                         className="relative -mr-4 h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:-translate-x-1"
                         style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
                       >
@@ -1130,10 +1150,10 @@ export function HomeView({
                             {leftArtist ? getArtistInitials(leftArtist) : ''}
                           </span>
                         )}
-                      </div>
+                      </span>
 
                       {/* Center seed artist portrait */}
-                      <div
+                      <span
                         className="relative z-10 h-[82px] w-[82px] shrink-0 overflow-hidden rounded-full bg-[#14141a] transition-transform duration-300 group-hover:scale-105"
                         style={{ boxShadow: `0 0 0 2.5px ${palette.ring}, 0 12px 26px rgba(0,0,0,0.55)` }}
                       >
@@ -1152,10 +1172,10 @@ export function HomeView({
                             {getArtistInitials(artist)}
                           </span>
                         )}
-                      </div>
+                      </span>
 
                       {/* Right flanking portrait */}
-                      <div
+                      <span
                         className="relative -ml-4 h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:translate-x-1"
                         style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
                       >
@@ -1174,18 +1194,18 @@ export function HomeView({
                             {rightArtist ? getArtistInitials(rightArtist) : ''}
                           </span>
                         )}
-                      </div>
-                    </div>
+                      </span>
+                    </span>
 
                     {/* Bottom bold artist title */}
-                    <div className="relative z-10 flex items-end justify-between gap-2">
+                    <span className="relative z-10 flex w-full items-end justify-between gap-2">
                       <span className="truncate font-display text-[18px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC]">
                         {artist}
                       </span>
-                    </div>
+                    </span>
 
                     {/* Floating hover/active play control */}
-                    <div
+                    <span
                       className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 z-20 flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 ${
                         isMixPlaying || isMixLoading
                           ? 'translate-y-0 bg-[#D01840] text-[#FCFCFC] opacity-100'
@@ -1200,8 +1220,8 @@ export function HomeView({
                       ) : (
                         <Play className="ml-0.5 h-4 w-4 fill-current" />
                       )}
-                    </div>
-                  </div>
+                    </span>
+                  </button>
 
                   {/* Clickable related artist names beneath card */}
                   <div className="mt-2 line-clamp-2 text-left text-[12px] leading-snug text-[#8c8c96]">

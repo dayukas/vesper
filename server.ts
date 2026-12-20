@@ -1174,15 +1174,27 @@ async function createApp() {
     try {
       let resolvedVideoId = validVideoId;
       let resolvedArtist = artist;
+      let matchedSeedTrack: Record<string, unknown> | null = null;
 
       if (!resolvedVideoId) {
         const seedQuery = `${artist} ${title}`.trim();
-        const found = await searchYouTubeMusicSongs(seedQuery, 1);
-        const first = found[0];
-        if (first && typeof first.youtubeVideoId === 'string') {
-          resolvedVideoId = first.youtubeVideoId;
-          if (!resolvedArtist && typeof first.artist === 'string') {
-            resolvedArtist = first.artist;
+        const found = await searchYouTubeMusicSongs(seedQuery, 6);
+        const targetKey = primaryArtistKey(artist);
+        const best =
+          (targetKey
+            ? found.find((candidate) => {
+                const cKey = primaryArtistKey(String(candidate.artist || ''));
+                return (
+                  Boolean(cKey) &&
+                  (cKey === targetKey || cKey.includes(targetKey) || targetKey.includes(cKey))
+                );
+              })
+            : undefined) ?? found[0];
+        if (best && typeof best.youtubeVideoId === 'string') {
+          resolvedVideoId = best.youtubeVideoId;
+          matchedSeedTrack = best;
+          if (!resolvedArtist && typeof best.artist === 'string') {
+            resolvedArtist = best.artist;
           }
         }
       }
@@ -1192,7 +1204,18 @@ async function createApp() {
         return;
       }
 
-      const tracks = await getYouTubeMusicSimilar(resolvedVideoId, limit, resolvedArtist);
+      const rawTracks = await getYouTubeMusicSimilar(resolvedVideoId, limit, resolvedArtist);
+      // When invoked as an Artist Mix (no explicit videoId/title), open with the verified artist seed track
+      let tracks = rawTracks;
+      if (
+        !validVideoId &&
+        !title &&
+        matchedSeedTrack &&
+        typeof matchedSeedTrack.id === 'string' &&
+        !rawTracks.some((t) => t.id === matchedSeedTrack?.id)
+      ) {
+        tracks = [matchedSeedTrack, ...rawTracks].slice(0, limit);
+      }
       const payload = {
         tracks,
         seedVideoId: resolvedVideoId,
@@ -1204,7 +1227,7 @@ async function createApp() {
       }
       res.json(payload);
     } catch {
-      res.status(502).json({
+      res.json({
         tracks: [],
         seedVideoId: validVideoId || null,
         online: false,
@@ -2122,13 +2145,13 @@ async function createApp() {
       const url = `${MUSICBRAINZ_API_BASE}/release-group/?query=${encodeURIComponent(q)}&limit=${limit}&fmt=json`;
       const resp = await fetchMusicBrainzJson(url);
       if (!resp.ok || !resp.data || typeof resp.data !== 'object') {
-        res.status(502).json({ 'release-groups': [] });
+        res.json({ 'release-groups': [], online: false });
         return;
       }
       musicBrainzCache.set(cacheKey, resp.data as Record<string, unknown>);
       res.json(resp.data);
     } catch {
-      res.status(502).json({ 'release-groups': [] });
+      res.json({ 'release-groups': [], online: false });
     }
   });
 
@@ -2149,13 +2172,13 @@ async function createApp() {
         `${MUSICBRAINZ_API_BASE}/release-group/${encodeURIComponent(id)}?inc=releases&fmt=json`
       );
       if (!resp.ok || !resp.data || typeof resp.data !== 'object') {
-        res.status(502).json({ releases: [] });
+        res.json({ releases: [], online: false });
         return;
       }
       musicBrainzCache.set(cacheKey, resp.data as Record<string, unknown>);
       res.json(resp.data);
     } catch {
-      res.status(502).json({ releases: [] });
+      res.json({ releases: [], online: false });
     }
   });
 
@@ -2176,13 +2199,13 @@ async function createApp() {
         `${MUSICBRAINZ_API_BASE}/release/${encodeURIComponent(id)}?inc=recordings+artist-credits&fmt=json`
       );
       if (!resp.ok || !resp.data || typeof resp.data !== 'object') {
-        res.status(502).json({ media: [] });
+        res.json({ media: [], online: false });
         return;
       }
       musicBrainzCache.set(cacheKey, resp.data as Record<string, unknown>);
       res.json(resp.data);
     } catch {
-      res.status(502).json({ media: [] });
+      res.json({ media: [], online: false });
     }
   });
 
@@ -2216,7 +2239,7 @@ async function createApp() {
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
       if (!resp.ok) {
-        res.status(502).json({ results: [], online: false });
+        res.json({ results: [], online: false });
         return;
       }
       const raw = (await resp.json()) as { results?: Array<Record<string, unknown>> };
@@ -2276,7 +2299,7 @@ async function createApp() {
       openverseCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ results: [], online: false });
+      res.json({ results: [], online: false });
     }
   });
 
@@ -2303,7 +2326,7 @@ async function createApp() {
         }
       );
       if (!resp.ok) {
-        res.status(502).json({ releases: [], online: false });
+        res.json({ releases: [], online: false });
         return;
       }
       const raw = (await resp.json()) as { payload?: { releases?: Array<Record<string, unknown>> } };
@@ -2339,7 +2362,7 @@ async function createApp() {
       listenBrainzCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ releases: [], online: false });
+      res.json({ releases: [], online: false });
     }
   });
 
@@ -2374,7 +2397,7 @@ async function createApp() {
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
       if (!resp.ok) {
-        res.status(502).json({ results: [], online: false });
+        res.json({ results: [], online: false });
         return;
       }
       const raw = (await resp.json()) as Array<{
@@ -2464,7 +2487,7 @@ async function createApp() {
       if (results.length > 0) ccmixterCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ results: [], online: false });
+      res.json({ results: [], online: false });
     }
   });
 

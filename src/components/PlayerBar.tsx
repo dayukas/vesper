@@ -196,13 +196,25 @@ export function PlayerBar({
 
   return (
     <footer
-      className="vesper-ambient-bar relative z-30 grid h-[84px] shrink-0 grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] items-center gap-3 border-t border-white/[0.07] px-4 backdrop-blur-md lg:gap-4 lg:px-5"
+      className="vesper-ambient-bar relative z-30 flex h-[76px] shrink-0 items-center justify-between gap-2 border-t border-white/[0.07] px-3 backdrop-blur-md md:grid md:h-[84px] md:grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] md:gap-3 md:px-4 lg:gap-4 lg:px-5"
       aria-label="Audio transport controls"
     >
+      {/* Slim mobile progress line */}
+      {currentTrack && (
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#242428] md:hidden"
+          aria-hidden="true"
+        >
+          <div
+            className="h-full bg-gradient-to-r from-[#D01840] to-[#F06078] transition-[width] duration-150"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      )}
       {/* Dynamic subtle ambient edge glow derived from active track cover art */}
       {currentTrack && (
         <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-[1px] transition-opacity duration-500"
+          className="pointer-events-none absolute inset-x-0 top-0 hidden h-[1px] transition-opacity duration-500 md:block"
           style={{
             opacity: isPlaying ? 0.9 : 0.35,
             background:
@@ -212,7 +224,7 @@ export function PlayerBar({
         />
       )}
       {/* Left: Now Playing Info */}
-      <div className="flex min-w-0 items-center gap-3.5">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5 md:flex-none md:gap-3.5">
         {currentTrack ? (
           <>
             <button
@@ -225,7 +237,7 @@ export function PlayerBar({
               <Artwork
                 artwork={currentTrack.artwork}
                 alt={`${currentTrack.album} cover`}
-                sizeClass="w-[52px] h-[52px]"
+                sizeClass="h-11 w-11 md:h-[52px] md:w-[52px]"
                 roundedClass="rounded-lg"
                 priority
                 targetPx={500}
@@ -285,7 +297,7 @@ export function PlayerBar({
                   </>
                 )}
               </div>
-              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-[#707070]">
+              <div className="mt-0.5 hidden min-w-0 items-center gap-1.5 text-[11px] text-[#707070] sm:flex">
                 <SourceTag source={currentTrack.source} playable={currentTrack.playable} className="shrink-0" />
                 {currentTrack.formatLabel && (() => {
                   const cleanedFormat = currentTrack.formatLabel
@@ -306,7 +318,7 @@ export function PlayerBar({
               onClick={onToggleLike}
               aria-label={isLiked ? `Remove ${currentTrack.title} from Favorites` : `Add ${currentTrack.title} to Favorites`}
               aria-pressed={isLiked}
-              className={`ml-1 shrink-0 rounded-full p-2 transition-colors ${
+              className={`ml-0.5 shrink-0 rounded-full p-1.5 transition-colors md:ml-1 md:p-2 ${
                 isLiked
                   ? 'text-[#F06078] hover:bg-[#242428]'
                   : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
@@ -321,8 +333,8 @@ export function PlayerBar({
       </div>
 
       {/* Center: Transport & Scrub Bar */}
-      <div className="flex flex-col items-center gap-1.5">
-        <div className="flex items-center gap-3">
+      <div className="flex shrink-0 flex-col items-center gap-1.5 md:shrink">
+        <div className="flex items-center gap-1 md:gap-3">
           <button
             type="button"
             onClick={onToggleSmartShuffle}
@@ -345,7 +357,7 @@ export function PlayerBar({
                 ? 'Enable true random shuffle'
                 : 'Enable smart shuffle'
             }
-            className={`relative rounded-full p-2 transition-colors ${
+            className={`relative hidden rounded-full p-2 transition-colors md:inline-flex ${
               smartShuffle
                 ? 'text-[#F06078] hover:bg-[#242428]'
                 : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
@@ -365,7 +377,7 @@ export function PlayerBar({
             onClick={onPrev}
             disabled={!currentTrack}
             aria-label="Previous track"
-            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35"
+            className="hidden rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35 sm:inline-flex"
           >
             <SkipBack className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
           </button>
@@ -375,7 +387,7 @@ export function PlayerBar({
             onClick={onTogglePlay}
             disabled={!currentTrack}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className={`flex h-10 w-10 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 ${
+            className={`flex h-9 w-9 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 md:h-10 md:w-10 ${
               isPlaying ? 'shadow-[0_0_20px_rgba(240,96,120,0.45)]' : ''
             }`}
           >
@@ -401,7 +413,7 @@ export function PlayerBar({
             onClick={onCycleRepeat}
             title={`Repeat: ${repeatMode}`}
             aria-label={`Repeat mode ${repeatMode}`}
-            className={`relative rounded-full p-2 transition-colors ${
+            className={`relative hidden rounded-full p-2 transition-colors md:inline-flex ${
               repeatMode !== 'off'
                 ? 'text-[#F06078] hover:bg-[#242428]'
                 : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
@@ -422,7 +434,7 @@ export function PlayerBar({
         </div>
 
         {/* Progress / Scrub Bar */}
-        <div className="flex w-full items-center gap-2.5">
+        <div className="hidden w-full items-center gap-2.5 md:flex">
           <span className="w-10 text-right font-mono text-[11px] text-[#707070] tabular-nums">
             {isLive ? 'LIVE' : formatTime(currentTimeSec)}
           </span>
@@ -483,7 +495,7 @@ export function PlayerBar({
       </div>
 
       {/* Right: Autoplay, Video Toggle, Lyrics, Queue, EQ, Volume */}
-      <div className="relative flex items-center justify-end gap-1.5">
+      <div className="relative flex shrink-0 items-center justify-end gap-0.5 md:gap-1.5">
         {onToggleAutoplay && (
           <button
             type="button"
@@ -491,7 +503,7 @@ export function PlayerBar({
             aria-pressed={autoplay}
             aria-label={autoplay ? 'Disable infinite autoplay' : 'Enable infinite autoplay'}
             title={autoplay ? 'Infinite Autoplay On (plays similar tracks when queue ends)' : 'Infinite Autoplay Off'}
-            className={`relative rounded-full p-2 transition-colors ${
+            className={`relative hidden rounded-full p-2 transition-colors md:inline-flex ${
               autoplay
                 ? 'text-[#F06078] hover:bg-[#242428]'
                 : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
@@ -522,7 +534,7 @@ export function PlayerBar({
                 ? 'Hide video (audio keeps playing)'
                 : 'Show video mini-player'
             }
-            className={`rounded-full p-2 transition-colors ${
+            className={`hidden rounded-full p-2 transition-colors sm:inline-flex ${
               videoMiniPlayerOpen
                 ? 'bg-[#242428] text-[#F06078]'
                 : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
@@ -541,7 +553,7 @@ export function PlayerBar({
           onClick={() => onToggleRightPanel('now_playing')}
           aria-label="Show now playing view"
           title="Now playing view"
-          className={`rounded-full p-2 transition-colors ${
+          className={`hidden rounded-full p-2 transition-colors md:inline-flex ${
             rightPanelOpen && rightPanelTab === 'now_playing'
               ? 'bg-[#242428] text-[#F06078]'
               : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
@@ -578,7 +590,7 @@ export function PlayerBar({
           <ListMusic className="h-4 w-4" aria-hidden="true" />
         </button>
 
-        <div ref={popoversRef} className="flex items-center gap-1.5">
+        <div ref={popoversRef} className="hidden items-center gap-1.5 md:flex">
         {onSetSleepMinutes &&
           onSetSleepEndOfTrack &&
           onSetPlaybackRate &&
@@ -666,7 +678,7 @@ export function PlayerBar({
         </div>
         </div>
 
-        <div className="ml-1 flex items-center gap-2">
+        <div className="ml-1 hidden items-center gap-2 md:flex">
           <button
             type="button"
             onClick={onToggleMute}

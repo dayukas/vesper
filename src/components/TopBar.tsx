@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FolderPlus,
+  Menu,
   Search,
   Users,
   X,
@@ -18,6 +19,7 @@ interface TopBarProps {
   onSearchSubmit: (q: string) => void;
   onSearchFocus?: () => void;
   onOpenAddLocal: () => void;
+  onOpenMobileMenu?: () => void;
   partyActive?: boolean;
   partyMemberCount?: number;
   onToggleParty?: () => void;
@@ -33,6 +35,7 @@ export function TopBar({
   onSearchSubmit,
   onSearchFocus,
   onOpenAddLocal,
+  onOpenMobileMenu,
   partyActive = false,
   partyMemberCount = 0,
   onToggleParty,
@@ -51,10 +54,21 @@ export function TopBar({
   }, []);
 
   return (
-    <header className="relative z-20 flex h-[64px] shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-[#09090E]/92 px-4 backdrop-blur-md lg:gap-5 lg:px-6">
-      {/* Left: History Navigation + Instant Search */}
-      <div className="flex min-w-0 flex-1 items-center gap-2.5 lg:gap-4">
-        <div className="flex shrink-0 items-center gap-1.5">
+    <header className="relative z-20 flex h-[64px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] bg-[#09090E]/92 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:gap-5 lg:px-6">
+      {/* Left: Mobile Menu + History Navigation + Instant Search */}
+      <div className="flex min-w-0 flex-1 items-center gap-2 lg:gap-4">
+        {onOpenMobileMenu && (
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            aria-label="Open navigation menu"
+            title="Menu"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/[0.06] bg-[#16161b] text-[#FCFCFC] transition-colors hover:bg-[#242428] md:hidden"
+          >
+            <Menu className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
+        <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
           <button
             type="button"
             onClick={onGoBack}
@@ -80,7 +94,7 @@ export function TopBar({
             e.preventDefault();
             onSearchSubmit(searchQuery);
           }}
-          className="relative min-w-[150px] max-w-[520px] flex-1"
+          className="relative min-w-0 max-w-[520px] flex-1"
           role="search"
         >
           <label htmlFor="vesper-global-search" className="sr-only">

@@ -173,6 +173,7 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   );
   const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('now_playing');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Playback state
   const [queueIds, setQueueIds] = useState<string[]>([]);
@@ -571,6 +572,7 @@ export default function App() {
 
   // Navigation helpers
   const navigate = useCallback((nextRoute: NavRoute) => {
+    setMobileSidebarOpen(false);
     setHistory((prev) => {
       const sliced = prev.slice(0, historyIndex + 1);
       return [...sliced, nextRoute];
@@ -2491,12 +2493,29 @@ export default function App() {
           tracks={tracks}
           playlists={playlists}
           likedCount={likedTrackIds.size}
+          mobileOpen={mobileSidebarOpen}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
           onNavigate={navigate}
-          onOpenImportCsv={() => setImportModalTab('csv')}
-          onOpenPasteSpotifyLink={() => setImportModalTab('link')}
-          onOpenCreatePlaylist={() => setCreatePlaylistOpen(true)}
-          onOpenAddLocal={() => setAddLocalOpen(true)}
-          onDeletePlaylist={requestDeletePlaylist}
+          onOpenImportCsv={() => {
+            setMobileSidebarOpen(false);
+            setImportModalTab('csv');
+          }}
+          onOpenPasteSpotifyLink={() => {
+            setMobileSidebarOpen(false);
+            setImportModalTab('link');
+          }}
+          onOpenCreatePlaylist={() => {
+            setMobileSidebarOpen(false);
+            setCreatePlaylistOpen(true);
+          }}
+          onOpenAddLocal={() => {
+            setMobileSidebarOpen(false);
+            setAddLocalOpen(true);
+          }}
+          onDeletePlaylist={(playlistId) => {
+            setMobileSidebarOpen(false);
+            requestDeletePlaylist(playlistId);
+          }}
         />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -2510,6 +2529,7 @@ export default function App() {
             onSearchSubmit={handleSearchSubmit}
             onSearchFocus={handleSearchFocus}
             onOpenAddLocal={() => setAddLocalOpen(true)}
+            onOpenMobileMenu={() => setMobileSidebarOpen(true)}
             partyActive={Boolean(partyRoom)}
             partyMemberCount={partyRoom?.members.length ?? 0}
             onToggleParty={() => setPartyOpen((prev) => !prev)}

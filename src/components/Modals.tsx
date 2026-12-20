@@ -1015,7 +1015,7 @@ export function SpotifyHandoffModal({
 
         <div className="space-y-4 px-6 py-5">
           <p className="text-[13px] leading-relaxed text-[#B8B8C0]">
-            This imported track isn&apos;t matched to a local file or authorized Audius stream yet. You can launch it directly in the official Spotify app or web player.
+            This imported track isn&apos;t matched to a local file or playable online stream yet. You can launch it directly in the official Spotify app or web player.
           </p>
 
           <div className="rounded-xl border border-[#242428] bg-[#141418] p-4">
@@ -1067,7 +1067,7 @@ export function SpotifyHandoffModal({
                 className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[#28282C] bg-[#18181f] text-[13px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#242428]"
               >
                 <Link2 className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
-                <span>Search on Audius / Link Local File</span>
+                <span>Search Online / Link Local File</span>
               </button>
             )}
             <button

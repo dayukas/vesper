@@ -515,9 +515,46 @@ export function formatPlaylistSpotlightSubtitle(
   return '';
 }
 
+const NON_ARTIST_CREDITS = new Set([
+  'youtube music',
+  'youtube',
+  'various artists',
+  'unknown artist',
+  'independent artist',
+  'colors',
+  'colorsxstudios',
+  'vevo',
+  'spotify',
+  'deezer',
+  'soundcloud',
+  'audius',
+  'jamendo',
+  'netflix',
+  'disney',
+  'pixar',
+  'marvel',
+  'warner bros',
+  'universal music',
+  'sony music',
+]);
+
+const NON_ARTIST_CREDIT_RE =
+  /(?:^[$@#]|\b(?:topic|vevo|soundtrack|original\s+score|motion\s+picture|grand\s+theft\s+auto|video\s+game|official\s+channel|playlists?|compilation|podcast)\b)/i;
+
+export function isNonArtistCredit(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length < 2) return true;
+  if (NON_ARTIST_CREDIT_RE.test(trimmed)) return true;
+  const key = normalizeText(trimmed);
+  if (!key || key.length < 2) return true;
+  if (NON_ARTIST_CREDITS.has(key)) return true;
+  if (isDemoArtistName(trimmed)) return true;
+  return false;
+}
+
 /**
  * Extracts distinct related artist names from a list of similar tracks,
- * excluding the seed artist itself.
+ * excluding the seed artist itself and generic channel/soundtrack credits.
  */
 export function extractRelatedArtistNames(
   seedArtist: string,
@@ -534,7 +571,7 @@ export function extractRelatedArtistNames(
       const key = normalizeText(part);
       if (!key || key.length < 2) continue;
       if (key === seedKey || key === seedFullKey) continue;
-      if (isDemoArtistName(part)) continue;
+      if (isNonArtistCredit(part)) continue;
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(part);

@@ -21,7 +21,13 @@ import {
   parseCcMixterDurationSec,
 } from '../services/ccmixterService';
 import { createListenBrainzService } from '../services/listenBrainzService';
-import { pickTopResult, rankAndDeduplicateAlbums, rankAndDeduplicateTracks } from '../services/unifiedSearchService';
+import {
+  deriveArtists,
+  isValidSearchArtistName,
+  pickTopResult,
+  rankAndDeduplicateAlbums,
+  rankAndDeduplicateTracks,
+} from '../services/unifiedSearchService';
 import { clampAmbientRgb, getAmbientRgbFromArtwork } from './accentColor';
 import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './autoplay';
 import { buildBackupPayload, parseAndValidateBackup } from './backup';
@@ -41,6 +47,7 @@ import {
   formatPlaylistSpotlightSubtitle,
   getTasteMatchReason,
   getTasteRecommendations,
+  isNonArtistCredit,
   splitArtistNames,
 } from './taste';
 import {
@@ -2344,7 +2351,41 @@ test('partySync helpers validate room codes, compute synced positions, filter un
   assert.equal(extractPartyCodeFromSearch('?other=1'), null);
 });
 
+test('isNonArtistCredit & isValidSearchArtistName strip platform, soundtrack, and ticker noise from mixes and search', () => {
+  assert.equal(isNonArtistCredit('YouTube Music'), true);
+  assert.equal(isNonArtistCredit('COLORS'), true);
+  assert.equal(isNonArtistCredit('Grand Theft Auto VI'), true);
+  assert.equal(isNonArtistCredit('Various Artists'), true);
+  assert.equal(isNonArtistCredit('$TOKEN'), true);
+  assert.equal(isNonArtistCredit('Daft Punk'), false);
+  assert.equal(isNonArtistCredit('Justice'), false);
 
+  const mixTracks: Track[] = [
+    makeTrack({ id: 'm1', title: 'Song 1', artist: 'YouTube Music', source: 'youtube' }),
+    makeTrack({ id: 'm2', title: 'Song 2', artist: 'COLORS', source: 'youtube' }),
+    makeTrack({ id: 'm3', title: 'Song 3', artist: 'Grand Theft Auto VI', source: 'youtube' }),
+    makeTrack({ id: 'm4', title: 'Song 4', artist: 'The Weeknd', source: 'youtube' }),
+    makeTrack({ id: 'm5', title: 'Song 5', artist: 'Daft Punk, Pharrell Williams', source: 'youtube' }),
+    makeTrack({ id: 'm6', title: 'Song 6', artist: 'Kavinsky', source: 'youtube' }),
+  ];
+  const related = extractRelatedArtistNames('Daft Punk', mixTracks, 4);
+  assert.deepEqual(related, ['The Weeknd', 'Pharrell Williams', 'Kavinsky']);
 
+  assert.equal(isValidSearchArtistName('$DAFTPUNK FanToken'), false);
+  assert.equal(isValidSearchArtistName('YouTube Music'), false);
+  assert.equal(isValidSearchArtistName('Unknown Artist'), false);
+  assert.equal(isValidSearchArtistName('Independent Artist'), false);
+  assert.equal(isValidSearchArtistName('Daft Punk'), true);
 
+  const searchTracks: Track[] = [
+    makeTrack({ id: 's1', title: 'Airdrop Promo', artist: '$DAFTPUNK FanToken', source: 'audius' }),
+    makeTrack({ id: 's2', title: 'Get Lucky', artist: 'Daft Punk', source: 'youtube' }),
+    makeTrack({ id: 's3', title: 'Mix Upload', artist: 'YouTube Music', source: 'youtube' }),
+  ];
+  const derived = deriveArtists(searchTracks, [], 'Daft Punk', null);
+  assert.deepEqual(
+    derived.map((a) => a.name),
+    ['Daft Punk']
+  );
+});
 

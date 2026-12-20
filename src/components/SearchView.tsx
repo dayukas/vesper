@@ -214,22 +214,14 @@ export function SearchView({
               {globalHits.slice(0, 8).map((track, idx) => {
                 const isCurrent = track.id === currentTrackId;
                 return (
-                  <div
+                  <button
                     key={track.id}
+                    type="button"
                     onClick={() => {
                       if (isCurrent) onTogglePlay();
                       else onPlayTrack(track, globalHits, 'Global Top Hits');
                     }}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        if (isCurrent) onTogglePlay();
-                        else onPlayTrack(track, globalHits, 'Global Top Hits');
-                      }
-                    }}
-                    className={`group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 transition-colors ${
+                    className={`group flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
                       isCurrent ? 'bg-[#1d1217]' : 'bg-[#0e0e13] hover:bg-[#17171f]'
                     }`}
                   >
@@ -240,7 +232,7 @@ export function SearchView({
                     >
                       {idx + 1}
                     </span>
-                    <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md">
+                    <span className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md">
                       <Artwork
                         artwork={track.artwork}
                         alt={track.title}
@@ -258,21 +250,21 @@ export function SearchView({
                           <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                         )}
                       </span>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p
-                        className={`truncate text-[13.5px] font-medium ${
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span
+                        className={`block truncate text-[13.5px] font-medium ${
                           isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                         }`}
                       >
                         {track.title}
-                      </p>
-                      <p className="truncate text-[12px] text-[#808088]">{track.artist}</p>
-                    </div>
+                      </span>
+                      <span className="block truncate text-[12px] text-[#808088]">{track.artist}</span>
+                    </span>
                     <span className="font-mono text-[11.5px] text-[#707078] tabular-nums">
                       {formatTime(track.fullDurationSec ?? track.durationSec)}
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -413,26 +405,24 @@ export function SearchView({
       );
       const firstTrack = artistTracks.find((t) => t.playable) ?? visibleTracks.find((t) => t.playable);
       return (
-        <div
-          onClick={() => onNavigate({ view: 'artist', artistName: artist.name })}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onNavigate({ view: 'artist', artistName: artist.name });
-            }
-          }}
-          className="group relative flex min-h-[212px] flex-1 cursor-pointer flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
-        >
-          <ArtistAvatar
-            src={artist.imageUrl}
-            alt={artist.name}
-            sizeClass="h-[108px] w-[108px] shadow-xl"
-            iconClass="h-11 w-11"
+        <div className="group relative flex min-h-[212px] flex-1 flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]">
+          <button
+            type="button"
+            onClick={() => onNavigate({ view: 'artist', artistName: artist.name })}
+            aria-label={`Open artist ${artist.name}`}
+            className="absolute inset-0 z-0 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
           />
 
-          <div className="mt-5 min-w-0 pr-14">
+          <div className="pointer-events-none relative z-10">
+            <ArtistAvatar
+              src={artist.imageUrl}
+              alt={artist.name}
+              sizeClass="h-[108px] w-[108px] shadow-xl"
+              iconClass="h-11 w-11"
+            />
+          </div>
+
+          <div className="pointer-events-none relative z-10 mt-5 min-w-0 pr-14">
             <h3 className="truncate font-display text-[28px] font-bold leading-tight tracking-tight text-[#FCFCFC]">
               {artist.name}
             </h3>
@@ -446,12 +436,11 @@ export function SearchView({
           {firstTrack && (
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onPlayTrack(firstTrack, artistTracks.length > 0 ? artistTracks : visibleTracks, artist.name);
-              }}
+              onClick={() =>
+                onPlayTrack(firstTrack, artistTracks.length > 0 ? artistTracks : visibleTracks, artist.name)
+              }
               aria-label={`Play ${artist.name}`}
-              className="absolute right-5 bottom-5 flex h-12 w-12 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] shadow-[0_8px_24px_rgba(208,24,64,0.45)] transition-transform duration-150 hover:scale-105 hover:bg-[#e01e4a]"
+              className="absolute right-5 bottom-5 z-20 flex h-12 w-12 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] shadow-[0_8px_24px_rgba(208,24,64,0.45)] transition-transform duration-150 hover:scale-105 hover:bg-[#e01e4a]"
             >
               <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
             </button>
@@ -463,19 +452,14 @@ export function SearchView({
     if (topResult.kind === 'album') {
       const alb = topResult.album;
       return (
-        <div
-          onClick={() => onOpenAlbum(alb)}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onOpenAlbum(alb);
-            }
-          }}
-          className="group relative flex min-h-[212px] flex-1 cursor-pointer flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
-        >
-          <div className="h-[96px] w-[96px] overflow-hidden rounded-xl shadow-xl">
+        <div className="group relative flex min-h-[212px] flex-1 flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]">
+          <button
+            type="button"
+            onClick={() => onOpenAlbum(alb)}
+            aria-label={`Open album ${alb.title}`}
+            className="absolute inset-0 z-0 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+          />
+          <div className="pointer-events-none relative z-10 h-[96px] w-[96px] overflow-hidden rounded-xl shadow-xl">
             <Artwork
               artwork={{
                 imageUrl: alb.coverUrl,
@@ -489,7 +473,7 @@ export function SearchView({
               priority
             />
           </div>
-          <div className="mt-5 min-w-0 pr-14">
+          <div className="pointer-events-none relative z-10 mt-5 min-w-0 pr-14">
             <h3 className="truncate font-display text-[26px] font-bold leading-tight tracking-tight text-[#FCFCFC]">
               {alb.title}
             </h3>
@@ -500,12 +484,9 @@ export function SearchView({
           </div>
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenAlbum(alb);
-            }}
-            aria-label={`Open album ${alb.title}`}
-            className="absolute right-5 bottom-5 flex h-12 w-12 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] shadow-[0_8px_24px_rgba(208,24,64,0.45)] transition-transform duration-150 hover:scale-105 hover:bg-[#e01e4a]"
+            onClick={() => onOpenAlbum(alb)}
+            aria-label={`Browse tracks on ${alb.title}`}
+            className="absolute right-5 bottom-5 z-20 flex h-12 w-12 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] shadow-[0_8px_24px_rgba(208,24,64,0.45)] transition-transform duration-150 hover:scale-105 hover:bg-[#e01e4a]"
           >
             <Disc3 className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -517,23 +498,17 @@ export function SearchView({
     const isCurrent = tr.id === currentTrackId;
     const showPause = isCurrent && isPlaying;
     return (
-      <div
-        onClick={() => {
-          if (isCurrent) onTogglePlay();
-          else onPlayTrack(tr, visibleTracks, contextLabel);
-        }}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
+      <div className="group relative flex min-h-[212px] flex-1 flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]">
+        <button
+          type="button"
+          onClick={() => {
             if (isCurrent) onTogglePlay();
             else onPlayTrack(tr, visibleTracks, contextLabel);
-          }
-        }}
-        className="group relative flex min-h-[212px] flex-1 cursor-pointer flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
-      >
-        <div className="h-[96px] w-[96px] overflow-hidden rounded-xl shadow-xl">
+          }}
+          aria-label={showPause ? `Pause ${tr.title}` : `Play ${tr.title}`}
+          className="absolute inset-0 z-0 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+        />
+        <div className="pointer-events-none relative z-10 h-[96px] w-[96px] overflow-hidden rounded-xl shadow-xl">
           <Artwork
             artwork={tr.artwork}
             alt={tr.title}
@@ -542,7 +517,7 @@ export function SearchView({
             priority
           />
         </div>
-        <div className="mt-5 min-w-0 pr-14">
+        <div className="pointer-events-none relative z-10 mt-5 min-w-0 pr-14">
           <h3 className="truncate font-display text-[26px] font-bold leading-tight tracking-tight text-[#FCFCFC]">
             {formatDisplayTitle(tr.title, tr.artist)}
           </h3>
@@ -553,11 +528,8 @@ export function SearchView({
             <span>·</span>
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onNavigate({ view: 'artist', artistName: tr.artist });
-              }}
-              className="truncate hover:text-[#FCFCFC] hover:underline"
+              onClick={() => onNavigate({ view: 'artist', artistName: tr.artist })}
+              className="pointer-events-auto relative z-20 truncate hover:text-[#FCFCFC] hover:underline"
             >
               {formatDisplayArtist(tr.artist)}
             </button>
@@ -565,13 +537,12 @@ export function SearchView({
         </div>
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
+          onClick={() => {
             if (isCurrent) onTogglePlay();
             else onPlayTrack(tr, visibleTracks, contextLabel);
           }}
-          aria-label={showPause ? `Pause ${tr.title}` : `Play ${tr.title}`}
-          className="absolute right-5 bottom-5 flex h-12 w-12 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] shadow-[0_8px_24px_rgba(208,24,64,0.45)] transition-transform duration-150 hover:scale-105 hover:bg-[#e01e4a]"
+          aria-label={showPause ? `Pause ${tr.title} track` : `Play ${tr.title} track`}
+          className="absolute right-5 bottom-5 z-20 flex h-12 w-12 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] shadow-[0_8px_24px_rgba(208,24,64,0.45)] transition-transform duration-150 hover:scale-105 hover:bg-[#e01e4a]"
         >
           {showPause ? (
             <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
@@ -764,24 +735,25 @@ export function SearchView({
                           return (
                             <div
                               key={track.id}
-                              onClick={() => {
-                                if (isCurrent) onTogglePlay();
-                                else onPlayTrack(track, visibleTracks, contextLabel);
-                              }}
-                              role="button"
-                              tabIndex={0}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  if (isCurrent) onTogglePlay();
-                                  else onPlayTrack(track, visibleTracks, contextLabel);
-                                }
-                              }}
-                              className={`group flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 transition-colors ${
+                              className={`group relative flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors ${
                                 isCurrent ? 'bg-[#1d1217]' : 'hover:bg-white/[0.04]'
                               }`}
                             >
-                              <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isCurrent) onTogglePlay();
+                                  else onPlayTrack(track, visibleTracks, contextLabel);
+                                }}
+                                aria-label={
+                                  isCurrent && isPlaying
+                                    ? `Pause ${formatDisplayTitle(track.title, track.artist)}`
+                                    : `Play ${formatDisplayTitle(track.title, track.artist)}`
+                                }
+                                className="absolute inset-0 z-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                              />
+
+                              <div className="pointer-events-none relative z-10 h-11 w-11 shrink-0 overflow-hidden rounded-md">
                                 <Artwork
                                   artwork={track.artwork}
                                   alt={track.title}
@@ -803,7 +775,7 @@ export function SearchView({
                                 </span>
                               </div>
 
-                              <div className="min-w-0 flex-1">
+                              <div className="pointer-events-none relative z-10 min-w-0 flex-1">
                                 <p
                                   className={`truncate text-[14px] font-medium ${
                                     isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
@@ -814,11 +786,8 @@ export function SearchView({
                                 <div className="mt-0.5 flex items-center gap-2 text-[12px] text-[#858590]">
                                   <button
                                     type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onNavigate({ view: 'artist', artistName: track.artist });
-                                    }}
-                                    className="truncate hover:text-[#FCFCFC] hover:underline"
+                                    onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
+                                    className="pointer-events-auto relative z-20 truncate hover:text-[#FCFCFC] hover:underline"
                                   >
                                     {formatDisplayArtist(track.artist)}
                                   </button>
@@ -830,39 +799,33 @@ export function SearchView({
                                 </div>
                               </div>
 
-                              <div className="hidden items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 sm:flex">
+                              <div className="pointer-events-none relative z-10 hidden items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 sm:flex">
                                 <SourceTag source={track.source} playable={track.playable} className="mr-3 text-[11px]" />
                               </div>
 
-                              <div className="flex shrink-0 items-center gap-1">
+                              <div className="relative z-20 flex shrink-0 items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onToggleLike(track.id);
-                                  }}
+                                  onClick={() => onToggleLike(track.id)}
                                   aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
                                   className={`rounded-full p-1.5 transition-opacity ${
                                     liked
                                       ? 'text-[#F06078] opacity-100'
-                                      : 'text-[#808088] opacity-0 hover:text-[#FCFCFC] group-hover:opacity-100'
+                                      : 'text-[#808088] opacity-0 hover:text-[#FCFCFC] group-hover:opacity-100 focus-visible:opacity-100'
                                   }`}
                                 >
                                   <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onPlayNext(track.id);
-                                  }}
+                                  onClick={() => onPlayNext(track.id)}
                                   aria-label={`Play ${track.title} next`}
                                   title="Play next"
-                                  className="rounded-full p-1.5 text-[#808088] opacity-0 transition-opacity hover:text-[#FCFCFC] group-hover:opacity-100"
+                                  className="rounded-full p-1.5 text-[#808088] opacity-0 transition-opacity hover:text-[#FCFCFC] group-hover:opacity-100 focus-visible:opacity-100"
                                 >
                                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
-                                <span className="w-10 text-right font-mono text-[12px] text-[#808088] tabular-nums">
+                                <span className="pointer-events-none w-10 text-right font-mono text-[12px] text-[#808088] tabular-nums">
                                   {formatTime(track.durationSec)}
                                 </span>
                               </div>
