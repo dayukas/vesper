@@ -442,29 +442,6 @@ test('getCacheShardBucket produces 2-char hex shards and formatCacheSize formats
   assert.equal(formatCacheSize({ entries: 9, usedBytes: 2 * 1024 * 1024, usedMb: 2.0, activeBuckets: 9, totalBuckets: 256 }), '2.00 MB');
 });
 
-test('searchRadioStations sends lastcheckok=1 to skip broken stations', async () => {
-  const service = createOnlineStreamingService();
-  service.clearCache();
-  const origFetch = globalThis.fetch;
-  let requestedUrl = '';
-  globalThis.fetch = (async (input: URL | RequestInfo) => {
-    requestedUrl = String(input);
-    return new Response(JSON.stringify([]), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }) as typeof fetch;
-
-  try {
-    await service.searchRadioStations({ tag: 'ambient', limit: 5 });
-    assert.match(requestedUrl, /lastcheckok=1/);
-    assert.match(requestedUrl, /hidebroken=true/);
-  } finally {
-    globalThis.fetch = origFetch;
-    service.clearCache();
-  }
-});
-
 test('searchWithFallback cascades YouTube -> Audius -> Jamendo -> Deezer cleanly', async () => {
   const service = createOnlineStreamingService();
   service.clearCache();
@@ -2072,6 +2049,52 @@ test('getUserShowcasePlaylists returns only user-created or imported playlists',
     getUserShowcasePlaylists([seeded, importedOne, customTwo]).map((p) => p.name),
     ['Deaduo', 'Late Drive']
   );
+});
+
+test('trackMatcher resolves OST/edition tracks with artist-in-title and rejects covers/loops', () => {
+  const row = {
+    trackName: 'Futari No Kimochi - Original',
+    artistNames: 'Kaoru Wada, Innuyasha',
+    albumName: 'Inuyasha OST',
+    durationMs: 159000,
+  };
+  const candidates: Track[] = [
+    makeTrack({
+      id: 'yt-bad-loop',
+      title: 'Sad Inuyasha OST - Futari No Kimochi (1 Hour Version)',
+      artist: 'AnimeMix',
+      durationSec: 3600,
+      source: 'youtube',
+      playable: true,
+    }),
+    makeTrack({
+      id: 'yt-bad-violin',
+      title: 'InuYasha - Futari No Kimochi (Violin)',
+      artist: 'ViolinCover',
+      durationSec: 159,
+      source: 'youtube',
+      playable: true,
+    }),
+    makeTrack({
+      id: 'yt-bad-slowed',
+      title: 'Kaoru Wada - Futari No Kimochi (Slowed + Reverb)',
+      artist: 'Phantom',
+      durationSec: 201,
+      source: 'youtube',
+      playable: true,
+    }),
+    makeTrack({
+      id: 'yt-good',
+      title: 'Futari No Kimochi - Kaoru Wada (Inuyasha OST)',
+      artist: 'Amazing Music',
+      durationSec: 156,
+      source: 'youtube',
+      playable: true,
+    }),
+  ];
+
+  const hit = matchRowToCatalog(row, candidates, { includeExtendedSources: true });
+  assert.equal(hit.matchedTrack?.id, 'yt-good');
 });
 
 

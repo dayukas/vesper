@@ -6,7 +6,6 @@ export interface ProviderStatus {
   youtube: boolean;
   jamendo: boolean;
   audius: boolean;
-  radioBrowser: boolean;
   internetArchive?: boolean;
   deezer: boolean;
   itunes?: boolean;

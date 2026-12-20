@@ -45,11 +45,12 @@ const UNWANTED_VARIANT_PATTERNS: Array<{ token: string; regex: RegExp }> = [
   { token: 'cover', regex: /\bcover\b/i },
   { token: 'reaction', regex: /\breaction\b/i },
   { token: 'tutorial', regex: /\btutorial\b/i },
-  { token: 'loop', regex: /\b(?:1\s*hour|10\s*hours?|hour\s*loop|extended\s*loop)\b/i },
+  { token: 'loop', regex: /\b(?:1\s*hour|10\s*hours?|hour\s*loop|extended\s*loop|extended)\b/i },
   { token: 'teaser', regex: /\b(?:teaser|trailer|snippet|preview)\b/i },
   { token: 'live', regex: /\blive\s+(?:at|from|in|on)\b|\(live\)|\[live\]/i },
   { token: 'remix', regex: /\bremix\b/i },
   { token: 'acoustic', regex: /\bacoustic\b/i },
+  { token: 'fingerstyle', regex: /\b(?:fingerstyle|violin\s*cover|viol[ií]n|piano\s*cover|guitar\s*cover|flute\s*cover|music\s*box|lullaby)\b/i },
 ];
 
 const SOURCE_PRIORITY_BONUS: Record<string, number> = {
@@ -83,17 +84,25 @@ export function clearFullTrackResolverCache(): void {
 }
 
 /**
+ * Strips edition tags like "- Original", "(Remastered)", "(feat. ...)", and
+ * video labels so searches hit the real recording reliably.
+ */
+export function getCleanTitleOnly(title: string): string {
+  return (title || '')
+    .replace(/\s*[\(\[][^)\]]*(?:remaster(?:ed)?|deluxe|bonus|edition|explicit|clean|official\s*(?:music\s*)?(?:video|audio)|lyric(?:s)?(?:\s*video)?|hd|4k|hq|visualizer|mv|mono|stereo|anniversary|album\s*version|radio\s*edit|single\s*version|original(?:\s+soundtrack|\s+mix|\s+version)?|from\s+)[^)\]]*[\)\]]/gi, '')
+    .replace(/\s*[\(\[](?:feat\.?|ft\.?|with)\s+[^)\]]+[\)\]]/gi, '')
+    .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/gi, '')
+    .replace(/\s+[-—–]\s*(?:original(?:\s+mix|\s+version|\s+soundtrack)?|remaster(?:ed)?(?:\s+\d{4})?|\d{4}\s+remaster(?:ed)?|single\s*version|album\s*version|radio\s*edit|theme|ost).*$/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
  * Strips edition tags, video labels, and featured artist noise so cross-source
  * search hits the official studio recording reliably.
  */
 export function buildCleanResolverQuery(title: string, artist: string): string {
-  const cleanTitle = (title || '')
-    .replace(/\s*[\(\[][^)\]]*(?:remaster(?:ed)?|deluxe|bonus|edition|explicit|clean|official\s*(?:music\s*)?(?:video|audio)|lyric(?:s)?(?:\s*video)?|hd|4k|hq|visualizer|mv|mono|stereo|anniversary|album\s*version|radio\s*edit|single\s*version)[^)\]]*[\)\]]/gi, '')
-    .replace(/\s*[\(\[](?:feat\.?|ft\.?|with)\s+[^)\]]+[\)\]]/gi, '')
-    .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/gi, '')
-    .replace(/\s+-\s*(?:remaster(?:ed)?(?:\s+\d{4})?|\d{4}\s+remaster(?:ed)?|single\s*version|album\s*version|radio\s*edit).*$/gi, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  const cleanTitle = getCleanTitleOnly(title);
 
   const primaryArtist = (artist || '')
     .split(/\s*(?:,|&|;|\/|\bx\b|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*/i)[0]
@@ -124,11 +133,7 @@ export function getTargetFullDurationSec(target: FullTrackTarget): number | null
 }
 
 function getCoreTitle(raw: string): string {
-  return normalizeText(
-    (raw || '')
-      .replace(/\s*[\(\[][^)\]]*(?:remaster(?:ed)?|deluxe|official|lyric|audio|video|hd|4k|hq|visualizer|explicit|clean|single|album|edition|feat\.?|ft\.?)[^)\]]*[\)\]]/gi, '')
-      .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/gi, '')
-  );
+  return normalizeText(getCleanTitleOnly(raw));
 }
 
 function tokenOverlap(a: string, b: string): number {
@@ -223,9 +228,15 @@ export function pickBestFullTrackMatch(
       else continue;
     }
 
-    // Artist matching (also check if artist appears in YouTube-style title)
+    // Artist matching (check all listed artists & YouTube-style titles/subtitles)
+    const allTargetArtists = (target.artist || '')
+      .split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b)\s*/i)
+      .map((a) => normalizeText(a))
+      .filter((a) => a.length >= 2);
+    const candCombined = `${candNormArtist} ${candNormTitle} ${normalizeText(cand.subtitle || '')}`;
+
     let artistScore = 0;
-    if (targetArtistPrimary) {
+    if (allTargetArtists.length > 0) {
       if (candNormArtist === targetArtistPrimary) {
         artistScore = 34;
       } else if (
@@ -233,12 +244,19 @@ export function pickBestFullTrackMatch(
         targetArtistPrimary.includes(candNormArtist)
       ) {
         artistScore = 28;
-      } else if (candNormTitle.includes(targetArtistPrimary)) {
-        artistScore = 20;
+      } else if (allTargetArtists.some((a) => candCombined.includes(a))) {
+        artistScore = 24;
       } else if (tokenOverlap(targetArtistPrimary, candNormArtist) >= 0.6) {
         artistScore = 22;
+      } else if (
+        targetFullDur &&
+        cand.durationSec > 45 &&
+        Math.abs(cand.durationSec - targetFullDur) <= 8 &&
+        titleScore >= 34
+      ) {
+        // Tight title + exact duration fallback for OSTs/channel uploads/artist typos
+        artistScore = 14;
       } else {
-        // Wrong artist — skip
         continue;
       }
     }
@@ -296,9 +314,9 @@ async function defaultSearchPrimary(
   signal?: AbortSignal
 ): Promise<Track[]> {
   const pool: Track[] = [];
-  const ytQuery = `${cleanQuery} official audio`;
+  const cleanTitleOnly = getCleanTitleOnly(target.title);
   const [ytRes, audRes, jamRes] = await Promise.allSettled([
-    youtubeService.searchTracks(ytQuery, 6, signal),
+    youtubeService.searchTracks(cleanQuery, 8, signal),
     onlineStreamingService.searchAudiusTracks(cleanQuery, 5, signal),
     onlineStreamingService.searchJamendoTracks(cleanQuery, 4, signal),
   ]);
@@ -312,16 +330,22 @@ async function defaultSearchPrimary(
   if (jamRes.status === 'fulfilled' && jamRes.value.online) {
     pool.push(...jamRes.value.tracks);
   }
-  // If official audio YouTube search returned zero results, try bare query as quick backup
-  if (
-    target.title &&
-    ytRes.status === 'fulfilled' &&
-    ytRes.value.online &&
-    ytRes.value.tracks.length === 0 &&
-    !signal?.aborted
-  ) {
-    const bareYt = await youtubeService.searchTracks(cleanQuery, 5, signal);
-    if (bareYt.online) pool.push(...bareYt.tracks);
+
+  // If the first YouTube pass didn't yield a confident match, try "official audio" and clean title alone
+  if (!pickBestFullTrackMatch(target, pool) && !signal?.aborted) {
+    const extraQueries = [
+      `${cleanQuery} official audio`,
+      cleanTitleOnly && cleanTitleOnly.toLowerCase() !== cleanQuery.toLowerCase() ? cleanTitleOnly : '',
+    ].filter(Boolean);
+
+    for (const q of extraQueries) {
+      if (signal?.aborted) break;
+      const ytExtra = await youtubeService.searchTracks(q, 8, signal);
+      if (ytExtra.online && ytExtra.tracks.length > 0) {
+        pool.push(...ytExtra.tracks);
+        if (pickBestFullTrackMatch(target, pool)) break;
+      }
+    }
   }
   return pool;
 }

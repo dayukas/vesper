@@ -204,12 +204,15 @@ export function Sidebar({
           title="Vesper Home"
         >
           <span
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#F06078] via-[#D01840] to-[#8E0E2A] shadow-[0_0_20px_-3px_rgba(208,24,64,0.65)] transition-transform duration-200 group-hover:scale-105"
+            className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#070709] transition-transform duration-200 group-hover:scale-105"
             aria-hidden="true"
           >
-            <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 text-[#FCFCFC]" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M5 6.5 L12 18 L19 6.5" />
-            </svg>
+            <img
+              src="/assets/aistudio/image_4f65ae0c.png"
+              alt=""
+              className="h-full w-full scale-[1.55] object-cover mix-blend-lighten"
+              draggable={false}
+            />
           </span>
           {!collapsed && (
             <span className="font-display text-[18px] font-bold tracking-[-0.02em] text-[#FCFCFC] whitespace-nowrap">

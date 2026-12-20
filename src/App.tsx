@@ -555,9 +555,77 @@ export default function App() {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
+  const autoAttemptedImportIdsRef = useRef<Set<string>>(new Set());
+
+  // Quietly auto-resolve any unlinked "Metadata Only" imported tracks once per session
+  useEffect(() => {
+    if (!hydrated || autoMatchProgress.running) return;
+    const pending = tracks
+      .filter(
+        (t) =>
+          !t.playable &&
+          t.source === 'imported' &&
+          !autoAttemptedImportIdsRef.current.has(t.id)
+      )
+      .slice(0, 12);
+    if (pending.length === 0) return;
+
+    for (const t of pending) {
+      autoAttemptedImportIdsRef.current.add(t.id);
+    }
+
+    let cancelled = false;
+    autoMatchUnmatchedTracks(pending, tracks)
+      .then((summary) => {
+        if (cancelled || summary.matches.length === 0) return;
+        const matchMap = new Map(summary.matches.map((m) => [m.unmatchedId, m.matchedTrack]));
+        setTracks((prev) =>
+          prev.map((t) => {
+            const found = matchMap.get(t.id);
+            return found ? musicService.linkUnmatchedTrack(t, { mode: 'audius', matchedTrack: found }) : t;
+          })
+        );
+      })
+      .catch(() => {
+        // Leave gracefully if offline
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, tracks, autoMatchProgress.running]);
+
   // Playback helpers
   const playTrack = useCallback((track: Track, contextTracks?: Track[], contextLabel?: string) => {
     if (!track.playable) {
+      if (track.source === 'imported') {
+        showToast(`Finding playable audio for "${track.title}"…`);
+        autoMatchUnmatchedTracks([track], tracks)
+          .then((summary) => {
+            const match = summary.matches[0]?.matchedTrack;
+            if (!match) {
+              setSpotifyTrack(track);
+              return;
+            }
+            const linked = musicService.linkUnmatchedTrack(track, {
+              mode: 'audius',
+              matchedTrack: match,
+            });
+            setTracks((prev) => prev.map((t) => (t.id === track.id ? linked : t)));
+            hasUserInteractedPlaybackRef.current = true;
+            setCurrentTrackId(linked.id);
+            setCurrentTimeSec(0);
+            setIsPlaying(true);
+            startEngineForTrack(linked, 0);
+            setRecentIds((prev) => [linked.id, ...prev.filter((id) => id !== linked.id)].slice(0, 24));
+            recordTrackPlay(linked.id);
+            showToast(`Matched & playing "${linked.title}"`);
+          })
+          .catch(() => {
+            setSpotifyTrack(track);
+          });
+        return;
+      }
       setSpotifyTrack(track);
       return;
     }

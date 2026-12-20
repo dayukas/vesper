@@ -5,6 +5,9 @@ import { internetArchiveService } from './internetArchiveService';
 import { youtubeService } from './youtubeService';
 import { deezerService } from './deezerService';
 import { catalogSearchService } from './catalogSearchService';
+import { openverseService } from './openverseService';
+import { ccmixterService } from './ccmixterService';
+import { buildCleanResolverQuery, getCleanTitleOnly } from './fullTrackResolverService';
 
 export type SpotifyLinkKind = 'track' | 'album' | 'playlist';
 
@@ -281,34 +284,37 @@ async function lookupCandidatesForRow(
   signal?: AbortSignal
 ): Promise<Track[]> {
   const primaryArtist = row.artistNames.split(',')[0]?.trim() || row.artistNames;
-  const query = `${primaryArtist} ${row.trackName}`.trim();
+  const cleanTitle = getCleanTitleOnly(row.trackName) || row.trackName.trim();
+  const query = buildCleanResolverQuery(row.trackName, row.artistNames) || `${primaryArtist} ${cleanTitle}`.trim();
   const candidates = new Map<string, Track>();
 
-  // 1. YouTube Music first — highest match rate for full-length mainstream songs.
+  const hasFullMatch = (): boolean => {
+    const hit = matchRowToCatalog(row, Array.from(candidates.values()), {
+      includeExtendedSources: true,
+    });
+    return Boolean(hit.matchedTrack && !hit.matchedTrack.isPreview && hit.matchedTrack.source !== 'deezer' && hit.matchedTrack.source !== 'preview');
+  };
+
+  // 1. YouTube Music / Video multi-pass cascade: clean query -> official audio -> title-only (OSTs/typos/romanizations)
+  const ytQueries = Array.from(
+    new Set(
+      [
+        query,
+        `${query} official audio`,
+        cleanTitle,
+      ].filter((q) => q && q.length >= 2)
+    )
+  );
+
   try {
-    const ytRes = await youtubeService.searchTracks(query, 6, signal);
-    if (ytRes.tracks.length > 0) {
-      for (const t of ytRes.tracks) {
-        if (t.playable) candidates.set(t.id, t);
-      }
-      const ytHit = matchRowToCatalog(row, Array.from(candidates.values()), {
-        includeExtendedSources: true,
-      });
-      if (ytHit.matchedTrack) {
-        return Array.from(candidates.values());
-      }
-    }
-    // Retry with "official audio" when the raw query surfaces shorts, live clips, or covers
-    if (!signal?.aborted) {
-      const ytAudioRes = await youtubeService.searchTracks(`${query} official audio`, 6, signal);
-      if (ytAudioRes.tracks.length > 0) {
-        for (const t of ytAudioRes.tracks) {
+    for (const yq of ytQueries) {
+      if (signal?.aborted) break;
+      const ytRes = await youtubeService.searchTracks(yq, 8, signal);
+      if (ytRes.tracks.length > 0) {
+        for (const t of ytRes.tracks) {
           if (t.playable) candidates.set(t.id, t);
         }
-        const ytAudioHit = matchRowToCatalog(row, Array.from(candidates.values()), {
-          includeExtendedSources: true,
-        });
-        if (ytAudioHit.matchedTrack) {
+        if (hasFullMatch()) {
           return Array.from(candidates.values());
         }
       }
@@ -319,11 +325,13 @@ async function lookupCandidatesForRow(
 
   if (signal?.aborted) return Array.from(candidates.values());
 
-  // 2. Open full-length streams: Audius, Jamendo, and Internet Archive in parallel
-  const [audRes, jamRes, arcTrack] = await Promise.allSettled([
-    onlineStreamingService.searchAudiusTracks(query, 4, signal),
+  // 2. Open full-length streams: Audius, Jamendo, Openverse, ccMixter, and Internet Archive in parallel
+  const [audRes, jamRes, ovRes, ccmRes, arcTrack] = await Promise.allSettled([
+    onlineStreamingService.searchAudiusTracks(query, 5, signal),
     onlineStreamingService.searchJamendoTracks(query, 4, signal),
-    searchInternetArchiveTrack(row.trackName, primaryArtist, signal),
+    openverseService.searchTracks(query, 4, signal),
+    ccmixterService.searchTracks(query, 4, signal),
+    searchInternetArchiveTrack(cleanTitle, primaryArtist, signal),
   ]);
 
   if (audRes.status === 'fulfilled') {
@@ -336,14 +344,21 @@ async function lookupCandidatesForRow(
       if (t.playable) candidates.set(t.id, t);
     }
   }
+  if (ovRes.status === 'fulfilled') {
+    for (const t of ovRes.value.tracks) {
+      if (t.playable) candidates.set(t.id, t);
+    }
+  }
+  if (ccmRes.status === 'fulfilled') {
+    for (const t of ccmRes.value.tracks) {
+      if (t.playable) candidates.set(t.id, t);
+    }
+  }
   if (arcTrack.status === 'fulfilled' && arcTrack.value?.playable) {
     candidates.set(arcTrack.value.id, arcTrack.value);
   }
 
-  const fullStreamHit = matchRowToCatalog(row, Array.from(candidates.values()), {
-    includeExtendedSources: true,
-  });
-  if (fullStreamHit.matchedTrack) {
+  if (hasFullMatch()) {
     return Array.from(candidates.values());
   }
 

@@ -47,14 +47,15 @@ const SOURCE_PRIORITY: Record<Track['source'], number> = {
 };
 
 const NOISE_VERSION_RE =
-  /\b(karaoke|8d\s*audio|nightcore|slowed|reverb|sped\s*up|speed\s*up|instrumental|backing\s*track|tribute|cover|piano\s*tutorial|guitar\s*lesson|guitar\s*cover|drum\s*cover|reaction|chords?|tutorial|mashup|shorts)\b|#shorts|аккорды|на\s+гитаре/i;
+  /\b(karaoke|8d\s*audio|nightcore|slowed|reverb|sped\s*up|speed\s*up|instrumental|backing\s*track|tribute|cover|piano\s*tutorial|piano\s*cover|guitar\s*lesson|guitar\s*cover|fingerstyle|violin\s*cover|viol[ií]n|flute\s*cover|harp\s*cover|drum\s*cover|music\s*box|lullaby|reaction|chords?|tutorial|mashup|shorts|1\s*hour|10\s*hours?|extended|loop)\b|#shorts|аккорды|на\s+гитаре/i;
 
 function stripEditionSuffixes(raw: string): string {
   return raw
     .replace(/\s*\(with\s+[^)]*\)/gi, ' ')
     .replace(/\s*\[\s*with\s+[^\]]*\]/gi, ' ')
+    .replace(/\s*[\(\[](?:from|feat\.?|ft\.?|ost|original(?:\s+soundtrack|\s+motion\s+picture\s+soundtrack|\s+mix|\s+version)?|sub\.?\s*espa[ñn]ol|lyrics?|chinese\s+version|english\s+version|spanish\s+version)[^)\]]*[\)\]]/gi, ' ')
     .replace(
-      /\s+[-—–]\s+(?:\d{4}\s+)?(?:remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|single\s+version|album\s+version|deluxe(?:\s+edition)?|explicit|clean|mono|stereo|acoustic|live(?:\s+at\s+.*)?|bonus\s+track|original\s+mix|extended\s+mix|from\s+["“].*)$/i,
+      /\s+[-—–]\s+(?:\d{4}\s+)?(?:original(?:\s+mix|\s+version|\s+soundtrack)?|remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|single\s+version|album\s+version|deluxe(?:\s+edition)?|explicit|clean|mono|stereo|acoustic|theme|ost|live(?:\s+at\s+.*)?|bonus\s+track|extended\s+mix|from\s+["“].*)$/i,
       ''
     )
     .replace(/\s{2,}/g, ' ')
@@ -63,6 +64,13 @@ function stripEditionSuffixes(raw: string): string {
 
 function matchNormalize(raw: string): string {
   return normalizeText(stripEditionSuffixes(raw));
+}
+
+function splitArtistTokens(artistNames: string): string[] {
+  return artistNames
+    .split(/[,&;/]|\bfeat\.?\b|\bft\.?\b|\bwith\b/i)
+    .map((a) => normalizeText(a))
+    .filter((a) => a.length >= 2);
 }
 
 function isImpostorVersion(rowTitle: string, candidateTitle: string, candidateSubtitle?: string): boolean {
@@ -158,17 +166,28 @@ export function matchRowToCatalog(
     return { row, matchedTrack: exactMatches[0], confidence: 0.99, matchReason: 'exact' };
   }
 
-  // 4. Normalized title + primary artist match (handles "(feat. ...)", "- Remastered", etc.)
+  const rowArtists = splitArtistTokens(row.artistNames);
+
+  // 4. Normalized title + any artist match (handles "(feat. ...)", "- Original", "- Remastered", and YouTube titles containing artist)
   const normMatches =
-    normTitle.length > 0 && normArtist.length > 0
+    normTitle.length > 0 && rowArtists.length > 0
       ? filteredCatalog.filter((t) => {
           const tTitle = matchNormalize(t.title);
-          const tArtist = normalizeText(t.artist.split(',')[0] ?? t.artist);
-          if (!tTitle || !tArtist) return false;
-          const artistOk =
-            tArtist === normArtist ||
-            (normArtist.length >= 3 && (tArtist.includes(normArtist) || normArtist.includes(tArtist)));
-          return tTitle === normTitle && artistOk && durationWithin(t, 12);
+          const tArtist = normalizeText(t.artist);
+          const tCombined = `${tArtist} ${normalizeText(t.title)} ${normalizeText(t.subtitle || '')}`;
+          if (!tTitle) return false;
+          const titleOk =
+            tTitle === normTitle ||
+            (normTitle.length >= 6 &&
+              tTitle.includes(normTitle) &&
+              tTitle.length <= normTitle.length + 24);
+          if (!titleOk) return false;
+          const artistOk = rowArtists.some(
+            (a) =>
+              tArtist === a ||
+              (a.length >= 3 && (tCombined.includes(a) || (tArtist.length >= 3 && a.includes(tArtist))))
+          );
+          return artistOk && durationWithin(t, 12);
         })
       : [];
   if (normMatches.length > 0) {
@@ -184,8 +203,18 @@ export function matchRowToCatalog(
     if (!durationWithin(candidate, 20)) continue;
     const tTitle = matchNormalize(candidate.title);
     const tArtist = normalizeText(candidate.artist);
+    const tCombined = `${tArtist} ${tTitle}`;
     const titleScore = tokenJaccard(normTitle, tTitle);
-    const artistScore = tokenJaccard(normArtist, tArtist);
+
+    let artistScore = tokenJaccard(normArtist, tArtist);
+    for (const a of rowArtists) {
+      const aJaccard = tokenJaccard(a, tArtist);
+      if (aJaccard > artistScore) artistScore = aJaccard;
+      if (a.length >= 3 && tCombined.includes(a)) {
+        artistScore = Math.max(artistScore, 0.78);
+      }
+    }
+
     const preview = isPreviewTrack(candidate);
     const durDiff =
       !preview && rowDurSec > 0 && candidate.durationSec > 0
@@ -197,7 +226,7 @@ export function matchRowToCatalog(
       : 0;
 
     const score = titleScore * 0.6 + artistScore * 0.32 + durBonus + sourceBonus;
-    if (titleScore >= 0.5 && artistScore >= 0.5) {
+    if (titleScore >= 0.5 && artistScore >= 0.45) {
       const betterScore = score > bestScore + 0.001;
       const tiedBetterSource =
         Math.abs(score - bestScore) <= 0.001 &&
@@ -210,13 +239,42 @@ export function matchRowToCatalog(
     }
   }
 
-  if (bestTrack && bestScore >= 0.68) {
+  if (bestTrack && bestScore >= 0.66) {
     return {
       row,
       matchedTrack: bestTrack,
       confidence: Math.min(0.9, Number(bestScore.toFixed(2))),
       matchReason: 'fuzzy',
     };
+  }
+
+  // 6. High-confidence title + tight duration match (handles OSTs, romanizations like Hutari/Futari, and misspelled artists like Innuyasha)
+  if (options.includeExtendedSources && rowDurSec >= 45 && normTitle.length >= 5) {
+    const durMatches: Array<{ track: Track; titleScore: number; durDiff: number }> = [];
+    for (const candidate of filteredCatalog) {
+      if (isPreviewTrack(candidate) || candidate.durationSec < 45) continue;
+      const durDiff = Math.abs(candidate.durationSec - rowDurSec);
+      if (durDiff > 10) continue;
+      const tTitle = matchNormalize(candidate.title);
+      const tScore = tokenJaccard(normTitle, tTitle);
+      const containsTitle = tTitle.includes(normTitle) || normTitle.includes(tTitle);
+      if (tScore >= 0.65 || (containsTitle && normTitle.length >= 6)) {
+        durMatches.push({ track: candidate, titleScore: containsTitle ? Math.max(tScore, 0.85) : tScore, durDiff });
+      }
+    }
+    if (durMatches.length > 0) {
+      durMatches.sort((a, b) => {
+        if (Math.abs(b.titleScore - a.titleScore) > 0.05) return b.titleScore - a.titleScore;
+        if (a.durDiff !== b.durDiff) return a.durDiff - b.durDiff;
+        return compareCandidates(a.track, b.track, rowDurSec);
+      });
+      return {
+        row,
+        matchedTrack: durMatches[0].track,
+        confidence: 0.78,
+        matchReason: 'fuzzy',
+      };
+    }
   }
 
   return { row, matchedTrack: null, confidence: 0, matchReason: 'unmatched' };

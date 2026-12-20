@@ -3,6 +3,11 @@ import { matchRowToCatalog } from '../utils/trackMatcher';
 import { onlineStreamingService } from './onlineStreamingService';
 import { internetArchiveService } from './internetArchiveService';
 import { youtubeService } from './youtubeService';
+import { openverseService } from './openverseService';
+import { ccmixterService } from './ccmixterService';
+import { deezerService } from './deezerService';
+import { catalogSearchService } from './catalogSearchService';
+import { buildCleanResolverQuery, getCleanTitleOnly } from './fullTrackResolverService';
 
 export interface AutoMatchItemResult {
   unmatchedId: string;
@@ -42,26 +47,20 @@ async function defaultLookupCandidates(
   signal?: AbortSignal
 ): Promise<Track[]> {
   const pool = new Map<string, Track>();
-  const [fallbackRes, audRes, jamRes, arcTrack] = await Promise.allSettled([
-    onlineStreamingService.searchWithFallback(query, 6, signal),
-    onlineStreamingService.searchAudiusTracks(query, 4, signal),
+  const [fallbackRes, audRes, jamRes, ovRes, ccmRes, arcTrack] = await Promise.allSettled([
+    onlineStreamingService.searchWithFallback(query, 8, signal),
+    onlineStreamingService.searchAudiusTracks(query, 5, signal),
     onlineStreamingService.searchJamendoTracks(query, 4, signal),
+    openverseService.searchTracks(query, 4, signal),
+    ccmixterService.searchTracks(query, 4, signal),
     internetArchiveService.findBestTrack(title, artist, signal),
   ]);
 
-  if (fallbackRes.status === 'fulfilled') {
-    for (const t of fallbackRes.value.tracks) {
-      if (t.playable) pool.set(t.id, t);
-    }
-  }
-  if (audRes.status === 'fulfilled') {
-    for (const t of audRes.value.tracks) {
-      if (t.playable) pool.set(t.id, t);
-    }
-  }
-  if (jamRes.status === 'fulfilled') {
-    for (const t of jamRes.value.tracks) {
-      if (t.playable) pool.set(t.id, t);
+  for (const res of [fallbackRes, audRes, jamRes, ovRes, ccmRes]) {
+    if (res.status === 'fulfilled') {
+      for (const t of res.value.tracks) {
+        if (t.playable) pool.set(t.id, t);
+      }
     }
   }
   if (arcTrack.status === 'fulfilled' && arcTrack.value?.playable) {
@@ -124,25 +123,44 @@ export async function autoMatchUnmatchedTracks(
         const track = queue.shift();
         if (!track) return;
         const primaryArtist = track.artist.split(',')[0]?.trim() || track.artist;
-        const query = `${primaryArtist} ${track.title}`.trim();
+        const cleanTitle = getCleanTitleOnly(track.title) || track.title.trim();
+        const query = buildCleanResolverQuery(track.title, track.artist) || `${primaryArtist} ${cleanTitle}`.trim();
         onProgress?.(done, targets.length, track.title);
 
         try {
-          const candidates = await lookupCandidates(query, track.title, primaryArtist, signal);
+          const candidates = await lookupCandidates(query, cleanTitle, primaryArtist, signal);
+          const allCandidates = [...candidates];
           const row = toExportifyRow(track);
           let hit =
-            candidates.length > 0
-              ? matchRowToCatalog(row, candidates, { includeExtendedSources: true })
+            allCandidates.length > 0
+              ? matchRowToCatalog(row, allCandidates, { includeExtendedSources: true })
               : null;
 
-          // If default lookup missed (e.g. YouTube surfaced shorts/live clips), retry with "official audio"
+          // Retry with "official audio", then clean title alone (catches OSTs, artist typos, romanizations)
           if (!hit?.matchedTrack && lookupCandidates === defaultLookupCandidates && !signal?.aborted) {
-            const ytAudio = await youtubeService.searchTracks(`${query} official audio`, 6, signal);
-            if (ytAudio.tracks.length > 0) {
-              hit = matchRowToCatalog(row, [...candidates, ...ytAudio.tracks], {
-                includeExtendedSources: true,
-              });
+            const extraQueries = Array.from(
+              new Set([`${query} official audio`, cleanTitle].filter((q) => q && q !== query))
+            );
+            for (const eq of extraQueries) {
+              if (signal?.aborted) break;
+              const ytExtra = await youtubeService.searchTracks(eq, 8, signal);
+              if (ytExtra.tracks.length > 0) {
+                allCandidates.push(...ytExtra.tracks);
+                hit = matchRowToCatalog(row, allCandidates, { includeExtendedSources: true });
+                if (hit?.matchedTrack) break;
+              }
             }
+          }
+
+          // Last-resort official 30s previews (Deezer, iTunes) so tracks never stay dead Metadata Only
+          if (!hit?.matchedTrack && lookupCandidates === defaultLookupCandidates && !signal?.aborted) {
+            const [dzrRes, itvRes] = await Promise.allSettled([
+              deezerService.searchTracks(query, 4, signal),
+              catalogSearchService.searchTracks(query, 4, signal),
+            ]);
+            if (dzrRes.status === 'fulfilled') allCandidates.push(...dzrRes.value.tracks);
+            if (itvRes.status === 'fulfilled') allCandidates.push(...itvRes.value.tracks);
+            hit = matchRowToCatalog(row, allCandidates, { includeExtendedSources: true });
           }
 
           if (hit?.matchedTrack) {
