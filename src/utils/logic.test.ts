@@ -118,6 +118,14 @@ import {
   toSafeFirestoreId,
 } from './cloudSync';
 import {
+  diffImportedPlaylistRows,
+  formatLastSyncedLabel,
+  isPlaylistDueForSync,
+  mergeSyncedPlaylistTracks,
+  normalizePlaylistSyncInterval,
+  normalizeSyncRowKey,
+} from './playlistSync';
+import {
   buildDownloadFilename,
   buildProxyDownloadUrl,
   formatBytes,
@@ -1454,6 +1462,7 @@ test('backup export/import round-trips state, excludes Jamendo tracks, and rejec
       youtubeMiniPlayerMode: 'audio',
       youtubeMiniPlayerCorner: 'bottom-right',
       offlineMode: false,
+      playlistSyncIntervalMin: 30,
     },
     volume: 0.8,
     smartShuffle: true,
@@ -2576,5 +2585,119 @@ test('enhanced party room helpers sanitize names, compute vote thresholds, and r
     ['c', 'a', 'b']
   );
 });
+
+test('playlistSync helpers diff incoming rows without duplicates, merge IDs, and check sync intervals', () => {
+  assert.equal(normalizePlaylistSyncInterval(15), 15);
+  assert.equal(normalizePlaylistSyncInterval(0), 0);
+  assert.equal(normalizePlaylistSyncInterval(99), 60);
+  assert.equal(normalizePlaylistSyncInterval('bad'), 30);
+
+  assert.equal(
+    normalizeSyncRowKey('Starboy (feat. Daft Punk)', 'The Weeknd, Daft Punk'),
+    'starboy::the weeknd'
+  );
+
+  const existing: Track[] = [
+    makeTrack({
+      id: 'trk-1',
+      title: 'Blinding Lights',
+      artist: 'The Weeknd',
+      spotifyUri: 'spotify:track:AAA',
+      isrc: 'USUG11904206',
+    }),
+    makeTrack({
+      id: 'trk-2',
+      title: 'Starboy (feat. Daft Punk)',
+      artist: 'The Weeknd',
+    }),
+  ];
+
+  const added = diffImportedPlaylistRows(
+    [
+      { trackUri: 'spotify:track:AAA', trackName: 'Blinding Lights (Radio Edit)', artistNames: 'The Weeknd', albumName: 'After Hours', durationMs: 200000 },
+      { isrc: 'USUG11904206', trackName: 'Different Name', artistNames: 'Another', albumName: 'X', durationMs: 200000 },
+      { trackName: 'Starboy', artistNames: 'The Weeknd, Daft Punk', albumName: 'Starboy', durationMs: 230000 },
+      { trackUri: 'spotify:track:NEW1', trackName: 'Midnight City', artistNames: 'M83', albumName: 'HUWD', durationMs: 243000 },
+      { trackUri: 'spotify:track:NEW1', trackName: 'Midnight City', artistNames: 'M83', albumName: 'HUWD', durationMs: 243000 },
+    ],
+    existing
+  );
+  assert.equal(added.length, 1);
+  assert.equal(added[0].trackName, 'Midnight City');
+
+  assert.deepEqual(mergeSyncedPlaylistTracks(['t1', 't2'], ['t2', 't3', '']), ['t1', 't2', 't3']);
+
+  const now = Date.parse('2026-12-20T12:00:00Z');
+  assert.equal(
+    isPlaylistDueForSync(
+      { sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M', autoSync: true, lastSyncedAt: '2026-12-20T11:20:00Z' },
+      now,
+      30
+    ),
+    true
+  );
+  assert.equal(
+    isPlaylistDueForSync(
+      { sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M', autoSync: true, lastSyncedAt: '2026-12-20T11:45:00Z' },
+      now,
+      30
+    ),
+    false
+  );
+  assert.equal(
+    isPlaylistDueForSync(
+      { sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M', autoSync: false, lastSyncedAt: '2026-12-20T10:00:00Z' },
+      now,
+      30
+    ),
+    false
+  );
+  assert.equal(
+    isPlaylistDueForSync(
+      { sourceUrl: 'https://open.spotify.com/album/abc', autoSync: true },
+      now,
+      30
+    ),
+    false
+  );
+
+  assert.equal(formatLastSyncedLabel('2026-12-20T11:59:40Z', now), 'Just now');
+  assert.equal(formatLastSyncedLabel('2026-12-20T11:45:00Z', now), '15m ago');
+  assert.equal(formatLastSyncedLabel(undefined, now), 'Not checked yet');
+
+  const svc = createMockMusicService();
+  const { playlist } = svc.materializeImport(
+    {
+      playlistName: 'Night Mix',
+      totalRows: 1,
+      matchedCount: 0,
+      unmatchedCount: 1,
+      skippedRows: 0,
+      origin: 'spotify_link',
+      sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+      results: [
+        {
+          row: { trackName: 'Midnight City', artistNames: 'M83', albumName: 'HUWD', durationMs: 243000 },
+          matchedTrack: null,
+          confidence: 0,
+          matchReason: 'unmatched',
+        },
+      ],
+    },
+    []
+  );
+  assert.equal(playlist.sourceUrl, 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M');
+  assert.equal(playlist.autoSync, true);
+  assert.ok(playlist.lastSyncedAt);
+
+  const cloudPl = buildCloudPlaylistPayload('uid_abc', playlist);
+  assert.equal(cloudPl.sourceUrl, 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M');
+  assert.equal(cloudPl.autoSync, true);
+  assert.ok(cloudPl.lastSyncedAt.length > 0);
+  const roundTripped = cloudPlaylistToPlaylist(cloudPl);
+  assert.equal(roundTripped.sourceUrl, playlist.sourceUrl);
+  assert.equal(roundTripped.autoSync, true);
+});
+
 
 

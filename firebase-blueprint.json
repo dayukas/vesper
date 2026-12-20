@@ -154,6 +154,17 @@
           "type": "string",
           "maxLength": 8
         },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "autoSync": {
+          "type": "boolean"
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -174,6 +185,9 @@
         "artworkPalette",
         "artworkMotif",
         "artworkMonogram",
+        "sourceUrl",
+        "autoSync",
+        "lastSyncedAt",
         "createdAt",
         "updatedAt"
       ]

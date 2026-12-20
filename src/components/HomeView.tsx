@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Shuffle,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { HERO_BANNER_IMAGE } from '../data/mockCatalog';
 import type { NavRoute, Playlist, Track } from '../types/music';
@@ -78,6 +79,10 @@ interface HomeViewProps {
   onSmartShufflePlay: (contextTracks: Track[]) => void;
   onNavigate: (route: NavRoute) => void;
   onOpenSpotify: (track: Track) => void;
+  onRemoveRecentTrack?: (trackId: string) => void;
+  onClearRecentTracks?: () => void;
+  onDismissHomeTrack?: (track: Track) => void;
+  onDeletePlaylist?: (playlistId: string) => void;
 }
 
 const MIX_CARD_PALETTES = [
@@ -171,6 +176,10 @@ export function HomeView({
   onTogglePlay,
   onSmartShufflePlay,
   onNavigate,
+  onRemoveRecentTrack,
+  onClearRecentTracks,
+  onDismissHomeTrack,
+  onDeletePlaylist,
 }: HomeViewProps) {
   const [selectedMood, setSelectedMood] = useState<MoodId>('all');
   const [artistImages, setArtistImages] = useState<Record<string, string>>({});
@@ -656,7 +665,7 @@ export function HomeView({
 
   return (
     <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-6 overflow-x-clip px-5 py-5 pb-6 xl:px-6">
-      {/* 1. Hero Banner: User Playlist Spotlight (1 playlist = static; multiple = cycle one by one) */}
+      {/* 1. Compact Flat Obsidian Hero Banner */}
       {activeSpotlightPlaylist ? (
         <section
           aria-label="Your playlists spotlight"
@@ -664,175 +673,128 @@ export function HomeView({
           onMouseLeave={() => setHeroPaused(false)}
           onFocusCapture={() => setHeroPaused(true)}
           onBlurCapture={() => setHeroPaused(false)}
-          className="group relative min-h-[224px] overflow-hidden rounded-2xl bg-[#0e0e13] shadow-[0_24px_60px_-28px_rgba(0,0,0,0.95)]"
+          className="relative overflow-hidden rounded-2xl border border-white/[0.07] bg-[#0e0e13] px-5 py-4"
         >
-          {/* Ambient blurred backdrop from playlist cover */}
-          <img
-            key={activeSpotlightPlaylist.id}
-            src={activeSpotlightCoverUrl || HERO_BANNER_IMAGE}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 h-full w-full scale-105 object-cover object-center opacity-55 blur-[2px] transition-opacity duration-500"
-          />
-          <div
-            className="vesper-hero-glow pointer-events-none absolute -top-24 right-10 h-64 w-64 rounded-full bg-[#D01840]/20 blur-3xl"
-            aria-hidden="true"
-          />
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                'linear-gradient(96deg, rgba(7,7,9,0.95) 0%, rgba(7,7,9,0.82) 52%, rgba(7,7,9,0.42) 86%, rgba(7,7,9,0.72) 100%)',
-            }}
-            aria-hidden="true"
-          />
-
           <div
             key={`slide-${activeSpotlightPlaylist.id}`}
-            className="vesper-view-enter relative z-10 flex h-full min-h-[224px] items-center justify-between gap-6 p-6 lg:p-7"
+            className="vesper-view-enter flex flex-wrap items-center justify-between gap-4"
           >
-            <div className="min-w-0 max-w-xl flex-1">
-              <p className="mb-2 flex flex-wrap items-center gap-2 text-[12px] font-medium text-[#B8B8C0]">
-                <span className="text-[#F06078]">
-                  {activeSpotlightPlaylist.origin === 'spotify_link'
-                    ? 'Spotify Import'
-                    : activeSpotlightPlaylist.origin === 'exportify'
-                    ? 'Imported Playlist'
-                    : 'Your Playlist'}
-                </span>
-                <span className="text-[#565660]" aria-hidden="true">·</span>
-                <span className="tabular-nums">
-                  {activeSpotlightPlaylist.trackIds.length}{' '}
-                  {activeSpotlightPlaylist.trackIds.length === 1 ? 'song' : 'songs'}
-                </span>
-                {activeSpotlightDurationSec > 0 && (
-                  <>
-                    <span className="text-[#565660]" aria-hidden="true">·</span>
-                    <span className="tabular-nums">{formatTime(activeSpotlightDurationSec)}</span>
-                  </>
-                )}
-              </p>
-
+            <div className="flex min-w-0 flex-1 items-center gap-4">
               <button
                 type="button"
                 onClick={() => onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id })}
-                className="block max-w-full text-left focus-visible:outline-2 focus-visible:outline-[#F06078]"
+                aria-label={`Open ${activeSpotlightPlaylist.name}`}
+                className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#14141b] shadow-md transition-transform duration-150 hover:scale-[1.03] sm:h-24 sm:w-24"
               >
-                <h1 className="line-clamp-2 max-w-[20ch] text-balance font-display text-[30px] leading-[1.08] font-bold tracking-tight text-[#FCFCFC] transition-colors hover:text-[#F06078] lg:text-[36px]">
-                  {activeSpotlightPlaylist.name}
-                </h1>
+                <Artwork
+                  artwork={
+                    activeSpotlightCoverUrl
+                      ? { ...activeSpotlightPlaylist.artwork, imageUrl: activeSpotlightCoverUrl }
+                      : activeSpotlightPlaylist.artwork
+                  }
+                  alt={activeSpotlightPlaylist.name}
+                  sizeClass="h-full w-full"
+                  roundedClass="rounded-xl"
+                />
               </button>
 
-              {activeSpotlightSubtitle && (
-                <p className="mt-1.5 line-clamp-1 max-w-md text-[14px] text-[#B8B8C0]">
-                  {activeSpotlightSubtitle}
-                </p>
-              )}
-
-              <div className="mt-5 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={activeSpotlightTracks.length === 0}
-                  onClick={() => {
-                    if (activeSpotlightTracks.length === 0) {
-                      onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id });
-                      return;
-                    }
-                    if (activeSpotlightPlaying) {
-                      onTogglePlay();
-                      return;
-                    }
-                    const first = activeSpotlightPlayable[0] ?? activeSpotlightTracks[0];
-                    const queue = activeSpotlightPlayable.length > 0 ? activeSpotlightPlayable : activeSpotlightTracks;
-                    onPlayTrack(first, queue, activeSpotlightPlaylist.name);
-                  }}
-                  className="vesper-crimson-glow inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-[#D01840] px-5.5 text-[13.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
-                >
-                  {activeSpotlightPlaying ? (
-                    <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-                  ) : (
-                    <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] font-medium text-[#9898a2]">
+                  <span className="text-[#F06078]">
+                    {activeSpotlightPlaylist.origin === 'spotify_link'
+                      ? 'Spotify Import'
+                      : activeSpotlightPlaylist.origin === 'exportify'
+                      ? 'Imported Playlist'
+                      : 'Your Playlist'}
+                  </span>
+                  <span className="text-[#565660]" aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    {activeSpotlightPlaylist.trackIds.length}{' '}
+                    {activeSpotlightPlaylist.trackIds.length === 1 ? 'song' : 'songs'}
+                  </span>
+                  {activeSpotlightDurationSec > 0 && (
+                    <>
+                      <span className="text-[#565660]" aria-hidden="true">·</span>
+                      <span className="tabular-nums">{formatTime(activeSpotlightDurationSec)}</span>
+                    </>
                   )}
-                  <span>{activeSpotlightPlaying ? 'Pause' : 'Play Now'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeSpotlightPlayable.length > 1) {
-                      onSmartShufflePlay(activeSpotlightPlayable);
-                    } else if (activeSpotlightTracks.length > 0) {
-                      const first = activeSpotlightPlayable[0] ?? activeSpotlightTracks[0];
-                      onPlayTrack(first, activeSpotlightTracks, activeSpotlightPlaylist.name);
-                    } else {
-                      onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id });
-                    }
-                  }}
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-[#1a1a22]/85 px-4.5 text-[13.5px] font-medium text-[#FCFCFC] backdrop-blur-md transition-colors hover:bg-[#272731] whitespace-nowrap"
-                >
-                  <Shuffle className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
-                  <span>Shuffle</span>
-                </button>
+                </p>
 
                 <button
                   type="button"
                   onClick={() => onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id })}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+                  className="mt-0.5 block max-w-full text-left focus-visible:outline-2 focus-visible:outline-[#F06078]"
                 >
-                  <span>Open</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  <h1 className="truncate font-display text-[21px] leading-tight font-bold tracking-tight text-[#FCFCFC] transition-colors hover:text-[#F06078] sm:text-[24px]">
+                    {activeSpotlightPlaylist.name}
+                  </h1>
                 </button>
+
+                {activeSpotlightSubtitle && (
+                  <p className="mt-0.5 truncate text-[12.5px] text-[#8a8a94]">
+                    {activeSpotlightSubtitle}
+                  </p>
+                )}
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={activeSpotlightTracks.length === 0}
+                    onClick={() => {
+                      if (activeSpotlightTracks.length === 0) {
+                        onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id });
+                        return;
+                      }
+                      if (activeSpotlightPlaying) {
+                        onTogglePlay();
+                        return;
+                      }
+                      const first = activeSpotlightPlayable[0] ?? activeSpotlightTracks[0];
+                      const queue = activeSpotlightPlayable.length > 0 ? activeSpotlightPlayable : activeSpotlightTracks;
+                      onPlayTrack(first, queue, activeSpotlightPlaylist.name);
+                    }}
+                    className="vesper-crimson-glow inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {activeSpotlightPlaying ? (
+                      <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    ) : (
+                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    )}
+                    <span>{activeSpotlightPlaying ? 'Pause' : 'Play Now'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeSpotlightPlayable.length > 1) {
+                        onSmartShufflePlay(activeSpotlightPlayable);
+                      } else if (activeSpotlightTracks.length > 0) {
+                        const first = activeSpotlightPlayable[0] ?? activeSpotlightTracks[0];
+                        onPlayTrack(first, activeSpotlightTracks, activeSpotlightPlaylist.name);
+                      } else {
+                        onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id });
+                      }
+                    }}
+                    className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#1a1a22] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#272731] whitespace-nowrap"
+                  >
+                    <Shuffle className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                    <span>Shuffle</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id })}
+                    className="inline-flex h-8.5 items-center gap-1 rounded-full px-2.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+                  >
+                    <span>Open</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             </div>
 
-            {/* Framed playlist square cover on desktop */}
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id })}
-              aria-label={`Open ${activeSpotlightPlaylist.name}`}
-              className="hidden h-36 w-36 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#111116] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.85)] transition-transform duration-200 hover:scale-[1.03] sm:block lg:h-40 lg:w-40"
-            >
-              <Artwork
-                artwork={
-                  activeSpotlightCoverUrl
-                    ? { ...activeSpotlightPlaylist.artwork, imageUrl: activeSpotlightCoverUrl }
-                    : activeSpotlightPlaylist.artwork
-                }
-                alt={activeSpotlightPlaylist.name}
-                sizeClass="h-full w-full"
-                roundedClass="rounded-xl"
-              />
-            </button>
-          </div>
-
-          {/* Only render carousel controls when the user has 2+ playlists */}
-          {showcasePlaylists.length > 1 && (
-            <div className="relative z-20 flex items-center justify-between border-t border-white/[0.06] bg-black/25 px-6 py-2.5 backdrop-blur-sm lg:px-7">
-              <div className="flex items-center gap-1.5" role="tablist" aria-label="Choose playlist">
-                {showcasePlaylists.map((pl, idx) => {
-                  const active = idx === heroPlaylistIdx;
-                  return (
-                    <button
-                      key={pl.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      aria-label={`Show playlist ${pl.name}`}
-                      onClick={() => setHeroPlaylistIdx(idx)}
-                      className={`h-1.5 rounded-full transition-all duration-200 ${
-                        active
-                          ? 'w-5 bg-[#F06078]'
-                          : 'w-1.5 bg-white/30 hover:bg-white/60'
-                      }`}
-                    />
-                  );
-                })}
-                <span className="ml-2 text-[11.5px] font-medium text-[#B8B8C0]/80 tabular-nums">
-                  {heroPlaylistIdx + 1} / {showcasePlaylists.length}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
+            {showcasePlaylists.length > 1 && (
+              <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
                 <button
                   type="button"
                   aria-label="Previous playlist"
@@ -841,50 +803,53 @@ export function HomeView({
                       (prev) => (prev - 1 + showcasePlaylists.length) % showcasePlaylists.length
                     )
                   }
-                  className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-[#FCFCFC]/90 transition-colors hover:bg-white/20 hover:text-[#FCFCFC]"
+                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.08] bg-[#16161d] text-[#FCFCFC]/90 transition-colors hover:bg-[#23232c] hover:text-[#FCFCFC]"
                 >
                   <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 </button>
+                <span className="min-w-[36px] text-center font-mono text-[11.5px] font-medium text-[#9898a2] tabular-nums">
+                  {heroPlaylistIdx + 1}/{showcasePlaylists.length}
+                </span>
                 <button
                   type="button"
                   aria-label="Next playlist"
                   onClick={() =>
                     setHeroPlaylistIdx((prev) => (prev + 1) % showcasePlaylists.length)
                   }
-                  className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-[#FCFCFC]/90 transition-colors hover:bg-white/20 hover:text-[#FCFCFC]"
+                  className="flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.08] bg-[#16161d] text-[#FCFCFC]/90 transition-colors hover:bg-[#23232c] hover:text-[#FCFCFC]"
                 >
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </section>
       ) : heroTrack ? (
         <section
           aria-label="Featured track"
-          className="group relative min-h-[212px] overflow-hidden rounded-2xl bg-[#0e0e13] shadow-[0_24px_60px_-28px_rgba(0,0,0,0.95)]"
+          className="relative overflow-hidden rounded-2xl border border-white/[0.07] bg-[#0e0e13] px-5 py-4"
         >
-          <img
-            src={heroImageUrl}
-            alt={heroTrack.artwork.imageUrl ? `${heroTrack.title} cover art` : 'Dark obsidian studio console lit in deep crimson'}
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 h-full w-full object-cover object-center opacity-75 transition-transform duration-700 ease-out group-hover:scale-[1.03]"
-          />
-          <div
-            className="vesper-hero-glow pointer-events-none absolute -top-24 right-10 h-64 w-64 rounded-full bg-[#D01840]/20 blur-3xl"
-            aria-hidden="true"
-          />
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                'linear-gradient(96deg, rgba(7,7,9,0.96) 0%, rgba(7,7,9,0.84) 48%, rgba(7,7,9,0.3) 82%, rgba(7,7,9,0.58) 100%)',
-            }}
-            aria-hidden="true"
-          />
-          <div className="relative z-10 flex h-full min-h-[212px] flex-col justify-end p-6 lg:p-7">
-            <div className="max-w-xl">
-              <p className="mb-2 flex flex-wrap items-center gap-2 text-[12px] font-medium text-[#B8B8C0]">
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() =>
+                currentTrackId === heroTrack.id
+                  ? onTogglePlay()
+                  : onPlayTrack(heroTrack, playableCatalog)
+              }
+              aria-label={heroActive ? `Pause ${heroTrack.title}` : `Play ${heroTrack.title}`}
+              className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#14141b] shadow-md transition-transform duration-150 hover:scale-[1.03] sm:h-24 sm:w-24"
+            >
+              <img
+                src={heroImageUrl}
+                alt={heroTrack.artwork.imageUrl ? `${heroTrack.title} cover art` : 'Featured track cover'}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+            </button>
+
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] font-medium text-[#9898a2]">
                 <span className="text-[#F06078]">Featured</span>
                 {heroTrack.year && (
                   <>
@@ -912,15 +877,15 @@ export function HomeView({
                 )}
               </p>
 
-              <h1 className="line-clamp-2 max-w-[18ch] text-balance font-display text-[30px] leading-[1.08] font-bold tracking-tight text-[#FCFCFC] lg:text-[36px]">
+              <h1 className="mt-0.5 truncate font-display text-[21px] leading-tight font-bold tracking-tight text-[#FCFCFC] sm:text-[24px]">
                 {formatDisplayTitle(heroTrack.title, heroTrack.artist)}
               </h1>
-              <p className="mt-1.5 truncate text-[14.5px] text-[#B8B8C0]">
+              <p className="mt-0.5 truncate text-[12.5px] text-[#8a8a94]">
                 {formatDisplayArtist(heroTrack.artist)}
                 {heroTrack.album && !/^youtube music$/i.test(heroTrack.album) ? ` · ${heroTrack.album}` : ''}
               </p>
 
-              <div className="mt-5 flex flex-wrap items-center gap-3">
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() =>
@@ -928,12 +893,12 @@ export function HomeView({
                       ? onTogglePlay()
                       : onPlayTrack(heroTrack, playableCatalog)
                   }
-                  className="vesper-crimson-glow inline-flex h-10 items-center gap-2 rounded-full bg-[#D01840] px-5.5 text-[13.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
+                  className="vesper-crimson-glow inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
                 >
                   {heroActive ? (
-                    <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                    <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                   ) : (
-                    <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                    <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                   )}
                   <span>{heroActive ? 'Pause' : 'Play Now'}</span>
                 </button>
@@ -941,9 +906,9 @@ export function HomeView({
                 <button
                   type="button"
                   onClick={() => onSmartShufflePlay(playableCatalog)}
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-[#1a1a22]/85 px-4.5 text-[13.5px] font-medium text-[#FCFCFC] backdrop-blur-md transition-colors hover:bg-[#272731] whitespace-nowrap"
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#1a1a22] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#272731] whitespace-nowrap"
                 >
-                  <Shuffle className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+                  <Shuffle className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   <span>Shuffle</span>
                 </button>
               </div>
@@ -955,44 +920,56 @@ export function HomeView({
       {/* 2. Recently Played */}
       {recentTracks.length > 0 && (
         <section aria-labelledby="heading-recently-played">
-          <div className="mb-3.5 flex items-end justify-between">
-            <h2 id="heading-recently-played" className="font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+          <div className="mb-3 flex items-end justify-between gap-2">
+            <h2 id="heading-recently-played" className="font-display text-[19px] font-semibold tracking-tight text-[#FCFCFC]">
               Recently Played
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'recent' })}
-              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#9898a2] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <span>See all</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            <div className="flex items-center gap-3">
+              {onClearRecentTracks && (
+                <button
+                  type="button"
+                  onClick={onClearRecentTracks}
+                  className="text-[12px] font-medium text-[#80808a] transition-colors hover:text-[#F06078] whitespace-nowrap"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate({ view: 'library', sourceFilter: 'recent' })}
+                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#9898a2] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <span>See all</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {recentTracks.map((track) => {
               const isCurrent = currentTrackId === track.id;
               const active = isCurrent && isPlaying;
+              const displayTitle = formatDisplayTitle(track.title, track.artist);
               return (
                 <div
                   key={track.id}
-                  className={`group flex items-center gap-3 overflow-hidden rounded-xl pr-3 transition-colors duration-150 ${
+                  className={`group flex items-center gap-2.5 overflow-hidden rounded-xl pr-2 transition-colors duration-150 ${
                     isCurrent
                       ? 'bg-[#1f1318]'
                       : 'bg-[#111116] hover:bg-[#191921]'
                   }`}
                 >
-                  <div className="relative h-14 w-14 shrink-0 overflow-hidden bg-[#181820]">
+                  <div className="relative h-12 w-12 shrink-0 overflow-hidden bg-[#181820]">
                     <Artwork
                       artwork={track.artwork}
-                      alt={track.title}
-                      sizeClass="w-14 h-14"
+                      alt={displayTitle}
+                      sizeClass="w-12 h-12"
                       roundedClass="rounded-none"
                     />
                     <button
                       type="button"
                       onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, recentTracks))}
-                      aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
+                      aria-label={active ? `Pause ${displayTitle}` : `Play ${displayTitle}`}
                       className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
                         active
                           ? 'opacity-100'
@@ -1006,24 +983,130 @@ export function HomeView({
                       )}
                     </button>
                   </div>
-                  <div className="min-w-0 flex-1 py-1.5">
+                  <div className="min-w-0 flex-1 py-1">
                     <button
                       type="button"
                       onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, recentTracks))}
-                      className={`block w-full truncate text-left text-[13.5px] font-semibold transition-colors ${
+                      className={`block w-full truncate text-left text-[13px] font-semibold transition-colors ${
                         isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                       }`}
                     >
-                      {formatDisplayTitle(track.title, track.artist)}
+                      {displayTitle}
                     </button>
                     <button
                       type="button"
                       onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                      className="block max-w-full truncate text-left text-[12px] text-[#7e7e88] hover:text-[#B8B8C0]"
+                      className="block max-w-full truncate text-left text-[11.5px] text-[#7e7e88] hover:text-[#B8B8C0]"
                     >
                       {formatDisplayArtist(track.artist)}
                     </button>
                   </div>
+                  {onRemoveRecentTrack && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveRecentTrack(track.id)}
+                      aria-label={`Remove ${displayTitle} from recently played`}
+                      title="Remove from recently played"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#707078] opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/10 hover:text-[#FCFCFC] focus-visible:opacity-100"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 2.1. Your Playlists (Quick clickable shelf) */}
+      {playlists.length > 0 && (
+        <section aria-labelledby="heading-your-playlists">
+          <div className="mb-3 flex items-end justify-between gap-2">
+            <h2 id="heading-your-playlists" className="font-display text-[19px] font-semibold tracking-tight text-[#FCFCFC]">
+              Your Playlists
+            </h2>
+            <span className="font-mono text-[12px] text-[#7e7e88] tabular-nums">
+              {playlists.length} {playlists.length === 1 ? 'playlist' : 'playlists'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {playlists.slice(0, 6).map((pl) => {
+              const plTracks = pl.trackIds
+                .map((id) => trackById.get(id))
+                .filter((t): t is Track => Boolean(t && t.playable));
+              const first = plTracks[0];
+              const plActive = Boolean(first && currentTrackId && plTracks.some((t) => t.id === currentTrackId) && isPlaying);
+              const plCover =
+                pl.artwork?.imageUrl ??
+                plTracks.find((t) => t.artwork?.imageUrl && !isVideoThumbnailUrl(t.artwork.imageUrl))?.artwork?.imageUrl ??
+                plTracks.find((t) => t.artwork?.imageUrl)?.artwork?.imageUrl;
+
+              return (
+                <div
+                  key={pl.id}
+                  className="vesper-card-lift group relative flex min-w-0 flex-col rounded-xl bg-[#0e0e13] p-2 transition-colors hover:bg-[#17171f]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
+                    aria-label={`Open playlist ${pl.name}`}
+                    className="flex min-w-0 flex-1 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
+                  >
+                    <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#16161c]">
+                      <Artwork
+                        artwork={plCover ? { ...pl.artwork, imageUrl: plCover } : pl.artwork}
+                        alt={pl.name}
+                        sizeClass="w-full h-full"
+                        roundedClass="rounded-lg"
+                      />
+                    </div>
+                    <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                      {pl.name}
+                    </span>
+                    <span className="mt-0.5 truncate text-[11.5px] text-[#7e7e88] tabular-nums">
+                      {pl.trackIds.length} {pl.trackIds.length === 1 ? 'song' : 'songs'}
+                    </span>
+                  </button>
+
+                  {onDeletePlaylist && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeletePlaylist(pl.id);
+                      }}
+                      aria-label={`Remove playlist ${pl.name}`}
+                      title="Remove playlist"
+                      className="absolute top-3.5 left-3.5 z-10 flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/70 text-[#FCFCFC] opacity-0 backdrop-blur-sm transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:border-[#F85038]/60 hover:bg-[#D01840] focus-visible:opacity-100"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+
+                  {first && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (plActive) onTogglePlay();
+                        else onPlayTrack(first, plTracks, pl.name);
+                      }}
+                      aria-label={plActive ? `Pause ${pl.name}` : `Play ${pl.name}`}
+                      className={`vesper-crimson-glow absolute right-3.5 bottom-[54px] z-10 flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 ${
+                        plActive
+                          ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
+                          : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
+                      }`}
+                    >
+                      {plActive ? (
+                        <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                      ) : (
+                        <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                      )}
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -1105,12 +1188,12 @@ export function HomeView({
                   : 'Similar tracks & vibes');
 
               return (
-                <div key={`mix-${artist}`} className="group flex w-[176px] shrink-0 flex-col sm:w-[186px]">
+                <div key={`mix-${artist}`} className="group flex w-[152px] shrink-0 flex-col sm:w-[160px]">
                   <button
                     type="button"
                     aria-label={isMixPlaying ? `Pause ${artist} Mix` : `Play ${artist} Mix`}
                     onClick={() => void handlePlayArtistMix(artist)}
-                    className="vesper-card-lift relative flex aspect-square w-full cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-white/[0.08] p-3 text-left text-[#FCFCFC] select-none transition-colors hover:border-[#F06078]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F06078]"
+                    className="vesper-card-lift relative flex aspect-square w-full cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-white/[0.08] p-2.5 text-left text-[#FCFCFC] select-none transition-colors hover:border-[#F06078]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F06078]"
                     style={{ background: palette.gradient }}
                   >
                     {/* Card top brand + MIX label */}
@@ -1122,17 +1205,17 @@ export function HomeView({
                     </span>
 
                     {/* 3 overlapping circular portraits */}
-                    <span className="relative flex w-full flex-1 items-center justify-center py-1">
+                    <span className="relative flex w-full flex-1 items-center justify-center py-0.5">
                       {/* Soft ambient bloom behind center portrait */}
                       <span
-                        className="pointer-events-none absolute h-20 w-20 rounded-full opacity-25 blur-xl"
+                        className="pointer-events-none absolute h-16 w-16 rounded-full opacity-25 blur-xl"
                         style={{ backgroundColor: palette.mark }}
                         aria-hidden="true"
                       />
 
                       {/* Left flanking portrait */}
                       <span
-                        className="relative -mr-4 h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:-translate-x-1"
+                        className="relative -mr-3.5 h-11 w-11 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:-translate-x-1"
                         style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
                       >
                         {leftImg ? (
@@ -1146,7 +1229,7 @@ export function HomeView({
                             className="h-full w-full object-cover object-top"
                           />
                         ) : (
-                          <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
+                          <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10px] font-bold text-[#FCFCFC]/85">
                             {leftArtist ? getArtistInitials(leftArtist) : ''}
                           </span>
                         )}
@@ -1154,8 +1237,8 @@ export function HomeView({
 
                       {/* Center seed artist portrait */}
                       <span
-                        className="relative z-10 h-[82px] w-[82px] shrink-0 overflow-hidden rounded-full bg-[#14141a] transition-transform duration-300 group-hover:scale-105"
-                        style={{ boxShadow: `0 0 0 2.5px ${palette.ring}, 0 12px 26px rgba(0,0,0,0.55)` }}
+                        className="relative z-10 h-[72px] w-[72px] shrink-0 overflow-hidden rounded-full bg-[#14141a] transition-transform duration-300 group-hover:scale-105"
+                        style={{ boxShadow: `0 0 0 2.5px ${palette.ring}, 0 10px 22px rgba(0,0,0,0.55)` }}
                       >
                         {centerImg ? (
                           <img
@@ -1168,7 +1251,7 @@ export function HomeView({
                             className="h-full w-full object-cover object-top"
                           />
                         ) : (
-                          <span className="flex h-full w-full items-center justify-center bg-[#14141a] font-display text-[18px] font-bold text-[#FCFCFC]">
+                          <span className="flex h-full w-full items-center justify-center bg-[#14141a] font-display text-[16px] font-bold text-[#FCFCFC]">
                             {getArtistInitials(artist)}
                           </span>
                         )}
@@ -1176,7 +1259,7 @@ export function HomeView({
 
                       {/* Right flanking portrait */}
                       <span
-                        className="relative -ml-4 h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:translate-x-1"
+                        className="relative -ml-3.5 h-11 w-11 shrink-0 overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:translate-x-1"
                         style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
                       >
                         {rightImg ? (
@@ -1190,7 +1273,7 @@ export function HomeView({
                             className="h-full w-full object-cover object-top"
                           />
                         ) : (
-                          <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
+                          <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10px] font-bold text-[#FCFCFC]/85">
                             {rightArtist ? getArtistInitials(rightArtist) : ''}
                           </span>
                         )}
@@ -1199,7 +1282,7 @@ export function HomeView({
 
                     {/* Bottom bold artist title */}
                     <span className="relative z-10 flex w-full items-end justify-between gap-2">
-                      <span className="truncate font-display text-[18px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC]">
+                      <span className="truncate font-display text-[16px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC]">
                         {artist}
                       </span>
                     </span>
@@ -1294,8 +1377,8 @@ export function HomeView({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {forYourTasteTracks.map((track) => {
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {forYourTasteTracks.slice(0, 6).map((track) => {
               const isCurrent = currentTrackId === track.id;
               const active = isCurrent && isPlaying;
               const displayTitle = formatDisplayTitle(track.title, track.artist);
@@ -1303,7 +1386,7 @@ export function HomeView({
               return (
                 <div
                   key={track.id}
-                  className="vesper-card-lift group flex min-w-0 flex-col rounded-xl bg-[#0e0e13] p-3 transition-colors hover:bg-[#17171f]"
+                  className="vesper-card-lift group flex min-w-0 flex-col rounded-xl bg-[#0e0e13] p-2 transition-colors hover:bg-[#17171f]"
                 >
                   <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#16161c]">
                     <button
@@ -1321,6 +1404,20 @@ export function HomeView({
                         roundedClass="rounded-lg"
                       />
                     </button>
+                    {onDismissHomeTrack && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDismissHomeTrack(track);
+                        }}
+                        title="Remove from Home"
+                        aria-label={`Remove ${displayTitle}`}
+                        className="absolute top-2 left-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/70 text-[#FCFCFC] opacity-0 backdrop-blur-sm transition-all duration-150 group-hover:opacity-100 group-focus-within:opacity-100 hover:border-[#F85038]/60 hover:bg-[#D01840] focus-visible:opacity-100"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                     {onMoreLikeThis && (
                       <button
                         type="button"
@@ -1330,7 +1427,7 @@ export function HomeView({
                         }}
                         title="More like this vibe"
                         aria-label={`Play and show more songs like ${displayTitle}`}
-                        className="absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/65 text-[#FCFCFC] opacity-0 backdrop-blur-sm transition-all duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#F06078]/60 hover:bg-[#D01840]"
+                        className="absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/65 text-[#FCFCFC] opacity-0 backdrop-blur-sm transition-all duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#F06078]/60 hover:bg-[#D01840]"
                       >
                         <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -1343,16 +1440,16 @@ export function HomeView({
                         else onPlayTrack(track, forYourTasteTracks, 'Picked For You');
                       }}
                       aria-label={active ? `Pause ${displayTitle}` : `Play ${displayTitle}`}
-                      className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
+                      className={`vesper-crimson-glow absolute right-2 bottom-2 flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 ${
                         active
                           ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
                           : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
                       }`}
                     >
                       {active ? (
-                        <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                        <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                       ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                        <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                       )}
                     </button>
                   </div>
@@ -1361,7 +1458,7 @@ export function HomeView({
                     onClick={() =>
                       isCurrent ? onTogglePlay() : onPlayTrack(track, forYourTasteTracks, 'Picked For You')
                     }
-                    className={`mt-3 truncate text-left font-display text-[14px] font-semibold transition-colors hover:text-[#F06078] ${
+                    className={`mt-2 truncate text-left font-display text-[13px] font-semibold transition-colors hover:text-[#F06078] ${
                       isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                     }`}
                   >
@@ -1370,7 +1467,7 @@ export function HomeView({
                   <button
                     type="button"
                     onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                    className="mt-0.5 truncate text-left text-[12px] text-[#7e7e88] hover:text-[#B8B8C0]"
+                    className="mt-0.5 truncate text-left text-[11.5px] text-[#7e7e88] hover:text-[#B8B8C0]"
                   >
                     {displayArtist}
                   </button>
@@ -1384,8 +1481,8 @@ export function HomeView({
       {/* 3. Made For You (Daily Mixes) */}
       {dailyMixes.length > 0 && (
         <section aria-labelledby="heading-made-for-you">
-          <div className="mb-4 flex items-end justify-between">
-            <h2 id="heading-made-for-you" className="font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+          <div className="mb-3.5 flex items-end justify-between">
+            <h2 id="heading-made-for-you" className="font-display text-[19px] font-semibold tracking-tight text-[#FCFCFC]">
               Made For You
             </h2>
             {playlists.length > 0 && (
@@ -1400,7 +1497,7 @@ export function HomeView({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {dailyMixes.map((mix) => {
               const isMixCurrent = mix.tracks.some((t) => t.id === currentTrackId);
               const active = isMixCurrent && isPlaying;
@@ -1408,7 +1505,7 @@ export function HomeView({
               return (
                 <div
                   key={mix.id}
-                  className="vesper-card-lift group flex min-w-0 flex-col rounded-xl bg-[#0e0e13] p-3 transition-colors hover:bg-[#17171f]"
+                  className="vesper-card-lift group flex min-w-0 flex-col rounded-xl bg-[#0e0e13] p-2 transition-colors hover:bg-[#17171f]"
                 >
                   <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#14141a]">
                     {collage.length >= 4 ? (
@@ -1446,27 +1543,27 @@ export function HomeView({
                         else onPlayTrack(mix.tracks[0], mix.tracks);
                       }}
                       aria-label={active ? `Pause ${mix.title}` : `Play ${mix.title}`}
-                      className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
+                      className={`vesper-crimson-glow absolute right-2 bottom-2 flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 ${
                         active
                           ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
                           : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
                       }`}
                     >
                       {active ? (
-                        <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                        <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                       ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                        <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                       )}
                     </button>
                   </div>
                   <button
                     type="button"
                     onClick={() => onPlayTrack(mix.tracks[0], mix.tracks)}
-                    className="mt-3 truncate text-left font-display text-[14.5px] font-semibold text-[#FCFCFC] hover:text-[#F06078]"
+                    className="mt-2 truncate text-left font-display text-[13px] font-semibold text-[#FCFCFC] hover:text-[#F06078]"
                   >
                     {mix.title}
                   </button>
-                  <p className="mt-0.5 line-clamp-1 text-[12px] leading-snug text-[#7e7e88]">
+                  <p className="mt-0.5 line-clamp-1 text-[11.5px] leading-snug text-[#7e7e88]">
                     {mix.subtitle}
                   </p>
                 </div>
@@ -1479,8 +1576,8 @@ export function HomeView({
       {/* 4. Trending Now (Single Unified Shelf) */}
       {trendingTracks.length > 0 && (
         <section aria-labelledby="heading-trending-now">
-          <div className="mb-4 flex items-end justify-between">
-            <h2 id="heading-trending-now" className="font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+          <div className="mb-3.5 flex items-end justify-between">
+            <h2 id="heading-trending-now" className="font-display text-[19px] font-semibold tracking-tight text-[#FCFCFC]">
               Trending Now
             </h2>
             <button
@@ -1493,54 +1590,69 @@ export function HomeView({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {trendingTracks.map((track) => {
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {trendingTracks.slice(0, 6).map((track) => {
               const isCurrent = currentTrackId === track.id;
               const active = isCurrent && isPlaying;
+              const displayTitle = formatDisplayTitle(track.title, track.artist);
               return (
                 <div
                   key={track.id}
-                  className="vesper-card-lift group flex min-w-0 flex-col rounded-xl bg-[#0e0e13] p-3 transition-colors hover:bg-[#17171f]"
+                  className="vesper-card-lift group flex min-w-0 flex-col rounded-xl bg-[#0e0e13] p-2 transition-colors hover:bg-[#17171f]"
                 >
                   <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#16161c]">
                     <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]">
                       <Artwork
                         artwork={track.artwork}
-                        alt={track.title}
+                        alt={displayTitle}
                         sizeClass="w-full h-full"
                         roundedClass="rounded-lg"
                       />
                     </div>
+                    {onDismissHomeTrack && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDismissHomeTrack(track);
+                        }}
+                        title="Remove from Home"
+                        aria-label={`Remove ${displayTitle}`}
+                        className="absolute top-2 left-2 flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/70 text-[#FCFCFC] opacity-0 backdrop-blur-sm transition-all duration-150 group-hover:opacity-100 group-focus-within:opacity-100 hover:border-[#F85038]/60 hover:bg-[#D01840] focus-visible:opacity-100"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, trendingTracks))}
-                      aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
-                      className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
+                      aria-label={active ? `Pause ${displayTitle}` : `Play ${displayTitle}`}
+                      className={`vesper-crimson-glow absolute right-2 bottom-2 flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 ${
                         active
                           ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
                           : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
                       }`}
                     >
                       {active ? (
-                        <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                        <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                       ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                        <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                       )}
                     </button>
                   </div>
                   <button
                     type="button"
                     onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, trendingTracks))}
-                    className={`mt-3 truncate text-left font-display text-[14px] font-semibold transition-colors hover:text-[#F06078] ${
+                    className={`mt-2 truncate text-left font-display text-[13px] font-semibold transition-colors hover:text-[#F06078] ${
                       isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                     }`}
                   >
-                    {formatDisplayTitle(track.title, track.artist)}
+                    {displayTitle}
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate({ view: 'artist', artistName: track.artist })}
-                    className="mt-0.5 truncate text-left text-[12px] text-[#7e7e88] hover:text-[#B8B8C0]"
+                    className="mt-0.5 truncate text-left text-[11.5px] text-[#7e7e88] hover:text-[#B8B8C0]"
                   >
                     {formatDisplayArtist(track.artist)}
                   </button>

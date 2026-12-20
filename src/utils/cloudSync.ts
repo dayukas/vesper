@@ -1,5 +1,6 @@
 import type { EQSettings, Playlist, RepeatMode, Track } from '../types/music';
 import type { StartScreen } from '../utils/playbackTools';
+import { normalizePlaylistSyncInterval } from '../utils/playlistSync';
 
 // Blueprint-synchronized constants (must mirror firebase-blueprint.json & firestore.rules)
 export const BLUEPRINT_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
@@ -32,6 +33,8 @@ export const BLUEPRINT_LIMITS = {
   formatLabelMax: 80,
   genreMax: 80,
   artworkUrlMax: 800,
+  playlistSourceUrlMax: 300,
+  playlistLastSyncedMax: 64,
 } as const;
 
 export interface CloudUserInfo {
@@ -55,6 +58,7 @@ export interface SerializedCloudSettings {
   offlineMode: boolean;
   startScreen: StartScreen;
   lyricsOffsetSec: number;
+  playlistSyncIntervalMin: number;
 }
 
 export interface SerializedCloudEq {
@@ -87,6 +91,9 @@ export interface SerializedCloudPlaylist {
   artworkPalette: [string, string, string];
   artworkMotif: string;
   artworkMonogram: string;
+  sourceUrl: string;
+  autoSync: boolean;
+  lastSyncedAt: string;
 }
 
 export interface SerializedCloudTrack {
@@ -219,6 +226,7 @@ export function buildCloudLibraryStatePayload(params: {
   offlineMode: boolean;
   startScreen: StartScreen;
   lyricsOffsetSec: number;
+  playlistSyncIntervalMin?: number;
 }): SerializedCloudLibraryState {
   const ownerId = toSafeFirestoreId(params.uid, 'user');
   const repeat: RepeatMode =
@@ -255,6 +263,7 @@ export function buildCloudLibraryStatePayload(params: {
       offlineMode: Boolean(params.offlineMode),
       startScreen,
       lyricsOffsetSec: clampNum(params.lyricsOffsetSec, -15, 15, 0),
+      playlistSyncIntervalMin: normalizePlaylistSyncInterval(params.playlistSyncIntervalMin),
     },
   };
 }
@@ -289,6 +298,9 @@ export function buildCloudPlaylistPayload(uid: string, playlist: Playlist): Seri
       playlist.artwork?.monogram || playlist.name.slice(0, 2).toUpperCase(),
       BLUEPRINT_LIMITS.artworkMonogramMax
     ),
+    sourceUrl: sanitizeHttpUrlForCloud(playlist.sourceUrl, BLUEPRINT_LIMITS.playlistSourceUrlMax),
+    autoSync: Boolean(playlist.autoSync),
+    lastSyncedAt: truncateStr(playlist.lastSyncedAt, BLUEPRINT_LIMITS.playlistLastSyncedMax),
   };
 }
 
@@ -346,6 +358,9 @@ export function cloudPlaylistToPlaylist(doc: SerializedCloudPlaylist): Playlist 
       motif,
       monogram: doc.artworkMonogram || doc.name.slice(0, 2).toUpperCase(),
     },
+    sourceUrl: doc.sourceUrl || undefined,
+    autoSync: doc.sourceUrl ? Boolean(doc.autoSync) : undefined,
+    lastSyncedAt: doc.lastSyncedAt || undefined,
   };
 }
 

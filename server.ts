@@ -1640,7 +1640,8 @@ async function createApp() {
     }
 
     const cacheKey = `${parsed.kind}:${parsed.id}`;
-    const cached = spotifyCache.get(cacheKey);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const cached = !forceRefresh ? spotifyCache.get(cacheKey) : null;
     if (cached) {
       res.json(cached);
       return;

@@ -56,6 +56,7 @@ interface LibraryViewProps {
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
+  onClearRecentTracks?: () => void;
 }
 
 type ProviderFilterId = Exclude<LibrarySourceFilter, 'recent' | 'albums' | 'liked' | 'unmatched' | 'imported' | 'offline'>;
@@ -114,6 +115,7 @@ export function LibraryView({
   onRemoveOfflineTrack,
   onDownloadTrackFile,
   downloadingTrackId = null,
+  onClearRecentTracks,
 }: LibraryViewProps) {
   const [localFilter, setLocalFilter] = useState('');
   const [sortField, setSortField] = useState<SortField>('source');
@@ -396,6 +398,17 @@ export function LibraryView({
             <span>Import CSV</span>
           </button>
 
+          {sourceFilter === 'recent' && recentOrdered.length > 0 && onClearRecentTracks && (
+            <button
+              type="button"
+              onClick={onClearRecentTracks}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#16161b] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] whitespace-nowrap"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Clear History</span>
+            </button>
+          )}
+
           {sourceFilter !== 'albums' && (
             <button
               type="button"
@@ -630,15 +643,15 @@ export function LibraryView({
                     No online albums returned. You may be offline or try a different search term.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                     {mbResults.map((album) => (
                       <button
                         key={album.id}
                         type="button"
                         onClick={() => onOpenAlbum(album)}
-                        className="vesper-card-lift group flex flex-col rounded-2xl border border-white/[0.06] bg-[#121217] p-3 text-left hover:border-[#F06078]/45 hover:bg-[#181820]"
+                        className="vesper-card-lift group flex flex-col rounded-xl border border-white/[0.06] bg-[#121217] p-2 text-left hover:border-[#F06078]/45 hover:bg-[#181820]"
                       >
-                        <div className="w-full overflow-hidden rounded-xl">
+                        <div className="w-full overflow-hidden rounded-lg">
                           <div className="w-full transition-transform duration-300 group-hover:scale-[1.04]">
                             <Artwork
                               artwork={{
@@ -649,14 +662,14 @@ export function LibraryView({
                               }}
                               alt={album.title}
                               sizeClass="w-full aspect-square"
-                              roundedClass="rounded-xl"
+                              roundedClass="rounded-lg"
                             />
                           </div>
                         </div>
-                        <span className="mt-3 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                        <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
                           {album.title}
                         </span>
-                        <span className="mt-0.5 truncate text-[12px] text-[#B8B8C0]">
+                        <span className="mt-0.5 truncate text-[11.5px] text-[#B8B8C0]">
                           {album.artist}
                         </span>
                         <span className="mt-1 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">
@@ -686,15 +699,15 @@ export function LibraryView({
                 No library albums match your filter.
               </p>
             ) : (
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                 {filteredLocalAlbums.map((album) => (
                   <button
                     key={album.id}
                     type="button"
                     onClick={() => onOpenAlbum(album)}
-                    className="vesper-card-lift group flex flex-col rounded-2xl border border-white/[0.06] bg-[#0f0f14] p-3 text-left hover:border-white/[0.14] hover:bg-[#17171f]"
+                    className="vesper-card-lift group flex flex-col rounded-xl border border-white/[0.06] bg-[#0f0f14] p-2 text-left hover:border-white/[0.14] hover:bg-[#17171f]"
                   >
-                    <div className="w-full overflow-hidden rounded-xl">
+                    <div className="w-full overflow-hidden rounded-lg">
                       <div className="w-full transition-transform duration-300 group-hover:scale-[1.04]">
                         <Artwork
                           artwork={{
@@ -705,14 +718,14 @@ export function LibraryView({
                           }}
                           alt={album.title}
                           sizeClass="w-full aspect-square"
-                          roundedClass="rounded-xl"
+                          roundedClass="rounded-lg"
                         />
                       </div>
                     </div>
-                    <span className="mt-3 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                    <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
                       {album.title}
                     </span>
-                    <span className="mt-0.5 truncate text-[12px] text-[#B8B8C0]">
+                    <span className="mt-0.5 truncate text-[11.5px] text-[#B8B8C0]">
                       {album.artist}
                     </span>
                     <span className="mt-1 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">

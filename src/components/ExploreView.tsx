@@ -55,6 +55,7 @@ interface ExploreViewProps {
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
   onOpenAlbum?: (album: AlbumSummary) => void;
+  onOpenPlaylist?: (playlist: Playlist) => void;
   onNavigate: (route: NavRoute) => void;
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
@@ -82,6 +83,7 @@ export function ExploreView({
   onOpenSpotify,
   onLinkTrack,
   onOpenAlbum,
+  onOpenPlaylist,
   onNavigate,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
@@ -590,43 +592,59 @@ export function ExploreView({
 
           {chartPlaylists.length > 0 && (
             <section aria-labelledby="charts-playlists-heading">
-              <h2 id="charts-playlists-heading" className="mb-4 font-display text-[20px] font-semibold text-[#FCFCFC]">
+              <h2 id="charts-playlists-heading" className="mb-3.5 font-display text-[19px] font-semibold text-[#FCFCFC]">
                 Trending Playlists
               </h2>
-              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-                {chartPlaylists.slice(0, 4).map((pl) => {
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                {chartPlaylists.slice(0, 6).map((pl) => {
                   const plTracks = pl.trackIds
                     .map((id) => tracks.find((t) => t.id === id))
                     .filter((t): t is Track => Boolean(t && t.playable));
                   const first = plTracks[0];
                   const active = first && currentTrackId === first.id && isPlaying;
+                  const openPl = () => {
+                    if (onOpenPlaylist) onOpenPlaylist(pl);
+                    else onNavigate({ view: 'playlist', playlistId: pl.id });
+                  };
                   return (
                     <div
                       key={pl.id}
-                      className="vesper-card-lift group flex flex-col rounded-xl bg-[#0e0e13] p-3 transition-colors hover:bg-[#17171f]"
+                      className="vesper-card-lift group relative flex flex-col rounded-xl bg-[#0e0e13] p-2 transition-colors hover:bg-[#17171f]"
                     >
-                      <div className="relative aspect-square w-full overflow-hidden rounded-lg">
-                        <Artwork artwork={pl.artwork} alt={pl.name} sizeClass="w-full h-full" roundedClass="rounded-lg" />
-                        {first && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (active) onTogglePlay();
-                              else onPlayTrack(first, plTracks, pl.name);
-                            }}
-                            aria-label={active ? `Pause ${pl.name}` : `Play ${pl.name}`}
-                            className="vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#e01e4a]"
-                          >
-                            {active ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
-                          </button>
-                        )}
-                      </div>
-                      <p className="mt-2.5 truncate font-display text-[14.5px] font-semibold text-[#FCFCFC]">
-                        {pl.name}
-                      </p>
-                      <p className="mt-0.5 text-[12px] text-[#808088] tabular-nums">
-                        {pl.trackIds.length} tracks
-                      </p>
+                      <button
+                        type="button"
+                        onClick={openPl}
+                        aria-label={`Open playlist ${pl.name}`}
+                        className="flex flex-1 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
+                      >
+                        <div className="relative aspect-square w-full overflow-hidden rounded-lg">
+                          <Artwork artwork={pl.artwork} alt={pl.name} sizeClass="w-full h-full" roundedClass="rounded-lg" />
+                        </div>
+                        <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                          {pl.name}
+                        </span>
+                        <span className="mt-0.5 text-[11.5px] text-[#808088] tabular-nums">
+                          {pl.trackIds.length} tracks
+                        </span>
+                      </button>
+                      {first && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (active) onTogglePlay();
+                            else onPlayTrack(first, plTracks, pl.name);
+                          }}
+                          aria-label={active ? `Pause ${pl.name}` : `Play ${pl.name}`}
+                          className={`vesper-crimson-glow absolute right-3.5 bottom-[54px] z-10 flex h-8 w-8 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] transition-all duration-150 ${
+                            active
+                              ? 'opacity-100'
+                              : 'translate-y-1 opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#e01e4a]'
+                          }`}
+                        >
+                          {active ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />}
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -707,13 +725,13 @@ export function ExploreView({
               No fresh releases loaded right now.
             </p>
           ) : (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
               {freshReleases.map((alb) => (
                 <button
                   key={alb.id}
                   type="button"
                   onClick={() => handleOpenAlbum(alb)}
-                  className="vesper-card-lift group flex flex-col rounded-xl bg-[#0e0e13] p-3 text-left transition-colors hover:bg-[#17171f]"
+                  className="vesper-card-lift group flex flex-col rounded-xl bg-[#0e0e13] p-2 text-left transition-colors hover:bg-[#17171f]"
                 >
                   <div className="relative aspect-square w-full overflow-hidden rounded-lg">
                     <Artwork
@@ -727,14 +745,14 @@ export function ExploreView({
                       sizeClass="w-full h-full"
                       roundedClass="rounded-lg"
                     />
-                    <span className="absolute right-2 bottom-2 flex h-9 w-9 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
-                      <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                    <span className="absolute right-2 bottom-2 flex h-8 w-8 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
+                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                     </span>
                   </div>
-                  <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
+                  <span className="mt-2 truncate font-display text-[13px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                     {alb.title}
                   </span>
-                  <span className="mt-0.5 truncate text-[12px] text-[#808088]">
+                  <span className="mt-0.5 truncate text-[11.5px] text-[#808088]">
                     {[alb.artist, alb.year].filter(Boolean).join(' · ')}
                   </span>
                 </button>

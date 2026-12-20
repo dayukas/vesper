@@ -23,6 +23,7 @@ import {
   normalizeMiniPlayerCorner,
   normalizeYouTubeMiniPlayerMode,
 } from '../utils/miniPlayer';
+import { normalizePlaylistSyncInterval } from '../utils/playlistSync';
 import { musicBrainzService } from './musicBrainzService';
 import { onlineStreamingService } from './onlineStreamingService';
 import { catalogSearchService } from './catalogSearchService';
@@ -62,6 +63,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   youtubeMiniPlayerMode: 'audio',
   youtubeMiniPlayerCorner: 'bottom-right',
   offlineMode: false,
+  playlistSyncIntervalMin: 30,
 };
 
 /**
@@ -157,6 +159,7 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
       typeof saved?.offlineMode === 'boolean'
         ? saved.offlineMode
         : DEFAULT_SETTINGS.offlineMode,
+    playlistSyncIntervalMin: normalizePlaylistSyncInterval(saved?.playlistSyncIntervalMin),
   };
 }
 
@@ -317,6 +320,7 @@ export function createMockMusicService(): MusicService {
         trackIds.push(newId);
       });
 
+      const syncedNow = new Date().toISOString();
       const playlist: Playlist = {
         id: `pl-imp-${stamp}`,
         name: preview.playlistName,
@@ -327,6 +331,9 @@ export function createMockMusicService(): MusicService {
         createdAt: now,
         updatedAt: now,
         origin: isSpotifyLink ? 'spotify_link' : 'exportify',
+        sourceUrl: isSpotifyLink && preview.sourceUrl ? preview.sourceUrl : undefined,
+        autoSync: Boolean(isSpotifyLink && preview.sourceUrl && preview.sourceUrl.includes('/playlist/')),
+        lastSyncedAt: isSpotifyLink && preview.sourceUrl ? syncedNow : undefined,
         artwork: {
           imageUrl: preview.coverUrl,
           palette: ['#18080e', '#3c1423', '#d01840'],

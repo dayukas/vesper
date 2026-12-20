@@ -1,4 +1,5 @@
 import type { ExportifyRow, ImportPreview, Track } from '../types/music';
+import { diffImportedPlaylistRows } from '../utils/playlistSync';
 import { buildImportPreview, matchRowToCatalog } from '../utils/trackMatcher';
 import { onlineStreamingService } from './onlineStreamingService';
 import { internetArchiveService } from './internetArchiveService';
@@ -141,7 +142,8 @@ interface RawServerSpotifyTrack {
  */
 export async function fetchSpotifyMetadata(
   rawUrl: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefresh = false
 ): Promise<{ metadata: SpotifyMetadataResponse | null; error?: string }> {
   const parsed = parseSpotifyUrl(rawUrl);
   if (!parsed) {
@@ -152,13 +154,14 @@ export async function fetchSpotifyMetadata(
   }
 
   const cacheKey = `${parsed.kind}:${parsed.id}`;
-  const cached = metadataCache.get(cacheKey);
+  const cached = !forceRefresh ? metadataCache.get(cacheKey) : undefined;
   if (cached && Date.now() < cached.expiresAt) {
     return { metadata: cached.data };
   }
 
   try {
-    const resp = await fetch(`/api/spotify/metadata?url=${encodeURIComponent(parsed.canonicalUrl)}`, {
+    const refreshParam = forceRefresh ? '&refresh=1' : '';
+    const resp = await fetch(`/api/spotify/metadata?url=${encodeURIComponent(parsed.canonicalUrl)}${refreshParam}`, {
       headers: { Accept: 'application/json' },
       signal,
     });
@@ -498,6 +501,7 @@ export async function importFromSpotifyUrl(
   });
   preview.origin = 'spotify_link';
   preview.coverUrl = metadata.coverUrl;
+  preview.sourceUrl = metadata.kind === 'playlist' ? metadata.spotifyUrl : undefined;
 
   // Keep only newly discovered tracks that actually matched a row in the preview
   const matchedNewById = new Map<string, Track>();
@@ -520,9 +524,111 @@ export async function importFromSpotifyUrl(
   };
 }
 
+export interface SpotifyPlaylistUpdateResult {
+  checkedAt: string;
+  addedRows: ExportifyRow[];
+  matchedNewTracks: Track[];
+  preview: ImportPreview | null;
+  totalRemoteTracks: number;
+  error?: string;
+}
+
+/**
+ * Re-checks an imported Spotify playlist URL bypassing caches, diffs against existing
+ * playlist tracks, and resolves playable streams only for newly added songs.
+ */
+export async function checkSpotifyPlaylistUpdates(
+  sourceUrl: string,
+  existingPlaylistTracks: Track[],
+  catalog: Track[],
+  signal?: AbortSignal
+): Promise<SpotifyPlaylistUpdateResult> {
+  const checkedAt = new Date().toISOString();
+  const { metadata, error } = await fetchSpotifyMetadata(sourceUrl, signal, true);
+  if (error || !metadata) {
+    return {
+      checkedAt,
+      addedRows: [],
+      matchedNewTracks: [],
+      preview: null,
+      totalRemoteTracks: 0,
+      error: error || 'Could not reach Spotify to check updates.',
+    };
+  }
+
+  const addedRows = diffImportedPlaylistRows(metadata.tracks, existingPlaylistTracks);
+  if (addedRows.length === 0) {
+    return {
+      checkedAt,
+      addedRows: [],
+      matchedNewTracks: [],
+      preview: null,
+      totalRemoteTracks: metadata.totalReportedTracks || metadata.tracks.length,
+    };
+  }
+
+  const isFullPlayable = (t: Track): boolean =>
+    t.playable &&
+    !t.isPreview &&
+    t.source !== 'deezer' &&
+    t.source !== 'preview' &&
+    t.source !== 'radio' &&
+    t.source !== 'imported';
+
+  const unmatchedNewRows: ExportifyRow[] = [];
+  for (const row of addedRows) {
+    const hit = matchRowToCatalog(row, catalog, { includeExtendedSources: true });
+    if (!hit.matchedTrack || !isFullPlayable(hit.matchedTrack)) {
+      unmatchedNewRows.push(row);
+    }
+  }
+
+  const candidatePool = new Map<string, Track>();
+  await runWithConcurrency(
+    unmatchedNewRows.slice(0, MAX_LIVE_MATCH_ROWS),
+    LIVE_MATCH_CONCURRENCY,
+    async (row) => {
+      if (signal?.aborted) return;
+      const found = await lookupCandidatesForRow(row, signal);
+      for (const t of found) {
+        candidatePool.set(t.id, t);
+      }
+    }
+  );
+
+  const existingIds = new Set(catalog.map((t) => t.id));
+  const mergedCatalog = [
+    ...catalog,
+    ...Array.from(candidatePool.values()).filter((t) => !existingIds.has(t.id)),
+  ];
+
+  const preview = buildImportPreview(metadata.name, addedRows, 0, mergedCatalog, {
+    includeExtendedSources: true,
+  });
+  preview.origin = 'spotify_link';
+  preview.coverUrl = metadata.coverUrl;
+  preview.sourceUrl = metadata.spotifyUrl;
+
+  const matchedNewById = new Map<string, Track>();
+  for (const res of preview.results) {
+    if (res.matchedTrack && !existingIds.has(res.matchedTrack.id)) {
+      matchedNewById.set(res.matchedTrack.id, res.matchedTrack);
+    }
+  }
+
+  return {
+    checkedAt,
+    addedRows,
+    matchedNewTracks: Array.from(matchedNewById.values()),
+    preview,
+    totalRemoteTracks: metadata.totalReportedTracks || metadata.tracks.length,
+  };
+}
+
 export const spotifyImportService = {
   parseSpotifyUrl,
   fetchSpotifyMetadata,
+  checkSpotifyPlaylistUpdates,
   searchInternetArchiveTrack,
   matchSingleTrack,
   importFromSpotifyUrl,

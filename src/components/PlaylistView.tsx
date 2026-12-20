@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
-import { Check, Download, HardDriveDownload, Loader2, Pencil, Play, Shuffle, Sparkles, Trash2, X } from 'lucide-react';
+import { BookmarkPlus, Check, Download, HardDriveDownload, Loader2, Pencil, Play, RefreshCw, Shuffle, Sparkles, Trash2, X } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
 import { formatTotalDuration } from '../utils/formatters';
 import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
 import { findDuplicateTrackIndices } from '../utils/playbackTools';
+import { formatLastSyncedLabel } from '../utils/playlistSync';
 import { Artwork } from './Artwork';
 import { TrackTable } from './TrackTable';
 
@@ -36,6 +37,11 @@ interface PlaylistViewProps {
   onDownloadTrackFile?: (track: Track) => void;
   onSavePlaylistOffline?: (tracks: Track[]) => void;
   downloadingTrackId?: string | null;
+  isExternalPlaylist?: boolean;
+  onSaveExternalPlaylist?: (playlist: Playlist) => void;
+  checkingUpdates?: boolean;
+  onCheckUpdates?: (playlistId: string) => void;
+  onToggleAutoSync?: (playlistId: string) => void;
 }
 
 export function PlaylistView({
@@ -67,6 +73,11 @@ export function PlaylistView({
   onDownloadTrackFile,
   onSavePlaylistOffline,
   downloadingTrackId = null,
+  isExternalPlaylist = false,
+  onSaveExternalPlaylist,
+  checkingUpdates = false,
+  onCheckUpdates,
+  onToggleAutoSync,
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
   const [isEditing, setIsEditing] = useState(false);
@@ -128,7 +139,9 @@ export function PlaylistView({
 
         <div className="min-w-0 flex-1 pb-1">
           <p className="text-[12.5px] font-medium text-[#F06078]">
-            {playlist.origin === 'exportify'
+            {isExternalPlaylist
+              ? 'Trending Playlist'
+              : playlist.origin === 'exportify'
               ? 'Exportify CSV Playlist'
               : playlist.origin === 'spotify_link'
               ? 'Spotify Link Import'
@@ -207,6 +220,14 @@ export function PlaylistView({
             )}
             <span aria-hidden="true">·</span>
             <span>{formatTotalDuration(orderedTracks)}</span>
+            {!isExternalPlaylist && playlist.sourceUrl && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[#9b9ba6]">
+                  Synced {formatLastSyncedLabel(playlist.lastSyncedAt)}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -233,7 +254,48 @@ export function PlaylistView({
               <span>Smart Shuffle</span>
             </button>
 
-            {onUpdatePlaylist && !isEditing && (
+            {isExternalPlaylist && onSaveExternalPlaylist && (
+              <button
+                type="button"
+                onClick={() => onSaveExternalPlaylist(playlist)}
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-[#F06078]/40 bg-[#241219] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#D01840] whitespace-nowrap"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                <span>Save to Library</span>
+              </button>
+            )}
+
+            {!isExternalPlaylist && playlist.sourceUrl && onCheckUpdates && (
+              <button
+                type="button"
+                disabled={checkingUpdates}
+                onClick={() => onCheckUpdates(playlist.id)}
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/45 hover:bg-white/[0.08] disabled:opacity-55 whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#F06078] ${checkingUpdates ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{checkingUpdates ? 'Checking…' : 'Check updates'}</span>
+              </button>
+            )}
+
+            {!isExternalPlaylist && playlist.sourceUrl && onToggleAutoSync && (
+              <button
+                type="button"
+                onClick={() => onToggleAutoSync(playlist.id)}
+                aria-pressed={playlist.autoSync !== false}
+                className={`inline-flex h-9.5 items-center gap-1.5 rounded-md border px-3.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                  playlist.autoSync !== false
+                    ? 'border-[#F06078]/35 bg-[#201218] text-[#F06078] hover:bg-[#2a1620]'
+                    : 'border-white/[0.08] bg-white/[0.03] text-[#8e8e98] hover:bg-white/[0.08] hover:text-[#FCFCFC]'
+                }`}
+              >
+                <span>Auto-update: {playlist.autoSync !== false ? 'On' : 'Off'}</span>
+              </button>
+            )}
+
+            {!isExternalPlaylist && onUpdatePlaylist && !isEditing && (
               <button
                 type="button"
                 onClick={openEditor}
@@ -244,14 +306,16 @@ export function PlaylistView({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => onExportCsv(playlist)}
-              className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Export CSV</span>
-            </button>
+            {!isExternalPlaylist && (
+              <button
+                type="button"
+                onClick={() => onExportCsv(playlist)}
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Export CSV</span>
+              </button>
+            )}
 
             {onSavePlaylistOffline && playableTracks.length > 0 && (
               <button
@@ -264,7 +328,7 @@ export function PlaylistView({
               </button>
             )}
 
-            {onRemoveDuplicates && duplicateCount > 0 && (
+            {!isExternalPlaylist && onRemoveDuplicates && duplicateCount > 0 && (
               <button
                 type="button"
                 onClick={() => onRemoveDuplicates(playlist.id)}
@@ -275,15 +339,17 @@ export function PlaylistView({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => onDeletePlaylist(playlist.id)}
-              aria-label={`Delete playlist ${playlist.name}`}
-              className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] whitespace-nowrap"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Delete</span>
-            </button>
+            {!isExternalPlaylist && (
+              <button
+                type="button"
+                onClick={() => onDeletePlaylist(playlist.id)}
+                aria-label={`Delete playlist ${playlist.name}`}
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Delete</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -99,12 +99,14 @@ service cloud.firestore {
         && settings.keys().hasAll([
           'volume', 'shuffle', 'repeat', 'crossfadeSec', 'normalizeVolume',
           'autoPlayNext', 'preferredAudioQuality', 'playbackRate',
-          'youtubeMiniPlayer', 'offlineMode', 'startScreen', 'lyricsOffsetSec'
+          'youtubeMiniPlayer', 'offlineMode', 'startScreen', 'lyricsOffsetSec',
+          'playlistSyncIntervalMin'
         ])
         && settings.keys().hasOnly([
           'volume', 'shuffle', 'repeat', 'crossfadeSec', 'normalizeVolume',
           'autoPlayNext', 'preferredAudioQuality', 'playbackRate',
-          'youtubeMiniPlayer', 'offlineMode', 'startScreen', 'lyricsOffsetSec'
+          'youtubeMiniPlayer', 'offlineMode', 'startScreen', 'lyricsOffsetSec',
+          'playlistSyncIntervalMin'
         ])
         && settings.volume is number && settings.volume >= 0 && settings.volume <= 1
         && settings.shuffle is bool
@@ -117,7 +119,8 @@ service cloud.firestore {
         && settings.youtubeMiniPlayer is bool
         && settings.offlineMode is bool
         && settings.startScreen is string && settings.startScreen in ['home', 'library', 'favorites']
-        && settings.lyricsOffsetSec is number && settings.lyricsOffsetSec >= -15 && settings.lyricsOffsetSec <= 15;
+        && settings.lyricsOffsetSec is number && settings.lyricsOffsetSec >= -15 && settings.lyricsOffsetSec <= 15
+        && settings.playlistSyncIntervalMin is number && settings.playlistSyncIntervalMin in [0, 15, 30, 60];
     }
 
     function isValidCloudLibraryState(data, userId) {
@@ -147,12 +150,12 @@ service cloud.firestore {
       return data.keys().hasAll([
         'ownerId', 'playlistId', 'name', 'description', 'origin',
         'trackIds', 'artworkImageUrl', 'artworkPalette', 'artworkMotif',
-        'artworkMonogram', 'createdAt', 'updatedAt'
+        'artworkMonogram', 'sourceUrl', 'autoSync', 'lastSyncedAt', 'createdAt', 'updatedAt'
       ])
         && data.keys().hasOnly([
           'ownerId', 'playlistId', 'name', 'description', 'origin',
           'trackIds', 'artworkImageUrl', 'artworkPalette', 'artworkMotif',
-          'artworkMonogram', 'createdAt', 'updatedAt'
+          'artworkMonogram', 'sourceUrl', 'autoSync', 'lastSyncedAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == userId
@@ -167,6 +170,9 @@ service cloud.firestore {
         && isValidPalette(data.artworkPalette)
         && data.artworkMotif is string && data.artworkMotif.size() <= 24
         && data.artworkMonogram is string && data.artworkMonogram.size() <= 8
+        && data.sourceUrl is string && data.sourceUrl.size() <= 300
+        && data.autoSync is bool
+        && data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -304,7 +310,8 @@ service cloud.firestore {
           && hasOwnedUserRoot(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'description', 'origin', 'trackIds',
-            'artworkImageUrl', 'artworkPalette', 'artworkMotif', 'artworkMonogram', 'updatedAt'
+            'artworkImageUrl', 'artworkPalette', 'artworkMotif', 'artworkMonogram',
+            'sourceUrl', 'autoSync', 'lastSyncedAt', 'updatedAt'
           ]);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(playlistId) && hasOwnedUserRoot(userId);
       }

@@ -916,6 +916,51 @@ export function SettingsView({
             </button>
           </div>
 
+          {/* Imported Playlist Auto-Recheck Interval */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium text-[#FCFCFC]">
+                  Imported Playlist Auto-Recheck
+                </p>
+                <p className="mt-0.5 text-[12px] text-[#707070]">
+                  Automatically checks imported Spotify links for new songs and adds them to your playlist.
+                </p>
+              </div>
+            </div>
+            <div
+              className="flex shrink-0 items-center gap-1 rounded-full border border-[#242428] bg-[#18181f] p-1"
+              role="radiogroup"
+              aria-label="Imported playlist auto-recheck interval"
+            >
+              {([
+                { value: 15, label: '15 min' },
+                { value: 30, label: '30 min' },
+                { value: 60, label: '1 hr' },
+                { value: 0, label: 'Off' },
+              ] as const).map((opt) => {
+                const active = settings.playlistSyncIntervalMin === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => onUpdateSettings({ playlistSyncIntervalMin: opt.value })}
+                    className={`rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                      active
+                        ? 'bg-[#D01840] text-[#FCFCFC]'
+                        : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* YouTube Video Mini-Player Options */}
           <div className="space-y-3 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">

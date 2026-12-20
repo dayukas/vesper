@@ -89,6 +89,7 @@ export interface AppSettings {
   youtubeMiniPlayerMode: YouTubeMiniPlayerMode;
   youtubeMiniPlayerCorner: MiniPlayerCorner;
   offlineMode: boolean;
+  playlistSyncIntervalMin: 0 | 15 | 30 | 60;
 }
 
 export type UnmatchedLinkPayload =
@@ -208,6 +209,9 @@ export interface Playlist {
   origin: 'curated' | 'user' | 'exportify' | 'spotify_link';
   artwork: ArtworkVariant;
   pinned?: boolean;
+  sourceUrl?: string;
+  autoSync?: boolean;
+  lastSyncedAt?: string;
 }
 
 export interface EQSettings {
@@ -254,6 +258,7 @@ export interface ImportPreview {
   results: MatchCandidateResult[];
   origin?: 'exportify' | 'spotify_link';
   coverUrl?: string;
+  sourceUrl?: string;
 }
 
 export interface SearchResults {
