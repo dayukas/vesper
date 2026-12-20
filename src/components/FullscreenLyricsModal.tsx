@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { LyricLine, Track } from '../types/music';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from '../utils/lyrics';
+import { formatLyricsOffset } from '../utils/playbackTools';
 import { formatTime } from '../utils/formatters';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
@@ -27,6 +28,9 @@ interface FullscreenLyricsModalProps {
   onToggleLike: () => void;
   onOpenArtist: (artistName: string) => void;
   onClose: () => void;
+  lyricsOffsetSec?: number;
+  onAdjustLyricsOffset?: (deltaSec: number) => void;
+  onResetLyricsOffset?: () => void;
 }
 
 export function FullscreenLyricsModal({
@@ -42,13 +46,16 @@ export function FullscreenLyricsModal({
   onToggleLike,
   onOpenArtist,
   onClose,
+  lyricsOffsetSec = 0,
+  onAdjustLyricsOffset,
+  onResetLyricsOffset,
 }: FullscreenLyricsModalProps) {
   const safeLyrics = useMemo(
     () => sanitizeLyricsForDuration(lyrics, currentTrack.durationSec),
     [lyrics, currentTrack.durationSec]
   );
 
-  const activeLyricIdx = getActiveLyricIndex(safeLyrics, currentTimeSec);
+  const activeLyricIdx = getActiveLyricIndex(safeLyrics, currentTimeSec + lyricsOffsetSec);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
@@ -116,16 +123,51 @@ export function FullscreenLyricsModal({
           <SourceTag source={currentTrack.source} playable={currentTrack.playable} />
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Exit fullscreen lyrics"
-          className="inline-flex h-9 items-center gap-2 rounded-full border border-white/15 bg-black/40 px-4 text-[12.5px] font-medium text-[#FCFCFC] backdrop-blur-md transition-colors hover:bg-white/15"
-        >
-          <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Exit</span>
-          <X className="h-3.5 w-3.5 opacity-70" aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-2.5">
+          {safeLyrics.length > 0 && onAdjustLyricsOffset && (
+            <div
+              className="flex items-center gap-0.5 rounded-full border border-white/15 bg-black/40 px-1.5 py-1 backdrop-blur-md"
+              title="Adjust synced lyrics timing offset"
+            >
+              <button
+                type="button"
+                onClick={() => onAdjustLyricsOffset(-0.5)}
+                aria-label="Shift lyrics 0.5 seconds earlier"
+                className="rounded-full px-2 py-0.5 font-mono text-[11.5px] text-white/80 hover:bg-white/15 hover:text-white"
+              >
+                −0.5s
+              </button>
+              <button
+                type="button"
+                onClick={() => onResetLyricsOffset?.()}
+                title="Reset lyrics timing offset"
+                className={`px-1.5 font-mono text-[11px] tabular-nums ${
+                  Math.abs(lyricsOffsetSec) >= 0.05 ? 'text-[#F06078]' : 'text-white/60'
+                }`}
+              >
+                {formatLyricsOffset(lyricsOffsetSec)}
+              </button>
+              <button
+                type="button"
+                onClick={() => onAdjustLyricsOffset(0.5)}
+                aria-label="Shift lyrics 0.5 seconds later"
+                className="rounded-full px-2 py-0.5 font-mono text-[11.5px] text-white/80 hover:bg-white/15 hover:text-white"
+              >
+                +0.5s
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Exit fullscreen lyrics"
+            className="inline-flex h-9 items-center gap-2 rounded-full border border-white/15 bg-black/40 px-4 text-[12.5px] font-medium text-[#FCFCFC] backdrop-blur-md transition-colors hover:bg-white/15"
+          >
+            <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Exit</span>
+            <X className="h-3.5 w-3.5 opacity-70" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {/* Main Content */}

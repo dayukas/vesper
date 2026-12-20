@@ -3,6 +3,7 @@ import { Check, Download, Loader2, Pencil, Play, Shuffle, Sparkles, Trash2, X } 
 import type { Playlist, Track } from '../types/music';
 import { formatTotalDuration } from '../utils/formatters';
 import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
+import { findDuplicateTrackIndices } from '../utils/playbackTools';
 import { Artwork } from './Artwork';
 import { TrackTable } from './TrackTable';
 
@@ -27,6 +28,7 @@ interface PlaylistViewProps {
   onRemoveTrack: (playlistId: string, trackId: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onExportCsv: (playlist: Playlist) => void;
+  onRemoveDuplicates?: (playlistId: string) => void;
   autoMatchProgress?: { running: boolean; done: number; total: number };
   onAutoMatchTracks?: (targets: Track[]) => void;
 }
@@ -52,6 +54,7 @@ export function PlaylistView({
   onRemoveTrack,
   onDeletePlaylist,
   onExportCsv,
+  onRemoveDuplicates,
   autoMatchProgress,
   onAutoMatchTracks,
 }: PlaylistViewProps) {
@@ -89,6 +92,10 @@ export function PlaylistView({
 
   const playableTracks = orderedTracks.filter((t) => t.playable);
   const unmatchedTracks = orderedTracks.filter((t) => !t.playable);
+  const duplicateCount = useMemo(
+    () => findDuplicateTrackIndices(orderedTracks).length,
+    [orderedTracks]
+  );
 
   const visibleTracks =
     filterMode === 'playable'
@@ -235,6 +242,17 @@ export function PlaylistView({
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Export CSV</span>
             </button>
+
+            {onRemoveDuplicates && duplicateCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onRemoveDuplicates(playlist.id)}
+                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-[#F06078]/35 bg-[#201218] px-3.5 text-[12.5px] font-medium text-[#F06078] transition-colors hover:bg-[#2c151e] hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Remove dupes ({duplicateCount})</span>
+              </button>
+            )}
 
             <button
               type="button"

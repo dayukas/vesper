@@ -7,6 +7,7 @@ import {
   isDemoSeedTrack,
   isJunkHomeTrack,
 } from './officialArtwork';
+import { isArtistBlocked, type VibeBoostEntry } from './playbackTools';
 
 const GENERIC_GENRES_RE =
   /\b(unknown|other|general|creative commons|imported|youtube music|music|playlist|spotify|audio)\b/i;
@@ -60,7 +61,9 @@ export function buildTasteProfile(
   recentIds: string[],
   followedArtists: string[] = [],
   playlists: Playlist[] = [],
-  playCounts: Record<string, number> = {}
+  playCounts: Record<string, number> = {},
+  vibeBoosts: VibeBoostEntry[] = [],
+  blockedArtistKeys: ReadonlySet<string> = new Set()
 ): TasteProfile {
   const trackById = new Map(tracks.map((t) => [t.id, t]));
   const useRealOnly = hasRealUserMusic(tracks, likedTrackIds, recentIds);
@@ -168,6 +171,42 @@ export function buildTasteProfile(
     }
   }
 
+  // Explicit "More like this" vibe boosts carry highest immediate influence
+  vibeBoosts.slice(0, 20).forEach((boost, idx) => {
+    if (blockedArtistKeys.size > 0 && isArtistBlocked(boost.artist, blockedArtistKeys)) return;
+    const recencyWeight = Math.max(2.0, 5.2 - idx * 0.25);
+    const liveTrack = trackById.get(boost.trackId);
+    if (liveTrack) {
+      boostTrack(liveTrack, recencyWeight, 4.0);
+    } else {
+      const artists = splitArtistNames(boost.artist);
+      artists.forEach((artist, aIdx) => {
+        const key = normalizeText(artist);
+        if (!key) return;
+        artistWeights.set(key, (artistWeights.get(key) ?? 0) + recencyWeight * (aIdx === 0 ? 1 : 0.45));
+        if (!artistDisplay.has(key)) artistDisplay.set(key, artist);
+      });
+      const genre = getValidGenre(boost.genre);
+      const genreKey = normalizeText(genre);
+      if (genreKey) {
+        genreWeights.set(genreKey, (genreWeights.get(genreKey) ?? 0) + recencyWeight * 0.85);
+        if (!genreDisplay.has(genreKey)) genreDisplay.set(genreKey, genre);
+      }
+      signalCount += 1;
+    }
+  });
+
+  // Remove any blocked artists from topArtists & artistWeights so they never appear on Home
+  if (blockedArtistKeys.size > 0) {
+    for (const key of Array.from(artistWeights.keys())) {
+      const display = artistDisplay.get(key) ?? key;
+      if (isArtistBlocked(display, blockedArtistKeys) || isArtistBlocked(key, blockedArtistKeys)) {
+        artistWeights.delete(key);
+        artistDisplay.delete(key);
+      }
+    }
+  }
+
   const topArtists = Array.from(artistWeights.entries())
     .sort((a, b) => b[1] - a[1])
     .map(([k]) => artistDisplay.get(k)!)
@@ -215,6 +254,7 @@ export function buildTasteProfile(
   const signature = [
     topArtists.slice(0, 3).map(normalizeText).join(','),
     topGenres.slice(0, 2).map(normalizeText).join(','),
+    vibeBoosts[0]?.trackId ?? '',
     seedTracks[0]?.id ?? '',
   ].join('|');
 

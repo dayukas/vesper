@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Heart,
   Infinity as InfinityIcon,
@@ -14,6 +14,7 @@ import {
   SkipForward,
   SlidersHorizontal,
   SquarePlay,
+  Timer,
   Video,
   VideoOff,
   Volume2,
@@ -21,9 +22,16 @@ import {
 } from 'lucide-react';
 import type { EQSettings, RepeatMode, RightPanelTab, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
+import {
+  formatCountdown,
+  formatPlaybackRate,
+  type ShuffleMode,
+  type SleepTimerMode,
+} from '../utils/playbackTools';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 import { EqualizerPopover } from './EqualizerPopover';
+import { PlaybackToolsPopover } from './PlaybackToolsPopover';
 
 interface PlayerBarProps {
   currentTrack: Track | null;
@@ -56,6 +64,22 @@ interface PlayerBarProps {
   onOpenAlbum?: (track: Track) => void;
   videoMiniPlayerOpen?: boolean;
   onToggleVideoMiniPlayer?: () => void;
+  sleepMode?: SleepTimerMode;
+  sleepRemainingSec?: number | null;
+  playbackRate?: number;
+  loopA?: number | null;
+  loopB?: number | null;
+  shuffleMode?: ShuffleMode;
+  onSetSleepMinutes?: (minutes: number | null) => void;
+  onSetSleepEndOfTrack?: () => void;
+  onSetPlaybackRate?: (rate: number) => void;
+  onSetLoopA?: (sec: number) => void;
+  onSetLoopB?: (sec: number) => void;
+  onClearLoop?: () => void;
+  onSetShuffleMode?: (mode: ShuffleMode) => void;
+  onBlockCurrentTrack?: () => void;
+  onBlockCurrentArtist?: () => void;
+  onMoreLikeThis?: () => void;
 }
 
 export function PlayerBar({
@@ -89,8 +113,78 @@ export function PlayerBar({
   onOpenAlbum,
   videoMiniPlayerOpen = false,
   onToggleVideoMiniPlayer,
+  sleepMode = 'off',
+  sleepRemainingSec = null,
+  playbackRate = 1,
+  loopA = null,
+  loopB = null,
+  shuffleMode = 'smart',
+  onSetSleepMinutes,
+  onSetSleepEndOfTrack,
+  onSetPlaybackRate,
+  onSetLoopA,
+  onSetLoopB,
+  onClearLoop,
+  onSetShuffleMode,
+  onBlockCurrentTrack,
+  onBlockCurrentArtist,
+  onMoreLikeThis,
 }: PlayerBarProps) {
   const [eqOpen, setEqOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const popoversRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!eqOpen && !toolsOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (popoversRef.current && !popoversRef.current.contains(e.target as Node)) {
+        setEqOpen(false);
+        setToolsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEqOpen(false);
+        setToolsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [eqOpen, toolsOpen]);
+
+  const toolsActive =
+    sleepMode !== 'off' ||
+    Math.abs(playbackRate - 1) > 0.01 ||
+    (loopA !== null && loopB !== null);
+
+  const toolsTooltipParts: string[] = [];
+  if (sleepMode === 'end_of_track') toolsTooltipParts.push('Sleep: End of track');
+  else if (sleepMode === 'timer' && sleepRemainingSec !== null) {
+    toolsTooltipParts.push(`Sleep: ${formatCountdown(sleepRemainingSec)}`);
+  }
+  if (Math.abs(playbackRate - 1) > 0.01) {
+    toolsTooltipParts.push(`Speed: ${formatPlaybackRate(playbackRate)}`);
+  }
+  if (loopA !== null && loopB !== null) {
+    toolsTooltipParts.push(`Loop: ${formatTime(loopA)}–${formatTime(loopB)}`);
+  }
+  const toolsTooltip =
+    toolsTooltipParts.length > 0
+      ? `Playback tools (${toolsTooltipParts.join(' · ')})`
+      : 'Playback tools (Sleep timer, speed, A–B loop, shuffle)';
+
+  const loopAPct =
+    !currentTrack?.isLive && durationSec > 0 && loopA !== null
+      ? Math.min(100, Math.max(0, (loopA / durationSec) * 100))
+      : null;
+  const loopBPct =
+    !currentTrack?.isLive && durationSec > 0 && loopB !== null
+      ? Math.min(100, Math.max(0, (loopB / durationSec) * 100))
+      : null;
 
   const isLive = Boolean(currentTrack?.isLive);
   const progressPct = isLive
@@ -233,8 +327,24 @@ export function PlayerBar({
             type="button"
             onClick={onToggleSmartShuffle}
             aria-pressed={smartShuffle}
-            title={smartShuffle ? 'Smart Shuffle On (artist spacing & energy flow)' : 'Smart Shuffle Off'}
-            aria-label={smartShuffle ? 'Disable smart shuffle' : 'Enable smart shuffle'}
+            title={
+              smartShuffle
+                ? shuffleMode === 'true'
+                  ? 'True Random Shuffle On (Fisher-Yates)'
+                  : 'Smart Shuffle On (artist spacing & energy flow)'
+                : shuffleMode === 'true'
+                ? 'True Random Shuffle Off'
+                : 'Smart Shuffle Off'
+            }
+            aria-label={
+              smartShuffle
+                ? shuffleMode === 'true'
+                  ? 'Disable true random shuffle'
+                  : 'Disable smart shuffle'
+                : shuffleMode === 'true'
+                ? 'Enable true random shuffle'
+                : 'Enable smart shuffle'
+            }
             className={`relative rounded-full p-2 transition-colors ${
               smartShuffle
                 ? 'text-[#F06078] hover:bg-[#242428]'
@@ -317,9 +427,16 @@ export function PlayerBar({
             {isLive ? 'LIVE' : formatTime(currentTimeSec)}
           </span>
           <div className="group/range relative flex h-4 flex-1 items-center">
-            <div className="h-1 w-full overflow-hidden rounded-full bg-[#242428]">
+            <div className="relative h-1 w-full overflow-hidden rounded-full bg-[#242428]">
+              {loopAPct !== null && loopBPct !== null && loopBPct > loopAPct && (
+                <div
+                  className="pointer-events-none absolute top-0 bottom-0 bg-[#F06078]/35"
+                  style={{ left: `${loopAPct}%`, width: `${loopBPct - loopAPct}%` }}
+                  aria-hidden="true"
+                />
+              )}
               <div
-                className="h-full rounded-full transition-[width] duration-150"
+                className="relative h-full rounded-full transition-[width] duration-150"
                 style={{
                   width: `${progressPct}%`,
                   background: isLive
@@ -328,6 +445,20 @@ export function PlayerBar({
                 }}
               />
             </div>
+            {loopAPct !== null && (
+              <span
+                className="pointer-events-none absolute top-1/2 h-2.5 w-[2px] -translate-y-1/2 rounded-full bg-[#FCFCFC]"
+                style={{ left: `${loopAPct}%` }}
+                aria-hidden="true"
+              />
+            )}
+            {loopBPct !== null && (
+              <span
+                className="pointer-events-none absolute top-1/2 h-2.5 w-[2px] -translate-y-1/2 rounded-full bg-[#F06078]"
+                style={{ left: `${loopBPct}%` }}
+                aria-hidden="true"
+              />
+            )}
             {!isLive && (
               <input
                 type="range"
@@ -447,10 +578,73 @@ export function PlayerBar({
           <ListMusic className="h-4 w-4" aria-hidden="true" />
         </button>
 
+        <div ref={popoversRef} className="flex items-center gap-1.5">
+        {onSetSleepMinutes &&
+          onSetSleepEndOfTrack &&
+          onSetPlaybackRate &&
+          onSetLoopA &&
+          onSetLoopB &&
+          onClearLoop &&
+          onSetShuffleMode &&
+          onBlockCurrentTrack && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsOpen((o) => !o);
+                  setEqOpen(false);
+                }}
+                aria-expanded={toolsOpen}
+                aria-label="Open playback tools"
+                title={toolsTooltip}
+                className={`relative rounded-full p-2 transition-colors ${
+                  toolsOpen || toolsActive
+                    ? 'bg-[#242428] text-[#F06078]'
+                    : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+                }`}
+              >
+                <Timer className="h-4 w-4" aria-hidden="true" />
+                {toolsActive && (
+                  <span
+                    className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#D01840]"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+              {toolsOpen && (
+                <PlaybackToolsPopover
+                  currentTrack={currentTrack}
+                  currentTimeSec={currentTimeSec}
+                  durationSec={durationSec}
+                  sleepMode={sleepMode}
+                  sleepRemainingSec={sleepRemainingSec}
+                  playbackRate={playbackRate}
+                  loopA={loopA}
+                  loopB={loopB}
+                  shuffleMode={shuffleMode}
+                  onSetSleepMinutes={onSetSleepMinutes}
+                  onSetSleepEndOfTrack={onSetSleepEndOfTrack}
+                  onSetPlaybackRate={onSetPlaybackRate}
+                  onSetLoopA={onSetLoopA}
+                  onSetLoopB={onSetLoopB}
+                  onClearLoop={onClearLoop}
+                  onSetShuffleMode={onSetShuffleMode}
+                  onBlockCurrentTrack={onBlockCurrentTrack}
+                  onBlockCurrentArtist={onBlockCurrentArtist}
+                  onMoreLikeThis={onMoreLikeThis}
+                  onClose={() => setToolsOpen(false)}
+                />
+              )}
+            </div>
+          )}
+
         <div className="relative">
           <button
             type="button"
-            onClick={() => setEqOpen((o) => !o)}
+            onClick={() => {
+              setEqOpen((o) => !o);
+              setToolsOpen(false);
+            }}
             aria-expanded={eqOpen}
             aria-label="Open equalizer"
             title="Equalizer"
@@ -469,6 +663,7 @@ export function PlayerBar({
               onClose={() => setEqOpen(false)}
             />
           )}
+        </div>
         </div>
 
         <div className="ml-1 flex items-center gap-2">

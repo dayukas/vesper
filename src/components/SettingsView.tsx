@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  Ban,
   Check,
   Download,
   Folder,
@@ -9,6 +10,7 @@ import {
   Infinity as InfinityIcon,
   MonitorPlay,
   RefreshCw,
+  RotateCcw,
   Shuffle,
   Sliders,
   Trash2,
@@ -25,6 +27,7 @@ import type {
 } from '../types/music';
 import { AUDIO_OUTPUT_DEVICES } from '../services/musicService';
 import { formatCacheSize } from '../utils/cacheSharding';
+import type { BlockedTrackEntry, ShuffleMode, StartScreen } from '../utils/playbackTools';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -35,6 +38,16 @@ interface SettingsViewProps {
   onClearCache: () => void;
   onExportBackup?: () => void;
   onImportBackup?: (jsonText: string) => void;
+  shuffleMode?: ShuffleMode;
+  onSetShuffleMode?: (mode: ShuffleMode) => void;
+  startScreen?: StartScreen;
+  onSetStartScreen?: (screen: StartScreen) => void;
+  blockedTracks?: BlockedTrackEntry[];
+  onUnblockTrack?: (trackId: string) => void;
+  onClearBlockedTracks?: () => void;
+  blockedArtists?: string[];
+  onUnblockArtist?: (artist: string) => void;
+  onClearBlockedArtists?: () => void;
 }
 
 const CACHE_LIMIT_OPTIONS: Array<{ value: DiskCacheLimitMb; label: string }> = [
@@ -63,6 +76,16 @@ export function SettingsView({
   onClearCache,
   onExportBackup,
   onImportBackup,
+  shuffleMode = 'smart',
+  onSetShuffleMode,
+  startScreen = 'home',
+  onSetStartScreen,
+  blockedTracks = [],
+  onUnblockTrack,
+  onClearBlockedTracks,
+  blockedArtists = [],
+  onUnblockArtist,
+  onClearBlockedArtists,
 }: SettingsViewProps) {
   const [newFolderPath, setNewFolderPath] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -499,6 +522,92 @@ export function SettingsView({
             </button>
           </div>
 
+          {/* Shuffle Algorithm: Smart vs True Random */}
+          {onSetShuffleMode && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium text-[#FCFCFC]">
+                  Shuffle Algorithm
+                </p>
+                <p className="mt-0.5 text-[12px] text-[#707070]">
+                  Choose Smart Shuffle for artist spacing or True Random for an unbiased Fisher-Yates order.
+                </p>
+              </div>
+              <div
+                className="flex shrink-0 items-center gap-1 rounded-full border border-[#242428] bg-[#18181f] p-1"
+                role="radiogroup"
+                aria-label="Shuffle algorithm"
+              >
+                {([
+                  { value: 'smart', label: 'Smart' },
+                  { value: 'true', label: 'True Random' },
+                ] as const).map((opt) => {
+                  const active = shuffleMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => onSetShuffleMode(opt.value)}
+                      className={`rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[#D01840] text-[#FCFCFC]'
+                          : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Default Start Screen */}
+          {onSetStartScreen && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium text-[#FCFCFC]">
+                  Start Screen
+                </p>
+                <p className="mt-0.5 text-[12px] text-[#707070]">
+                  Choose which page opens first when you launch Vesper.
+                </p>
+              </div>
+              <div
+                className="flex shrink-0 flex-wrap items-center gap-1 rounded-full border border-[#242428] bg-[#18181f] p-1"
+                role="radiogroup"
+                aria-label="Default start screen"
+              >
+                {([
+                  { value: 'home', label: 'Home' },
+                  { value: 'explore', label: 'Explore' },
+                  { value: 'library', label: 'Library' },
+                  { value: 'favorites', label: 'Favorites' },
+                ] as const).map((opt) => {
+                  const active = startScreen === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => onSetStartScreen(opt.value)}
+                      className={`rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[#D01840] text-[#FCFCFC]'
+                          : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Infinite Autoplay Toggle */}
           <div className="flex items-center justify-between gap-4 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
             <div className="flex min-w-0 items-start gap-3">
@@ -758,6 +867,105 @@ export function SettingsView({
           <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">⌘K</kbd> Search</span>
         </div>
       </section>
+
+      {/* 6. Hidden Tracks & Artists ("Never Play Again") */}
+      {onUnblockTrack && (
+        <section
+          aria-labelledby="settings-hidden-heading"
+          className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1a1418] text-[#F06078]">
+                <Ban className="h-4.5 w-4.5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2
+                  id="settings-hidden-heading"
+                  className="font-display text-[16px] font-semibold text-[#FCFCFC]"
+                >
+                  Hidden Tracks &amp; Artists
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                  Blocked from Home, Mixes, and Infinite Autoplay. Restore anything anytime.
+                </p>
+              </div>
+            </div>
+            {(blockedTracks.length > 0 || blockedArtists.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearBlockedTracks?.();
+                  onClearBlockedArtists?.();
+                }}
+                className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1b1b22] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/40 hover:text-[#F06078]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Restore all ({blockedTracks.length + blockedArtists.length})</span>
+              </button>
+            )}
+          </div>
+
+          <div className="mt-4 space-y-4">
+            {blockedTracks.length === 0 && blockedArtists.length === 0 ? (
+              <p className="rounded-xl border border-[#1d1d24] bg-[#121216] px-4 py-3 text-[12.5px] text-[#707070]">
+                Nothing hidden yet. Open Playback Tools in the player bar to hide a song or an entire artist permanently.
+              </p>
+            ) : (
+              <>
+                {blockedArtists.length > 0 && onUnblockArtist && (
+                  <div className="space-y-2">
+                    <p className="text-[11.5px] font-semibold uppercase tracking-wide text-[#707070]">
+                      Hidden Artists ({blockedArtists.length})
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {blockedArtists.map((artist) => (
+                        <button
+                          key={artist}
+                          type="button"
+                          onClick={() => onUnblockArtist(artist)}
+                          title={`Restore ${artist}`}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#28282C] bg-[#131318] px-3 py-1.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/45 hover:text-[#F06078]"
+                        >
+                          <span>{artist}</span>
+                          <RotateCcw className="h-3 w-3 text-[#707070]" aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {blockedTracks.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[11.5px] font-semibold uppercase tracking-wide text-[#707070]">
+                      Hidden Songs ({blockedTracks.length})
+                    </p>
+                    {blockedTracks.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-[#202024] bg-[#131318] px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[13.5px] font-medium text-[#FCFCFC]">{entry.title}</p>
+                          <p className="truncate text-[12px] text-[#707070]">{entry.artist}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onUnblockTrack(entry.id)}
+                          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1a1a21] px-3 text-[12px] font-medium text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>Restore</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

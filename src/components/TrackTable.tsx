@@ -102,7 +102,7 @@ export function TrackTable({
   };
 
   const gridColsClass =
-    'grid-cols-[28px_minmax(0,1fr)_44px_76px] @xl:grid-cols-[28px_minmax(0,1fr)_104px_48px_108px] @4xl:grid-cols-[32px_minmax(0,2.4fr)_minmax(0,0.9fr)_116px_50px_142px]';
+    'grid-cols-[28px_minmax(0,1fr)_44px_76px] @xl:grid-cols-[28px_minmax(0,1fr)_96px_46px_104px] @4xl:grid-cols-[32px_minmax(0,2.2fr)_minmax(0,1fr)_104px_48px_122px]';
 
   return (
     <div className="@container w-full" role="table" aria-label="Track list">
@@ -292,11 +292,11 @@ export function TrackTable({
                 )}
               </div>
 
-              {/* Source (shown subtly on hover for playable tracks) */}
+              {/* Source (understated at rest, full contrast on hover) */}
               <div
                 role="cell"
                 className={`hidden min-w-0 overflow-hidden transition-opacity duration-150 @xl:block ${
-                  isUnmatched ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                  isUnmatched ? 'opacity-100' : 'opacity-75 group-hover:opacity-100 focus-within:opacity-100'
                 }`}
               >
                 <SourceTag source={track.source} playable={track.playable} />

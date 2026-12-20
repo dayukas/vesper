@@ -44,6 +44,23 @@ import {
   splitArtistNames,
 } from './taste';
 import {
+  clampLyricsOffset,
+  clampPlaybackRate,
+  createTrueShuffleOrder,
+  findDuplicateTrackIndices,
+  formatCountdown,
+  formatLyricsOffset,
+  formatPlaybackRate,
+  isArtistBlocked,
+  isTrackBlocked,
+  normalizeArtistKey,
+  normalizeStartScreen,
+  prioritizeUnplayedShuffle,
+  recordVibeBoost,
+  removeDuplicateTrackIds,
+  shouldLoopAb,
+} from './playbackTools';
+import {
   getCoreTrackKey,
   getUserShowcasePlaylists,
   isDemoSeedTrack,
@@ -62,6 +79,18 @@ import {
 import { fetchSpotifyMetadata, parseSpotifyUrl, spotifyImportService } from '../services/spotifyImportService';
 import { theAudioDbService } from '../services/theAudioDbService';
 import { internetArchiveService } from '../services/internetArchiveService';
+import {
+  buildPartyInviteUrl,
+  computeExpectedPartyPosition,
+  extractPartyCodeFromSearch,
+  isValidRoomCode,
+  normalizeRoomCode,
+  partyTrackToTrack,
+  sanitizePartyDisplayName,
+  sanitizePartyUrl,
+  shouldResyncPosition,
+  trackToPartyTrack,
+} from './partySync';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -2154,6 +2183,165 @@ test('extractRelatedArtistNames and buildArtistMixSubtitle exclude seed artist a
     buildArtistMixSubtitle('Stormy', ['Stormy', 'Shaw']),
     'With Shaw'
   );
+});
+
+test('playbackTools helpers handle countdowns, playback speed, A-B looping, true shuffle, and blocking', () => {
+  assert.equal(formatCountdown(0), '0:00');
+  assert.equal(formatCountdown(892), '14:52');
+  assert.equal(formatCountdown(3725), '1:02:05');
+
+  assert.equal(clampPlaybackRate(0.1), 0.5);
+  assert.equal(clampPlaybackRate(3.0), 2);
+  assert.equal(formatPlaybackRate(1), '1×');
+  assert.equal(formatPlaybackRate(1.25), '1.25×');
+
+  assert.equal(shouldLoopAb(20, null, 25), false);
+  assert.equal(shouldLoopAb(10.5, 10, 10.6), false); // gap < 1s ignored
+  assert.equal(shouldLoopAb(24.9, 10, 25), false);
+  assert.equal(shouldLoopAb(25.0, 10, 25), true);
+
+  const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+  let seed = 0.42;
+  const deterministicRng = () => {
+    seed = (seed * 9301 + 49297) % 233280;
+    return seed / 233280;
+  };
+  const shuffled = createTrueShuffleOrder(items, 'b', deterministicRng);
+  assert.equal(shuffled[0].id, 'b');
+  assert.equal(shuffled.length, 4);
+  assert.deepEqual(
+    shuffled.map((i) => i.id).sort(),
+    ['a', 'b', 'c', 'd']
+  );
+
+  const blocked = new Set(['track-x']);
+  assert.equal(isTrackBlocked('track-x', blocked), true);
+  assert.equal(isTrackBlocked('track-y', blocked), false);
+  assert.equal(isTrackBlocked(null, blocked), false);
+});
+
+test('start screen, artist blocking, shuffle memory, duplicate cleaner, and lyrics offset work accurately', () => {
+  assert.equal(normalizeStartScreen('favorites'), 'favorites');
+  assert.equal(normalizeStartScreen('library'), 'library');
+  assert.equal(normalizeStartScreen('invalid'), 'home');
+
+  const blockedArtistKeys = new Set([normalizeArtistKey('Drake')]);
+  assert.equal(isArtistBlocked('Drake', blockedArtistKeys), true);
+  assert.equal(isArtistBlocked('Drake feat. Future', blockedArtistKeys), true);
+  assert.equal(isArtistBlocked('The Weeknd', blockedArtistKeys), false);
+
+  const pool = [{ id: 't1' }, { id: 't2' }, { id: 't3' }, { id: 't4' }];
+  const pass1 = prioritizeUnplayedShuffle(pool, ['t1', 't2'], () => 0.1);
+  assert.equal(pass1.reset, false);
+  assert.deepEqual(
+    pass1.ordered.slice(0, 2).map((t) => t.id).sort(),
+    ['t3', 't4']
+  );
+  const pass2 = prioritizeUnplayedShuffle(pool, ['t1', 't2', 't3', 't4'], () => 0.5);
+  assert.equal(pass2.reset, true);
+  assert.equal(pass2.ordered.length, 4);
+
+  const tracks = [
+    { id: '1', title: 'Midnight City', artist: 'M83' },
+    { id: '2', title: 'Midnight City (Live)', artist: 'M83' },
+    { id: '3', title: 'Other Song', artist: 'Daft Punk' },
+    { id: '1', title: 'Midnight City', artist: 'M83' },
+  ];
+  assert.deepEqual(findDuplicateTrackIndices(tracks), [1, 3]);
+  const byId = new Map(tracks.map((t) => [t.id, t]));
+  const deduped = removeDuplicateTrackIds(['1', '2', '3', '1'], byId);
+  assert.deepEqual(deduped.cleanedIds, ['1', '3']);
+  assert.equal(deduped.removedCount, 2);
+
+  assert.equal(clampLyricsOffset(15), 10);
+  assert.equal(clampLyricsOffset(-15), -10);
+  assert.equal(formatLyricsOffset(0), '0.0s');
+  assert.equal(formatLyricsOffset(1.5), '+1.5s');
+  assert.equal(formatLyricsOffset(-0.5), '-0.5s');
+});
+
+test('recordVibeBoost dedupes/prepends/caps and buildTasteProfile boosts vibes while excluding blocked artists', () => {
+  let boosts = recordVibeBoost([], { id: 'a1', title: 'Midnight Drive', artist: 'Kavinsky', genre: 'Synthwave' }, 100);
+  boosts = recordVibeBoost(boosts, { id: 'a2', title: 'Starlight', artist: 'Daft Punk', genre: 'French House' }, 200);
+  boosts = recordVibeBoost(boosts, { id: 'a1', title: 'Midnight Drive', artist: 'Kavinsky', genre: 'Synthwave' }, 300);
+  assert.equal(boosts.length, 2);
+  assert.equal(boosts[0].trackId, 'a1');
+  assert.equal(boosts[0].boostedAt, 300);
+
+  let many = boosts;
+  for (let i = 0; i < 45; i++) {
+    many = recordVibeBoost(many, { id: `cap-${i}`, title: `T${i}`, artist: `Artist${i}` }, 1000 + i);
+  }
+  assert.equal(many.length, 40);
+
+  const synthTrack = makeTrack({ id: 'vb-1', title: 'Nightcall', artist: 'Kavinsky', genre: 'Synthwave' });
+  const blockedTrack = makeTrack({ id: 'vb-2', title: 'Blocked Hit', artist: 'Blocked Artist', genre: 'Pop' });
+  const blockedKeys = new Set([normalizeArtistKey('Blocked Artist')]);
+
+  const profile = buildTasteProfile(
+    [synthTrack, blockedTrack],
+    new Set(['vb-2']),
+    ['vb-2'],
+    ['Blocked Artist'],
+    [],
+    { 'vb-2': 10 },
+    boosts,
+    blockedKeys
+  );
+  assert.equal(profile.topArtists.includes('Blocked Artist'), false);
+  assert.equal(profile.topArtists[0], 'Kavinsky');
+  assert.ok(profile.signature.includes('a1'));
+});
+
+test('partySync helpers validate room codes, compute synced positions, filter unsafe URLs, and convert tracks', () => {
+  assert.equal(normalizeRoomCode('k7-m9 p2'), 'K7M9P2');
+  assert.equal(isValidRoomCode('k7m9p2'), true);
+  assert.equal(isValidRoomCode('ab'), false);
+  assert.equal(sanitizePartyDisplayName('  <b>Alex</b>  '), 'bAlex/b');
+
+  assert.equal(sanitizePartyUrl('https://cdn.example.com/song.mp3'), 'https://cdn.example.com/song.mp3');
+  assert.equal(sanitizePartyUrl('/api/jamendo/stream/123'), '/api/jamendo/stream/123');
+  assert.equal(sanitizePartyUrl('javascript:alert(1)'), undefined);
+  assert.equal(sanitizePartyUrl('https://127.0.0.1/secret'), undefined);
+  assert.equal(sanitizePartyUrl('https://192.168.1.5/a.mp3'), undefined);
+  assert.equal(sanitizePartyUrl('/api/../etc/passwd'), undefined);
+
+  const expectedPlaying = computeExpectedPartyPosition(
+    { isPlaying: true, positionSec: 40, stateUpdatedAt: 10000, playbackRate: 1.5, durationSec: 200 },
+    14000
+  );
+  assert.equal(expectedPlaying, 46);
+  const expectedPaused = computeExpectedPartyPosition(
+    { isPlaying: false, positionSec: 40, stateUpdatedAt: 10000, playbackRate: 1.5, durationSec: 200 },
+    14000
+  );
+  assert.equal(expectedPaused, 40);
+  assert.equal(shouldResyncPosition(40, 42.2, 1.6), true);
+  assert.equal(shouldResyncPosition(40, 41.0, 1.6), false);
+
+  const localOnly = makeTrack({ id: 'loc-1', source: 'local', streamUrl: undefined, youtubeVideoId: undefined });
+  assert.equal(trackToPartyTrack(localOnly), null);
+
+  const ytTrack = makeTrack({
+    id: 'yt-party-1',
+    title: 'After Dark',
+    artist: 'Mr.Kitty',
+    source: 'youtube',
+    youtubeVideoId: 'sVx1mJDeUjY',
+    durationSec: 257,
+    artwork: { imageUrl: 'https://i.ytimg.com/vi/sVx1mJDeUjY/hqdefault.jpg', palette: ['#070709', '#3a0d1c', '#D01840'], motif: 'waves' },
+  });
+  const pt = trackToPartyTrack(ytTrack);
+  assert.ok(pt);
+  const roundTrip = partyTrackToTrack(pt);
+  assert.equal(roundTrip.id, 'yt-party-1');
+  assert.equal(roundTrip.youtubeVideoId, 'sVx1mJDeUjY');
+  assert.equal(roundTrip.playable, true);
+
+  const invite = buildPartyInviteUrl('https://vesper.example.com/', 'k7m9p2');
+  assert.equal(invite, 'https://vesper.example.com/?party=K7M9P2');
+  assert.equal(extractPartyCodeFromSearch('?party=k7m9p2'), 'K7M9P2');
+  assert.equal(extractPartyCodeFromSearch('?other=1'), null);
 });
 
 

@@ -37,6 +37,7 @@ import {
   scoreTrackForTaste,
 } from '../utils/taste';
 import { Artwork } from './Artwork';
+import { isArtistBlocked, type VibeBoostEntry } from '../utils/playbackTools';
 
 const POPULAR_ARTISTS = [
   'The Weeknd',
@@ -62,6 +63,10 @@ interface HomeViewProps {
   likedTrackIds?: Set<string>;
   followedArtists?: string[];
   playCounts?: Record<string, number>;
+  blockedTrackIds?: Set<string>;
+  blockedArtistKeys?: Set<string>;
+  vibeBoosts?: VibeBoostEntry[];
+  onMoreLikeThis?: (track: Track) => void;
   currentTrackId: string | null;
   isPlaying: boolean;
   liveStatus?: 'loading' | 'online' | 'offline';
@@ -152,6 +157,10 @@ export function HomeView({
   likedTrackIds = new Set(),
   followedArtists = [],
   playCounts = {},
+  blockedTrackIds,
+  blockedArtistKeys,
+  vibeBoosts = [],
+  onMoreLikeThis,
   currentTrackId,
   isPlaying,
   liveStatus = 'loading',
@@ -199,14 +208,28 @@ export function HomeView({
   }, [showcasePlaylists.length, heroPaused]);
 
   const tasteProfile = useMemo(
-    () => buildTasteProfile(tracks, likedTrackIds, recentIds, followedArtists, playlists, playCounts),
-    [tracks, likedTrackIds, recentIds, followedArtists, playlists, playCounts]
+    () =>
+      buildTasteProfile(
+        tracks,
+        likedTrackIds,
+        recentIds,
+        followedArtists,
+        playlists,
+        playCounts,
+        vibeBoosts,
+        blockedArtistKeys ?? new Set()
+      ),
+    [tracks, likedTrackIds, recentIds, followedArtists, playlists, playCounts, vibeBoosts, blockedArtistKeys]
   );
 
-  const personalizedArtists = useMemo(
-    () => getPersonalizedArtists(tasteProfile, POPULAR_ARTISTS, 6),
-    [tasteProfile]
-  );
+  const personalizedArtists = useMemo(() => {
+    const allowedFallbacks = blockedArtistKeys
+      ? POPULAR_ARTISTS.filter((a) => !isArtistBlocked(a, blockedArtistKeys))
+      : POPULAR_ARTISTS;
+    return getPersonalizedArtists(tasteProfile, allowedFallbacks, 6).filter(
+      (a) => !(blockedArtistKeys && isArtistBlocked(a, blockedArtistKeys))
+    );
+  }, [tasteProfile, blockedArtistKeys]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -307,7 +330,11 @@ export function HomeView({
 
   const handlePlayArtistMix = useCallback(
     async (artist: string) => {
-      const existing = mixData[artist]?.tracks ?? [];
+      const existing = (mixData[artist]?.tracks ?? []).filter(
+        (t) =>
+          !blockedTrackIds?.has(t.id) &&
+          !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
+      );
       if (existing.length > 0 && currentTrackId && existing.some((t) => t.id === currentTrackId) && isPlaying) {
         onTogglePlay();
         return;
@@ -322,10 +349,24 @@ export function HomeView({
       setLoadingMixArtist(artist);
       try {
         const res = await youtubeService.fetchSimilarTracks({ artist, limit: 16 });
-        let mixTracks = res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive);
+        let mixTracks = res.tracks.filter(
+          (t) =>
+            t.playable &&
+            t.source !== 'radio' &&
+            !t.isLive &&
+            !blockedTrackIds?.has(t.id) &&
+            !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
+        );
         if (mixTracks.length === 0) {
           const fallback = await onlineStreamingService.searchWithFallback(artist, 12);
-          mixTracks = fallback.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive);
+          mixTracks = fallback.tracks.filter(
+            (t) =>
+              t.playable &&
+              t.source !== 'radio' &&
+              !t.isLive &&
+              !blockedTrackIds?.has(t.id) &&
+              !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
+          );
         }
         if (mixTracks.length > 0) {
           const relatedArtists = extractRelatedArtistNames(artist, mixTracks, 3);
@@ -340,7 +381,7 @@ export function HomeView({
         setLoadingMixArtist((prev) => (prev === artist ? null : prev));
       }
     },
-    [mixData, currentTrackId, isPlaying, onTogglePlay, onAddOnlineTracks, onPlayTrack]
+    [mixData, blockedTrackIds, blockedArtistKeys, currentTrackId, isPlaying, onTogglePlay, onAddOnlineTracks, onPlayTrack]
   );
 
   const fetchTasteDiscoveries = useCallback(
@@ -405,9 +446,14 @@ export function HomeView({
   const cleanTracks = useMemo(
     () =>
       mergedTracks.filter(
-        (t) => t.source !== 'radio' && !isJunkHomeTrack(t) && (!useRealOnly || !isDemoSeedTrack(t))
+        (t) =>
+          t.source !== 'radio' &&
+          !isJunkHomeTrack(t) &&
+          !blockedTrackIds?.has(t.id) &&
+          !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys)) &&
+          (!useRealOnly || !isDemoSeedTrack(t))
       ),
-    [mergedTracks, useRealOnly]
+    [mergedTracks, useRealOnly, blockedTrackIds, blockedArtistKeys]
   );
 
   // Unified prioritized playable pool (never exposing provider names on Home)
@@ -525,11 +571,26 @@ export function HomeView({
         )
       : filtered;
     const out: Track[] = [];
+    const deferred: Track[] = [];
     const seenCore = new Set<string>();
+    const artistCounts = new Map<string, number>();
     for (const t of ranked) {
       const ck = getCoreTrackKey(t);
       if (ck !== '::' && seenCore.has(ck)) continue;
       if (ck !== '::') seenCore.add(ck);
+      const primaryArtist = normalizeText(
+        formatDisplayArtist(t.artist).split(/\s*(?:,|\bfeat\.?|\bft\.?)\s*/i)[0] || t.artist
+      );
+      const count = artistCounts.get(primaryArtist) ?? 0;
+      if (count >= 1) {
+        deferred.push(t);
+        continue;
+      }
+      artistCounts.set(primaryArtist, count + 1);
+      out.push(t);
+      if (out.length >= 8) return out;
+    }
+    for (const t of deferred) {
       out.push(t);
       if (out.length >= 8) break;
     }
@@ -587,7 +648,7 @@ export function HomeView({
   }, [activeSpotlightPlaylist, activeSpotlightTracks.length, activeSpotlightPlayable.length]);
 
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-10 overflow-x-clip px-5 py-6 pb-14 xl:px-6">
+    <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-6 overflow-x-clip px-5 py-5 pb-6 xl:px-6">
       {/* 1. Hero Banner: User Playlist Spotlight (1 playlist = static; multiple = cycle one by one) */}
       {activeSpotlightPlaylist ? (
         <section
@@ -1142,14 +1203,35 @@ export function HomeView({
                     </div>
                   </div>
 
-                  {/* Related artists subtitle beneath card */}
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ view: 'artist', artistName: artist })}
-                    className="mt-2 line-clamp-2 text-left text-[12px] leading-snug text-[#8c8c96] transition-colors hover:text-[#D8D8E0]"
-                  >
-                    {subtitle}
-                  </button>
+                  {/* Clickable related artist names beneath card */}
+                  <div className="mt-2 line-clamp-2 text-left text-[12px] leading-snug text-[#8c8c96]">
+                    {related.length > 0 ? (
+                      <>
+                        <span>With </span>
+                        {related.slice(0, 3).map((relName, relIdx) => (
+                          <span key={`${artist}-${relName}`}>
+                            <button
+                              type="button"
+                              onClick={() => onNavigate({ view: 'artist', artistName: relName })}
+                              className="transition-colors hover:text-[#F06078] hover:underline"
+                            >
+                              {relName}
+                            </button>
+                            {relIdx < Math.min(related.length, 3) - 1 && <span>, </span>}
+                          </span>
+                        ))}
+                        {related.length >= 3 && <span> and more</span>}
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate({ view: 'artist', artistName: artist })}
+                        className="transition-colors hover:text-[#D8D8E0] hover:underline"
+                      >
+                        {subtitle}
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -1204,19 +1286,42 @@ export function HomeView({
                   className="vesper-card-lift group flex min-w-0 flex-col rounded-xl bg-[#0e0e13] p-3 transition-colors hover:bg-[#17171f]"
                 >
                   <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#16161c]">
-                    <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isCurrent ? onTogglePlay() : onPlayTrack(track, forYourTasteTracks, 'Picked For You')
+                      }
+                      aria-label={active ? `Pause ${displayTitle}` : `Play ${displayTitle}`}
+                      className="block h-full w-full cursor-pointer transition-transform duration-300 group-hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
+                    >
                       <Artwork
                         artwork={track.artwork}
                         alt={displayTitle}
                         sizeClass="w-full h-full"
                         roundedClass="rounded-lg"
                       />
-                    </div>
+                    </button>
+                    {onMoreLikeThis && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onMoreLikeThis(track);
+                        }}
+                        title="More like this vibe"
+                        aria-label={`Play and show more songs like ${displayTitle}`}
+                        className="absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/65 text-[#FCFCFC] opacity-0 backdrop-blur-sm transition-all duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#F06078]/60 hover:bg-[#D01840]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() =>
-                        isCurrent ? onTogglePlay() : onPlayTrack(track, forYourTasteTracks, 'Picked For You')
-                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isCurrent) onTogglePlay();
+                        else onPlayTrack(track, forYourTasteTracks, 'Picked For You');
+                      }}
                       aria-label={active ? `Pause ${displayTitle}` : `Play ${displayTitle}`}
                       className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
                         active
@@ -1427,9 +1532,9 @@ export function HomeView({
       )}
 
       {/* 5. Browse by Mood & Popular Artists */}
-      <section aria-labelledby="heading-mood-browse" className="space-y-8">
+      <section aria-labelledby="heading-mood-browse" className="space-y-5">
         <div>
-          <div className="mb-4 flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06]">
+          <div className="mb-3 flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06]">
             <h2 id="heading-mood-browse" className="pb-2.5 font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
               Moods
             </h2>
@@ -1520,11 +1625,11 @@ export function HomeView({
         </div>
 
         {/* Personalized Artists row */}
-        <div className="pt-2">
-          <h2 className="mb-4 font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
+        <div>
+          <h2 className="mb-3 font-display text-[20px] font-semibold tracking-tight text-[#FCFCFC]">
             {tasteProfile.hasSignal ? 'Your Artists' : 'Popular Artists'}
           </h2>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {personalizedArtists.map((name, idx) => {
               const hues = [
                 'from-[#3a1220] to-[#170c12]',
@@ -1538,9 +1643,9 @@ export function HomeView({
                   key={name}
                   type="button"
                   onClick={() => onNavigate({ view: 'artist', artistName: name })}
-                  className="group flex flex-col items-center rounded-xl p-3 text-center transition-colors hover:bg-[#14141b]"
+                  className="group flex flex-col items-center rounded-xl bg-[#0e0e13] p-2.5 text-center transition-colors hover:bg-[#17171f]"
                 >
-                  <div className="relative h-24 w-24 overflow-hidden rounded-full bg-[#16161d] shadow-[0_8px_22px_rgba(0,0,0,0.5)] transition-transform duration-200 group-hover:scale-105">
+                  <div className="relative aspect-square w-full max-w-[132px] overflow-hidden rounded-full bg-[#16161d] shadow-[0_8px_22px_rgba(0,0,0,0.5)] transition-transform duration-200 group-hover:scale-[1.04]">
                     {imageUrl ? (
                       <img
                         src={imageUrl}
@@ -1553,14 +1658,14 @@ export function HomeView({
                       />
                     ) : (
                       <span
-                        className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${hues[idx % hues.length]} font-display text-[17px] font-semibold tracking-wide text-[#FCFCFC] group-hover:text-[#F06078]`}
+                        className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${hues[idx % hues.length]} font-display text-[20px] font-semibold tracking-wide text-[#FCFCFC] group-hover:text-[#F06078]`}
                         aria-hidden="true"
                       >
                         {getArtistInitials(name)}
                       </span>
                     )}
                   </div>
-                  <span className="mt-2.5 w-full truncate text-[12.5px] font-medium text-[#D8D8E0] group-hover:text-[#FCFCFC]">
+                  <span className="mt-2.5 w-full truncate text-[13px] font-medium text-[#D8D8E0] group-hover:text-[#FCFCFC]">
                     {name}
                   </span>
                 </button>

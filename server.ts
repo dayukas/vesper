@@ -2,10 +2,12 @@ import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import { Innertube } from 'youtubei.js';
+import { attachPartyWebSocketServer, partyRoomExists } from './server/partyServer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2630,6 +2632,11 @@ async function createApp() {
     }
   });
 
+  app.get('/api/party/exists/:code', (req: Request, res: Response) => {
+    const code = String(req.params.code || '');
+    res.json({ exists: partyRoomExists(code) });
+  });
+
   // Return 404 JSON for unknown API routes
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API route not found.' });
@@ -2653,7 +2660,10 @@ async function createApp() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  attachPartyWebSocketServer(httpServer);
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Vesper server listening on http://localhost:${PORT}`);
   });
 }

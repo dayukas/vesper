@@ -4,6 +4,7 @@ import {
   ChevronRight,
   FolderPlus,
   Search,
+  Users,
   X,
 } from 'lucide-react';
 
@@ -17,6 +18,9 @@ interface TopBarProps {
   onSearchSubmit: (q: string) => void;
   onSearchFocus?: () => void;
   onOpenAddLocal: () => void;
+  partyActive?: boolean;
+  partyMemberCount?: number;
+  onToggleParty?: () => void;
 }
 
 export function TopBar({
@@ -29,6 +33,9 @@ export function TopBar({
   onSearchSubmit,
   onSearchFocus,
   onOpenAddLocal,
+  partyActive = false,
+  partyMemberCount = 0,
+  onToggleParty,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -113,8 +120,29 @@ export function TopBar({
         </form>
       </div>
 
-      {/* Right: Add Files (Lyrics & Queue live in the PlayerBar only to avoid duplicate chrome) */}
-      <div className="flex shrink-0 items-center">
+      {/* Right: Listening Party + Add Files */}
+      <div className="flex shrink-0 items-center gap-2">
+        {onToggleParty && (
+          <button
+            type="button"
+            onClick={onToggleParty}
+            title={partyActive ? `Listening Party (${partyMemberCount} listening)` : 'Listen together with friends'}
+            className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-full border px-2.5 text-[13px] font-medium transition-all whitespace-nowrap lg:px-3.5 ${
+              partyActive
+                ? 'border-[#F06078]/50 bg-[#D01840]/20 text-[#FCFCFC] hover:bg-[#D01840]/30'
+                : 'border-white/[0.06] bg-[#1e1e24] text-[#FCFCFC] hover:border-white/[0.12] hover:bg-[#282830]'
+            }`}
+          >
+            {partyActive ? (
+              <span className="h-2 w-2 rounded-full bg-[#F06078] shadow-[0_0_8px_#F06078]" aria-hidden="true" />
+            ) : (
+              <Users className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">
+              {partyActive ? `Party · ${partyMemberCount}` : 'Party'}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onOpenAddLocal}

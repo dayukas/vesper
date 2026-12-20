@@ -36,6 +36,7 @@ class VesperAudioEngine {
   private crossfadeSec = 3;
   private outputDevice = 'System Default Output';
   private wasapiExclusive = false;
+  private playbackRate = 1;
   private activeSourceUrl: string | null = null;
   private prefetchAudio: HTMLAudioElement | null = null;
   private prefetchedUrl: string | null = null;
@@ -283,6 +284,7 @@ class VesperAudioEngine {
     if (this.fallbackAudio.src !== mediaUrl) {
       this.fallbackAudio.src = mediaUrl;
     }
+    this.fallbackAudio.playbackRate = this.playbackRate;
     if (!track.isLive && Number.isFinite(startSec) && startSec >= 0) {
       try {
         this.fallbackAudio.currentTime = startSec;
@@ -334,6 +336,7 @@ class VesperAudioEngine {
         this.activeSourceUrl = mediaUrl;
         audio.src = mediaUrl;
       }
+      audio.playbackRate = this.playbackRate;
       if (!track.isLive && Number.isFinite(startSec) && startSec > 0) {
         try {
           audio.currentTime = startSec;
@@ -475,6 +478,29 @@ class VesperAudioEngine {
 
   public setCrossfadeSec(sec: number) {
     this.crossfadeSec = Math.max(0, Math.min(12, sec));
+  }
+
+  public setPlaybackRate(rate: number) {
+    const clamped = Number.isFinite(rate) ? Math.max(0.5, Math.min(2, rate)) : 1;
+    this.playbackRate = clamped;
+    if (this.htmlAudio) {
+      try {
+        this.htmlAudio.playbackRate = clamped;
+      } catch {
+        // Ignore if element rejects rate before metadata loads
+      }
+    }
+    if (this.fallbackAudio) {
+      try {
+        this.fallbackAudio.playbackRate = clamped;
+      } catch {
+        // Ignore if element rejects rate before metadata loads
+      }
+    }
+  }
+
+  public getPlaybackRate(): number {
+    return this.playbackRate;
   }
 
   public setAudioOutput(device: string, wasapiExclusive: boolean) {

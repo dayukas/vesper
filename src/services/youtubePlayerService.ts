@@ -19,6 +19,8 @@ export interface YTPlayerInstance {
   getCurrentTime(): number;
   getDuration(): number;
   getPlayerState(): number;
+  setPlaybackRate?(suggestedRate: number): void;
+  getPlaybackRate?(): number;
   destroy(): void;
 }
 
@@ -130,6 +132,7 @@ class VesperYouTubeController {
   private pendingAutoPlay = false;
   private volume = 72;
   private muted = false;
+  private playbackRate = 1;
   private callbacks: YouTubePlayerCallbacks = {};
   private activeVideoId: string | null = null;
 
@@ -156,6 +159,11 @@ class VesperYouTubeController {
           ev.target.setVolume(this.volume);
           if (this.muted) ev.target.mute();
           else ev.target.unMute();
+          try {
+            ev.target.setPlaybackRate?.(this.playbackRate);
+          } catch {
+            // Ignore unsupported playback rates
+          }
           if (this.pendingVideoId) {
             this.activeVideoId = this.pendingVideoId;
             if (this.pendingAutoPlay) {
@@ -177,6 +185,11 @@ class VesperYouTubeController {
             const dur = ev.target.getDuration();
             if (Number.isFinite(dur) && dur > 0) {
               this.callbacks.onDuration?.(Math.round(dur));
+            }
+            try {
+              ev.target.setPlaybackRate?.(this.playbackRate);
+            } catch {
+              // Ignore unsupported playback rates
             }
             this.callbacks.onStateChange?.('playing');
           } else if (state === YT.PlayerState.PAUSED) {
@@ -268,6 +281,18 @@ class VesperYouTubeController {
       try {
         if (muted) this.player.mute();
         else this.player.unMute();
+      } catch {
+        // noop
+      }
+    }
+  }
+
+  public setPlaybackRate(rate: number) {
+    const clamped = Number.isFinite(rate) ? Math.max(0.5, Math.min(2, rate)) : 1;
+    this.playbackRate = clamped;
+    if (this.player && this.ready) {
+      try {
+        this.player.setPlaybackRate?.(clamped);
       } catch {
         // noop
       }

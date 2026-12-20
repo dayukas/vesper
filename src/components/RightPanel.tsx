@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   GripVertical,
+  ListPlus,
   Maximize2,
   Move,
   PanelRight,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { ArtistProfile, LyricLine, RightPanelTab, Track } from '../types/music';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from '../utils/lyrics';
+import { formatLyricsOffset } from '../utils/playbackTools';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
@@ -22,8 +24,8 @@ import { theAudioDbService } from '../services/theAudioDbService';
 import { Artwork } from './Artwork';
 
 const RIGHT_PANEL_STORAGE_KEY = 'vesper_right_panel_state_v1';
-const DEFAULT_PANEL_WIDTH = 320;
-const MIN_PANEL_WIDTH = 260;
+const DEFAULT_PANEL_WIDTH = 304;
+const MIN_PANEL_WIDTH = 280;
 const MAX_PANEL_WIDTH = 460;
 const DEFAULT_FLOAT_HEIGHT = 580;
 const MIN_FLOAT_HEIGHT = 340;
@@ -100,6 +102,10 @@ interface RightPanelProps {
   onReorderQueueItem: (fromIndex: number, toIndex: number) => void;
   onRemoveQueueItem: (index: number) => void;
   onClearQueue: () => void;
+  onSaveQueueAsPlaylist?: () => void;
+  lyricsOffsetSec?: number;
+  onAdjustLyricsOffset?: (deltaSec: number) => void;
+  onResetLyricsOffset?: () => void;
   onToggleSmartShuffle: () => void;
   onOpenFullscreenLyrics?: () => void;
 }
@@ -125,6 +131,10 @@ export function RightPanel({
   onReorderQueueItem,
   onRemoveQueueItem,
   onClearQueue,
+  onSaveQueueAsPlaylist,
+  lyricsOffsetSec = 0,
+  onAdjustLyricsOffset,
+  onResetLyricsOffset,
   onToggleSmartShuffle,
   onOpenFullscreenLyrics,
 }: RightPanelProps) {
@@ -133,7 +143,7 @@ export function RightPanel({
     [lyrics, currentTrack?.durationSec]
   );
 
-  const activeLyricIdx = getActiveLyricIndex(safeLyrics, currentTimeSec);
+  const activeLyricIdx = getActiveLyricIndex(safeLyrics, currentTimeSec + lyricsOffsetSec);
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
@@ -464,7 +474,7 @@ export function RightPanel({
           layout.floating ? (isMoving ? 'cursor-grabbing' : 'cursor-grab') : ''
         }`}
       >
-        <div className="flex min-w-0 items-center gap-3.5" role="tablist">
+        <div className="flex min-w-0 shrink-0 items-center gap-3.5" role="tablist">
           <button
             type="button"
             role="tab"
@@ -486,42 +496,14 @@ export function RightPanel({
           <button
             type="button"
             role="tab"
-            aria-selected={tab === 'queue' && queueSubTab === 'upnext'}
-            onClick={() => {
-              onTabChange('queue');
-              setQueueSubTab('upnext');
-            }}
+            aria-selected={tab === 'queue'}
+            onClick={() => onTabChange('queue')}
             className={`relative py-4 text-[12.5px] font-semibold transition-colors whitespace-nowrap ${
-              tab === 'queue' && queueSubTab === 'upnext'
-                ? 'text-[#FCFCFC]'
-                : 'text-[#80808a] hover:text-[#FCFCFC]'
+              tab === 'queue' ? 'text-[#FCFCFC]' : 'text-[#80808a] hover:text-[#FCFCFC]'
             }`}
           >
             Queue
-            {tab === 'queue' && queueSubTab === 'upnext' && (
-              <span
-                className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[#D01840]"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'queue' && queueSubTab === 'recent'}
-            onClick={() => {
-              onTabChange('queue');
-              setQueueSubTab('recent');
-            }}
-            className={`relative py-4 text-[12.5px] font-semibold transition-colors whitespace-nowrap ${
-              tab === 'queue' && queueSubTab === 'recent'
-                ? 'text-[#FCFCFC]'
-                : 'text-[#80808a] hover:text-[#FCFCFC]'
-            }`}
-          >
-            Recent
-            {tab === 'queue' && queueSubTab === 'recent' && (
+            {tab === 'queue' && (
               <span
                 className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[#D01840]"
                 aria-hidden="true"
@@ -548,7 +530,7 @@ export function RightPanel({
           </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5 pl-2">
           <button
             type="button"
             onClick={toggleFloating}
@@ -822,13 +804,48 @@ export function RightPanel({
                 <p className="truncate font-display text-[15.5px] font-semibold text-[#FCFCFC]">
                   {currentTrack.title}
                 </p>
-                <p className="mt-0.5 flex items-center gap-1.5 truncate text-[12px] text-[#7e7e88]">
-                  <span className="truncate">{currentTrack.artist}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="shrink-0 font-mono tabular-nums">
-                    {formatTime(currentTrack.durationSec)}
-                  </span>
-                </p>
+                <div className="mt-0.5 flex items-center justify-between gap-2">
+                  <p className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-[#7e7e88]">
+                    <span className="truncate">{currentTrack.artist}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 font-mono tabular-nums">
+                      {formatTime(currentTrack.durationSec)}
+                    </span>
+                  </p>
+                  {onAdjustLyricsOffset && (
+                    <div
+                      className="flex shrink-0 items-center gap-0.5 rounded-full bg-[#16161d] px-1 py-0.5"
+                      title="Nudge synced lyrics timing if early or late"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onAdjustLyricsOffset(-0.5)}
+                        aria-label="Shift lyrics 0.5 seconds earlier"
+                        className="rounded-full px-1.5 py-0.5 font-mono text-[10px] text-[#B8B8C0] hover:bg-[#24242d] hover:text-[#FCFCFC]"
+                      >
+                        −
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onResetLyricsOffset?.()}
+                        title="Click to reset timing offset"
+                        className={`px-1 font-mono text-[10px] tabular-nums ${
+                          Math.abs(lyricsOffsetSec) >= 0.05 ? 'text-[#F06078]' : 'text-[#707070]'
+                        }`}
+                      >
+                        {formatLyricsOffset(lyricsOffsetSec)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onAdjustLyricsOffset(0.5)}
+                        aria-label="Shift lyrics 0.5 seconds later"
+                        className="rounded-full px-1.5 py-0.5 font-mono text-[10px] text-[#B8B8C0] hover:bg-[#24242d] hover:text-[#FCFCFC]"
+                      >
+                        +
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-2.5 pb-20">
@@ -877,8 +894,36 @@ export function RightPanel({
       )}
 
       {/* Queue View */}
-      {tab === 'queue' && queueSubTab === 'upnext' && (
-        <div className="flex-1 overflow-y-auto px-3.5 py-4">
+      {tab === 'queue' && (
+        <div className="flex-1 overflow-y-auto px-3.5 py-3.5">
+          {/* Sub-tab switch between Up Next and Recently Played */}
+          <div className="mb-4 flex items-center gap-1 rounded-lg bg-[#14141b] p-1">
+            <button
+              type="button"
+              onClick={() => setQueueSubTab('upnext')}
+              className={`flex-1 rounded-md py-1.5 text-[12px] font-semibold transition-colors ${
+                queueSubTab === 'upnext'
+                  ? 'bg-[#24242c] text-[#FCFCFC]'
+                  : 'text-[#80808a] hover:text-[#FCFCFC]'
+              }`}
+            >
+              Up Next
+            </button>
+            <button
+              type="button"
+              onClick={() => setQueueSubTab('recent')}
+              className={`flex-1 rounded-md py-1.5 text-[12px] font-semibold transition-colors ${
+                queueSubTab === 'recent'
+                  ? 'bg-[#24242c] text-[#FCFCFC]'
+                  : 'text-[#80808a] hover:text-[#FCFCFC]'
+              }`}
+            >
+              Recent
+            </button>
+          </div>
+
+          {queueSubTab === 'upnext' && (
+          <>
           {/* Now Playing */}
           {currentTrack && (
             <div className="mb-6">
@@ -910,13 +955,24 @@ export function RightPanel({
                 type="button"
                 onClick={onToggleSmartShuffle}
                 aria-pressed={smartShuffle}
-                title={smartShuffle ? 'Smart Shuffle is on' : 'Turn on Smart Shuffle'}
+                title={smartShuffle ? 'Shuffle is on' : 'Turn on Shuffle'}
                 className={`rounded-full p-1 transition-colors ${
                   smartShuffle ? 'text-[#F06078]' : 'text-[#707070] hover:text-[#FCFCFC]'
                 }`}
               >
                 <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
+              {onSaveQueueAsPlaylist && upNext.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onSaveQueueAsPlaylist}
+                  title="Save current queue as a playlist"
+                  aria-label="Save current queue as a playlist"
+                  className="rounded-full p-1 text-[#80808a] transition-colors hover:text-[#F06078]"
+                >
+                  <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
               {upNext.length > 0 && (
                 <button
                   type="button"
@@ -1021,12 +1077,12 @@ export function RightPanel({
               })}
             </div>
           )}
-        </div>
-      )}
+          </>
+          )}
 
-      {/* Recently Played Tab inside Right Panel */}
-      {tab === 'queue' && queueSubTab === 'recent' && (
-        <div className="flex-1 overflow-y-auto px-3.5 py-4">
+          {/* Recently Played sub-view inside Queue */}
+          {queueSubTab === 'recent' && (
+            <div>
           {recentTracks.length === 0 ? (
             <p className="px-1.5 py-10 text-center text-[13px] text-[#7e7e88]">
               Nothing played yet. Play any track to see it here.
@@ -1069,6 +1125,8 @@ export function RightPanel({
                   </button>
                 );
               })}
+            </div>
+          )}
             </div>
           )}
         </div>

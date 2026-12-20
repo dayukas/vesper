@@ -57,6 +57,39 @@ import {
   pickPreferredArtwork,
   trackNeedsOfficialCover,
 } from './utils/officialArtwork';
+import {
+  clampLyricsOffset,
+  clampPlaybackRate,
+  createTrueShuffleOrder,
+  formatCountdown,
+  formatPlaybackRate,
+  isArtistBlocked,
+  loadBlockedArtists,
+  loadBlockedTracks,
+  loadLyricsOffsets,
+  loadShuffleHistory,
+  loadShuffleMode,
+  loadStartScreen,
+  loadVibeBoosts,
+  normalizeArtistKey,
+  prioritizeUnplayedShuffle,
+  recordVibeBoost,
+  removeDuplicateTrackIds,
+  saveBlockedArtists,
+  saveBlockedTracks,
+  saveLyricsOffsets,
+  saveShuffleHistory,
+  saveShuffleMode,
+  saveStartScreen,
+  saveVibeBoosts,
+  shouldLoopAb,
+  type BlockedTrackEntry,
+  type ShuffleHistoryMap,
+  type ShuffleMode,
+  type SleepTimerMode,
+  type StartScreen,
+  type VibeBoostEntry,
+} from './utils/playbackTools';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { PlayerBar } from './components/PlayerBar';
@@ -79,6 +112,21 @@ import {
 } from './components/Modals';
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 import { YouTubeMiniDock } from './components/YouTubeMiniDock';
+import { PartyDrawer } from './components/PartyDrawer';
+import { partyClient, type PartyConnectionStatus } from './services/partyClient';
+import {
+  computeExpectedPartyPosition,
+  extractPartyCodeFromSearch,
+  loadPartyDisplayName,
+  partyTrackToTrack,
+  savePartyDisplayName,
+  shouldResyncPosition,
+  trackToPartyTrack,
+  type PartyReaction,
+  type PartyReactionEmoji,
+  type PartyRoomState,
+  type PartySyncSnapshot,
+} from './utils/partySync';
 
 const PLAY_COUNTS_KEY = 'vesper_play_counts_v1';
 
@@ -107,8 +155,15 @@ export default function App() {
   const [likedTrackIds, setLikedTrackIds] = useState<Set<string>>(new Set());
   const [recentIds, setRecentIds] = useState<string[]>([]);
 
-  // Navigation history stack
-  const [history, setHistory] = useState<NavRoute[]>([{ view: 'home' }]);
+  // Navigation history stack (respects user's chosen default start screen)
+  const [startScreen, setStartScreen] = useState<StartScreen>(() => loadStartScreen());
+  const [history, setHistory] = useState<NavRoute[]>(() => {
+    const initial = loadStartScreen();
+    if (initial === 'explore') return [{ view: 'explore' }];
+    if (initial === 'library') return [{ view: 'library', sourceFilter: 'all' }];
+    if (initial === 'favorites') return [{ view: 'library', sourceFilter: 'liked' }];
+    return [{ view: 'home' }];
+  });
   const [historyIndex, setHistoryIndex] = useState(0);
   const currentRoute = history[historyIndex];
   const [searchQuery, setSearchQuery] = useState('');
@@ -135,7 +190,26 @@ export default function App() {
   const [volume, setVolume] = useState(0.72);
   const [muted, setMuted] = useState(false);
   const [smartShuffle, setSmartShuffle] = useState(true);
+  const [shuffleMode, setShuffleMode] = useState<ShuffleMode>(() => loadShuffleMode());
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [sleepMode, setSleepMode] = useState<SleepTimerMode>('off');
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [loopA, setLoopA] = useState<number | null>(null);
+  const [loopB, setLoopB] = useState<number | null>(null);
+  const [blockedTracks, setBlockedTracks] = useState<BlockedTrackEntry[]>(() => loadBlockedTracks());
+  const [blockedArtists, setBlockedArtists] = useState<string[]>(() => loadBlockedArtists());
+  const [shuffleHistory, setShuffleHistory] = useState<ShuffleHistoryMap>(() => loadShuffleHistory());
+  const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() => loadLyricsOffsets());
+  const [vibeBoosts, setVibeBoosts] = useState<VibeBoostEntry[]>(() => loadVibeBoosts());
+  const [partyOpen, setPartyOpen] = useState(false);
+  const [partyStatus, setPartyStatus] = useState<PartyConnectionStatus>('disconnected');
+  const [partyRoom, setPartyRoom] = useState<PartyRoomState | null>(null);
+  const [partySelfId, setPartySelfId] = useState<string | null>(null);
+  const [partyDisplayName, setPartyDisplayName] = useState<string>(() => loadPartyDisplayName());
+  const [partyInitialJoinCode, setPartyInitialJoinCode] = useState<string>('');
+  const [partyError, setPartyError] = useState<string | null>(null);
+  const [partyReactions, setPartyReactions] = useState<Array<PartyReaction & { leftPct: number }>>([]);
   const [eq, setEq] = useState<EQSettings>(DEFAULT_EQ);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [providerStatus, setProviderStatus] = useState<ProviderStatus>({
@@ -647,6 +721,19 @@ export default function App() {
     setRecentIds((prev) => [trackToPlay.id, ...prev.filter((id) => id !== trackToPlay.id)].slice(0, 24));
     recordTrackPlay(trackToPlay.id);
 
+    if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+      if (!partyRoomRef.current.hostOnly || partyRoomRef.current.hostId === partySelfIdRef.current) {
+        const pt = trackToPartyTrack(trackToPlay);
+        if (pt) {
+          partyClient.sendSetTrack(pt, 0, true);
+        } else {
+          showToast('Playing locally — only online tracks sync with your party.');
+        }
+      } else {
+        showToast('Playing locally — host-only controls are active in the party.');
+      }
+    }
+
     if (contextTracks && contextTracks.length > 0) {
       const playableContext = contextTracks.filter((t) => t.playable);
       // Ensure any just-fetched tracks exist in global state so Queue never drops them
@@ -719,6 +806,12 @@ export default function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
+    if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+      if (partyRoomRef.current.hostOnly && partyRoomRef.current.hostId !== partySelfIdRef.current) {
+        showToast('Only the host can control playback right now.');
+        return;
+      }
+    }
     hasUserInteractedPlaybackRef.current = true;
     if (isPlaying) {
       if (currentTrack.source === 'youtube') {
@@ -727,17 +820,105 @@ export default function App() {
         audioEngine.pause();
       }
       setIsPlaying(false);
+      if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+        partyClient.sendPause(currentTimeSec);
+      }
     } else {
       startEngineForTrack(currentTrack, currentTimeSec);
       setIsPlaying(true);
+      if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+        partyClient.sendPlay(currentTimeSec);
+      }
     }
-  }, [currentTrack, isPlaying, currentTimeSec, startEngineForTrack]);
+  }, [currentTrack, isPlaying, currentTimeSec, startEngineForTrack, showToast]);
+
+  const partyRoomRef = useRef<PartyRoomState | null>(null);
+  const partySelfIdRef = useRef<string | null>(null);
+  const isRemotePartyApplyRef = useRef(false);
+  const playbackRateRef = useRef(playbackRate);
+  useEffect(() => {
+    partyRoomRef.current = partyRoom;
+  }, [partyRoom]);
+  useEffect(() => {
+    partySelfIdRef.current = partySelfId;
+  }, [partySelfId]);
+  useEffect(() => {
+    playbackRateRef.current = playbackRate;
+  }, [playbackRate]);
 
   const autoplayBusyRef = useRef(false);
   const prefetchedSeedIdsRef = useRef<Set<string>>(new Set());
 
+  const blockedTrackIdSet = useMemo(
+    () => new Set(blockedTracks.map((entry) => entry.id)),
+    [blockedTracks]
+  );
+
+  const blockedArtistKeySet = useMemo(
+    () => new Set(blockedArtists.map((name) => normalizeArtistKey(name)).filter(Boolean)),
+    [blockedArtists]
+  );
+
+  const activeLyricsOffsetSec = currentTrack ? lyricsOffsets[currentTrack.id] ?? 0 : 0;
+
+  // Persist blocked tracks, blocked artists, start screen, lyrics offsets & shuffle memory
+  useEffect(() => {
+    saveBlockedTracks(blockedTracks);
+  }, [blockedTracks]);
+
+  useEffect(() => {
+    saveBlockedArtists(blockedArtists);
+  }, [blockedArtists]);
+
+  useEffect(() => {
+    saveStartScreen(startScreen);
+  }, [startScreen]);
+
+  useEffect(() => {
+    saveShuffleHistory(shuffleHistory);
+  }, [shuffleHistory]);
+
+  useEffect(() => {
+    saveLyricsOffsets(lyricsOffsets);
+  }, [lyricsOffsets]);
+
+  useEffect(() => {
+    saveShuffleMode(shuffleMode);
+  }, [shuffleMode]);
+
+  useEffect(() => {
+    saveVibeBoosts(vibeBoosts);
+  }, [vibeBoosts]);
+
+  // Reset A-B loop points cleanly whenever the active track changes
+  useEffect(() => {
+    setLoopA(null);
+    setLoopB(null);
+  }, [currentTrackId]);
+
+  // Sleep Timer countdown (pauses playback cleanly when timer reaches 0)
+  useEffect(() => {
+    if (sleepMode !== 'timer') return;
+    const id = window.setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          youtubePlayerController.pause();
+          audioEngine.pause();
+          setIsPlaying(false);
+          setSleepMode('off');
+          showToast('Sleep timer paused playback.');
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepMode, showToast]);
+
   const fetchSimilarForAutoplay = useCallback(
     async (seedTrack: Track | null, existingIds: Set<string>, maxCount = 6): Promise<Track[]> => {
+      const mergedExclude = new Set([...existingIds, ...blockedTrackIdSet]);
       if (seedTrack && !seedTrack.isLive) {
         const simRes = await youtubeService.fetchSimilarTracks({
           videoId: seedTrack.youtubeVideoId,
@@ -746,7 +927,8 @@ export default function App() {
           limit: 16,
         });
         if (simRes.tracks.length > 0) {
-          const picks = filterAndDiversifySimilarTracks(seedTrack, simRes.tracks, existingIds, maxCount);
+          const allowed = simRes.tracks.filter((t) => !isArtistBlocked(t.artist, blockedArtistKeySet));
+          const picks = filterAndDiversifySimilarTracks(seedTrack, allowed, mergedExclude, maxCount);
           if (picks.length > 0) return picks;
         }
       }
@@ -760,12 +942,14 @@ export default function App() {
       const onlineCandidates: Track[] = [];
       for (const r of results) {
         if (r.status === 'fulfilled' && r.value.tracks.length > 0) {
-          onlineCandidates.push(...r.value.tracks);
+          onlineCandidates.push(
+            ...r.value.tracks.filter((t) => !isArtistBlocked(t.artist, blockedArtistKeySet))
+          );
         }
       }
-      return pickSimilarOnlineTracks(seedTrack, onlineCandidates, existingIds, maxCount);
+      return pickSimilarOnlineTracks(seedTrack, onlineCandidates, mergedExclude, maxCount);
     },
-    []
+    [blockedTrackIdSet, blockedArtistKeySet]
   );
 
   // Seamless Spotify-style prefetch: when Autoplay is on and the current track is the
@@ -829,7 +1013,20 @@ export default function App() {
       setIsPlaying(true);
       startEngineForTrack(nextTrack, 0);
       setRecentIds((prev) => [nextTrack.id, ...prev.filter((id) => id !== nextTrack.id)].slice(0, 24));
+      if (smartShuffle) {
+        const historyKey = queueContextLabel || 'global';
+        setShuffleHistory((prev) => ({
+          ...prev,
+          [historyKey]: [...(prev[historyKey] ?? []).filter((id) => id !== nextTrack.id), nextTrack.id].slice(-500),
+        }));
+      }
       recordTrackPlay(nextTrack.id);
+      if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+        if (!partyRoomRef.current.hostOnly || partyRoomRef.current.hostId === partySelfIdRef.current) {
+          const pt = trackToPartyTrack(nextTrack);
+          if (pt) partyClient.sendSetTrack(pt, 0, true);
+        }
+      }
       return;
     }
 
@@ -857,7 +1054,12 @@ export default function App() {
             }
 
             // Offline / empty fallback: pick the closest playable track still in local library
-            const fallbackPick = pickNextAutoplayTrack(seedTrack, tracks, recentIds, queueIds);
+            const fallbackPick = pickNextAutoplayTrack(
+              seedTrack,
+              tracks.filter((t) => !blockedTrackIdSet.has(t.id)),
+              recentIds,
+              queueIds
+            );
             if (!fallbackPick) {
               youtubePlayerController.pause();
               audioEngine.pause();
@@ -887,10 +1089,13 @@ export default function App() {
   }, [
     queueTracks,
     queueIds,
+    queueContextLabel,
+    smartShuffle,
     repeatMode,
     currentTrack,
     currentTrackId,
     tracks,
+    blockedTrackIdSet,
     recentIds,
     settings.autoplay,
     startEngineForTrack,
@@ -901,10 +1106,19 @@ export default function App() {
   ]);
 
   const handlePrev = useCallback(() => {
+    if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+      if (partyRoomRef.current.hostOnly && partyRoomRef.current.hostId !== partySelfIdRef.current) {
+        showToast('Only the host can control playback right now.');
+        return;
+      }
+    }
     if (currentTimeSec > 4 && currentTrack) {
       setCurrentTimeSec(0);
       if (currentTrack.source === 'youtube') youtubePlayerController.seek(0);
       else audioEngine.seek(0);
+      if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+        partyClient.sendSeek(0);
+      }
       return;
     }
     if (queueTracks.length === 0) return;
@@ -915,32 +1129,57 @@ export default function App() {
       setCurrentTimeSec(0);
       setIsPlaying(true);
       startEngineForTrack(prevTrack, 0);
+      if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+        const pt = trackToPartyTrack(prevTrack);
+        if (pt) partyClient.sendSetTrack(pt, 0, true);
+      }
     }
-  }, [currentTimeSec, currentTrack, queueTracks, currentTrackId, startEngineForTrack]);
+  }, [currentTimeSec, currentTrack, queueTracks, currentTrackId, startEngineForTrack, showToast]);
 
   const handleNextRef = useRef<() => void>(() => {});
   useEffect(() => {
     handleNextRef.current = handleNext;
   }, [handleNext]);
 
+  const handleTrackEndedRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    handleTrackEndedRef.current = () => {
+      if (sleepMode === 'end_of_track') {
+        youtubePlayerController.pause();
+        audioEngine.pause();
+        setIsPlaying(false);
+        setSleepMode('off');
+        setSleepRemainingSec(null);
+        showToast('Sleep timer paused playback.');
+        return;
+      }
+      handleNextRef.current();
+    };
+  }, [sleepMode, showToast]);
+
   // Wire real HTMLAudioElement error notifications and ended auto-advance
   useEffect(() => {
     audioEngine.setCallbacks({
       onError: (msg) => showToast(msg),
-      onEnded: () => handleNextRef.current(),
+      onEnded: () => handleTrackEndedRef.current(),
     });
     return () => {
       audioEngine.setCallbacks({});
     };
   }, [showToast]);
 
-  // Sync playback clock to real YouTube IFrame / HTMLAudioElement position when streaming; timer fallback for mock local samples
+  // Sync playback clock to real YouTube IFrame / HTMLAudioElement position when streaming; enforce A-B section loop
   useEffect(() => {
     if (!isPlaying || !currentTrack || currentTrack.isLive) return;
     const interval = window.setInterval(() => {
       if (currentTrack.source === 'youtube') {
         const ytTime = youtubePlayerController.getCurrentTime();
         if (ytTime !== null) {
+          if (shouldLoopAb(ytTime, loopA, loopB) && loopA !== null) {
+            youtubePlayerController.seek(loopA);
+            setCurrentTimeSec(loopA);
+            return;
+          }
           setCurrentTimeSec(Math.min(currentTrack.durationSec, ytTime));
         }
         return;
@@ -948,21 +1187,29 @@ export default function App() {
       if (audioEngine.hasRealMedia()) {
         const realTime = audioEngine.getCurrentTime();
         if (realTime !== null) {
+          if (shouldLoopAb(realTime, loopA, loopB) && loopA !== null) {
+            audioEngine.seek(loopA);
+            setCurrentTimeSec(loopA);
+            return;
+          }
           setCurrentTimeSec(Math.min(currentTrack.durationSec, realTime));
         }
         return;
       }
       setCurrentTimeSec((prev) => {
-        const next = prev + 0.25;
+        const next = prev + 0.25 * playbackRate;
+        if (shouldLoopAb(next, loopA, loopB) && loopA !== null) {
+          return loopA;
+        }
         if (next >= currentTrack.durationSec) {
-          handleNextRef.current();
+          handleTrackEndedRef.current();
           return 0;
         }
         return next;
       });
     }, 250);
     return () => window.clearInterval(interval);
-  }, [isPlaying, currentTrack]);
+  }, [isPlaying, currentTrack, loopA, loopB, playbackRate]);
 
   // Prefetch next queued track ~20s before current track ends for gapless transitions
   useEffect(() => {
@@ -1080,22 +1327,31 @@ export default function App() {
     try {
       navigator.mediaSession.setPositionState({
         duration: currentTrack.durationSec,
-        playbackRate: isPlaying ? 1 : 0,
+        playbackRate: isPlaying ? playbackRate : 0,
         position: Math.max(0, Math.min(currentTrack.durationSec, currentTimeSec)),
       });
     } catch {
       // Ignore browsers rejecting position state updates
     }
-  }, [currentTrack, isPlaying, Math.floor(currentTimeSec)]);
+  }, [currentTrack, isPlaying, playbackRate, Math.floor(currentTimeSec)]);
 
   const handleSeek = (sec: number) => {
     if (!currentTrack || currentTrack.isLive) return;
+    if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+      if (partyRoomRef.current.hostOnly && partyRoomRef.current.hostId !== partySelfIdRef.current) {
+        showToast('Only the host can seek right now.');
+        return;
+      }
+    }
     const clamped = Math.max(0, Math.min(currentTrack.durationSec, sec));
     setCurrentTimeSec(clamped);
     if (currentTrack.source === 'youtube') {
       youtubePlayerController.seek(clamped);
     } else {
       audioEngine.seek(clamped);
+    }
+    if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+      partyClient.sendSeek(clamped);
     }
   };
 
@@ -1120,39 +1376,543 @@ export default function App() {
     audioEngine.setEq(nextEq);
   };
 
+  const handleSetSleepMinutes = useCallback(
+    (minutes: number | null) => {
+      if (minutes === null) {
+        setSleepMode('off');
+        setSleepRemainingSec(null);
+        showToast('Sleep timer turned off.');
+        return;
+      }
+      const sec = Math.max(60, Math.round(minutes * 60));
+      setSleepMode('timer');
+      setSleepRemainingSec(sec);
+      showToast(`Sleep timer set for ${formatCountdown(sec)}.`);
+    },
+    [showToast]
+  );
+
+  const handleSetSleepEndOfTrack = useCallback(() => {
+    setSleepMode('end_of_track');
+    setSleepRemainingSec(null);
+    showToast('Playback will pause at the end of this track.');
+  }, [showToast]);
+
+  const handleSetPlaybackRate = useCallback(
+    (rate: number) => {
+      const clamped = clampPlaybackRate(rate);
+      setPlaybackRate(clamped);
+      audioEngine.setPlaybackRate(clamped);
+      youtubePlayerController.setPlaybackRate(clamped);
+      if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+        if (!partyRoomRef.current.hostOnly || partyRoomRef.current.hostId === partySelfIdRef.current) {
+          partyClient.sendSetRate(clamped);
+        }
+      }
+      showToast(`Music speed set to ${formatPlaybackRate(clamped)}.`);
+    },
+    [showToast]
+  );
+
+  // Sync helpers & WebSocket listener for Listening Party
+  const applyPartyRoomState = useCallback(
+    (room: PartyRoomState, forceSeek = false) => {
+      const incomingTracks: Track[] = [];
+      if (room.currentTrack) incomingTracks.push(partyTrackToTrack(room.currentTrack));
+      for (const qt of room.queue) incomingTracks.push(partyTrackToTrack(qt));
+      if (incomingTracks.length > 0) {
+        handleAddOnlineTracks(incomingTracks);
+      }
+
+      if (!room.currentTrack) return;
+      const targetTrack = partyTrackToTrack(room.currentTrack);
+      const expectedPos = computeExpectedPartyPosition(
+        {
+          isPlaying: room.isPlaying,
+          positionSec: room.positionSec,
+          stateUpdatedAt: room.stateUpdatedAt,
+          playbackRate: room.playbackRate,
+          durationSec: targetTrack.durationSec,
+        },
+        partyClient.getEstimatedServerNow()
+      );
+
+      isRemotePartyApplyRef.current = true;
+      try {
+        if (Math.abs(playbackRateRef.current - room.playbackRate) > 0.01) {
+          setPlaybackRate(room.playbackRate);
+          audioEngine.setPlaybackRate(room.playbackRate);
+          youtubePlayerController.setPlaybackRate(room.playbackRate);
+        }
+
+        const trackChanged = currentTrackIdRef.current !== targetTrack.id;
+        if (trackChanged) {
+          hasUserInteractedPlaybackRef.current = true;
+          setCurrentTrackId(targetTrack.id);
+          setCurrentTimeSec(expectedPos);
+          setIsPlaying(room.isPlaying);
+          setQueueContextLabel(`Party · ${room.code}`);
+          const nextQueueIds = [
+            targetTrack.id,
+            ...room.queue.filter((q) => q.id !== targetTrack.id).map((q) => q.id),
+          ];
+          setQueueIds(nextQueueIds);
+          if (room.isPlaying) {
+            startEngineForTrack(targetTrack, expectedPos);
+          } else {
+            youtubePlayerController.pause();
+            audioEngine.pause();
+          }
+          return;
+        }
+
+        if (forceSeek || shouldResyncPosition(currentTimeSecRef.current, expectedPos, 1.6)) {
+          setCurrentTimeSec(expectedPos);
+          if (targetTrack.source === 'youtube') {
+            youtubePlayerController.seek(expectedPos);
+          } else {
+            audioEngine.seek(expectedPos);
+          }
+        }
+
+        if (room.isPlaying !== isPlayingRef.current) {
+          setIsPlaying(room.isPlaying);
+          if (room.isPlaying) {
+            startEngineForTrack(targetTrack, expectedPos);
+          } else {
+            if (targetTrack.source === 'youtube') youtubePlayerController.pause();
+            else audioEngine.pause();
+          }
+        }
+      } finally {
+        window.setTimeout(() => {
+          isRemotePartyApplyRef.current = false;
+        }, 50);
+      }
+    },
+    [handleAddOnlineTracks, startEngineForTrack]
+  );
+
+  const applyPartySync = useCallback(
+    (sync: PartySyncSnapshot) => {
+      const room = partyRoomRef.current;
+      if (!room || !room.currentTrack || room.currentTrack.id !== sync.trackId) return;
+      if (currentTrackIdRef.current !== sync.trackId) return;
+      const expectedPos = computeExpectedPartyPosition(
+        {
+          isPlaying: sync.isPlaying,
+          positionSec: sync.positionSec,
+          stateUpdatedAt: sync.stateUpdatedAt,
+          playbackRate: sync.playbackRate,
+          durationSec: room.currentTrack.durationSec,
+        },
+        partyClient.getEstimatedServerNow()
+      );
+
+      if (!shouldResyncPosition(currentTimeSecRef.current, expectedPos, 1.8) && sync.isPlaying === isPlayingRef.current) {
+        return;
+      }
+
+      isRemotePartyApplyRef.current = true;
+      try {
+        if (shouldResyncPosition(currentTimeSecRef.current, expectedPos, 1.8)) {
+          setCurrentTimeSec(expectedPos);
+          if (room.currentTrack.source === 'youtube') {
+            youtubePlayerController.seek(expectedPos);
+          } else {
+            audioEngine.seek(expectedPos);
+          }
+        }
+        if (sync.isPlaying !== isPlayingRef.current) {
+          setIsPlaying(sync.isPlaying);
+          if (sync.isPlaying) {
+            startEngineForTrack(partyTrackToTrack(room.currentTrack), expectedPos);
+          } else {
+            if (room.currentTrack.source === 'youtube') youtubePlayerController.pause();
+            else audioEngine.pause();
+          }
+        }
+      } finally {
+        window.setTimeout(() => {
+          isRemotePartyApplyRef.current = false;
+        }, 50);
+      }
+    },
+    [startEngineForTrack]
+  );
+
+  useEffect(() => {
+    const inviteCode = extractPartyCodeFromSearch(window.location.search);
+    if (inviteCode) {
+      setPartyInitialJoinCode(inviteCode);
+      setPartyOpen(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    partyClient.setCallbacks({
+      onStatus: (next) => setPartyStatus(next),
+      onJoined: (room, selfId) => {
+        setPartyError(null);
+        setPartySelfId(selfId);
+        partySelfIdRef.current = selfId;
+        setPartyRoom(room);
+        partyRoomRef.current = room;
+        applyPartyRoomState(room, true);
+        showToast(`Joined party ${room.code}`);
+      },
+      onState: (room) => {
+        setPartyRoom(room);
+        partyRoomRef.current = room;
+        applyPartyRoomState(room, false);
+      },
+      onSync: (sync) => applyPartySync(sync),
+      onReaction: (reaction) => {
+        const leftPct = 15 + Math.random() * 70;
+        setPartyReactions((prev) => [...prev.slice(-14), { ...reaction, leftPct }]);
+        window.setTimeout(() => {
+          setPartyReactions((prev) => prev.filter((r) => r.id !== reaction.id));
+        }, 2500);
+      },
+      onError: (msg) => {
+        setPartyError(msg);
+        showToast(msg);
+      },
+    });
+    return () => {
+      partyClient.leaveRoom();
+    };
+  }, [applyPartyRoomState, applyPartySync, showToast]);
+
+  const handlePartyDisplayNameChange = (name: string) => {
+    setPartyDisplayName(name);
+    savePartyDisplayName(name);
+  };
+
+  const handleCreateParty = (hostOnly: boolean) => {
+    const safeName = partyDisplayName.trim() || 'Host';
+    savePartyDisplayName(safeName);
+    setPartyDisplayName(safeName);
+    setPartyError(null);
+    const initialTrack = trackToPartyTrack(currentTrack);
+    const initialQueue = queueTracks
+      .filter((t) => !initialTrack || t.id !== initialTrack.id)
+      .map((t) => trackToPartyTrack(t))
+      .filter((t): t is NonNullable<typeof t> => Boolean(t))
+      .slice(0, 25);
+    partyClient.createRoom({
+      displayName: safeName,
+      hostOnly,
+      initialTrack,
+      initialQueue,
+      positionSec: currentTimeSec,
+      isPlaying: Boolean(initialTrack && isPlaying),
+      playbackRate,
+    });
+  };
+
+  const handleJoinParty = (code: string) => {
+    const safeName = partyDisplayName.trim() || 'Guest';
+    savePartyDisplayName(safeName);
+    setPartyDisplayName(safeName);
+    setPartyError(null);
+    partyClient.joinRoom(code, safeName);
+  };
+
+  const handleLeaveParty = () => {
+    partyClient.leaveRoom();
+    setPartyRoom(null);
+    partyRoomRef.current = null;
+    setPartySelfId(null);
+    partySelfIdRef.current = null;
+    setPartyError(null);
+    showToast('Left the listening party.');
+  };
+
+  const handleShareCurrentTrackToParty = () => {
+    const pt = trackToPartyTrack(currentTrack);
+    if (!pt) {
+      showToast('Local files cannot be shared in a party yet.');
+      return;
+    }
+    partyClient.sendQueueAdd(pt);
+    showToast(`Added "${pt.title}" to the party.`);
+  };
+
+  const handlePlayPartyTrackById = (trackId: string) => {
+    const room = partyRoomRef.current;
+    if (!room) return;
+    const found = room.queue.find((q) => q.id === trackId);
+    if (found) partyClient.sendSetTrack(found, 0, true);
+  };
+
+  const handlePartyReaction = (emoji: PartyReactionEmoji) => {
+    partyClient.sendReaction(emoji);
+  };
+
+  const handleSetLoopA = useCallback(
+    (sec: number) => {
+      const clamped = Math.max(0, currentTrack ? Math.min(currentTrack.durationSec, sec) : sec);
+      setLoopA(clamped);
+      setLoopB((prevB) => (prevB !== null && prevB <= clamped + 1 ? null : prevB));
+    },
+    [currentTrack]
+  );
+
+  const handleSetLoopB = useCallback(
+    (sec: number) => {
+      const clamped = Math.max(0, currentTrack ? Math.min(currentTrack.durationSec, sec) : sec);
+      if (loopA !== null && clamped <= loopA + 1) {
+        showToast('Point B must be at least 1 second after point A.');
+        return;
+      }
+      if (loopA === null) {
+        setLoopA(0);
+      }
+      setLoopB(clamped);
+    },
+    [currentTrack, loopA, showToast]
+  );
+
+  const handleClearLoop = useCallback(() => {
+    setLoopA(null);
+    setLoopB(null);
+  }, []);
+
+  const handleSetShuffleMode = useCallback(
+    (mode: ShuffleMode) => {
+      setShuffleMode(mode);
+      showToast(
+        mode === 'true'
+          ? 'True Random Shuffle enabled (unbiased Fisher-Yates).'
+          : 'Smart Shuffle enabled (balanced artist spacing).'
+      );
+    },
+    [showToast]
+  );
+
+  const handleUnblockTrack = useCallback(
+    (trackId: string) => {
+      setBlockedTracks((prev) => prev.filter((entry) => entry.id !== trackId));
+      showToast('Track restored.');
+    },
+    [showToast]
+  );
+
+  const handleClearBlockedTracks = useCallback(() => {
+    setBlockedTracks([]);
+    showToast('All hidden tracks restored.');
+  }, [showToast]);
+
+  const handleBlockCurrentTrack = useCallback(() => {
+    if (!currentTrack || currentTrack.isLive) return;
+    const blocked: BlockedTrackEntry = {
+      id: currentTrack.id,
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      blockedAt: new Date().toISOString().slice(0, 10),
+    };
+    setBlockedTracks((prev) =>
+      prev.some((entry) => entry.id === blocked.id) ? prev : [blocked, ...prev]
+    );
+    const idx = queueIds.indexOf(blocked.id);
+    const remainingIds = queueIds.filter((id) => id !== blocked.id);
+    setQueueIds(remainingIds);
+    const nextId = idx >= 0 ? remainingIds[idx] ?? remainingIds[0] : remainingIds[0];
+    const nextTrack = nextId ? trackById.get(nextId) : null;
+    if (nextTrack && nextTrack.id !== blocked.id) {
+      setCurrentTrackId(nextTrack.id);
+      setCurrentTimeSec(0);
+      setIsPlaying(true);
+      startEngineForTrack(nextTrack, 0);
+    } else if (settings.autoplay) {
+      handleNextRef.current();
+    } else {
+      youtubePlayerController.pause();
+      audioEngine.pause();
+      setIsPlaying(false);
+    }
+    showToast(`Hidden "${blocked.title}" — won't play again`, {
+      label: 'Undo',
+      onClick: () => handleUnblockTrack(blocked.id),
+    });
+  }, [currentTrack, queueIds, trackById, settings.autoplay, startEngineForTrack, showToast, handleUnblockTrack]);
+
+  const handleUnblockArtist = useCallback(
+    (artist: string) => {
+      setBlockedArtists((prev) => prev.filter((name) => name !== artist));
+      showToast(`Restored artist "${artist}".`);
+    },
+    [showToast]
+  );
+
+  const handleClearBlockedArtists = useCallback(() => {
+    setBlockedArtists([]);
+    showToast('All hidden artists restored.');
+  }, [showToast]);
+
+  const handleBlockCurrentArtist = useCallback(() => {
+    if (!currentTrack || currentTrack.isLive) return;
+    const primary =
+      currentTrack.artist
+        .split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0]
+        ?.trim() || currentTrack.artist;
+    const key = normalizeArtistKey(primary);
+    if (!key) return;
+    setBlockedArtists((prev) =>
+      prev.some((name) => normalizeArtistKey(name) === key) ? prev : [primary, ...prev]
+    );
+    const remainingIds = queueIds.filter((id) => {
+      const t = trackById.get(id);
+      return !t || normalizeArtistKey(t.artist) !== key;
+    });
+    setQueueIds(remainingIds);
+    const nextTrack = remainingIds.length > 0 ? trackById.get(remainingIds[0]) : null;
+    if (nextTrack && nextTrack.id !== currentTrack.id) {
+      setCurrentTrackId(nextTrack.id);
+      setCurrentTimeSec(0);
+      setIsPlaying(true);
+      startEngineForTrack(nextTrack, 0);
+    } else if (settings.autoplay) {
+      handleNextRef.current();
+    } else {
+      youtubePlayerController.pause();
+      audioEngine.pause();
+      setIsPlaying(false);
+    }
+    showToast(`Hidden artist "${primary}"`, {
+      label: 'Undo',
+      onClick: () => handleUnblockArtist(primary),
+    });
+  }, [currentTrack, queueIds, trackById, settings.autoplay, startEngineForTrack, showToast, handleUnblockArtist]);
+
+  const handleSetStartScreen = useCallback(
+    (screen: StartScreen) => {
+      setStartScreen(screen);
+      const label =
+        screen === 'explore'
+          ? 'Explore'
+          : screen === 'library'
+          ? 'Library'
+          : screen === 'favorites'
+          ? 'Favorites'
+          : 'Home';
+      showToast(`Default start screen set to ${label}.`);
+    },
+    [showToast]
+  );
+
+  const handleAdjustLyricsOffset = useCallback(
+    (deltaSec: number) => {
+      if (!currentTrack) return;
+      setLyricsOffsets((prev) => {
+        const nextVal = clampLyricsOffset((prev[currentTrack.id] ?? 0) + deltaSec);
+        if (Math.abs(nextVal) < 0.05) {
+          const copy = { ...prev };
+          delete copy[currentTrack.id];
+          return copy;
+        }
+        return { ...prev, [currentTrack.id]: nextVal };
+      });
+    },
+    [currentTrack]
+  );
+
+  const handleResetLyricsOffset = useCallback(() => {
+    if (!currentTrack) return;
+    setLyricsOffsets((prev) => {
+      if (!(currentTrack.id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[currentTrack.id];
+      return copy;
+    });
+    showToast('Lyrics timing reset to 0.0s.');
+  }, [currentTrack, showToast]);
+
+  const handleSaveQueueAsPlaylist = useCallback(() => {
+    const ids = Array.from(new Set(queueIds.filter((id) => trackById.has(id))));
+    if (ids.length === 0) return;
+    const label = queueContextLabel ? `${queueContextLabel} Mix` : 'Saved Queue';
+    const created: Playlist = {
+      id: `pl-queue-${Date.now()}`,
+      name: label,
+      description: `Saved from play queue (${ids.length} tracks).`,
+      origin: 'user',
+      artwork: trackById.get(ids[0])?.artwork ?? {
+        palette: ['#180b12', '#4a1023', '#f06078'],
+        motif: 'waves',
+      },
+      trackIds: ids,
+      createdAt: new Date().toISOString().slice(0, 10),
+      updatedAt: new Date().toISOString().slice(0, 10),
+    };
+    setPlaylists((prev) => [created, ...prev]);
+    showToast(`Saved "${created.name}" (${ids.length} tracks).`, {
+      label: 'Open',
+      onClick: () => navigate({ view: 'playlist', playlistId: created.id }),
+    });
+  }, [queueIds, trackById, queueContextLabel, showToast]);
+
   const handleToggleSmartShuffle = () => {
     setSmartShuffle((prev) => {
       const next = !prev;
       if (next && queueTracks.length > 2) {
-        const shuffled = computeSmartShuffleOrder(queueTracks, {
-          currentTrackId: currentTrackId ?? undefined,
-          fewerRepeats: settings.fewerRepeats,
-          recentlyPlayedIds: recentIds,
-        });
-        setQueueIds(shuffled.orderedTrackIds);
-        showToast(
-          settings.fewerRepeats
-            ? 'Smart Shuffle enabled — Fewer Repeats active.'
-            : 'Smart Shuffle enabled — balanced artist spacing.'
-        );
+        if (shuffleMode === 'true') {
+          const ordered = createTrueShuffleOrder(queueTracks, currentTrackId);
+          setQueueIds(ordered.map((t) => t.id));
+          showToast('True Random Shuffle enabled.');
+        } else {
+          const shuffled = computeSmartShuffleOrder(queueTracks, {
+            currentTrackId: currentTrackId ?? undefined,
+            fewerRepeats: settings.fewerRepeats,
+            recentlyPlayedIds: recentIds,
+          });
+          setQueueIds(shuffled.orderedTrackIds);
+          showToast(
+            settings.fewerRepeats
+              ? 'Smart Shuffle enabled — Fewer Repeats active.'
+              : 'Smart Shuffle enabled — balanced artist spacing.'
+          );
+        }
       } else {
-        showToast(next ? 'Smart Shuffle enabled.' : 'Smart Shuffle off.');
+        showToast(next ? `${shuffleMode === 'true' ? 'True Random' : 'Smart'} Shuffle enabled.` : 'Shuffle off.');
       }
       return next;
     });
   };
 
   const handleSmartShufflePlay = (contextTracks: Track[], contextLabel?: string) => {
-    const playable = contextTracks.filter((t) => t.playable);
+    const playable = contextTracks.filter(
+      (t) =>
+        t.playable &&
+        !blockedTrackIdSet.has(t.id) &&
+        !isArtistBlocked(t.artist, blockedArtistKeySet)
+    );
     if (playable.length === 0) return;
-    const shuffled = computeSmartShuffleOrder(playable, {
-      fewerRepeats: settings.fewerRepeats,
-      recentlyPlayedIds: recentIds,
-    });
+
+    const historyKey = contextLabel || (currentRoute.view === 'playlist' ? `pl:${currentRoute.playlistId}` : 'global');
+    const seenIds = shuffleHistory[historyKey] ?? [];
+    const { ordered: prioritized, reset } = prioritizeUnplayedShuffle(playable, seenIds);
+
+    const orderedIds =
+      shuffleMode === 'true'
+        ? prioritized.map((t) => t.id)
+        : computeSmartShuffleOrder(prioritized, {
+            fewerRepeats: settings.fewerRepeats,
+            recentlyPlayedIds: seenIds,
+          }).orderedTrackIds;
+
     setSmartShuffle(true);
-    setQueueIds(shuffled.orderedTrackIds);
+    setQueueIds(orderedIds);
     if (contextLabel) setQueueContextLabel(contextLabel);
-    const first = trackById.get(shuffled.orderedTrackIds[0]) ?? playable.find((t) => t.id === shuffled.orderedTrackIds[0]);
+
+    const firstId = orderedIds[0];
+    setShuffleHistory((prev) => ({
+      ...prev,
+      [historyKey]: reset ? [firstId] : [...(prev[historyKey] ?? []).filter((id) => id !== firstId), firstId].slice(-500),
+    }));
+
+    const first = trackById.get(firstId) ?? playable.find((t) => t.id === firstId);
     if (first) {
       hasUserInteractedPlaybackRef.current = true;
       setCurrentTrackId(first.id);
@@ -1161,14 +1921,78 @@ export default function App() {
       startEngineForTrack(first, 0);
       setRecentIds((prev) => [first.id, ...prev.filter((id) => id !== first.id)].slice(0, 24));
     }
-    showToast(`Smart Shuffling ${shuffled.orderedTrackIds.length} tracks.`);
+    showToast(
+      reset
+        ? `All tracks heard — starting a fresh shuffle of ${orderedIds.length} tracks.`
+        : shuffleMode === 'true'
+        ? `True Random shuffling ${orderedIds.length} tracks (no repeats).`
+        : `Smart Shuffling ${orderedIds.length} tracks.`
+    );
   };
 
   const handleCycleRepeat = () => {
     setRepeatMode((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
   };
 
+  const handleMoreLikeThis = useCallback(
+    async (targetTrack?: Track | null) => {
+      const track = targetTrack ?? currentTrack;
+      if (!track) return;
+
+      setVibeBoosts((prev) => recordVibeBoost(prev, track));
+
+      const isSwitchingTrack = Boolean(targetTrack && targetTrack.id !== currentTrackId && targetTrack.playable);
+      if (isSwitchingTrack && targetTrack) {
+        hasUserInteractedPlaybackRef.current = true;
+        setCurrentTrackId(targetTrack.id);
+        setCurrentTimeSec(0);
+        setIsPlaying(true);
+        startEngineForTrack(targetTrack, 0);
+        setQueueIds((prev) => [targetTrack.id, ...prev.filter((id) => id !== targetTrack.id)]);
+        setQueueContextLabel(`More like ${targetTrack.title}`);
+        setRecentIds((prev) => [targetTrack.id, ...prev.filter((id) => id !== targetTrack.id)].slice(0, 24));
+        recordTrackPlay(targetTrack.id);
+      }
+
+      const existingIds = new Set([...recentIds, ...queueIds, track.id]);
+      try {
+        const picks = await fetchSimilarForAutoplay(track, existingIds, 8);
+        if (picks.length > 0) {
+          handleAddOnlineTracks(picks);
+          const pickIds = picks.map((p) => p.id);
+          setQueueIds((prev) => {
+            const anchorId = isSwitchingTrack ? track.id : currentTrackId;
+            const filtered = prev.filter((id) => !pickIds.includes(id));
+            const anchorIdx = anchorId ? filtered.indexOf(anchorId) : -1;
+            if (anchorIdx >= 0) {
+              return [...filtered.slice(0, anchorIdx + 1), ...pickIds, ...filtered.slice(anchorIdx + 1)];
+            }
+            return anchorId ? [anchorId, ...pickIds, ...filtered.filter((id) => id !== anchorId)] : [...pickIds, ...filtered];
+          });
+          setQueueContextLabel(`More like ${track.title}`);
+          showToast(`Tuned to "${track.title}" vibe · queued ${picks.length} similar tracks.`);
+          return;
+        }
+      } catch {
+        // Offline / lookup failed — boost is still recorded for taste ranking
+      }
+      showToast(`Tuned your feed toward "${track.title}".`);
+    },
+    [
+      currentTrack,
+      currentTrackId,
+      recentIds,
+      queueIds,
+      fetchSimilarForAutoplay,
+      handleAddOnlineTracks,
+      startEngineForTrack,
+      recordTrackPlay,
+      showToast,
+    ]
+  );
+
   const handleToggleLike = (trackId: string) => {
+    const wasLiked = likedTrackIds.has(trackId);
     setLikedTrackIds((prev) => {
       const next = new Set(prev);
       if (next.has(trackId)) {
@@ -1178,6 +2002,20 @@ export default function App() {
       }
       return next;
     });
+
+    if (!wasLiked) {
+      const liked = trackById.get(trackId);
+      if (liked) {
+        setVibeBoosts((prev) => recordVibeBoost(prev, liked));
+        const existingIds = new Set([...recentIds, ...queueIds, liked.id]);
+        void fetchSimilarForAutoplay(liked, existingIds, 6)
+          .then((picks) => {
+            if (picks.length > 0) handleAddOnlineTracks(picks);
+          })
+          .catch(() => {});
+        showToast(`Liked — tuning your feed toward ${liked.artist}.`);
+      }
+    }
   };
 
   const handlePlayNext = (trackId: string) => {
@@ -1301,6 +2139,35 @@ export default function App() {
       )
     );
   };
+
+  const handleRemovePlaylistDuplicates = useCallback(
+    (playlistId: string) => {
+      const target = playlists.find((pl) => pl.id === playlistId);
+      if (!target) return;
+      const originalIds = target.trackIds;
+      const { cleanedIds, removedCount } = removeDuplicateTrackIds(originalIds, trackById);
+      if (removedCount === 0) {
+        showToast('No duplicate tracks found.');
+        return;
+      }
+      setPlaylists((prev) =>
+        prev.map((pl) =>
+          pl.id === playlistId
+            ? { ...pl, trackIds: cleanedIds, updatedAt: new Date().toISOString().slice(0, 10) }
+            : pl
+        )
+      );
+      showToast(`Removed ${removedCount} duplicate${removedCount === 1 ? '' : 's'}.`, {
+        label: 'Undo',
+        onClick: () => {
+          setPlaylists((prev) =>
+            prev.map((pl) => (pl.id === playlistId ? { ...pl, trackIds: originalIds } : pl))
+          );
+        },
+      });
+    },
+    [playlists, trackById, showToast]
+  );
 
   const requestDeletePlaylist = useCallback(
     (playlistId: string) => {
@@ -1643,6 +2510,9 @@ export default function App() {
             onSearchSubmit={handleSearchSubmit}
             onSearchFocus={handleSearchFocus}
             onOpenAddLocal={() => setAddLocalOpen(true)}
+            partyActive={Boolean(partyRoom)}
+            partyMemberCount={partyRoom?.members.length ?? 0}
+            onToggleParty={() => setPartyOpen((prev) => !prev)}
           />
 
           <main ref={mainScrollRef} className="vesper-ambient-canvas min-h-0 flex-1 overflow-y-auto">
@@ -1654,6 +2524,9 @@ export default function App() {
                 likedTrackIds={likedTrackIds}
                 followedArtists={loadFollowedArtistsFromStorage()}
                 playCounts={playCounts}
+                blockedTrackIds={blockedTrackIdSet}
+                blockedArtistKeys={blockedArtistKeySet}
+                vibeBoosts={vibeBoosts}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 liveStatus={liveStatus}
@@ -1665,6 +2538,7 @@ export default function App() {
                 onSmartShufflePlay={handleSmartShufflePlay}
                 onNavigate={navigate}
                 onOpenSpotify={setSpotifyTrack}
+                onMoreLikeThis={(t) => void handleMoreLikeThis(t)}
               />
             )}
 
@@ -1784,6 +2658,7 @@ export default function App() {
                 onRemoveTrack={handleRemovePlaylistTrack}
                 onDeletePlaylist={requestDeletePlaylist}
                 onExportCsv={handleExportCsv}
+                onRemoveDuplicates={handleRemovePlaylistDuplicates}
                 autoMatchProgress={autoMatchProgress}
                 onAutoMatchTracks={(targets) => void handleAutoMatchAll(targets)}
               />
@@ -1829,6 +2704,16 @@ export default function App() {
                 onClearCache={handleClearCache}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
+                shuffleMode={shuffleMode}
+                onSetShuffleMode={handleSetShuffleMode}
+                startScreen={startScreen}
+                onSetStartScreen={handleSetStartScreen}
+                blockedTracks={blockedTracks}
+                onUnblockTrack={handleUnblockTrack}
+                onClearBlockedTracks={handleClearBlockedTracks}
+                blockedArtists={blockedArtists}
+                onUnblockArtist={handleUnblockArtist}
+                onClearBlockedArtists={handleClearBlockedArtists}
               />
             )}
           </main>
@@ -1862,6 +2747,10 @@ export default function App() {
               onReorderQueueItem={handleReorderQueueItem}
               onRemoveQueueItem={handleRemoveQueueItem}
               onClearQueue={handleClearQueue}
+              onSaveQueueAsPlaylist={handleSaveQueueAsPlaylist}
+              lyricsOffsetSec={activeLyricsOffsetSec}
+              onAdjustLyricsOffset={handleAdjustLyricsOffset}
+              onResetLyricsOffset={handleResetLyricsOffset}
               onToggleSmartShuffle={handleToggleSmartShuffle}
               onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
             />
@@ -1903,6 +2792,22 @@ export default function App() {
         onOpenAlbum={handleOpenAlbumForTrack}
         videoMiniPlayerOpen={settings.youtubeMiniPlayerMode !== 'audio'}
         onToggleVideoMiniPlayer={handleToggleVideoMiniPlayer}
+        sleepMode={sleepMode}
+        sleepRemainingSec={sleepRemainingSec}
+        playbackRate={playbackRate}
+        loopA={loopA}
+        loopB={loopB}
+        shuffleMode={shuffleMode}
+        onSetSleepMinutes={handleSetSleepMinutes}
+        onSetSleepEndOfTrack={handleSetSleepEndOfTrack}
+        onSetPlaybackRate={handleSetPlaybackRate}
+        onSetLoopA={handleSetLoopA}
+        onSetLoopB={handleSetLoopB}
+        onClearLoop={handleClearLoop}
+        onSetShuffleMode={handleSetShuffleMode}
+        onBlockCurrentTrack={handleBlockCurrentTrack}
+        onBlockCurrentArtist={handleBlockCurrentArtist}
+        onMoreLikeThis={currentTrack ? () => void handleMoreLikeThis(currentTrack) : undefined}
       />
 
       {/* Persistent YouTube IFrame Host & Optional Draggable Mini-Player */}
@@ -1922,7 +2827,7 @@ export default function App() {
             onStateChange={(state) => {
               if (state === 'playing') setIsPlaying(true);
               else if (state === 'paused') setIsPlaying(false);
-              else if (state === 'ended') handleNextRef.current();
+              else if (state === 'ended') handleTrackEndedRef.current();
             }}
             onError={(msg) => showToast(msg)}
             onDuration={(dur) => {
@@ -1961,6 +2866,9 @@ export default function App() {
           onToggleLike={() => handleToggleLike(currentTrack.id)}
           onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
           onClose={() => setFullscreenLyricsOpen(false)}
+          lyricsOffsetSec={activeLyricsOffsetSec}
+          onAdjustLyricsOffset={handleAdjustLyricsOffset}
+          onResetLyricsOffset={handleResetLyricsOffset}
         />
       )}
 
@@ -2020,6 +2928,49 @@ export default function App() {
           onConfirm={handleDeletePlaylist}
           onClose={() => setDeletePlaylistTarget(null)}
         />
+      )}
+
+      {/* Real-Time Listening Party Drawer */}
+      <PartyDrawer
+        open={partyOpen}
+        onClose={() => setPartyOpen(false)}
+        status={partyStatus}
+        room={partyRoom}
+        selfId={partySelfId}
+        displayName={partyDisplayName}
+        initialJoinCode={partyInitialJoinCode}
+        currentTrack={currentTrack}
+        errorMessage={partyError}
+        onDisplayNameChange={handlePartyDisplayNameChange}
+        onCreateParty={handleCreateParty}
+        onJoinParty={handleJoinParty}
+        onLeaveParty={handleLeaveParty}
+        onForceSync={() => partyRoom && applyPartyRoomState(partyRoom, true)}
+        onSetHostOnly={(hostOnly) => partyClient.sendSetHostOnly(hostOnly)}
+        onShareCurrentTrack={handleShareCurrentTrackToParty}
+        onPlayPartyTrack={handlePlayPartyTrackById}
+        onRemoveQueueItem={(idx) => partyClient.sendQueueRemove(idx)}
+        onSendChat={(text) => partyClient.sendChat(text)}
+        onSendReaction={handlePartyReaction}
+        onClearError={() => setPartyError(null)}
+      />
+
+      {/* Floating Party Reactions */}
+      {partyReactions.length > 0 && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[104px] z-50 h-40 overflow-hidden" aria-hidden="true">
+          {partyReactions.map((r) => (
+            <div
+              key={r.id}
+              style={{ left: `${r.leftPct}%` }}
+              className="vesper-reaction-float absolute bottom-0 flex -translate-x-1/2 flex-col items-center"
+            >
+              <span className="text-3xl drop-shadow-[0_4px_12px_rgba(0,0,0,0.6)]">{r.emoji}</span>
+              <span className="mt-0.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-[#FCFCFC]">
+                {r.memberName}
+              </span>
+            </div>
+          ))}
+        </div>
       )}
 
       {/* Subtle Action Toast */}
