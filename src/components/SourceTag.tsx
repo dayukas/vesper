@@ -17,10 +17,11 @@ export function SourceTag({ source, playable = true, className = '' }: SourceTag
   if (!playable && source === 'imported') {
     return (
       <span
-        className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0]/75 ${className}`}
+        title={label}
+        className={`inline-flex max-w-full items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0]/75 ${className}`}
       >
-        <ExternalLink className="h-3.5 w-3.5 text-[#F85038]/85" aria-hidden="true" />
-        <span>{label}</span>
+        <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#F85038]/85" aria-hidden="true" />
+        <span className="truncate">{label}</span>
       </span>
     );
   }

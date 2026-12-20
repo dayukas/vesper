@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Download, Pencil, Play, Shuffle, Trash2, X } from 'lucide-react';
+import { Check, Download, Loader2, Pencil, Play, Shuffle, Sparkles, Trash2, X } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
 import { formatTotalDuration } from '../utils/formatters';
 import { Artwork } from './Artwork';
@@ -26,6 +26,8 @@ interface PlaylistViewProps {
   onRemoveTrack: (playlistId: string, trackId: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onExportCsv: (playlist: Playlist) => void;
+  autoMatchProgress?: { running: boolean; done: number; total: number };
+  onAutoMatchTracks?: (targets: Track[]) => void;
 }
 
 export function PlaylistView({
@@ -49,6 +51,8 @@ export function PlaylistView({
   onRemoveTrack,
   onDeletePlaylist,
   onExportCsv,
+  autoMatchProgress,
+  onAutoMatchTracks,
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
   const [isEditing, setIsEditing] = useState(false);
@@ -221,17 +225,15 @@ export function PlaylistView({
               <span>Export CSV</span>
             </button>
 
-            {playlist.origin !== 'curated' && (
-              <button
-                type="button"
-                onClick={() => onDeletePlaylist(playlist.id)}
-                aria-label={`Delete playlist ${playlist.name}`}
-                className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] whitespace-nowrap"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Delete</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onDeletePlaylist(playlist.id)}
+              aria-label={`Delete playlist ${playlist.name}`}
+              className="inline-flex h-9.5 items-center gap-2 rounded-md border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Delete</span>
+            </button>
           </div>
         </div>
       </div>
@@ -262,9 +264,33 @@ export function PlaylistView({
               </button>
             ))}
           </div>
-          <p className="text-[12px] text-[#707070]">
-            Unmatched tracks can be linked locally, matched on Audius, or opened in Spotify.
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="hidden text-[12px] text-[#707070] sm:block">
+              Link locally, auto-match online, or open in Spotify.
+            </p>
+            {onAutoMatchTracks && (
+              <button
+                type="button"
+                disabled={Boolean(autoMatchProgress?.running)}
+                onClick={() => onAutoMatchTracks(unmatchedTracks)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#D01840]/15 px-3 text-[12px] font-semibold text-[#F06078] transition-colors hover:bg-[#D01840] hover:text-[#FCFCFC] disabled:opacity-55 whitespace-nowrap"
+              >
+                {autoMatchProgress?.running ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>
+                      Matching {autoMatchProgress.done}/{autoMatchProgress.total}…
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Auto-Match ({unmatchedTracks.length})</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
       )}
 

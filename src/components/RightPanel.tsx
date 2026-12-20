@@ -2,17 +2,82 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   GripVertical,
   Maximize2,
+  Move,
+  PanelRight,
   Play,
+  Plus,
   Shuffle,
   Trash2,
   X,
 } from 'lucide-react';
-import type { LyricLine, RightPanelTab, Track } from '../types/music';
+import type { ArtistProfile, LyricLine, RightPanelTab, Track } from '../types/music';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from '../utils/lyrics';
-import { formatTime } from '../utils/formatters';
+import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
+import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
+import { fetchArtistPortrait } from '../utils/officialArtwork';
+import { theAudioDbService } from '../services/theAudioDbService';
 import { Artwork } from './Artwork';
+
+const RIGHT_PANEL_STORAGE_KEY = 'vesper_right_panel_state_v1';
+const DEFAULT_PANEL_WIDTH = 320;
+const MIN_PANEL_WIDTH = 260;
+const MAX_PANEL_WIDTH = 460;
+const DEFAULT_FLOAT_HEIGHT = 580;
+const MIN_FLOAT_HEIGHT = 340;
+
+interface RightPanelLayoutState {
+  width: number;
+  floating: boolean;
+  floatX: number;
+  floatY: number;
+  floatHeight: number;
+}
+
+function loadPanelLayout(): RightPanelLayoutState {
+  const defaultX = typeof window !== 'undefined' ? Math.max(24, window.innerWidth - 356) : 900;
+  const fallback: RightPanelLayoutState = {
+    width: DEFAULT_PANEL_WIDTH,
+    floating: false,
+    floatX: defaultX,
+    floatY: 72,
+    floatHeight: DEFAULT_FLOAT_HEIGHT,
+  };
+  try {
+    const raw = localStorage.getItem(RIGHT_PANEL_STORAGE_KEY);
+    if (!raw) return fallback;
+    const p = JSON.parse(raw) as Partial<RightPanelLayoutState>;
+    const maxW = typeof window !== 'undefined' ? Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, window.innerWidth - 80)) : MAX_PANEL_WIDTH;
+    const width = typeof p.width === 'number' && Number.isFinite(p.width)
+      ? Math.max(MIN_PANEL_WIDTH, Math.min(maxW, Math.round(p.width)))
+      : DEFAULT_PANEL_WIDTH;
+    const maxX = typeof window !== 'undefined' ? Math.max(12, window.innerWidth - width - 12) : 900;
+    const maxY = typeof window !== 'undefined' ? Math.max(12, window.innerHeight - 200) : 400;
+    return {
+      width,
+      floating: Boolean(p.floating),
+      floatX: typeof p.floatX === 'number' ? Math.max(12, Math.min(maxX, Math.round(p.floatX))) : defaultX,
+      floatY: typeof p.floatY === 'number' ? Math.max(12, Math.min(maxY, Math.round(p.floatY))) : 72,
+      floatHeight: typeof p.floatHeight === 'number'
+        ? Math.max(MIN_FLOAT_HEIGHT, Math.min(typeof window !== 'undefined' ? window.innerHeight - 108 : 760, Math.round(p.floatHeight)))
+        : DEFAULT_FLOAT_HEIGHT,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function isMutedBrownOrGrayRgb(rgbStr: string): boolean {
+  const parts = rgbStr.split(',').map((s) => Number(s.trim()));
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return true;
+  const [r, g, b] = parts;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const sat = max > 0 ? (max - min) / max : 0;
+  return sat < 0.28 || max < 65;
+}
 
 interface RightPanelProps {
   tab: RightPanelTab;
@@ -23,6 +88,9 @@ interface RightPanelProps {
   recentTracks?: Track[];
   queueContextLabel?: string;
   smartShuffle: boolean;
+  isLiked?: boolean;
+  onToggleLike?: () => void;
+  onOpenArtist?: (artistName: string) => void;
   onTabChange: (tab: RightPanelTab) => void;
   onClose: () => void;
   onSeek: (sec: number) => void;
@@ -45,6 +113,9 @@ export function RightPanel({
   recentTracks = [],
   queueContextLabel,
   smartShuffle,
+  isLiked = false,
+  onToggleLike,
+  onOpenArtist,
   onTabChange,
   onClose,
   onSeek,
@@ -69,6 +140,196 @@ export function RightPanel({
   const [queueSubTab, setQueueSubTab] = useState<'upnext' | 'recent'>('upnext');
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
+  const [lyricsCardRgb, setLyricsCardRgb] = useState<string>('158, 18, 44');
+  const [artistProfile, setArtistProfile] = useState<ArtistProfile | null>(null);
+  const [artistPhotoUrl, setArtistPhotoUrl] = useState<string | null>(null);
+  const [layout, setLayout] = useState<RightPanelLayoutState>(loadPanelLayout);
+  const [isResizing, setIsResizing] = useState(false);
+  const [isMoving, setIsMoving] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RIGHT_PANEL_STORAGE_KEY, JSON.stringify(layout));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [layout]);
+
+  // Keep floating panel inside viewport on window resize
+  useEffect(() => {
+    const onResize = () => {
+      setLayout((prev) => {
+        if (!prev.floating) return prev;
+        const maxX = Math.max(12, window.innerWidth - prev.width - 12);
+        const maxY = Math.max(12, window.innerHeight - 200);
+        const maxH = Math.max(MIN_FLOAT_HEIGHT, window.innerHeight - 108);
+        return {
+          ...prev,
+          floatX: Math.min(prev.floatX, maxX),
+          floatY: Math.min(prev.floatY, maxY),
+          floatHeight: Math.min(prev.floatHeight, maxH),
+        };
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const startEdgeResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = layout.width;
+    setIsResizing(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const delta = startX - ev.clientX; // dragging left widens panel
+      const maxW = Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, window.innerWidth - 360));
+      const nextWidth = Math.max(MIN_PANEL_WIDTH, Math.min(maxW, Math.round(startWidth + delta)));
+      setLayout((prev) => ({ ...prev, width: nextWidth }));
+    };
+
+    const onUp = () => {
+      setIsResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startHeaderDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!layout.floating) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const originX = layout.floatX;
+    const originY = layout.floatY;
+    setIsMoving(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const maxX = Math.max(12, window.innerWidth - layout.width - 12);
+      const maxY = Math.max(12, window.innerHeight - 160);
+      const nextX = Math.max(12, Math.min(maxX, Math.round(originX + (ev.clientX - startX))));
+      const nextY = Math.max(12, Math.min(maxY, Math.round(originY + (ev.clientY - startY))));
+      setLayout((prev) => ({ ...prev, floatX: nextX, floatY: nextY }));
+    };
+
+    const onUp = () => {
+      setIsMoving(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startCornerResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = layout.width;
+    const startH = layout.floatHeight;
+    setIsResizing(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const maxW = Math.min(480, Math.max(MIN_PANEL_WIDTH, window.innerWidth - layout.floatX - 12));
+      const maxH = Math.max(MIN_FLOAT_HEIGHT, window.innerHeight - layout.floatY - 96);
+      const nextW = Math.max(MIN_PANEL_WIDTH, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
+      const nextH = Math.max(MIN_FLOAT_HEIGHT, Math.min(maxH, Math.round(startH + (ev.clientY - startY))));
+      setLayout((prev) => ({ ...prev, width: nextW, floatHeight: nextH }));
+    };
+
+    const onUp = () => {
+      setIsResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const toggleFloating = () => {
+    setLayout((prev) => {
+      if (prev.floating) return { ...prev, floating: false };
+      const maxX = Math.max(12, window.innerWidth - prev.width - 24);
+      return {
+        ...prev,
+        floating: true,
+        floatX: Math.min(prev.floatX, maxX),
+        floatY: Math.max(16, Math.min(prev.floatY, 76)),
+        floatHeight: Math.min(prev.floatHeight, Math.max(MIN_FLOAT_HEIGHT, window.innerHeight - 168)),
+      };
+    });
+  };
+
+  const primaryArtistName = useMemo(() => {
+    if (!currentTrack?.artist) return '';
+    return formatDisplayArtist(currentTrack.artist)
+      .split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b)\s*/i)[0]
+      ?.trim() || formatDisplayArtist(currentTrack.artist);
+  }, [currentTrack?.artist]);
+
+  useEffect(() => {
+    if (!currentTrack) {
+      setLyricsCardRgb('158, 18, 44');
+      return;
+    }
+    const fallback = getAmbientRgbFromArtwork(currentTrack.artwork);
+    setLyricsCardRgb(isMutedBrownOrGrayRgb(fallback) ? '148, 22, 48' : fallback);
+    if (!currentTrack.artwork?.imageUrl) return;
+    const controller = new AbortController();
+    void sampleAmbientRgbFromImage(currentTrack.artwork.imageUrl, controller.signal).then((rgb) => {
+      if (!controller.signal.aborted && rgb && !isMutedBrownOrGrayRgb(rgb)) {
+        setLyricsCardRgb(rgb);
+      }
+    });
+    return () => controller.abort();
+  }, [currentTrack?.id, currentTrack?.artwork?.imageUrl]);
+
+  useEffect(() => {
+    if (tab !== 'now_playing' || !primaryArtistName) {
+      setArtistProfile(null);
+      setArtistPhotoUrl(null);
+      return;
+    }
+    const controller = new AbortController();
+    setArtistProfile(null);
+    setArtistPhotoUrl(null);
+
+    void fetchArtistPortrait(primaryArtistName).then((deezerUrl) => {
+      if (!controller.signal.aborted && deezerUrl) {
+        setArtistPhotoUrl(deezerUrl);
+      }
+    });
+
+    void theAudioDbService
+      .fetchArtistProfile(primaryArtistName, controller.signal)
+      .then(({ artist }) => {
+        if (controller.signal.aborted || !artist) return;
+        setArtistProfile(artist);
+        const adbUrl = artist.fanartUrl || artist.bannerUrl || artist.thumbUrl;
+        if (adbUrl) {
+          setArtistPhotoUrl((prev) => prev || adbUrl);
+        }
+      })
+      .catch(() => {
+        // Optional enrichment; degrade gracefully
+      });
+
+    return () => controller.abort();
+  }, [tab, primaryArtistName]);
+
+  const previewLyricsLines = useMemo(() => {
+    if (safeLyrics.length === 0) return [];
+    const startIdx = activeLyricIdx >= 0 ? Math.max(0, activeLyricIdx) : 0;
+    return safeLyrics.slice(startIdx, startIdx + 4);
+  }, [safeLyrics, activeLyricIdx]);
 
   useEffect(() => {
     if (tab !== 'lyrics' || !activeLineRef.current || !lyricsScrollRef.current) return;
@@ -113,25 +374,115 @@ export function RightPanel({
     setDropTargetIdx(null);
   };
 
+  const asideStyle: React.CSSProperties = layout.floating
+    ? {
+        width: `${layout.width}px`,
+        height: `${layout.floatHeight}px`,
+        left: `${layout.floatX}px`,
+        top: `${layout.floatY}px`,
+      }
+    : {
+        width: `${layout.width}px`,
+      };
+
   return (
     <aside
-      className="fixed top-0 right-0 bottom-[84px] z-40 flex w-[308px] shrink-0 flex-col border-l border-white/[0.06] bg-[#09090E]/96 shadow-2xl backdrop-blur-xl xl:static xl:z-auto xl:w-[320px] xl:shadow-none xl:backdrop-blur-none"
-      aria-label={tab === 'lyrics' ? 'Synced lyrics panel' : 'Play queue panel'}
+      style={asideStyle}
+      className={
+        layout.floating
+          ? `fixed z-40 flex flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#09090E]/96 shadow-[0_28px_80px_-16px_rgba(0,0,0,0.95)] backdrop-blur-xl ${
+              isMoving || isResizing ? 'select-none' : ''
+            }`
+          : `fixed top-0 right-0 bottom-[84px] z-40 flex shrink-0 flex-col border-l border-white/[0.07] bg-[#09090E] shadow-2xl md:relative md:top-auto md:right-auto md:bottom-auto md:z-auto md:shadow-none ${
+              isResizing ? 'select-none' : ''
+            }`
+      }
+      aria-label={
+        tab === 'now_playing'
+          ? 'Now playing panel'
+          : tab === 'lyrics'
+          ? 'Synced lyrics panel'
+          : 'Play queue panel'
+      }
     >
+      {/* Draggable Left-Edge Resize Handle when docked */}
+      {!layout.floating && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize now playing panel"
+          aria-valuenow={layout.width}
+          aria-valuemin={MIN_PANEL_WIDTH}
+          aria-valuemax={MAX_PANEL_WIDTH}
+          tabIndex={0}
+          title="Drag to resize · Double-click to reset width"
+          onPointerDown={startEdgeResize}
+          onDoubleClick={() => setLayout((prev) => ({ ...prev, width: DEFAULT_PANEL_WIDTH }))}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setLayout((prev) => ({
+                ...prev,
+                width: Math.min(MAX_PANEL_WIDTH, prev.width + 16),
+              }));
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              setLayout((prev) => ({
+                ...prev,
+                width: Math.max(MIN_PANEL_WIDTH, prev.width - 16),
+              }));
+            }
+          }}
+          className="group absolute inset-y-0 -left-1 z-30 hidden w-2 cursor-col-resize items-center justify-center md:flex"
+        >
+          <span
+            className={`h-full w-[2px] transition-colors ${
+              isResizing
+                ? 'bg-[#D01840]'
+                : 'bg-transparent group-hover:bg-[#F06078]/65 group-focus-visible:bg-[#F06078]'
+            }`}
+            aria-hidden="true"
+          />
+        </div>
+      )}
+
       {/* Subtle ambient glow tinted from active track artwork */}
       {currentTrack && (
         <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-40 opacity-20"
+          className="pointer-events-none absolute inset-x-0 top-0 h-44 opacity-25 transition-all duration-700"
           style={{
-            background: `radial-gradient(ellipse at 50% 0%, ${currentTrack.artwork.palette[2] ?? '#D01840'} 0%, transparent 72%)`,
+            background: `radial-gradient(ellipse at 50% 0%, rgb(${lyricsCardRgb}) 0%, transparent 72%)`,
           }}
           aria-hidden="true"
         />
       )}
 
-      {/* Clean Underline Header (Spotify style) */}
-      <div className="relative z-10 flex h-[54px] shrink-0 items-center justify-between border-b border-white/[0.06] px-4">
-        <div className="flex items-center gap-5" role="tablist">
+      {/* Clean Underline Header (doubles as drag handle when floating) */}
+      <div
+        onPointerDown={startHeaderDrag}
+        className={`relative z-10 flex h-[54px] shrink-0 items-center justify-between border-b border-white/[0.06] px-3.5 ${
+          layout.floating ? (isMoving ? 'cursor-grabbing' : 'cursor-grab') : ''
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-3.5" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'now_playing'}
+            onClick={() => onTabChange('now_playing')}
+            className={`relative py-4 text-[12.5px] font-semibold transition-colors whitespace-nowrap ${
+              tab === 'now_playing' ? 'text-[#FCFCFC]' : 'text-[#80808a] hover:text-[#FCFCFC]'
+            }`}
+          >
+            Now
+            {tab === 'now_playing' && (
+              <span
+                className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[#D01840]"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
           <button
             type="button"
             role="tab"
@@ -140,7 +491,7 @@ export function RightPanel({
               onTabChange('queue');
               setQueueSubTab('upnext');
             }}
-            className={`relative py-4 text-[13px] font-semibold transition-colors whitespace-nowrap ${
+            className={`relative py-4 text-[12.5px] font-semibold transition-colors whitespace-nowrap ${
               tab === 'queue' && queueSubTab === 'upnext'
                 ? 'text-[#FCFCFC]'
                 : 'text-[#80808a] hover:text-[#FCFCFC]'
@@ -163,13 +514,13 @@ export function RightPanel({
               onTabChange('queue');
               setQueueSubTab('recent');
             }}
-            className={`relative py-4 text-[13px] font-semibold transition-colors whitespace-nowrap ${
+            className={`relative py-4 text-[12.5px] font-semibold transition-colors whitespace-nowrap ${
               tab === 'queue' && queueSubTab === 'recent'
                 ? 'text-[#FCFCFC]'
                 : 'text-[#80808a] hover:text-[#FCFCFC]'
             }`}
           >
-            Recently played
+            Recent
             {tab === 'queue' && queueSubTab === 'recent' && (
               <span
                 className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[#D01840]"
@@ -183,7 +534,7 @@ export function RightPanel({
             role="tab"
             aria-selected={tab === 'lyrics'}
             onClick={() => onTabChange('lyrics')}
-            className={`relative py-4 text-[13px] font-semibold transition-colors whitespace-nowrap ${
+            className={`relative py-4 text-[12.5px] font-semibold transition-colors whitespace-nowrap ${
               tab === 'lyrics' ? 'text-[#FCFCFC]' : 'text-[#80808a] hover:text-[#FCFCFC]'
             }`}
           >
@@ -197,8 +548,25 @@ export function RightPanel({
           </button>
         </div>
 
-        <div className="flex items-center gap-0.5">
-          {tab === 'lyrics' && onOpenFullscreenLyrics && currentTrack && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={toggleFloating}
+            aria-label={layout.floating ? 'Dock panel to side' : 'Float and move panel'}
+            title={layout.floating ? 'Dock back to right side' : 'Undock to move & resize freely'}
+            className={`hidden rounded-full p-1.5 transition-colors md:inline-flex ${
+              layout.floating
+                ? 'bg-[#D01840]/20 text-[#F06078] hover:bg-[#D01840]/35'
+                : 'text-[#707070] hover:bg-[#1e1e26] hover:text-[#FCFCFC]'
+            }`}
+          >
+            {layout.floating ? (
+              <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Move className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+          {(tab === 'lyrics' || tab === 'now_playing') && onOpenFullscreenLyrics && currentTrack && (
             <button
               type="button"
               onClick={onOpenFullscreenLyrics}
@@ -219,6 +587,212 @@ export function RightPanel({
           </button>
         </div>
       </div>
+
+      {/* Spotify-style Now Playing View */}
+      {tab === 'now_playing' && (
+        <div className="relative flex-1 overflow-y-auto px-4 py-4 pb-8">
+          {!currentTrack ? (
+            <p className="py-12 text-center text-[13px] text-[#707070]">
+              Play a track to see artwork, lyrics preview, and artist details.
+            </p>
+          ) : (
+            <div className="space-y-4">
+              {/* Playing from context label */}
+              {queueContextLabel && (
+                <p className="truncate font-display text-[13.5px] font-bold tracking-tight text-[#FCFCFC]">
+                  {queueContextLabel}
+                </p>
+              )}
+
+              {/* Large Square Cover Artwork */}
+              <div className="aspect-square w-full overflow-hidden rounded-xl bg-[#111116] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.85)]">
+                <Artwork
+                  artwork={currentTrack.artwork}
+                  alt={formatDisplayTitle(currentTrack.title, currentTrack.artist)}
+                  sizeClass="h-full w-full"
+                  roundedClass="rounded-xl"
+                />
+              </div>
+
+              {/* Track Title, Artist & Favorite Toggle */}
+              <div className="flex items-start justify-between gap-3 pt-0.5">
+                <div className="min-w-0 flex-1">
+                  <h2 className="line-clamp-2 font-display text-[20px] leading-[1.15] font-bold tracking-tight text-[#FCFCFC]">
+                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
+                  </h2>
+                  {onOpenArtist && primaryArtistName ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenArtist(primaryArtistName)}
+                      className="mt-1 block max-w-full truncate text-left text-[13.5px] font-medium text-[#A8A8B2] transition-colors hover:text-[#FCFCFC] hover:underline"
+                    >
+                      {formatDisplayArtist(currentTrack.artist)}
+                    </button>
+                  ) : (
+                    <p className="mt-1 truncate text-[13.5px] font-medium text-[#A8A8B2]">
+                      {formatDisplayArtist(currentTrack.artist)}
+                    </p>
+                  )}
+                </div>
+
+                {onToggleLike && (
+                  <button
+                    type="button"
+                    onClick={onToggleLike}
+                    aria-pressed={isLiked}
+                    aria-label={isLiked ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
+                    title={isLiked ? 'Saved to Liked Songs' : 'Add to Liked Songs'}
+                    className={`mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-all duration-150 ${
+                      isLiked
+                        ? 'border-[#D01840] bg-[#D01840] text-[#FCFCFC] hover:bg-[#F06078] hover:border-[#F06078] hover:text-[#070709]'
+                        : 'border-[#80808a] text-[#B8B8C0] hover:border-[#FCFCFC] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {isLiked ? (
+                      <Check className="h-3.5 w-3.5 stroke-[2.75]" aria-hidden="true" />
+                    ) : (
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {/* Dynamic Dominant-Color Lyrics Preview Card */}
+              <div
+                className="group relative overflow-hidden rounded-xl transition-transform duration-150 hover:scale-[1.01]"
+                style={{
+                  background: `linear-gradient(155deg, rgba(${lyricsCardRgb}, 0.82) 0%, rgba(${lyricsCardRgb}, 0.5) 100%)`,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => onTabChange('lyrics')}
+                  aria-label="Open full synced lyrics"
+                  className="block w-full p-4 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                >
+                  <div className="mb-3 pr-8">
+                    <span className="text-[12.5px] font-bold tracking-tight text-[#FCFCFC]">
+                      Lyrics preview
+                    </span>
+                  </div>
+
+                  {previewLyricsLines.length > 0 ? (
+                    <div
+                      className="space-y-1.5 pb-1"
+                      style={{
+                        WebkitMaskImage: 'linear-gradient(to bottom, #000 50%, transparent 100%)',
+                        maskImage: 'linear-gradient(to bottom, #000 50%, transparent 100%)',
+                      }}
+                    >
+                      {previewLyricsLines.map((line, i) => (
+                        <p
+                          key={`${line.timeSec}-${i}`}
+                          className={`font-display text-[17.5px] leading-[1.28] font-bold tracking-tight ${
+                            i === 0
+                              ? 'text-[#FCFCFC]'
+                              : i === 1
+                              ? 'text-[#FCFCFC]/92'
+                              : i === 2
+                              ? 'text-[#FCFCFC]/68'
+                              : 'text-[#FCFCFC]/45'
+                          }`}
+                        >
+                          {line.text}
+                        </p>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[13px] font-medium text-[#FCFCFC]/75">
+                      Tap to check full lyrics for this track.
+                    </p>
+                  )}
+                </button>
+
+                {onOpenFullscreenLyrics && previewLyricsLines.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenFullscreenLyrics}
+                    aria-label="Expand lyrics fullscreen"
+                    className="absolute top-3.5 right-3.5 rounded-full bg-black/25 p-1.5 text-[#FCFCFC]/85 transition-colors hover:bg-black/45 hover:text-[#FCFCFC]"
+                  >
+                    <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              {/* About the Artist Card */}
+              {primaryArtistName && (
+                <div
+                  role={onOpenArtist ? 'button' : undefined}
+                  tabIndex={onOpenArtist ? 0 : undefined}
+                  onClick={() => onOpenArtist?.(primaryArtistName)}
+                  onKeyDown={(e) => {
+                    if (onOpenArtist && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      onOpenArtist(primaryArtistName);
+                    }
+                  }}
+                  className={`overflow-hidden rounded-xl border border-white/[0.06] bg-[#131318] transition-colors ${
+                    onOpenArtist ? 'cursor-pointer hover:bg-[#191922]' : ''
+                  }`}
+                >
+                  <div className="relative h-36 w-full overflow-hidden bg-[#0c0c10]">
+                    {artistPhotoUrl || currentTrack.artwork.imageUrl ? (
+                      <img
+                        src={artistPhotoUrl || currentTrack.artwork.imageUrl}
+                        alt={primaryArtistName}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover object-top"
+                      />
+                    ) : (
+                      <div
+                        className="h-full w-full"
+                        style={{
+                          background: `linear-gradient(135deg, rgba(${lyricsCardRgb}, 0.45) 0%, #131318 100%)`,
+                        }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        background:
+                          'linear-gradient(to bottom, rgba(7,7,9,0.68) 0%, rgba(7,7,9,0.08) 48%, rgba(19,19,24,0.96) 100%)',
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span className="absolute top-3 left-3.5 text-[12.5px] font-bold tracking-tight text-[#FCFCFC]">
+                      About the artist
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 px-3.5 pt-2.5 pb-3.5">
+                    <p className="truncate font-display text-[15.5px] font-bold text-[#FCFCFC]">
+                      {primaryArtistName}
+                    </p>
+                    {(artistProfile?.genre || artistProfile?.country || artistProfile?.formedYear || currentTrack.genre) && (
+                      <p className="truncate text-[12px] text-[#9898a2]">
+                        {[
+                          artistProfile?.genre || currentTrack.genre,
+                          artistProfile?.country,
+                          artistProfile?.formedYear ? `Est. ${artistProfile.formedYear}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
+                    {artistProfile?.bio && (
+                      <p className="line-clamp-3 pt-1 text-[12px] leading-relaxed text-[#9898a2]">
+                        {artistProfile.bio}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Lyrics View */}
       {tab === 'lyrics' && (
@@ -497,6 +1071,20 @@ export function RightPanel({
               })}
             </div>
           )}
+        </div>
+      )}
+      {/* Bottom-right corner resize grip when floating */}
+      {layout.floating && (
+        <div
+          role="separator"
+          aria-label="Resize floating panel"
+          title="Drag to resize"
+          onPointerDown={startCornerResize}
+          className="absolute right-0 bottom-0 z-30 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 text-[#80808a] transition-colors hover:text-[#F06078]"
+        >
+          <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
+            <path d="M11 3L3 11M11 7L7 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
         </div>
       )}
     </aside>

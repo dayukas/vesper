@@ -34,6 +34,22 @@ import { parseLrcLyrics, pickBestLrcMatch } from '../services/lyricsService';
 import { getCacheShardBucket, formatCacheSize } from './cacheSharding';
 import { buildDailyMixes, filterTracksByMood } from './mixGenerator';
 import {
+  buildTasteDiscoveryQueries,
+  buildTasteProfile,
+  getTasteMatchReason,
+  getTasteRecommendations,
+  splitArtistNames,
+} from './taste';
+import {
+  getCoreTrackKey,
+  getUserShowcasePlaylists,
+  isDemoSeedTrack,
+  isJunkHomeTrack,
+  isOfficialArtworkUrl,
+  isVideoThumbnailUrl,
+  pickPreferredArtwork,
+} from './officialArtwork';
+import {
   buildYouTubePlayerVars,
   clampMiniPlayerPosition,
   getMiniPlayerDimensions,
@@ -1791,5 +1807,274 @@ test('ccmixterService validates allowlisted stream URLs, parses durations, and s
     svc.clearCache();
   }
 });
+
+test('normalizeText preserves Cyrillic/Unicode scripts and matchRowToCatalog filters shorts/chords noise', () => {
+  assert.equal(normalizeText('Любовь в ресторане'), 'любовь в ресторане');
+  assert.equal(normalizeText('Doué'), 'doue');
+  assert.equal(normalizeText("Shotta's."), 'shotta s');
+
+  const baseArt = { palette: ['#111', '#222', '#333'] as [string, string, string], motif: 'waves' as const, monogram: 'LC' };
+  const ytShorts: Track = {
+    id: 'yt-short',
+    title: 'Last Christmas #shorts',
+    artist: 'Wham!',
+    album: 'YouTube Music',
+    durationSec: 17,
+    source: 'youtube',
+    playable: true,
+    formatLabel: 'YouTube · Full Song',
+    genre: 'Pop',
+    plays: 0,
+    addedAt: '2026-01-01',
+    artwork: baseArt,
+  };
+  const ytGuitarLesson: Track = {
+    ...ytShorts,
+    id: 'yt-guitar',
+    title: 'Любовь в ресторане на гитаре || аккорды',
+    artist: 'Isko',
+    durationSec: 350,
+  };
+  const ytStudioRu: Track = {
+    ...ytShorts,
+    id: 'yt-ru-ok',
+    title: 'Любовь в ресторане (Lyrics)',
+    artist: 'ISKO',
+    durationSec: 89,
+  };
+  const ytStudioWham: Track = {
+    ...ytShorts,
+    id: 'yt-wham-ok',
+    title: 'Last Christmas (Remastered)',
+    artist: 'Wham!',
+    durationSec: 268,
+  };
+
+  const ruMatch = matchRowToCatalog(
+    { trackName: 'Любовь в ресторане', artistNames: 'Isko', albumName: 'Spotify Playlist', durationMs: 89000 },
+    [ytGuitarLesson, ytStudioRu],
+    { includeExtendedSources: true }
+  );
+  assert.equal(ruMatch.matchedTrack?.id, 'yt-ru-ok');
+
+  const whamMatch = matchRowToCatalog(
+    { trackName: 'Last Christmas', artistNames: 'Wham!', albumName: 'Spotify Playlist', durationMs: 264000 },
+    [ytShorts, ytStudioWham],
+    { includeExtendedSources: true }
+  );
+  assert.equal(whamMatch.matchedTrack?.id, 'yt-wham-ok');
+});
+
+test('autoMatchUnmatchedTracks does not short-circuit on 30s Deezer previews when a full stream exists online', async () => {
+  const baseArt = { palette: ['#111', '#222', '#333'] as [string, string, string], motif: 'waves' as const, monogram: 'LC' };
+  const unmatched: Track = {
+    id: 'imp-lc',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    album: 'Spotify Playlist',
+    durationSec: 264,
+    source: 'imported',
+    playable: false,
+    formatLabel: 'Spotify Link',
+    genre: 'Imported',
+    plays: 0,
+    addedAt: '2026-01-01',
+    artwork: baseArt,
+  };
+  const dzrPreview: Track = {
+    ...unmatched,
+    id: 'dzr-1036586',
+    album: 'LAST CHRISTMAS',
+    durationSec: 30,
+    source: 'deezer',
+    playable: true,
+    isPreview: true,
+  };
+  const fullYt: Track = {
+    ...unmatched,
+    id: 'yt-E8gmARGvPlI',
+    album: 'YouTube Music',
+    durationSec: 279,
+    source: 'youtube',
+    playable: true,
+    youtubeVideoId: 'E8gmARGvPlI',
+  };
+
+  const summary = await autoMatchUnmatchedTracks([unmatched], [dzrPreview], {
+    lookupCandidates: async () => [dzrPreview, fullYt],
+  });
+  assert.equal(summary.matchedCount, 1);
+  assert.equal(summary.matches[0].matchedTrack.id, 'yt-E8gmARGvPlI');
+});
+
+test('enhanced taste profile learns from personal play counts, multi-artist tracks, and imported playlists', () => {
+  const art = { palette: ['#111', '#222', '#333'] as [string, string, string], motif: 'waves' as const, monogram: 'TS' };
+  const make = (over: Partial<Track> & Pick<Track, 'id' | 'title' | 'artist' | 'genre'>): Track => ({
+    album: 'Test Album',
+    durationSec: 210,
+    source: 'youtube',
+    playable: true,
+    youtubeVideoId: `vid-${over.id}`,
+    formatLabel: 'YouTube',
+    plays: 0,
+    addedAt: '2026-01-01',
+    artwork: art,
+    ...over,
+  });
+
+  const synthSeed = make({ id: 't1', title: 'Neon Corridor', artist: 'The Weeknd, Kora', genre: 'Synthwave', energy: 0.55, bpm: 118 });
+  const synthMatch = make({ id: 't2', title: 'Glass Horizon', artist: 'The Weeknd', genre: 'Synthwave', energy: 0.58, bpm: 120 });
+  const synthDiscovery = make({ id: 't3', title: 'Midnight Analog', artist: 'Daft Punk', genre: 'Synthwave', energy: 0.52, bpm: 115 });
+  const countryNoise = make({ id: 't4', title: 'Dusty Boots', artist: 'Barnaby Hayes', genre: 'Country', energy: 0.9, bpm: 160 });
+
+  assert.deepEqual(splitArtistNames('Ricky Rich, ARAM Mafia feat. Guest'), ['Ricky Rich', 'ARAM Mafia', 'Guest']);
+
+  const profile = buildTasteProfile(
+    [synthSeed, synthMatch, synthDiscovery, countryNoise],
+    new Set(),
+    [],
+    [],
+    [
+      {
+        id: 'pl-user',
+        name: 'My Synth Imports',
+        description: '',
+        origin: 'spotify_link',
+        trackIds: ['t1'],
+        artwork: art,
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+    ],
+    { t1: 6 }
+  );
+
+  assert.equal(profile.hasSignal, true);
+  assert.equal(profile.topArtists[0], 'The Weeknd');
+  assert.equal(profile.topGenres[0], 'Synthwave');
+  assert.ok(profile.seedTracks.some((t) => t.id === 't1'));
+
+  const queries = buildTasteDiscoveryQueries(profile, 3);
+  assert.ok(queries.length >= 2);
+  assert.ok(queries[0].toLowerCase().includes('the weeknd'));
+
+  const recs = getTasteRecommendations(
+    [countryNoise, synthDiscovery, synthMatch, synthSeed],
+    profile,
+    new Set(),
+    [],
+    ['t1'],
+    3,
+    { t1: 6 }
+  );
+  assert.equal(recs[0].id, 't2');
+  assert.equal(recs[1].id, 't3');
+  assert.equal(getTasteMatchReason(synthMatch, profile), 'Synthwave');
+  assert.equal(getTasteMatchReason(synthDiscovery, profile), 'Synthwave');
+});
+
+test('pickPreferredArtwork prefers official square studio covers over YouTube video stills', () => {
+  const ytThumb = {
+    imageUrl: 'https://i.ytimg.com/vi/E8gmARGvPlI/hqdefault.jpg',
+    palette: ['#111', '#222', '#333'] as [string, string, string],
+    motif: 'waves' as const,
+    monogram: 'LC',
+  };
+  const deezerOfficial = {
+    imageUrl: 'https://cdn-images.dzcdn.net/images/cover/abc123/500x500-000000-80-0-0.jpg',
+    palette: ['#111', '#222', '#333'] as [string, string, string],
+    motif: 'waves' as const,
+    monogram: 'LC',
+  };
+  assert.equal(isVideoThumbnailUrl(ytThumb.imageUrl), true);
+  assert.equal(isOfficialArtworkUrl(deezerOfficial.imageUrl), true);
+  assert.equal(pickPreferredArtwork(ytThumb, deezerOfficial).imageUrl, deezerOfficial.imageUrl);
+  assert.equal(pickPreferredArtwork(deezerOfficial, ytThumb).imageUrl, deezerOfficial.imageUrl);
+});
+
+test('Home hygiene helpers filter junk uploads, detect demo tracks, and deduplicate remixes', () => {
+  const voicemail = makeTrack({
+    id: 'yt-vm',
+    title: 'a voicemail I got from a Burger King',
+    artist: 'Ronnie Stelly',
+    durationSec: 120,
+    source: 'youtube',
+  });
+  const shortClip = makeTrack({
+    id: 'yt-short',
+    title: 'Tiny intro',
+    artist: 'Artist',
+    durationSec: 18,
+    source: 'youtube',
+  });
+  const cleanSong = makeTrack({
+    id: 'dzr-1',
+    title: 'Habibi',
+    artist: 'Ricky Rich',
+    durationSec: 210,
+    source: 'deezer',
+  });
+  const remixSong = makeTrack({
+    id: 'yt-2',
+    title: 'Habibi (German Remix)',
+    artist: 'Ricky Rich, Dardan & Zuna',
+    durationSec: 205,
+    source: 'youtube',
+  });
+  const demoTrack = makeTrack({
+    id: 'loc-01',
+    title: 'Afterglow in Smoked Glass',
+    artist: 'Hana Mercer',
+    source: 'local',
+  });
+
+  const spamPlaylist = makeTrack({
+    id: 'yt-spam',
+    title: 'top 10 dark ambient songs @playlists.ineuse #ambient #darkambient #playlist',
+    artist: 'Deep Escape',
+    durationSec: 180,
+    source: 'youtube',
+  });
+
+  assert.equal(isJunkHomeTrack(voicemail), true);
+  assert.equal(isJunkHomeTrack(shortClip), true);
+  assert.equal(isJunkHomeTrack(spamPlaylist), true);
+  assert.equal(isJunkHomeTrack(cleanSong), false);
+  assert.equal(getCoreTrackKey(cleanSong), getCoreTrackKey(remixSong));
+  assert.equal(isDemoSeedTrack(demoTrack), true);
+  assert.equal(isDemoSeedTrack(cleanSong), false);
+});
+
+test('getUserShowcasePlaylists returns only user-created or imported playlists', () => {
+  const art = { palette: ['#111', '#222', '#333'] as [string, string, string], motif: 'waves' as const, monogram: 'PL' };
+  const makePl = (id: string, name: string, origin: 'curated' | 'user' | 'exportify' | 'spotify_link') => ({
+    id,
+    name,
+    description: '',
+    trackIds: ['t1'],
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+    origin,
+    artwork: art,
+  });
+
+  const seeded = makePl('pl-midnight', 'After Hours Obsidian', 'curated');
+  const seededUser = makePl('pl-analog', 'Warm Analog & Tape', 'user');
+  const importedOne = makePl('pl-sp-1', 'Deaduo', 'spotify_link');
+  const customTwo = makePl('pl-user-2', 'Late Drive', 'user');
+
+  assert.equal(getUserShowcasePlaylists([seeded, seededUser]).length, 0);
+  assert.deepEqual(
+    getUserShowcasePlaylists([seeded, importedOne]).map((p) => p.name),
+    ['Deaduo']
+  );
+  assert.deepEqual(
+    getUserShowcasePlaylists([seeded, importedOne, customTwo]).map((p) => p.name),
+    ['Deaduo', 'Late Drive']
+  );
+});
+
+
+
 
 

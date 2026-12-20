@@ -6,6 +6,7 @@ import type {
   Track,
 } from '../types/music';
 import { normalizeText } from '../utils/formatters';
+import { pickPreferredArtwork } from '../utils/officialArtwork';
 import { youtubeService } from './youtubeService';
 import { onlineStreamingService } from './onlineStreamingService';
 import { openverseService } from './openverseService';
@@ -206,11 +207,8 @@ export function rankAndDeduplicateTracks(tracks: Track[], query: string): Track[
     const nextWeight = getSourceWeight(track);
 
     if (nextWeight > existingWeight) {
-      // Preserve artwork, ISRC, full duration, and popularity rank from replaced entry
-      const mergedArtwork =
-        track.artwork?.imageUrl || !existing.artwork?.imageUrl
-          ? track.artwork
-          : existing.artwork;
+      // Preserve official square artwork, ISRC, full duration, and popularity rank
+      const mergedArtwork = pickPreferredArtwork(track.artwork, existing.artwork);
       bestByKey.set(dedupeKey, {
         ...track,
         artwork: mergedArtwork,
@@ -220,15 +218,16 @@ export function rankAndDeduplicateTracks(tracks: Track[], query: string): Track[
         featuredTag: track.featuredTag ?? existing.featuredTag,
       });
     } else {
+      const mergedArtwork = pickPreferredArtwork(existing.artwork, track.artwork);
       const needsMerge =
-        (!existing.artwork?.imageUrl && track.artwork?.imageUrl) ||
+        mergedArtwork.imageUrl !== existing.artwork?.imageUrl ||
         (!existing.isrc && track.isrc) ||
         (!existing.fullDurationSec && track.fullDurationSec) ||
         ((track.plays || 0) > (existing.plays || 0));
       if (needsMerge) {
         bestByKey.set(dedupeKey, {
           ...existing,
-          artwork: existing.artwork?.imageUrl ? existing.artwork : track.artwork,
+          artwork: mergedArtwork,
           isrc: existing.isrc || track.isrc,
           fullDurationSec: existing.fullDurationSec || track.fullDurationSec,
           plays: Math.max(existing.plays || 0, track.plays || 0),
@@ -238,7 +237,11 @@ export function rankAndDeduplicateTracks(tracks: Track[], query: string): Track[
     }
   }
 
-  return Array.from(bestByKey.values()).sort(
+  return Array.from(
+    new Map(
+      Array.from(bestByKey.values()).map((t) => [t.id, t] as const)
+    ).values()
+  ).sort(
     (a, b) =>
       scoreTrackRelevance(b, queryNorm, queryTokens) -
       scoreTrackRelevance(a, queryNorm, queryTokens)
@@ -275,7 +278,11 @@ export function rankAndDeduplicateAlbums(albums: AlbumSummary[], query: string):
     }
   }
 
-  return Array.from(byKey.values()).sort((a, b) => {
+  return Array.from(
+    new Map(
+      Array.from(byKey.values()).map((a) => [a.id, a] as const)
+    ).values()
+  ).sort((a, b) => {
     const score = (alb: AlbumSummary) => {
       const t = normalizeText(alb.title);
       const ar = normalizeText(alb.artist);

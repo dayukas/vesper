@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Compass,
   Disc3,
@@ -6,10 +7,46 @@ import {
   Home,
   Library,
   Link2,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Settings,
+  Trash2,
 } from 'lucide-react';
 import type { NavRoute, Playlist, Track } from '../types/music';
+import { Artwork } from './Artwork';
+
+const SIDEBAR_STORAGE_KEY = 'vesper_sidebar_state_v1';
+const COLLAPSED_WIDTH = 72;
+const DEFAULT_WIDTH = 264;
+const WIDE_WIDTH = 380;
+const MIN_EXPANDED_WIDTH = 224;
+const MAX_EXPANDED_WIDTH = 440;
+const SNAP_COLLAPSE_THRESHOLD = 152;
+
+type LibraryChip = 'all' | 'playlists' | 'albums';
+
+interface SavedSidebarState {
+  collapsed: boolean;
+  width: number;
+}
+
+function loadSidebarState(): SavedSidebarState {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (!raw) return { collapsed: false, width: DEFAULT_WIDTH };
+    const parsed = JSON.parse(raw) as Partial<SavedSidebarState>;
+    const width =
+      typeof parsed.width === 'number' && Number.isFinite(parsed.width)
+        ? Math.min(MAX_EXPANDED_WIDTH, Math.max(MIN_EXPANDED_WIDTH, Math.round(parsed.width)))
+        : DEFAULT_WIDTH;
+    return { collapsed: Boolean(parsed.collapsed), width };
+  } catch {
+    return { collapsed: false, width: DEFAULT_WIDTH };
+  }
+}
 
 interface SidebarProps {
   route: NavRoute;
@@ -21,6 +58,7 @@ interface SidebarProps {
   onOpenPasteSpotifyLink: () => void;
   onOpenCreatePlaylist: () => void;
   onOpenAddLocal: () => void;
+  onDeletePlaylist?: (playlistId: string) => void;
 }
 
 export function Sidebar({
@@ -32,9 +70,79 @@ export function Sidebar({
   onOpenImportCsv,
   onOpenPasteSpotifyLink,
   onOpenCreatePlaylist,
+  onDeletePlaylist,
 }: SidebarProps) {
-  const trackById = new Map(tracks.map((t) => [t.id, t]));
+  const [sidebarState, setSidebarState] = useState<SavedSidebarState>(() => loadSidebarState());
+  const [dragging, setDragging] = useState(false);
+  const [libraryChip, setLibraryChip] = useState<LibraryChip>('all');
+  const [playlistsScrolled, setPlaylistsScrolled] = useState(false);
+  const lastExpandedWidthRef = useRef<number>(
+    sidebarState.width >= MIN_EXPANDED_WIDTH ? sidebarState.width : DEFAULT_WIDTH
+  );
 
+  const { collapsed, width } = sidebarState;
+  const isWide = !collapsed && width >= 340;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, JSON.stringify(sidebarState));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [sidebarState]);
+
+  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = collapsed ? COLLAPSED_WIDTH : width;
+    setDragging(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const nextRaw = startWidth + (ev.clientX - startX);
+      if (nextRaw < SNAP_COLLAPSE_THRESHOLD) {
+        setSidebarState((prev) => (prev.collapsed ? prev : { ...prev, collapsed: true }));
+        return;
+      }
+      const clamped = Math.min(MAX_EXPANDED_WIDTH, Math.max(MIN_EXPANDED_WIDTH, Math.round(nextRaw)));
+      lastExpandedWidthRef.current = clamped;
+      setSidebarState({ collapsed: false, width: clamped });
+    };
+
+    const onUp = () => {
+      setDragging(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+    };
+
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const toggleCollapsed = () => {
+    setSidebarState((prev) =>
+      prev.collapsed
+        ? { collapsed: false, width: Math.max(MIN_EXPANDED_WIDTH, lastExpandedWidthRef.current) }
+        : { ...prev, collapsed: true }
+    );
+  };
+
+  const toggleWide = () => {
+    setSidebarState((prev) => {
+      if (prev.collapsed) return { collapsed: false, width: WIDE_WIDTH };
+      if (prev.width >= 340) {
+        lastExpandedWidthRef.current = DEFAULT_WIDTH;
+        return { collapsed: false, width: DEFAULT_WIDTH };
+      }
+      lastExpandedWidthRef.current = WIDE_WIDTH;
+      return { collapsed: false, width: WIDE_WIDTH };
+    });
+  };
+
+  const trackById = new Map(tracks.map((t) => [t.id, t]));
   const isFavoritesActive = route.view === 'library' && route.sourceFilter === 'liked';
   const isAlbumsActive = route.view === 'library' && route.sourceFilter === 'albums';
   const isLibraryActive = route.view === 'library' && !isFavoritesActive && !isAlbumsActive;
@@ -45,7 +153,6 @@ export function Sidebar({
     icon: typeof Home;
     active: boolean;
     onClick: () => void;
-    count?: number;
   }> = [
     {
       key: 'home',
@@ -70,60 +177,50 @@ export function Sidebar({
     },
   ];
 
-  const collectionItems: Array<{
-    key: string;
-    label: string;
-    icon: typeof Heart;
-    active: boolean;
-    onClick: () => void;
-    count?: number;
-  }> = [
-    {
-      key: 'favorites',
-      label: 'Favorites',
-      icon: Heart,
-      active: isFavoritesActive,
-      onClick: () => onNavigate({ view: 'library', sourceFilter: 'liked' }),
-      count: likedCount,
-    },
-    {
-      key: 'albums',
-      label: 'Albums',
-      icon: Disc3,
-      active: isAlbumsActive,
-      onClick: () => onNavigate({ view: 'library', sourceFilter: 'albums' }),
-    },
-  ];
+  const showAlbums = libraryChip === 'all' || libraryChip === 'albums';
+  const showPlaylists = libraryChip === 'all' || libraryChip === 'playlists';
+
+  const appliedWidth = collapsed ? COLLAPSED_WIDTH : width;
 
   return (
     <aside
-      className="flex min-h-0 w-[220px] shrink-0 flex-col border-r border-white/[0.06] bg-[#09090E] select-none xl:w-[232px]"
+      style={{ width: `${appliedWidth}px` }}
+      className={`relative flex min-h-0 shrink-0 flex-col border-r border-white/[0.06] bg-[#08080c] select-none ${
+        dragging ? '' : 'transition-[width] duration-200 ease-out'
+      }`}
       aria-label="Primary Sidebar"
     >
       {/* Brand Lockup */}
-      <div className="flex h-[64px] shrink-0 items-center px-4 xl:px-5">
+      <div
+        className={`flex h-[58px] shrink-0 items-center ${
+          collapsed ? 'justify-center px-2' : 'justify-between px-4'
+        }`}
+      >
         <button
           type="button"
           onClick={() => onNavigate({ view: 'home' })}
           className="group flex items-center gap-2.5 text-left focus-visible:outline-offset-4"
           aria-label="Vesper Home"
+          title="Vesper Home"
         >
           <span
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#F06078] via-[#D01840] to-[#98102e] shadow-[0_4px_16px_rgba(208,24,64,0.45)] transition-transform duration-200 group-hover:scale-105"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#F06078] via-[#D01840] to-[#8E0E2A] shadow-[0_0_20px_-3px_rgba(208,24,64,0.65)] transition-transform duration-200 group-hover:scale-105"
             aria-hidden="true"
           >
-            <svg viewBox="0 0 24 24" className="h-4 w-4 text-[#FCFCFC]" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 text-[#FCFCFC]" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
               <path d="M5 6.5 L12 18 L19 6.5" />
             </svg>
           </span>
-          <span className="font-display text-[19px] font-bold tracking-tight text-[#FCFCFC] whitespace-nowrap">
-            Vesper
-          </span>
+          {!collapsed && (
+            <span className="font-display text-[18px] font-bold tracking-[-0.02em] text-[#FCFCFC] whitespace-nowrap">
+              Vesper
+            </span>
+          )}
         </button>
       </div>
 
       {/* Primary Navigation */}
-      <div className="shrink-0 px-3">
+      <div className={`shrink-0 ${collapsed ? 'px-2' : 'px-2.5'}`}>
         <nav aria-label="Main navigation" className="space-y-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -133,185 +230,439 @@ export function Sidebar({
                 type="button"
                 onClick={item.onClick}
                 aria-current={item.active ? 'page' : undefined}
-                className={`relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-[14px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                title={item.label}
+                aria-label={item.label}
+                className={`relative flex w-full items-center rounded-lg py-2 text-[13.5px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                  collapsed ? 'justify-center px-0' : 'gap-3 px-3'
+                } ${
                   item.active
-                    ? 'bg-gradient-to-r from-[#28161d] to-[#1d1d24] text-[#FCFCFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                    : 'text-[#B8B8C0] hover:bg-[#16161c] hover:text-[#FCFCFC]'
+                    ? 'bg-white/[0.065] text-[#FCFCFC]'
+                    : 'text-[#9A9AA6] hover:bg-white/[0.035] hover:text-[#FCFCFC]'
                 }`}
               >
-                <Icon
-                  className={`h-[18px] w-[18px] shrink-0 ${item.active ? 'text-[#F06078]' : 'text-[#8e8e98]'}`}
-                  aria-hidden="true"
-                />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="my-3.5 border-t border-white/[0.06]" aria-hidden="true" />
-
-        {/* Clean Collections */}
-        <nav aria-label="Collections" className="space-y-0.5">
-          {collectionItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={item.onClick}
-                aria-current={item.active ? 'page' : undefined}
-                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2 text-[13.5px] font-medium transition-colors duration-150 whitespace-nowrap ${
-                  item.active
-                    ? 'bg-[#20161b] text-[#FCFCFC]'
-                    : 'text-[#B8B8C0] hover:bg-[#16161c] hover:text-[#FCFCFC]'
-                }`}
-              >
-                <Icon
-                  className={`h-[16px] w-[16px] shrink-0 ${item.active ? 'text-[#F06078]' : 'text-[#808088]'}`}
-                  aria-hidden="true"
-                />
-                <span className="truncate">{item.label}</span>
-                {typeof item.count === 'number' && (
+                {item.active && (
                   <span
-                    className={`ml-auto font-mono text-[11px] tabular-nums ${
-                      item.active ? 'text-[#F06078]' : 'text-[#707070]'
-                    }`}
-                  >
-                    {item.count}
-                  </span>
+                    aria-hidden="true"
+                    className="absolute top-1/2 left-0 h-4 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+                  />
                 )}
+                <Icon
+                  className={`h-[18px] w-[18px] shrink-0 transition-colors ${
+                    item.active ? 'text-[#F06078]' : 'text-[#787884]'
+                  }`}
+                  aria-hidden="true"
+                />
+                {!collapsed && <span>{item.label}</span>}
               </button>
             );
           })}
         </nav>
+
+        <div className="mx-2 my-3 border-t border-white/[0.055]" aria-hidden="true" />
       </div>
 
-      {/* Playlists (ample room, independently scrollable above footer) */}
-      <div className="mt-5 flex min-h-0 flex-1 flex-col px-3">
-        <div className="mb-1.5 flex shrink-0 items-center justify-between px-3.5">
-          <h2 className="font-sans text-[11.5px] font-semibold tracking-wide text-[#7a7a84]">
-            Playlists
-          </h2>
-          <div className="flex items-center gap-1">
+      {/* Your Library Section (Spotify-style collapsible/expandable rail) */}
+      <div className={`flex min-h-0 flex-1 flex-col ${collapsed ? 'px-2' : 'px-2.5'}`}>
+        {/* Library Header */}
+        {collapsed ? (
+          <div className="mb-2 flex shrink-0 flex-col items-center gap-1.5">
             <button
               type="button"
-              onClick={onOpenImportCsv}
-              title="Import Exportify CSV"
-              aria-label="Import Exportify CSV playlist"
-              className="rounded-lg p-1 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+              onClick={toggleCollapsed}
+              title="Expand Your Library"
+              aria-label="Expand Your Library"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9A9AA6] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
             >
-              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+              <PanelLeftOpen className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={onOpenCreatePlaylist}
               title="Create playlist"
               aria-label="Create new playlist"
-              className="rounded-lg p-1 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <Plus className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>
           </div>
-        </div>
+        ) : (
+          <div className="shrink-0 space-y-2.5 pb-2.5">
+            <div className="flex items-center justify-between pl-1 pr-0.5">
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                title="Collapse Your Library"
+                aria-label="Collapse Your Library"
+                className="group flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-white/[0.04]"
+              >
+                <PanelLeftClose
+                  className="h-[17px] w-[17px] shrink-0 text-[#888894] transition-colors group-hover:text-[#FCFCFC]"
+                  aria-hidden="true"
+                />
+                <h2 className="truncate font-display text-[14px] font-semibold tracking-tight text-[#D4D4DC] transition-colors group-hover:text-[#FCFCFC]">
+                  Your Library
+                </h2>
+              </button>
 
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={onOpenCreatePlaylist}
+                  title="Create playlist"
+                  aria-label="Create new playlist"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenImportCsv}
+                  title="Import Exportify CSV"
+                  aria-label="Import Exportify CSV playlist"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                >
+                  <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleWide}
+                  title={isWide ? 'Shrink Library' : 'Expand Library'}
+                  aria-label={isWide ? 'Shrink Library width' : 'Expand Library width'}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                >
+                  {isWide ? (
+                    <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Compact Spotify-style filter pills */}
+            <div className="flex items-center gap-1.5 px-1" role="group" aria-label="Filter library sidebar">
+              {(
+                [
+                  { id: 'playlists', label: 'Playlists' },
+                  { id: 'albums', label: 'Albums' },
+                ] as const
+              ).map((chip) => {
+                const active = libraryChip === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setLibraryChip(active ? 'all' : chip.id)}
+                    className={`rounded-full px-3 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#FCFCFC] text-[#070709]'
+                        : 'bg-white/[0.07] text-[#D4D4DC] hover:bg-white/[0.12] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Scrollable Collections + Playlists List */}
         <div
-          className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pb-3 pr-0.5"
+          onScroll={(e) => {
+            const scrolled = e.currentTarget.scrollTop > 4;
+            if (scrolled !== playlistsScrolled) setPlaylistsScrolled(scrolled);
+          }}
+          className={`vesper-sidebar-scroll min-h-0 flex-1 overflow-y-auto pt-0.5 pb-6 ${
+            collapsed ? 'flex flex-col items-center gap-1.5' : 'space-y-0.5'
+          } ${
+            playlistsScrolled
+              ? '[mask-image:linear-gradient(to_bottom,transparent_0%,black_18px,black_calc(100%-24px),transparent_100%)]'
+              : '[mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent_100%)]'
+          }`}
           aria-label="Playlists"
         >
-          {playlists.length === 0 ? (
-            <p className="px-3.5 py-2 text-[12px] text-[#707070]">
-              No playlists yet.
-            </p>
-          ) : (
-            playlists.map((pl) => {
-              const active = route.view === 'playlist' && route.playlistId === pl.id;
-              const missingInPlaylist = pl.trackIds.filter((id) => {
-                const t = trackById.get(id);
-                return t && !t.playable;
-              }).length;
+          {/* Pinned Favorites Tile */}
+          <button
+            type="button"
+            onClick={() => onNavigate({ view: 'library', sourceFilter: 'liked' })}
+            aria-current={isFavoritesActive ? 'page' : undefined}
+            title={`Favorites · ${likedCount} songs`}
+            aria-label={`Favorites ${likedCount}`}
+            className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
+              collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
+            } ${
+              isFavoritesActive
+                ? 'bg-white/[0.08] text-[#FCFCFC]'
+                : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
+            }`}
+          >
+            {isFavoritesActive && !collapsed && (
+              <span
+                aria-hidden="true"
+                className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+              />
+            )}
+            <span
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#D01840] via-[#8E2468] to-[#4636B8] shadow-inner ${
+                isFavoritesActive ? 'ring-2 ring-[#F06078]/60' : 'ring-1 ring-white/[0.06]'
+              }`}
+              aria-hidden="true"
+            >
+              <Heart className="h-5 w-5 fill-[#FCFCFC] text-[#FCFCFC]" />
+            </span>
+            {!collapsed && (
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
+                  Liked Songs
+                </p>
+                <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#80808c] tabular-nums">
+                  Playlist · {likedCount} {likedCount === 1 ? 'song' : 'songs'}
+                </p>
+              </div>
+            )}
+          </button>
 
-              return (
-                <button
-                  key={pl.id}
-                  type="button"
-                  onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
-                  className={`group flex w-full flex-col rounded-xl px-3.5 py-2 text-left transition-colors duration-150 ${
-                    active
-                      ? 'bg-[#242428] text-[#FCFCFC]'
-                      : 'text-[#B8B8C0] hover:bg-[#17171b] hover:text-[#FCFCFC]'
-                  }`}
-                >
-                  <span className="truncate text-[13px] font-medium">{pl.name}</span>
-                  <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#707070] tabular-nums">
-                    <span>{pl.trackIds.length} tracks</span>
-                    {pl.origin === 'exportify' && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>CSV</span>
-                      </>
-                    )}
-                    {pl.origin === 'spotify_link' && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>Link</span>
-                      </>
-                    )}
-                    {missingInPlaylist > 0 && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-[#F85038]">{missingInPlaylist} unmatched</span>
-                      </>
-                    )}
-                  </span>
-                </button>
-              );
-            })
+          {/* Pinned Albums Tile */}
+          {showAlbums && (
+            <button
+              type="button"
+              onClick={() => onNavigate({ view: 'library', sourceFilter: 'albums' })}
+              aria-current={isAlbumsActive ? 'page' : undefined}
+              title="Albums"
+              aria-label="Albums"
+              className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
+                collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
+              } ${
+                isAlbumsActive
+                  ? 'bg-white/[0.08] text-[#FCFCFC]'
+                  : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
+              }`}
+            >
+              {isAlbumsActive && !collapsed && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+                />
+              )}
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0e4f42] to-[#0a2420] ${
+                  isAlbumsActive ? 'ring-2 ring-[#F06078]/60' : 'ring-1 ring-white/[0.06]'
+                }`}
+                aria-hidden="true"
+              >
+                <Disc3 className="h-5 w-5 text-[#4ade80]" />
+              </span>
+              {!collapsed && (
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
+                    Albums
+                  </p>
+                  <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#80808c]">
+                    Saved collection
+                  </p>
+                </div>
+              )}
+            </button>
           )}
+
+          {/* Playlist Rows */}
+          {showPlaylists &&
+            (playlists.length === 0 ? (
+              !collapsed && (
+                <p className="px-3 py-3 text-[12px] text-[#6e6e7a]">
+                  No playlists yet.
+                </p>
+              )
+            ) : (
+              playlists.map((pl) => {
+                const active = route.view === 'playlist' && route.playlistId === pl.id;
+                const missingInPlaylist = pl.trackIds.filter((id) => {
+                  const t = trackById.get(id);
+                  return t && !t.playable;
+                }).length;
+
+                const originLabel =
+                  pl.origin === 'exportify'
+                    ? 'CSV'
+                    : pl.origin === 'spotify_link'
+                    ? 'Spotify'
+                    : 'Playlist';
+
+                return (
+                  <div key={pl.id} className={collapsed ? 'relative' : 'group/pl relative'}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
+                      aria-current={active ? 'page' : undefined}
+                      title={`${pl.name} · ${pl.trackIds.length} tracks`}
+                      aria-label={pl.name}
+                      className={`relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
+                        collapsed
+                          ? 'justify-center p-1'
+                          : `w-full gap-3 py-1.5 pl-2 text-left ${
+                              onDeletePlaylist
+                                ? 'pr-2 group-hover/pl:pr-8 group-focus-within/pl:pr-8'
+                                : 'pr-2'
+                            }`
+                      } ${
+                        active
+                          ? 'bg-white/[0.08] text-[#FCFCFC]'
+                          : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {active && !collapsed && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+                        />
+                      )}
+                      <Artwork
+                        artwork={pl.artwork}
+                        alt={pl.name}
+                        sizeClass="h-11 w-11 shrink-0"
+                        roundedClass="rounded-md"
+                        targetPx={140}
+                        className={`transition-shadow duration-150 ${
+                          active
+                            ? collapsed
+                              ? 'ring-2 ring-[#F06078]/75'
+                              : 'ring-1 ring-[#F06078]/45'
+                            : 'ring-1 ring-white/[0.05] group-hover/pl:ring-white/[0.14]'
+                        }`}
+                      />
+                      {!collapsed && (
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className={`truncate text-[13.5px] font-medium leading-tight ${
+                              active ? 'text-[#FCFCFC]' : 'text-[#E0E0E6] group-hover/pl:text-[#FCFCFC]'
+                            }`}
+                          >
+                            {pl.name}
+                          </p>
+                          <p className="mt-0.5 flex items-center gap-1 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
+                            <span>{originLabel}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{pl.trackIds.length} tracks</span>
+                            {isWide && missingInPlaylist > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate font-medium text-[#F85038]">
+                                  {missingInPlaylist} unmatched
+                                </span>
+                              </>
+                            )}
+                            {!isWide && missingInPlaylist > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate font-medium text-[#F85038]">
+                                  {missingInPlaylist}!
+                                </span>
+                              </>
+                            )}
+                          </p>
+                        </div>
+                      )}
+                    </button>
+
+                    {!collapsed && onDeletePlaylist && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeletePlaylist(pl.id);
+                        }}
+                        title={`Remove ${pl.name}`}
+                        aria-label={`Remove playlist ${pl.name}`}
+                        className="absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[#787884] opacity-0 transition-all duration-150 hover:bg-[#F85038]/15 hover:text-[#F85038] focus-visible:opacity-100 group-hover/pl:opacity-100 group-focus-within/pl:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            ))}
         </div>
       </div>
 
       {/* Bottom Anchored Actions */}
-      <div className="shrink-0 space-y-2 border-t border-white/[0.06] p-3">
+      <div className={`shrink-0 space-y-2 border-t border-white/[0.055] ${collapsed ? 'p-2' : 'p-2.5'}`}>
         <button
           type="button"
           onClick={() => onNavigate({ view: 'settings' })}
           aria-current={route.view === 'settings' ? 'page' : undefined}
-          className={`flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap ${
+          title="Settings"
+          aria-label="Settings"
+          className={`relative flex w-full items-center rounded-lg py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
+            collapsed ? 'justify-center px-0' : 'gap-2.5 px-3'
+          } ${
             route.view === 'settings'
-              ? 'bg-[#242428] text-[#FCFCFC]'
-              : 'text-[#B8B8C0] hover:bg-[#17171b] hover:text-[#FCFCFC]'
+              ? 'bg-white/[0.065] text-[#FCFCFC]'
+              : 'text-[#9A9AA6] hover:bg-white/[0.035] hover:text-[#FCFCFC]'
           }`}
         >
+          {route.view === 'settings' && !collapsed && (
+            <span
+              aria-hidden="true"
+              className="absolute top-1/2 left-0 h-3.5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+            />
+          )}
           <Settings
-            className={`h-4 w-4 shrink-0 ${route.view === 'settings' ? 'text-[#F06078]' : 'text-[#707070]'}`}
+            className={`h-4 w-4 shrink-0 ${route.view === 'settings' ? 'text-[#F06078]' : 'text-[#70707c]'}`}
             aria-hidden="true"
           />
-          <span>Settings</span>
+          {!collapsed && <span>Settings</span>}
         </button>
 
-        <div className="grid grid-cols-2 gap-1.5">
+        {collapsed ? (
           <button
             type="button"
             onClick={onOpenPasteSpotifyLink}
             title="Paste a public Spotify link"
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-[#3a1f28] bg-[#1a1116] px-2 py-2 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#24161e] whitespace-nowrap"
+            aria-label="Paste Spotify link"
+            className="flex h-9 w-full items-center justify-center rounded-lg border border-[#D01840]/30 bg-[#D01840]/[0.12] text-[#F06078] transition-colors hover:border-[#F06078]/60 hover:bg-[#D01840]/[0.22]"
           >
-            <Link2 className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
-            <span>Paste Link</span>
+            <Link2 className="h-4 w-4" aria-hidden="true" />
           </button>
+        ) : (
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenPasteSpotifyLink}
+              title="Paste a public Spotify link"
+              className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#D01840]/30 bg-[#D01840]/[0.1] px-2 text-[11.5px] font-semibold text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#D01840]/[0.2] whitespace-nowrap"
+            >
+              <Link2 className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+              <span>Paste Link</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onOpenImportCsv}
-            title="Import Exportify CSV"
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-[#28282C] bg-[#16161a] px-2 py-2 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#3a3a42] hover:bg-[#242428] whitespace-nowrap"
-          >
-            <FileUp className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
-            <span>Import CSV</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={onOpenImportCsv}
+              title="Import Exportify CSV"
+              className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 text-[11.5px] font-medium text-[#D4D4DC] transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-[#FCFCFC] whitespace-nowrap"
+            >
+              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+              <span>Import CSV</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Draggable Right-Edge Resize Handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        onPointerDown={startResize}
+        onDoubleClick={toggleCollapsed}
+        title="Drag to resize · Double-click to collapse/expand"
+        className={`group/resize absolute top-0 right-[-3px] bottom-0 z-20 w-[6px] cursor-col-resize ${
+          dragging ? 'bg-[#D01840]/55' : 'hover:bg-[#D01840]/40'
+        } transition-colors`}
+      />
     </aside>
   );
 }

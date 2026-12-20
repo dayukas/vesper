@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2,
   Pause,
@@ -11,11 +11,18 @@ import { formatCount, formatTime, normalizeText } from '../utils/formatters';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import { listenBrainzService } from '../services/listenBrainzService';
 import { filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
+import {
+  buildTasteDiscoveryQueries,
+  buildTasteProfile,
+  getTasteMatchReason,
+  getTasteRecommendations,
+  scoreTrackForTaste,
+} from '../utils/taste';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
 
-type ExploreTab = 'charts' | 'moods' | 'releases';
+type ExploreTab = 'for-you' | 'charts' | 'moods' | 'releases';
 
 const MOOD_CARD_GRADIENTS = [
   'from-[#6e1233] to-[#1a0d16]',
@@ -31,6 +38,9 @@ const MOOD_CARD_GRADIENTS = [
 interface ExploreViewProps {
   tracks: Track[];
   playlists: Playlist[];
+  recentIds?: string[];
+  followedArtists?: string[];
+  playCounts?: Record<string, number>;
   currentTrackId: string | null;
   isPlaying: boolean;
   likedTrackIds: Set<string>;
@@ -51,6 +61,9 @@ interface ExploreViewProps {
 export function ExploreView({
   tracks,
   playlists,
+  recentIds = [],
+  followedArtists = [],
+  playCounts = {},
   currentTrackId,
   isPlaying,
   likedTrackIds,
@@ -67,7 +80,10 @@ export function ExploreView({
   onOpenAlbum,
   onNavigate,
 }: ExploreViewProps) {
-  const [activeTab, setActiveTab] = useState<ExploreTab>('charts');
+  const [activeTab, setActiveTab] = useState<ExploreTab>('for-you');
+  const [tasteOnlineTracks, setTasteOnlineTracks] = useState<Track[]>([]);
+  const [tasteLoading, setTasteLoading] = useState(false);
+  const tasteSigFetchedRef = useRef<string>('');
 
   // Charts state
   const [chartTracks, setChartTracks] = useState<Track[]>([]);
@@ -149,12 +165,85 @@ export function ExploreView({
     return list.slice(0, 20);
   }, [chartTracks, tracks]);
 
-  const moodTracks = useMemo(
-    () => filterTracksByMood(tracks, selectedMood).slice(0, 24),
-    [tracks, selectedMood]
+  const tasteProfile = useMemo(
+    () => buildTasteProfile(tracks, likedTrackIds, recentIds, followedArtists, playlists, playCounts),
+    [tracks, likedTrackIds, recentIds, followedArtists, playlists, playCounts]
   );
 
+  const loadForYou = async (force = false) => {
+    if (!tasteProfile.hasSignal) return;
+    if (!force && tasteSigFetchedRef.current === tasteProfile.signature) return;
+    tasteSigFetchedRef.current = tasteProfile.signature;
+    setTasteLoading(true);
+    try {
+      const queries = buildTasteDiscoveryQueries(tasteProfile, 2);
+      const tasks = queries.map((q) =>
+        onlineStreamingService
+          .searchWithFallback(q, 10)
+          .then((res) => res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive))
+          .catch(() => [])
+      );
+
+      const settled = await Promise.all(tasks);
+      const seen = new Set<string>();
+      const out: Track[] = [];
+      for (const list of settled) {
+        for (const t of list) {
+          if (seen.has(t.id)) continue;
+          seen.add(t.id);
+          out.push(t);
+        }
+      }
+      if (out.length > 0) {
+        setTasteOnlineTracks(out);
+        onAddOnlineTracks?.(out);
+      }
+    } finally {
+      setTasteLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'for-you' && tasteProfile.hasSignal) {
+      void loadForYou(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, tasteProfile.signature, tasteProfile.hasSignal]);
+
+  const forYouTracks = useMemo(() => {
+    const merged = [...tracks];
+    const seen = new Set(merged.map((t) => t.id));
+    for (const t of tasteOnlineTracks) {
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        merged.push(t);
+      }
+    }
+    return getTasteRecommendations(
+      merged,
+      tasteProfile,
+      likedTrackIds,
+      recentIds,
+      recentIds.slice(0, 3),
+      20,
+      playCounts
+    );
+  }, [tracks, tasteOnlineTracks, tasteProfile, likedTrackIds, recentIds, playCounts]);
+
+  const moodTracks = useMemo(() => {
+    const filtered = filterTracksByMood(tracks, selectedMood);
+    const ranked = tasteProfile.hasSignal
+      ? [...filtered].sort(
+          (a, b) =>
+            scoreTrackForTaste(b, tasteProfile, likedTrackIds, recentIds, playCounts) -
+            scoreTrackForTaste(a, tasteProfile, likedTrackIds, recentIds, playCounts)
+        )
+      : filtered;
+    return ranked.slice(0, 24);
+  }, [tracks, selectedMood, tasteProfile, likedTrackIds, recentIds, playCounts]);
+
   const tabs: Array<{ id: ExploreTab; label: string }> = [
+    { id: 'for-you', label: 'For You' },
     { id: 'charts', label: 'Charts' },
     { id: 'moods', label: 'Moods' },
     { id: 'releases', label: 'Fresh Releases' },
@@ -179,6 +268,29 @@ export function ExploreView({
         </div>
 
         <div className="flex items-center gap-2.5">
+          {activeTab === 'for-you' && (
+            <>
+              <button
+                type="button"
+                disabled={tasteLoading || !tasteProfile.hasSignal}
+                onClick={() => void loadForYou(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#16161d] px-4 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-[#23232c] hover:text-[#FCFCFC] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${tasteLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                disabled={forYouTracks.length === 0}
+                onClick={() => onSmartShufflePlay(forYouTracks)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e01e4a] disabled:opacity-40"
+              >
+                <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Shuffle For You</span>
+              </button>
+            </>
+          )}
+
           {activeTab === 'charts' && (
             <>
               <button
@@ -239,6 +351,119 @@ export function ExploreView({
           );
         })}
       </nav>
+
+      {/* 0. FOR YOU TAB (taste-matched discoveries) */}
+      {activeTab === 'for-you' && (
+        <section aria-labelledby="for-you-heading" className="space-y-5">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 id="for-you-heading" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
+                Matched To Your Taste
+              </h2>
+              <p className="mt-0.5 text-[13px] text-[#858590]">
+                {tasteProfile.summaryLabel}
+              </p>
+            </div>
+            {tasteLoading && (
+              <span className="inline-flex items-center gap-1.5 text-[12px] text-[#9b9ba6]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
+                Finding similar music…
+              </span>
+            )}
+          </div>
+
+          {forYouTracks.length === 0 ? (
+            <p className="rounded-xl bg-[#0e0e13] px-6 py-12 text-center text-[13.5px] text-[#808088]">
+              Play, like, or import a few songs and Vesper will tailor this feed to your taste.
+            </p>
+          ) : (
+            <div className="space-y-0.5">
+              {forYouTracks.map((track, idx) => {
+                const isCurrent = track.id === currentTrackId;
+                const liked = likedTrackIds.has(track.id);
+                const reason = tasteProfile.hasSignal ? getTasteMatchReason(track, tasteProfile) : '';
+                return (
+                  <div
+                    key={track.id}
+                    onClick={() => {
+                      if (isCurrent) onTogglePlay();
+                      else onPlayTrack(track, forYouTracks, 'Matched To Your Taste');
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (isCurrent) onTogglePlay();
+                        else onPlayTrack(track, forYouTracks, 'Matched To Your Taste');
+                      }
+                    }}
+                    className={`group flex cursor-pointer items-center gap-3.5 rounded-lg px-3 py-2 transition-colors ${
+                      isCurrent ? 'bg-[#1d1217]' : 'hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <span className="w-6 shrink-0 text-center font-mono text-[12px] text-[#707078] tabular-nums">
+                      {idx + 1}
+                    </span>
+                    <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-md">
+                      <Artwork
+                        artwork={track.artwork}
+                        alt={track.title}
+                        sizeClass="w-11 h-11"
+                        roundedClass="rounded-md"
+                      />
+                      <span
+                        className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
+                          isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        {isCurrent && isPlaying ? (
+                          <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                        ) : (
+                          <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                        )}
+                      </span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`truncate text-[14px] font-medium ${
+                          isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
+                        }`}
+                      >
+                        {track.title}
+                      </p>
+                      <div className="flex items-center gap-1.5 truncate text-[12px] text-[#858590]">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNavigate({ view: 'artist', artistName: track.artist });
+                          }}
+                          className="truncate text-left hover:text-[#FCFCFC] hover:underline"
+                        >
+                          {track.artist}
+                        </button>
+                        {reason && reason !== track.artist && (
+                          <>
+                            <span aria-hidden="true" className="text-[#565660]">·</span>
+                            <span className="hidden truncate text-[#6a6a76] sm:inline">{reason}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <span className="w-11 text-right font-mono text-[12px] text-[#808088] tabular-nums">
+                      {track.isPreview ? '0:30' : formatTime(track.durationSec)}
+                    </span>
+                    {liked && (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F06078]" title="Liked" />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 1. CHARTS TAB */}
       {activeTab === 'charts' && (

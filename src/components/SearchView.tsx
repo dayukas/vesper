@@ -57,6 +57,38 @@ const BROWSE_GENRES: Array<{ label: string; query: string; gradient: string }> =
   { label: 'Rai & Maghreb', query: 'rai', gradient: 'from-[#6b2020] to-[#170f10]' },
 ];
 
+function ArtistAvatar({
+  src,
+  alt,
+  sizeClass,
+  iconClass,
+}: {
+  src?: string;
+  alt: string;
+  sizeClass: string;
+  iconClass: string;
+}) {
+  const [broken, setBroken] = useState(false);
+  const showImage = Boolean(src) && !broken;
+  return (
+    <div className={`${sizeClass} overflow-hidden rounded-full bg-[#1a1318] shadow-lg`}>
+      {showImage ? (
+        <img
+          src={src}
+          alt={alt}
+          className="h-full w-full object-cover"
+          loading="lazy"
+          onError={() => setBroken(true)}
+        />
+      ) : (
+        <div className="flex h-full w-full items-center justify-center text-[#F06078]">
+          <User className={iconClass} aria-hidden="true" />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SearchView({
   query,
   snapshot,
@@ -391,31 +423,23 @@ export function SearchView({
               onNavigate({ view: 'artist', artistName: artist.name });
             }
           }}
-          className="group relative flex h-full cursor-pointer flex-col justify-between rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
+          className="group relative flex min-h-[212px] flex-1 cursor-pointer flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
         >
-          <div className="h-[96px] w-[96px] overflow-hidden rounded-full bg-[#1e1318] shadow-xl">
-            {artist.imageUrl ? (
-              <img
-                src={artist.imageUrl}
-                alt={artist.name}
-                className="h-full w-full object-cover"
-                loading="lazy"
-              />
-            ) : (
-              <div className="flex h-full w-full items-center justify-center text-[#F06078]">
-                <User className="h-10 w-10" aria-hidden="true" />
-              </div>
-            )}
-          </div>
+          <ArtistAvatar
+            src={artist.imageUrl}
+            alt={artist.name}
+            sizeClass="h-[108px] w-[108px] shadow-xl"
+            iconClass="h-11 w-11"
+          />
 
           <div className="mt-5 min-w-0 pr-14">
             <h3 className="truncate font-display text-[28px] font-bold leading-tight tracking-tight text-[#FCFCFC]">
               {artist.name}
             </h3>
-            <p className="mt-1.5 flex items-center gap-2 text-[13px] text-[#9b9ba6]">
-              <span className="font-medium text-[#d4d4dc]">Artist</span>
-              {artist.genre && <span>· {artist.genre}</span>}
-              {artist.country && <span>· {artist.country}</span>}
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#9b9ba6]">
+              <span className="whitespace-nowrap font-medium text-[#d4d4dc]">Artist</span>
+              {artist.genre && <span className="whitespace-nowrap">· {artist.genre}</span>}
+              {artist.country && <span className="whitespace-nowrap">· {artist.country}</span>}
             </p>
           </div>
 
@@ -449,7 +473,7 @@ export function SearchView({
               onOpenAlbum(alb);
             }
           }}
-          className="group relative flex h-full cursor-pointer flex-col justify-between rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
+          className="group relative flex min-h-[212px] flex-1 cursor-pointer flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
         >
           <div className="h-[96px] w-[96px] overflow-hidden rounded-xl shadow-xl">
             <Artwork
@@ -507,7 +531,7 @@ export function SearchView({
             else onPlayTrack(tr, visibleTracks, contextLabel);
           }
         }}
-        className="group relative flex h-full cursor-pointer flex-col justify-between rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
+        className="group relative flex min-h-[212px] flex-1 cursor-pointer flex-col justify-between overflow-hidden rounded-2xl bg-[#101016] p-5 transition-colors hover:bg-[#171720]"
       >
         <div className="h-[96px] w-[96px] overflow-hidden rounded-xl shadow-xl">
           <Artwork
@@ -700,10 +724,10 @@ export function SearchView({
               {(topResult || visibleTracks.length > 0) && (
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                   {topResult && (
-                    <section aria-labelledby="top-result-heading" className="lg:col-span-5">
+                    <section aria-labelledby="top-result-heading" className="flex flex-col lg:col-span-5">
                       <h2
                         id="top-result-heading"
-                        className="mb-3 font-display text-[19px] font-semibold text-[#FCFCFC]"
+                        className="mb-3 shrink-0 font-display text-[19px] font-semibold text-[#FCFCFC]"
                       >
                         Top result
                       </h2>
@@ -878,20 +902,12 @@ export function SearchView({
                         onClick={() => onNavigate({ view: 'artist', artistName: artist.name })}
                         className="group flex flex-col items-center rounded-xl bg-[#0e0e13] p-4 text-center transition-colors hover:bg-[#17171f]"
                       >
-                        <div className="h-[112px] w-[112px] overflow-hidden rounded-full bg-[#1a1318] shadow-lg">
-                          {artist.imageUrl ? (
-                            <img
-                              src={artist.imageUrl}
-                              alt={artist.name}
-                              className="h-full w-full object-cover"
-                              loading="lazy"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center text-[#F06078]">
-                              <User className="h-9 w-9" aria-hidden="true" />
-                            </div>
-                          )}
-                        </div>
+                        <ArtistAvatar
+                          src={artist.imageUrl}
+                          alt={artist.name}
+                          sizeClass="h-[112px] w-[112px]"
+                          iconClass="h-9 w-9"
+                        />
                         <span className="mt-3 w-full truncate font-display text-[14.5px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                           {artist.name}
                         </span>
@@ -1033,20 +1049,12 @@ export function SearchView({
                       onClick={() => onNavigate({ view: 'artist', artistName: artist.name })}
                       className="group flex flex-col items-center rounded-xl bg-[#0e0e13] p-5 text-center transition-colors hover:bg-[#17171f]"
                     >
-                      <div className="h-[124px] w-[124px] overflow-hidden rounded-full bg-[#1a1318] shadow-lg">
-                        {artist.imageUrl ? (
-                          <img
-                            src={artist.imageUrl}
-                            alt={artist.name}
-                            className="h-full w-full object-cover"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-[#F06078]">
-                            <User className="h-10 w-10" aria-hidden="true" />
-                          </div>
-                        )}
-                      </div>
+                      <ArtistAvatar
+                        src={artist.imageUrl}
+                        alt={artist.name}
+                        sizeClass="h-[124px] w-[124px]"
+                        iconClass="h-10 w-10"
+                      />
                       <span className="mt-3 w-full truncate font-display text-[15px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
                         {artist.name}
                       </span>

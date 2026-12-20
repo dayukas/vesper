@@ -125,7 +125,7 @@ export type SortField = 'title' | 'artist' | 'album' | 'duration' | 'source' | '
 
 export type SortDirection = 'asc' | 'desc';
 
-export type RightPanelTab = 'lyrics' | 'queue';
+export type RightPanelTab = 'now_playing' | 'lyrics' | 'queue';
 
 export interface ArtworkVariant {
   /** Image URL when backed by a generated or user image asset */

@@ -2,6 +2,7 @@ import type { ExportifyRow, Track } from '../types/music';
 import { matchRowToCatalog } from '../utils/trackMatcher';
 import { onlineStreamingService } from './onlineStreamingService';
 import { internetArchiveService } from './internetArchiveService';
+import { youtubeService } from './youtubeService';
 
 export interface AutoMatchItemResult {
   unmatchedId: string;
@@ -91,12 +92,20 @@ export async function autoMatchUnmatchedTracks(
   const stillUnmatched: Track[] = [];
   let done = 0;
 
-  // Phase 1: Instant local catalog matching
+  // Phase 1: Instant local catalog matching (only accept full tracks immediately; keep previews for online upgrade)
+  const isFullTrack = (t: Track): boolean =>
+    t.playable &&
+    !t.isPreview &&
+    t.source !== 'deezer' &&
+    t.source !== 'preview' &&
+    t.source !== 'radio' &&
+    t.source !== 'imported';
+
   for (const track of targets) {
     if (signal?.aborted) break;
     const row = toExportifyRow(track);
     const localHit = matchRowToCatalog(row, playableCatalog, { includeExtendedSources: true });
-    if (localHit.matchedTrack) {
+    if (localHit.matchedTrack && isFullTrack(localHit.matchedTrack)) {
       matches.push({ unmatchedId: track.id, matchedTrack: localHit.matchedTrack });
       done += 1;
       onProgress?.(done, targets.length, track.title);
@@ -120,11 +129,24 @@ export async function autoMatchUnmatchedTracks(
 
         try {
           const candidates = await lookupCandidates(query, track.title, primaryArtist, signal);
-          if (candidates.length > 0) {
-            const hit = matchRowToCatalog(toExportifyRow(track), candidates, { includeExtendedSources: true });
-            if (hit.matchedTrack) {
-              matches.push({ unmatchedId: track.id, matchedTrack: hit.matchedTrack });
+          const row = toExportifyRow(track);
+          let hit =
+            candidates.length > 0
+              ? matchRowToCatalog(row, candidates, { includeExtendedSources: true })
+              : null;
+
+          // If default lookup missed (e.g. YouTube surfaced shorts/live clips), retry with "official audio"
+          if (!hit?.matchedTrack && lookupCandidates === defaultLookupCandidates && !signal?.aborted) {
+            const ytAudio = await youtubeService.searchTracks(`${query} official audio`, 6, signal);
+            if (ytAudio.tracks.length > 0) {
+              hit = matchRowToCatalog(row, [...candidates, ...ytAudio.tracks], {
+                includeExtendedSources: true,
+              });
             }
+          }
+
+          if (hit?.matchedTrack) {
+            matches.push({ unmatchedId: track.id, matchedTrack: hit.matchedTrack });
           }
         } catch {
           // Leave track unmatched gracefully if a lookup fails

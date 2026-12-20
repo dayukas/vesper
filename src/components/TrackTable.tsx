@@ -101,17 +101,20 @@ export function TrackTable({
     );
   };
 
+  const gridColsClass =
+    'grid-cols-[28px_minmax(0,1fr)_44px_76px] @xl:grid-cols-[28px_minmax(0,1fr)_104px_48px_108px] @4xl:grid-cols-[32px_minmax(0,2.4fr)_minmax(0,0.9fr)_116px_50px_142px]';
+
   return (
     <div className="@container w-full" role="table" aria-label="Track list">
       {/* Header Row */}
       <div
         role="row"
-        className="grid grid-cols-[32px_minmax(0,1fr)_88px_52px_108px] items-center gap-2 border-b border-white/[0.06] px-2.5 py-2.5 text-[12px] font-medium text-[#707070] @2xl:grid-cols-[32px_minmax(0,2.7fr)_minmax(0,1fr)_96px_50px_136px] @2xl:gap-2.5"
+        className={`grid ${gridColsClass} items-center gap-2 border-b border-white/[0.06] px-2.5 py-2.5 text-[12px] font-medium text-[#707070] @xl:gap-2.5`}
       >
         <div role="columnheader" className="text-center">#</div>
         <div role="columnheader" className="min-w-0 overflow-hidden">{renderSortButton('Title', 'title')}</div>
-        <div role="columnheader" className="hidden min-w-0 overflow-hidden @2xl:block">{renderSortButton('Album', 'album')}</div>
-        <div role="columnheader" className="min-w-0 overflow-hidden">{renderSortButton('Source', 'source')}</div>
+        <div role="columnheader" className="hidden min-w-0 overflow-hidden @4xl:block">{renderSortButton('Album', 'album')}</div>
+        <div role="columnheader" className="hidden min-w-0 overflow-hidden @xl:block">{renderSortButton('Source', 'source')}</div>
         <div role="columnheader" className="min-w-0 text-right">{renderSortButton('Time', 'duration', true)}</div>
         <div role="columnheader" className="min-w-0 pr-1 text-right">Actions</div>
       </div>
@@ -172,7 +175,7 @@ export function TrackTable({
                     }
                   : undefined
               }
-              className={`group grid min-h-[54px] grid-cols-[32px_minmax(0,1fr)_88px_52px_108px] items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-150 @2xl:grid-cols-[32px_minmax(0,2.7fr)_minmax(0,1fr)_96px_50px_136px] @2xl:gap-2.5 ${
+              className={`group relative grid min-h-[54px] ${gridColsClass} items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-150 @xl:gap-2.5 ${
                 isDragging
                   ? 'bg-[#1a1418] opacity-45'
                   : isCurrent
@@ -261,24 +264,38 @@ export function TrackTable({
                       </button>
                     )}
                     {track.featuredTag && (
-                      <span className="hidden shrink-0 rounded-full bg-[#F85038]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#F85038] @xl:inline-block">
+                      <span className="hidden shrink-0 rounded-full bg-[#F85038]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#F85038] @4xl:inline-block">
                         {track.featuredTag}
                       </span>
                     )}
                   </div>
-                  <p className="truncate text-[12px] text-[#707070]">{formatDisplayArtist(track.artist)}</p>
+                  <p className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-[#707070]">
+                    <span className="truncate">{formatDisplayArtist(track.artist)}</span>
+                    {isUnmatched && (
+                      <span className="shrink-0 text-[11px] font-medium text-[#F85038]/85 @xl:hidden">
+                        · Unmatched
+                      </span>
+                    )}
+                  </p>
                 </div>
               </div>
 
               {/* Album */}
-              <div role="cell" className="hidden min-w-0 truncate text-[13px] text-[#B8B8C0] @2xl:block">
-                {track.album}
+              <div role="cell" className="hidden min-w-0 truncate text-[13px] text-[#B8B8C0] @4xl:block">
+                {track.album &&
+                track.album !== 'YouTube Music' &&
+                track.album !== 'Spotify Playlist' &&
+                track.album !== 'Spotify Import' ? (
+                  track.album
+                ) : (
+                  <span className="text-[#52525c]">—</span>
+                )}
               </div>
 
               {/* Source (shown subtly on hover for playable tracks) */}
               <div
                 role="cell"
-                className={`min-w-0 overflow-hidden transition-opacity duration-150 ${
+                className={`hidden min-w-0 overflow-hidden transition-opacity duration-150 @xl:block ${
                   isUnmatched ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
                 }`}
               >
@@ -298,105 +315,206 @@ export function TrackTable({
               </div>
 
               {/* Actions */}
-              <div role="cell" className="relative flex min-w-0 items-center justify-end gap-1">
-                {isUnmatched ? (
-                  <div className="flex items-center gap-1.5">
-                    {onLinkTrack && (
-                      <button
-                        type="button"
-                        onClick={() => onLinkTrack(track)}
-                        className="inline-flex h-7 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#242428] @2xl:px-2.5 whitespace-nowrap"
-                        aria-label={`Link local file or match ${track.title} on Audius`}
-                        title="Link Local File / Match on Audius"
-                      >
-                        <Link2 className="h-3 w-3 text-[#F06078]" aria-hidden="true" />
-                        <span className="hidden @2xl:inline">Link</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onOpenSpotify(track)}
-                      className="inline-flex h-7 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] @2xl:px-2.5 whitespace-nowrap"
-                      aria-label={`Open ${track.title} in Spotify`}
-                      title="Open in Spotify"
-                    >
-                      <ExternalLink className="h-3 w-3 text-[#F85038]" aria-hidden="true" />
-                      <span className="hidden @2xl:inline">Spotify</span>
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => onToggleLike(track.id)}
-                      aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
-                      aria-pressed={liked}
-                      className={`rounded-full p-1.5 transition-colors ${
-                        liked
-                          ? 'text-[#F06078]'
-                          : 'text-[#707070] opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
-                      }`}
-                    >
-                      <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onPlayNext(track.id)}
-                      title="Play next"
-                      aria-label={`Play ${track.title} next`}
-                      className="rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
-                    >
-                      <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setMenuTrackId(menuTrackId === track.id ? null : track.id)}
-                        title="Add to playlist"
-                        aria-label={`Add ${track.title} to playlist`}
-                        aria-expanded={menuTrackId === track.id}
-                        className="rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
-                      >
-                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                      {menuTrackId === track.id && (
-                        <div
-                          className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
-                          role="menu"
+              <div role="cell" className="relative flex min-w-0 items-center justify-end gap-0.5">
+                {/* Resting compact actions (always visible for unmatched, subtle for playable) */}
+                <div
+                  className={`flex shrink-0 items-center gap-1 ${
+                    showPlaylistOrderControls && onMoveTrack && onRemoveTrack
+                      ? 'group-hover:opacity-0 group-focus-within:opacity-0'
+                      : ''
+                  }`}
+                >
+                  {isUnmatched ? (
+                    <>
+                      {onLinkTrack && (
+                        <button
+                          type="button"
+                          onClick={() => onLinkTrack(track)}
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/60 hover:bg-[#242428] @4xl:px-2.5 whitespace-nowrap"
+                          aria-label={`Link local file or match ${track.title} on Audius`}
+                          title="Link Local File / Match Online"
                         >
-                          <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
-                            Add to playlist
-                          </p>
-                          {playlists.map((pl) => (
-                            <button
-                              key={pl.id}
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                onAddToPlaylist(track.id, pl.id);
-                                setMenuTrackId(null);
-                              }}
-                              className="flex w-full items-center truncate rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
-                            >
-                              {pl.name}
-                            </button>
-                          ))}
-                        </div>
+                          <Link2 className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
+                          <span className="hidden @4xl:inline">Link</span>
+                        </button>
                       )}
-                    </div>
-                  </>
-                )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenSpotify(track)}
+                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] @4xl:px-2.5 whitespace-nowrap"
+                        aria-label={`Open ${track.title} in Spotify`}
+                        title="Open in Spotify"
+                      >
+                        <ExternalLink className="h-3 w-3 shrink-0 text-[#F85038]" aria-hidden="true" />
+                        <span className="hidden @4xl:inline">Spotify</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onToggleLike(track.id)}
+                        aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
+                        aria-pressed={liked}
+                        className={`rounded-full p-1.5 transition-colors ${
+                          liked
+                            ? 'text-[#F06078]'
+                            : 'text-[#707070] opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
+                        }`}
+                      >
+                        <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
+                      </button>
 
+                      <button
+                        type="button"
+                        onClick={() => onPlayNext(track.id)}
+                        title="Play next"
+                        aria-label={`Play ${track.title} next`}
+                        className="hidden rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC] @xl:inline-flex"
+                      >
+                        <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setMenuTrackId(menuTrackId === track.id ? null : track.id)}
+                          title="Add to playlist"
+                          aria-label={`Add ${track.title} to playlist`}
+                          aria-expanded={menuTrackId === track.id}
+                          className="rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        {!showPlaylistOrderControls && menuTrackId === track.id && (
+                          <div
+                            className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
+                            role="menu"
+                          >
+                            <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
+                              Add to playlist
+                            </p>
+                            {playlists.map((pl) => (
+                              <button
+                                key={pl.id}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  onAddToPlaylist(track.id, pl.id);
+                                  setMenuTrackId(null);
+                                }}
+                                className="flex w-full items-center truncate rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                              >
+                                {pl.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Hover-expanded playlist action tray (keeps ALL buttons accessible without crushing Titles at rest) */}
                 {showPlaylistOrderControls && onMoveTrack && onRemoveTrack && (
-                  <>
+                  <div
+                    className={`pointer-events-none absolute right-0 top-1/2 z-20 flex -translate-y-1/2 items-center gap-0.5 rounded-full border border-white/[0.08] px-1.5 py-0.5 opacity-0 shadow-xl transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 ${
+                      isCurrent ? 'bg-[#23151b]' : 'bg-[#17171e]'
+                    }`}
+                  >
+                    {isUnmatched ? (
+                      <>
+                        {onLinkTrack && (
+                          <button
+                            type="button"
+                            onClick={() => onLinkTrack(track)}
+                            title="Link Local File / Match Online"
+                            aria-label={`Link local file or match ${track.title} on Audius`}
+                            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.1] whitespace-nowrap"
+                          >
+                            <Link2 className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
+                            <span className="hidden @4xl:inline">Link</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onOpenSpotify(track)}
+                          title="Open in Spotify"
+                          aria-label={`Open ${track.title} in Spotify`}
+                          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.1] whitespace-nowrap"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0 text-[#F85038]" aria-hidden="true" />
+                          <span className="hidden @4xl:inline">Spotify</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onToggleLike(track.id)}
+                          aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
+                          aria-pressed={liked}
+                          className={`rounded-full p-1 transition-colors hover:bg-white/[0.1] ${
+                            liked ? 'text-[#F06078]' : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
+                          }`}
+                        >
+                          <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onPlayNext(track.id)}
+                          title="Play next"
+                          aria-label={`Play ${track.title} next`}
+                          className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+                        >
+                          <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setMenuTrackId(menuTrackId === track.id ? null : track.id)}
+                            title="Add to playlist"
+                            aria-label={`Add ${track.title} to playlist`}
+                            aria-expanded={menuTrackId === track.id}
+                            className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          {menuTrackId === track.id && (
+                            <div
+                              className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
+                              role="menu"
+                            >
+                              <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
+                                Add to playlist
+                              </p>
+                              {playlists.map((pl) => (
+                                <button
+                                  key={pl.id}
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    onAddToPlaylist(track.id, pl.id);
+                                    setMenuTrackId(null);
+                                  }}
+                                  className="flex w-full items-center truncate rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                                >
+                                  {pl.name}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                    <span className="mx-0.5 h-3.5 w-px bg-white/[0.1]" aria-hidden="true" />
                     <button
                       type="button"
                       disabled={index === 0}
                       onClick={() => onMoveTrack(index, 'up')}
+                      title="Move up"
                       aria-label={`Move ${track.title} up`}
-                      className="rounded-full p-1 text-[#707070] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-20"
+                      className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] disabled:opacity-25"
                     >
                       <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -404,20 +522,22 @@ export function TrackTable({
                       type="button"
                       disabled={index === tracks.length - 1}
                       onClick={() => onMoveTrack(index, 'down')}
+                      title="Move down"
                       aria-label={`Move ${track.title} down`}
-                      className="rounded-full p-1 text-[#707070] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-20"
+                      className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] disabled:opacity-25"
                     >
                       <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       onClick={() => onRemoveTrack(track.id)}
+                      title="Remove from playlist"
                       aria-label={`Remove ${track.title} from playlist`}
-                      className="rounded-full p-1 text-[#707070] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#F85038]"
+                      className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#F85038]"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
-                  </>
+                  </div>
                 )}
               </div>
             </div>

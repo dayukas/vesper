@@ -13,6 +13,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  SquarePlay,
   Video,
   VideoOff,
   Volume2,
@@ -133,7 +134,7 @@ export function PlayerBar({
                 sizeClass="w-[52px] h-[52px]"
                 roundedClass="rounded-lg"
                 priority
-                targetPx={240}
+                targetPx={500}
                 fallbackImageUrl={
                   currentTrack.youtubeVideoId
                     ? `https://i.ytimg.com/vi/${currentTrack.youtubeVideoId}/hqdefault.jpg`
@@ -190,10 +191,20 @@ export function PlayerBar({
                   </>
                 )}
               </div>
-              <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#707070]">
-                <SourceTag source={currentTrack.source} playable={currentTrack.playable} />
-                <span aria-hidden="true">·</span>
-                <span className="truncate">{currentTrack.formatLabel}</span>
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-[#707070]">
+                <SourceTag source={currentTrack.source} playable={currentTrack.playable} className="shrink-0" />
+                {currentTrack.formatLabel && (() => {
+                  const cleanedFormat = currentTrack.formatLabel
+                    .replace(/^(?:YouTube|Deezer|Audius|Jamendo|Openverse|ccMixter|Internet Archive|Preview)\s*[·-]\s*/i, '')
+                    .trim();
+                  if (!cleanedFormat) return null;
+                  return (
+                    <>
+                      <span className="hidden text-[#52525c] lg:inline" aria-hidden="true">·</span>
+                      <span className="hidden truncate lg:inline">{cleanedFormat}</span>
+                    </>
+                  );
+                })()}
               </div>
             </div>
             <button
@@ -393,6 +404,20 @@ export function PlayerBar({
             )}
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => onToggleRightPanel('now_playing')}
+          aria-label="Show now playing view"
+          title="Now playing view"
+          className={`rounded-full p-2 transition-colors ${
+            rightPanelOpen && rightPanelTab === 'now_playing'
+              ? 'bg-[#242428] text-[#F06078]'
+              : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+          }`}
+        >
+          <SquarePlay className="h-4 w-4" aria-hidden="true" />
+        </button>
 
         <button
           type="button"

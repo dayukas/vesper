@@ -1002,6 +1002,64 @@ async function createApp() {
     }
   });
 
+  app.get('/api/deezer/search/artists', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 3, 10);
+    if (!q) {
+      res.json({ artists: [], online: true });
+      return;
+    }
+
+    const cacheKey = `artists:${q.toLowerCase()}:${limit}`;
+    const cached = deezerCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    try {
+      const resp = await fetchJsonWithTimeout(
+        `${DEEZER_API_BASE}/search/artist?q=${encodeURIComponent(q)}&limit=${limit}`
+      );
+      if (!resp.ok) {
+        res.status(502).json({ artists: [], online: false });
+        return;
+      }
+      const data =
+        (resp.data as {
+          data?: Array<{
+            id?: number;
+            name?: string;
+            picture_xl?: string;
+            picture_big?: string;
+            picture_medium?: string;
+            nb_fan?: number;
+          }>;
+        })?.data ?? [];
+      const artists = data
+        .filter((a) => Boolean(a?.name))
+        .map((a) => {
+          const pic = a.picture_xl || a.picture_big || a.picture_medium || '';
+          // Skip Deezer's blank placeholder avatar image (empty md5 hash)
+          const validPic =
+            pic && /^https:\/\//i.test(pic) && !/\/artist\/\/|\/artist\/d41d8cd98f00b204e9800998ecf8427e/i.test(pic)
+              ? pic
+              : undefined;
+          return {
+            id: a.id ? `dzr-artist-${a.id}` : undefined,
+            name: String(a.name).trim(),
+            pictureUrl: validPic,
+            nbFan: typeof a.nb_fan === 'number' ? a.nb_fan : 0,
+          };
+        });
+      const payload = { artists, online: true };
+      if (artists.length > 0) deezerCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ artists: [], online: false });
+    }
+  });
+
   app.get('/api/deezer/album/:id', async (req: Request, res: Response) => {
     const id = String(req.params.id ?? '');
     if (!/^\d{1,15}$/.test(id)) {
@@ -1176,7 +1234,7 @@ async function createApp() {
               artist,
               album: parsed.kind === 'album' ? name : 'Spotify Playlist',
               durationMs,
-              coverUrl,
+              coverUrl: parsed.kind === 'album' ? coverUrl : undefined,
               releaseDate: parsed.kind === 'album' ? releaseDate : undefined,
             });
           }

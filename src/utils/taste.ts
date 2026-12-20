@@ -1,21 +1,46 @@
-import type { Track } from '../types/music';
+import type { Playlist, Track } from '../types/music';
 import { formatDisplayArtist, normalizeText } from './formatters';
+import {
+  getCoreTrackKey,
+  hasRealUserMusic,
+  isDemoArtistName,
+  isDemoSeedTrack,
+  isJunkHomeTrack,
+} from './officialArtwork';
 
-const GENERIC_GENRES_RE = /\b(unknown|other|general|creative commons|imported|youtube music|music)\b/i;
+const GENERIC_GENRES_RE =
+  /\b(unknown|other|general|creative commons|imported|youtube music|music|playlist|spotify|audio)\b/i;
 
 export interface TasteProfile {
   topArtists: string[];
   topGenres: string[];
+  topTags: string[];
+  seedTracks: Track[];
   artistWeights: Map<string, number>;
   genreWeights: Map<string, number>;
   tagWeights: Map<string, number>;
   avgEnergy: number | null;
+  avgBpm: number | null;
   hasSignal: boolean;
+  signature: string;
   summaryLabel: string;
 }
 
+/**
+ * Splits multi-artist credits like "Ricky Rich, ARAM Mafia feat. Guest" into clean individual names.
+ */
+export function splitArtistNames(raw: string): string[] {
+  if (!raw) return [];
+  const cleaned = formatDisplayArtist(raw);
+  return cleaned
+    .split(/\s*(?:,|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && s.length <= 48 && !/^various artists?$/i.test(s));
+}
+
 function getPrimaryArtist(raw: string): string {
-  return formatDisplayArtist(raw.split(/[,&]| feat\.?| ft\.?/i)[0].trim());
+  const parts = splitArtistNames(raw);
+  return parts[0] || formatDisplayArtist(raw);
 }
 
 function getValidGenre(raw?: string): string {
@@ -26,31 +51,43 @@ function getValidGenre(raw?: string): string {
 
 /**
  * Builds a personalized listening profile from liked tracks, recent listening history,
- * followed artists, and local play counts so Home adapts to the user's real taste.
+ * followed artists, user playlists (including Spotify imports), and personal play counts
+ * so Vesper surfaces music matching what the user actually hears.
  */
 export function buildTasteProfile(
   tracks: Track[],
   likedTrackIds: Set<string>,
   recentIds: string[],
-  followedArtists: string[] = []
+  followedArtists: string[] = [],
+  playlists: Playlist[] = [],
+  playCounts: Record<string, number> = {}
 ): TasteProfile {
   const trackById = new Map(tracks.map((t) => [t.id, t]));
+  const useRealOnly = hasRealUserMusic(tracks, likedTrackIds, recentIds);
   const artistWeights = new Map<string, number>();
   const artistDisplay = new Map<string, string>();
   const genreWeights = new Map<string, number>();
   const genreDisplay = new Map<string, string>();
   const tagWeights = new Map<string, number>();
+  const seedScores = new Map<string, number>();
   let energySum = 0;
-  let energyCount = 0;
+  let energyWeight = 0;
+  let bpmSum = 0;
+  let bpmWeight = 0;
   let signalCount = 0;
 
-  const boostTrack = (track: Track, weight: number) => {
-    const artist = getPrimaryArtist(track.artist);
-    const artistKey = normalizeText(artist);
-    if (artistKey) {
-      artistWeights.set(artistKey, (artistWeights.get(artistKey) ?? 0) + weight);
-      if (!artistDisplay.has(artistKey)) artistDisplay.set(artistKey, artist);
-    }
+  const boostTrack = (track: Track, weight: number, seedBonus = 0) => {
+    if (weight <= 0) return;
+    if (useRealOnly && isDemoSeedTrack(track)) return;
+
+    const artists = splitArtistNames(track.artist);
+    artists.forEach((artist, idx) => {
+      const key = normalizeText(artist);
+      if (!key) return;
+      const share = idx === 0 ? 1 : 0.45;
+      artistWeights.set(key, (artistWeights.get(key) ?? 0) + weight * share);
+      if (!artistDisplay.has(key)) artistDisplay.set(key, artist);
+    });
 
     const genre = getValidGenre(track.genre);
     const genreKey = normalizeText(genre);
@@ -62,80 +99,262 @@ export function buildTasteProfile(
     if (track.tags?.length) {
       for (const tag of track.tags) {
         const tagKey = normalizeText(tag);
-        if (tagKey && tagKey.length >= 3) {
+        if (tagKey && tagKey.length >= 3 && !GENERIC_GENRES_RE.test(tagKey)) {
           tagWeights.set(tagKey, (tagWeights.get(tagKey) ?? 0) + weight * 0.6);
         }
       }
     }
 
-    if (typeof track.energy === 'number') {
+    if (typeof track.energy === 'number' && Number.isFinite(track.energy)) {
       energySum += track.energy * weight;
-      energyCount += weight;
+      energyWeight += weight;
     }
+
+    if (typeof track.bpm === 'number' && track.bpm > 40 && track.bpm < 240) {
+      bpmSum += track.bpm * weight;
+      bpmWeight += weight;
+    }
+
+    if (track.playable && track.source !== 'radio' && !track.isLive && !track.isPreview) {
+      seedScores.set(track.id, (seedScores.get(track.id) ?? 0) + weight + seedBonus);
+    }
+
     signalCount += 1;
   };
 
-  // Followed artists carry strong intent
+  // Followed artists carry strong deliberate intent
   for (const name of followedArtists) {
     const clean = getPrimaryArtist(name);
     const key = normalizeText(clean);
     if (!key) continue;
-    artistWeights.set(key, (artistWeights.get(key) ?? 0) + 5);
+    artistWeights.set(key, (artistWeights.get(key) ?? 0) + 5.5);
     if (!artistDisplay.has(key)) artistDisplay.set(key, clean);
     signalCount += 1;
   }
 
-  // Liked songs (strongest track signal)
+  // Personal play counts (tracks the user keeps coming back to)
+  for (const [id, rawCount] of Object.entries(playCounts)) {
+    const count = Number(rawCount);
+    if (!Number.isFinite(count) || count <= 0) continue;
+    const track = trackById.get(id);
+    if (!track) continue;
+    const playWeight = Math.min(5.2, Math.log2(count + 1) * 1.9);
+    boostTrack(track, playWeight, 2.2);
+  }
+
+  // Liked tracks (strongest explicit song signal)
   likedTrackIds.forEach((id) => {
     const track = trackById.get(id);
-    if (track) boostTrack(track, 3.5);
+    if (track) boostTrack(track, 3.8, 3);
   });
 
-  // Recently played (recency-weighted)
-  recentIds.slice(0, 16).forEach((id, idx) => {
+  // Recently played (strong recency curve so Home shifts quickly with what you hear)
+  recentIds.slice(0, 20).forEach((id, idx) => {
     const track = trackById.get(id);
     if (track) {
-      const recencyWeight = Math.max(0.8, 2.5 - idx * 0.12);
-      boostTrack(track, recencyWeight);
+      const recencyWeight = Math.max(0.75, 3.4 - idx * 0.16);
+      const bonus = idx < 4 ? 2.5 - idx * 0.4 : 0.5;
+      boostTrack(track, recencyWeight, bonus);
     }
   });
+
+  // User playlists (especially imported Spotify / CSV / custom playlists) teach taste immediately
+  for (const pl of playlists) {
+    if (pl.origin === 'curated') continue;
+    const originWeight = pl.origin === 'spotify_link' || pl.origin === 'exportify' ? 1.15 : 1.0;
+    for (const id of pl.trackIds.slice(0, 35)) {
+      const track = trackById.get(id);
+      if (track) boostTrack(track, originWeight, track.source === 'youtube' ? 0.6 : 0.2);
+    }
+  }
 
   const topArtists = Array.from(artistWeights.entries())
     .sort((a, b) => b[1] - a[1])
     .map(([k]) => artistDisplay.get(k)!)
     .filter(Boolean)
-    .slice(0, 6);
+    .slice(0, 8);
 
   const topGenres = Array.from(genreWeights.entries())
     .sort((a, b) => b[1] - a[1])
     .map(([k]) => genreDisplay.get(k)!)
     .filter(Boolean)
-    .slice(0, 4);
+    .slice(0, 5);
+
+  const topTags = Array.from(tagWeights.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([k]) => k)
+    .slice(0, 8);
+
+  // Pick diverse top seed tracks (avoid 3 seeds from the same artist)
+  const seedTracks: Track[] = [];
+  const usedSeedArtists = new Set<string>();
+  const sortedSeeds = Array.from(seedScores.entries()).sort((a, b) => b[1] - a[1]);
+  for (const [id] of sortedSeeds) {
+    const track = trackById.get(id);
+    if (!track) continue;
+    const ak = normalizeText(getPrimaryArtist(track.artist));
+    if (usedSeedArtists.has(ak) && seedTracks.length < 3) continue;
+    seedTracks.push(track);
+    if (ak) usedSeedArtists.add(ak);
+    if (seedTracks.length >= 4) break;
+  }
 
   const hasSignal = signalCount > 0 && (topArtists.length > 0 || topGenres.length > 0);
   const labelParts = [topArtists[0], topGenres[0]].filter(Boolean);
   const summaryLabel =
-    labelParts.length > 0
-      ? `Inspired by ${labelParts.join(' · ')}`
+    topArtists.length >= 2
+      ? `${topArtists[0]} · ${topArtists[1]}`
+      : labelParts.length > 0
+      ? labelParts.join(' · ')
       : hasSignal
-      ? 'Tailored to your recent listening'
-      : 'Top playable picks to get started';
+      ? 'Based on your listening'
+      : '';
+
+  const signature = [
+    topArtists.slice(0, 3).map(normalizeText).join(','),
+    topGenres.slice(0, 2).map(normalizeText).join(','),
+    seedTracks[0]?.id ?? '',
+  ].join('|');
 
   return {
     topArtists,
     topGenres,
+    topTags,
+    seedTracks,
     artistWeights,
     genreWeights,
     tagWeights,
-    avgEnergy: energyCount > 0 ? energySum / energyCount : null,
+    avgEnergy: energyWeight > 0 ? energySum / energyWeight : null,
+    avgBpm: bpmWeight > 0 ? bpmSum / bpmWeight : null,
     hasSignal,
+    signature,
     summaryLabel,
   };
 }
 
 /**
- * Ranks playable catalog tracks against the user's TasteProfile to fill the Home
- * "For Your Taste" shelf with relevant songs (favoring full streams and variety).
+ * Generates concise search queries for fetching fresh online music aligned with the user's taste.
+ */
+export function buildTasteDiscoveryQueries(profile: TasteProfile, max = 3): string[] {
+  const queries: string[] = [];
+  const primaryGenre = profile.topGenres[0];
+  const realArtists = profile.topArtists.filter((a) => !isDemoArtistName(a));
+
+  if (realArtists[0]) {
+    queries.push(
+      primaryGenre
+        ? `${realArtists[0]} ${primaryGenre}`
+        : `${realArtists[0]} similar songs`
+    );
+  }
+  if (realArtists[1]) {
+    queries.push(`${realArtists[1]} mix`);
+  }
+  if (primaryGenre) {
+    queries.push(`best ${primaryGenre} songs`);
+  }
+  if (profile.topGenres[1]) {
+    queries.push(`${profile.topGenres[1]} music`);
+  }
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const q of queries) {
+    const clean = q.trim();
+    const key = normalizeText(clean);
+    if (!clean || !key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/**
+ * Returns a short, understated reason describing why a track matches the user's listening taste.
+ */
+export function getTasteMatchReason(track: Track, profile: TasteProfile): string {
+  if (!profile.hasSignal) return formatDisplayArtist(track.artist);
+  const genre = getValidGenre(track.genre);
+  if (genre && (profile.genreWeights.get(normalizeText(genre)) ?? 0) >= 1.8) {
+    return genre;
+  }
+  return formatDisplayArtist(track.artist);
+}
+
+/**
+ * Scores a single playable track against a TasteProfile for unified ranking across Home,
+ * Explore, Moods, and Daily Mixes.
+ */
+export function scoreTrackForTaste(
+  track: Track,
+  profile: TasteProfile,
+  likedTrackIds: Set<string>,
+  recentIds: string[],
+  playCounts: Record<string, number> = {}
+): number {
+  let score = 0;
+
+  // Strongly prefer full playable streams over 30s previews
+  if (!track.isPreview) score += 36;
+  if (track.source === 'youtube' || track.source === 'audius' || track.source === 'local') {
+    score += 10;
+  }
+
+  // Personal artist affinity (checks collaborators too)
+  const artists = splitArtistNames(track.artist);
+  let artistBoost = 0;
+  artists.forEach((artist, idx) => {
+    const w = profile.artistWeights.get(normalizeText(artist)) ?? 0;
+    artistBoost += w * (idx === 0 ? 10 : 5);
+  });
+  score += Math.min(85, artistBoost);
+
+  // Personal genre affinity
+  const genreKey = normalizeText(getValidGenre(track.genre));
+  if (genreKey) {
+    score += Math.min(48, (profile.genreWeights.get(genreKey) ?? 0) * 8);
+  }
+
+  // Tag overlap
+  if (track.tags?.length) {
+    let tagScore = 0;
+    for (const tag of track.tags) {
+      tagScore += profile.tagWeights.get(normalizeText(tag)) ?? 0;
+    }
+    score += Math.min(24, tagScore * 4.5);
+  }
+
+  // Energy & tempo cohesion
+  if (profile.avgEnergy !== null && typeof track.energy === 'number') {
+    score += Math.max(0, 14 - Math.abs(profile.avgEnergy - track.energy) * 20);
+  }
+  if (profile.avgBpm !== null && typeof track.bpm === 'number' && track.bpm > 40) {
+    const diff = Math.abs(profile.avgBpm - track.bpm);
+    if (diff <= 14) score += 10;
+    else if (diff <= 28) score += 5;
+  }
+
+  // Explicit likes & replay lift
+  if (likedTrackIds.has(track.id)) score += 8;
+  const personalPlays = playCounts[track.id] ?? 0;
+  if (personalPlays > 0) score += Math.min(10, Math.log2(personalPlays + 1) * 3);
+
+  // Gently push brand-new discoveries ahead of the last few played tracks
+  const recentIdx = recentIds.slice(0, 8).indexOf(track.id);
+  if (recentIdx >= 0) {
+    score -= Math.max(6, 18 - recentIdx * 2);
+  }
+
+  if (track.artwork?.imageUrl) score += 4;
+  if (track.plays > 0) score += Math.min(6, Math.log10(track.plays + 1) * 1.6);
+
+  return score;
+}
+
+/**
+ * Ranks playable catalog tracks against the user's TasteProfile to fill personalized
+ * recommendation shelves (favoring full streams, freshness, and artist variety).
  */
 export function getTasteRecommendations(
   tracks: Track[],
@@ -143,64 +362,57 @@ export function getTasteRecommendations(
   likedTrackIds: Set<string>,
   recentIds: string[],
   excludeIds: string[] = [],
-  limit = 8
+  limit = 8,
+  playCounts: Record<string, number> = {}
 ): Track[] {
   const excluded = new Set(excludeIds);
-  const recentSet = new Set(recentIds.slice(0, 6));
+  const useRealOnly = hasRealUserMusic(tracks, likedTrackIds, recentIds);
   const candidates = tracks.filter(
-    (t) => t.playable && t.source !== 'radio' && !t.isLive && !excluded.has(t.id)
+    (t) =>
+      t.playable &&
+      t.source !== 'radio' &&
+      !t.isLive &&
+      !excluded.has(t.id) &&
+      !isJunkHomeTrack(t) &&
+      (!useRealOnly || !isDemoSeedTrack(t))
   );
 
-  const scored = candidates.map((track) => {
-    const artistKey = normalizeText(getPrimaryArtist(track.artist));
-    const genreKey = normalizeText(getValidGenre(track.genre));
-    let score = 0;
-
-    // Strong preference for full playable audio over 30s previews
-    if (!track.isPreview) score += 35;
-    if (track.source === 'youtube' || track.source === 'audius' || track.source === 'local') score += 10;
-
-    // Personal taste affinity
-    score += (profile.artistWeights.get(artistKey) ?? 0) * 9;
-    score += (profile.genreWeights.get(genreKey) ?? 0) * 7;
-
-    if (track.tags?.length) {
-      let tagScore = 0;
-      for (const tag of track.tags) {
-        tagScore += profile.tagWeights.get(normalizeText(tag)) ?? 0;
-      }
-      score += Math.min(20, tagScore * 4);
-    }
-
-    if (profile.avgEnergy !== null && typeof track.energy === 'number') {
-      score += Math.max(0, 12 - Math.abs(profile.avgEnergy - track.energy) * 18);
-    }
-
-    if (likedTrackIds.has(track.id)) score += 6;
-    if (recentSet.has(track.id)) score -= 12; // gently favor fresh discoveries from your taste
-    if (track.artwork?.imageUrl) score += 4;
-    if (track.plays > 0) score += Math.min(6, Math.log10(track.plays + 1) * 1.8);
-
-    return { track, score, artistKey };
-  });
+  const scored = candidates.map((track) => ({
+    track,
+    score:
+      scoreTrackForTaste(track, profile, likedTrackIds, recentIds, playCounts) +
+      (track.artwork?.imageUrl && !/ytimg\.com/i.test(track.artwork.imageUrl) ? 14 : 0),
+    artistKey: normalizeText(getPrimaryArtist(track.artist)),
+  }));
 
   scored.sort((a, b) => b.score - a.score);
 
-  // Deduplicate by title and cap per-artist count so the shelf has real variety
   const out: Track[] = [];
-  const seenTitles = new Set<string>();
+  const deferred: Track[] = [];
+  const seenCoreKeys = new Set<string>();
   const artistCounts = new Map<string, number>();
 
   for (const item of scored) {
-    const titleKey = normalizeText(item.track.title);
-    if (!titleKey || seenTitles.has(titleKey)) continue;
+    const coreKey = getCoreTrackKey(item.track);
+    if (!coreKey || coreKey === '::' || seenCoreKeys.has(coreKey)) continue;
     const count = artistCounts.get(item.artistKey) ?? 0;
-    if (count >= 2 && scored.length > limit * 2) continue;
+    if (count >= 2 && scored.length > limit * 2) {
+      deferred.push(item.track);
+      continue;
+    }
 
-    seenTitles.add(titleKey);
+    seenCoreKeys.add(coreKey);
     artistCounts.set(item.artistKey, count + 1);
     out.push(item.track);
     if (out.length >= limit) break;
+  }
+
+  for (const t of deferred) {
+    if (out.length >= limit) break;
+    const coreKey = getCoreTrackKey(t);
+    if (seenCoreKeys.has(coreKey)) continue;
+    seenCoreKeys.add(coreKey);
+    out.push(t);
   }
 
   return out;
@@ -216,7 +428,8 @@ export function getPersonalizedArtists(
 ): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const name of [...profile.topArtists, ...fallbackArtists]) {
+  const realTop = profile.topArtists.filter((name) => !isDemoArtistName(name));
+  for (const name of [...realTop, ...fallbackArtists]) {
     const clean = getPrimaryArtist(name);
     const key = normalizeText(clean);
     if (!clean || !key || seen.has(key)) continue;

@@ -14,11 +14,12 @@ import {
   Pause,
   Play,
   Search,
+  Trash2,
   Unlink,
   X,
 } from 'lucide-react';
 import { SAMPLE_EXPORTIFY_CSV } from '../data/mockCatalog';
-import type { ImportPreview, Track, UnmatchedLinkPayload } from '../types/music';
+import type { ImportPreview, Playlist, Track, UnmatchedLinkPayload } from '../types/music';
 import { formatTime, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl } from '../utils/formatters';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import {
@@ -707,51 +708,26 @@ export function ImportCsvModal({
 
           {activeTab === 'link' ? (
             linkPreview && (
-              <>
-                {playableLinkTracks.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onConfirmImport(
-                        {
-                          ...linkPreview,
-                          playlistName: linkPlaylistName.trim() || linkPreview.playlistName,
-                        },
-                        linkNewTracks,
-                        { autoPlay: false }
-                      )
-                    }
-                    className="rounded-md bg-white/[0.07] px-3.5 py-2 text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
-                  >
-                    Save Only
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    onConfirmImport(
-                      {
-                        ...linkPreview,
-                        playlistName: linkPlaylistName.trim() || linkPreview.playlistName,
-                      },
-                      linkNewTracks,
-                      { autoPlay: playableLinkTracks.length > 0 }
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#D01840] px-4 py-2 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#E4244E]"
-                >
-                  {playableLinkTracks.length > 0 && (
-                    <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  )}
-                  <span>
-                    {playableLinkTracks.length === 0
-                      ? `Save (${linkPreview.totalRows})`
-                      : isSingleTrackLink
-                      ? 'Play Now'
-                      : `Import & Play (${linkPreview.totalRows})`}
-                  </span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() =>
+                  onConfirmImport(
+                    {
+                      ...linkPreview,
+                      playlistName: linkPlaylistName.trim() || linkPreview.playlistName,
+                    },
+                    linkNewTracks,
+                    { autoPlay: false }
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#D01840] px-4 py-2 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#E4244E]"
+              >
+                <span>
+                  {isSingleTrackLink
+                    ? 'Import Track'
+                    : `Import Playlist (${linkPreview.totalRows})`}
+                </span>
+              </button>
             )
           ) : !csvPreview ? (
             <button
@@ -772,19 +748,12 @@ export function ImportCsvModal({
                     playlistName: playlistName.trim() || csvPreview.playlistName,
                   },
                   [],
-                  { autoPlay: csvPreview.matchedCount > 0 }
+                  { autoPlay: false }
                 )
               }
               className="inline-flex items-center gap-1.5 rounded-md bg-[#D01840] px-4 py-2 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#E4244E]"
             >
-              {csvPreview.matchedCount > 0 && (
-                <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-              )}
-              <span>
-                {csvPreview.matchedCount > 0
-                  ? `Import & Play (${csvPreview.totalRows})`
-                  : `Import (${csvPreview.totalRows})`}
-              </span>
+              <span>{`Import Playlist (${csvPreview.totalRows})`}</span>
             </button>
           )}
         </div>
@@ -1496,3 +1465,81 @@ export function LinkUnmatchedModal({
     </div>
   );
 }
+
+interface DeletePlaylistModalProps {
+  playlist: Playlist;
+  onConfirm: (playlistId: string) => void;
+  onClose: () => void;
+}
+
+export function DeletePlaylistModal({
+  playlist,
+  onConfirm,
+  onClose,
+}: DeletePlaylistModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-playlist-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[400px] overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+          <h2 id="delete-playlist-title" className="font-display text-[16.5px] font-bold text-[#FCFCFC]">
+            Remove playlist?
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close remove playlist dialog"
+            className="rounded-full p-1.5 text-[#787884] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="space-y-3 px-5 py-5">
+          <p className="text-[13.5px] leading-relaxed text-[#B8B8C0]">
+            <span className="font-semibold text-[#FCFCFC]">&ldquo;{playlist.name}&rdquo;</span> ({playlist.trackIds.length}{' '}
+            {playlist.trackIds.length === 1 ? 'track' : 'tracks'}) will be removed from your playlists. Your liked and local tracks stay untouched.
+          </p>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-white/[0.06] px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg px-4 py-2 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            autoFocus
+            onClick={() => {
+              onConfirm(playlist.id);
+              onClose();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#D01840] px-4 py-2 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F85038]"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Remove Playlist</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

@@ -53,6 +53,11 @@ import {
   parseAndValidateBackup,
   saveFollowedArtistsToStorage,
 } from './utils/backup';
+import {
+  fetchOfficialCoverForTrack,
+  pickPreferredArtwork,
+  trackNeedsOfficialCover,
+} from './utils/officialArtwork';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { PlayerBar } from './components/PlayerBar';
@@ -68,12 +73,31 @@ import { SettingsView } from './components/SettingsView';
 import {
   AddLocalFilesModal,
   CreatePlaylistModal,
+  DeletePlaylistModal,
   ImportCsvModal,
   LinkUnmatchedModal,
   SpotifyHandoffModal,
 } from './components/Modals';
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 import { YouTubeMiniDock } from './components/YouTubeMiniDock';
+
+const PLAY_COUNTS_KEY = 'vesper_play_counts_v1';
+
+function loadPlayCounts(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(PLAY_COUNTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 const musicService = createMockMusicService();
 const SEED_IDS = new Set(SEED_TRACKS.map((t) => t.id));
@@ -95,7 +119,7 @@ export default function App() {
   const [rightPanelOpen, setRightPanelOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   );
-  const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('lyrics');
+  const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('now_playing');
 
   // Playback state
   const [queueIds, setQueueIds] = useState<string[]>(['loc-01', 'aud-02', 'loc-02', 'aud-01', 'loc-03']);
@@ -145,9 +169,27 @@ export default function App() {
   const [ambientRgb, setAmbientRgb] = useState<string>('208, 24, 64');
   const [remoteLyrics, setRemoteLyrics] = useState<Record<string, LyricLine[]>>({});
   const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
+  const [playCounts, setPlayCounts] = useState<Record<string, number>>(() => loadPlayCounts());
+  const [deletePlaylistTarget, setDeletePlaylistTarget] = useState<Playlist | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PLAY_COUNTS_KEY, JSON.stringify(playCounts));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [playCounts]);
+
+  const recordTrackPlay = useCallback((trackId: string) => {
+    setPlayCounts((prev) => ({
+      ...prev,
+      [trackId]: (prev[trackId] ?? 0) + 1,
+    }));
+  }, []);
 
   useEffect(() => {
     if (mainScrollRef.current) {
@@ -167,13 +209,23 @@ export default function App() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
-  }, []);
+  const showToast = useCallback(
+    (message: string, action?: { label: string; onClick: () => void }) => {
+      setToast(message);
+      setToastAction(action ?? null);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(
+        () => {
+          setToast(null);
+          setToastAction(null);
+        },
+        action ? 5200 : 2600
+      );
+    },
+    []
+  );
 
   // Load initial state from MusicService (localStorage-backed mock ready for Tauri v2)
   useEffect(() => {
@@ -196,15 +248,68 @@ export default function App() {
     });
   }, []);
 
-  // Merge ephemeral online tracks without duplicating IDs
+  // Merge ephemeral online tracks without duplicating IDs, upgrading to official studio covers when available
   const handleAddOnlineTracks = useCallback((newTracks: Track[]) => {
     if (newTracks.length === 0) return;
     setTracks((prev) => {
+      const incomingById = new Map(newTracks.map((t) => [t.id, t]));
+      let changed = false;
+      const updated = prev.map((existing) => {
+        const inc = incomingById.get(existing.id);
+        if (!inc) return existing;
+        const preferred = pickPreferredArtwork(existing.artwork, inc.artwork);
+        if (preferred.imageUrl !== existing.artwork?.imageUrl) {
+          changed = true;
+          return { ...existing, artwork: preferred };
+        }
+        return existing;
+      });
       const existingIds = new Set(prev.map((t) => t.id));
-      const unique = newTracks.filter((t) => !existingIds.has(t.id));
-      return unique.length > 0 ? [...prev, ...unique] : prev;
+      const unique: Track[] = [];
+      for (const t of newTracks) {
+        if (existingIds.has(t.id)) continue;
+        existingIds.add(t.id);
+        unique.push(t);
+      }
+      if (unique.length === 0) return changed ? updated : prev;
+      return [...updated, ...unique];
     });
   }, []);
+
+  // Quietly upgrade YouTube 16:9 video stills & missing covers to official square studio album artwork
+  const attemptedOfficialCoverIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!hydrated) return;
+    const targets = tracks
+      .filter((t) => trackNeedsOfficialCover(t) && !attemptedOfficialCoverIdsRef.current.has(t.id))
+      .slice(0, 20);
+    if (targets.length === 0) return;
+
+    let cancelled = false;
+    targets.forEach((t) => attemptedOfficialCoverIdsRef.current.add(t.id));
+
+    (async () => {
+      const updates = new Map<string, string>();
+      await Promise.all(
+        targets.map(async (track) => {
+          const officialUrl = await fetchOfficialCoverForTrack(track);
+          if (officialUrl) updates.set(track.id, officialUrl);
+        })
+      );
+      if (cancelled || updates.size === 0) return;
+      setTracks((prev) =>
+        prev.map((t) => {
+          const nextUrl = updates.get(t.id);
+          if (!nextUrl || t.artwork?.imageUrl === nextUrl) return t;
+          return { ...t, artwork: { ...t.artwork, imageUrl: nextUrl } };
+        })
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, tracks]);
 
   // Fetch real live music on startup: YouTube trending, Audius 320kbps, Jamendo proxy, Deezer charts, iTunes previews
   useEffect(() => {
@@ -484,6 +589,7 @@ export default function App() {
     }
 
     setRecentIds((prev) => [trackToPlay.id, ...prev.filter((id) => id !== trackToPlay.id)].slice(0, 24));
+    recordTrackPlay(trackToPlay.id);
 
     if (contextTracks && contextTracks.length > 0) {
       const playableContext = contextTracks.filter((t) => t.playable);
@@ -553,7 +659,7 @@ export default function App() {
           // Preview keeps playing cleanly if background resolution fails
         });
     }
-  }, [startEngineForTrack, tracks, showToast]);
+  }, [startEngineForTrack, tracks, showToast, recordTrackPlay]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -667,6 +773,7 @@ export default function App() {
       setIsPlaying(true);
       startEngineForTrack(nextTrack, 0);
       setRecentIds((prev) => [nextTrack.id, ...prev.filter((id) => id !== nextTrack.id)].slice(0, 24));
+      recordTrackPlay(nextTrack.id);
       return;
     }
 
@@ -734,6 +841,7 @@ export default function App() {
     fetchSimilarForAutoplay,
     handleAddOnlineTracks,
     showToast,
+    recordTrackPlay,
   ]);
 
   const handlePrev = useCallback(() => {
@@ -1138,12 +1246,37 @@ export default function App() {
     );
   };
 
-  const handleDeletePlaylist = (playlistId: string) => {
-    const target = playlists.find((p) => p.id === playlistId);
-    setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
-    navigate({ view: 'library', sourceFilter: 'all' });
-    if (target) showToast(`Deleted "${target.name}".`);
-  };
+  const requestDeletePlaylist = useCallback(
+    (playlistId: string) => {
+      const target = playlists.find((p) => p.id === playlistId);
+      if (target) setDeletePlaylistTarget(target);
+    },
+    [playlists]
+  );
+
+  const handleDeletePlaylist = useCallback(
+    (playlistId: string) => {
+      const targetIndex = playlists.findIndex((p) => p.id === playlistId);
+      if (targetIndex < 0) return;
+      const target = playlists[targetIndex];
+      setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      if (currentRoute.view === 'playlist' && currentRoute.playlistId === playlistId) {
+        navigate({ view: 'library', sourceFilter: 'all' });
+      }
+      showToast(`Removed "${target.name}"`, {
+        label: 'Undo',
+        onClick: () => {
+          setPlaylists((prev) => {
+            if (prev.some((p) => p.id === target.id)) return prev;
+            const copy = [...prev];
+            copy.splice(Math.min(targetIndex, copy.length), 0, target);
+            return copy;
+          });
+        },
+      });
+    },
+    [playlists, currentRoute, navigate, showToast]
+  );
 
   const handleExportCsv = (playlist: Playlist) => {
     const csv = musicService.exportPlaylistCsv(playlist, tracks);
@@ -1218,9 +1351,9 @@ export default function App() {
     );
   };
 
-  const handleAutoMatchAll = async () => {
+  const handleAutoMatchAll = async (subset?: Track[]) => {
     if (autoMatchProgress.running) return;
-    const unmatched = tracks.filter((t) => !t.playable && t.source === 'imported');
+    const unmatched = (subset ?? tracks).filter((t) => !t.playable && t.source === 'imported');
     if (unmatched.length === 0) {
       showToast('All imported tracks are already matched.');
       return;
@@ -1440,6 +1573,7 @@ export default function App() {
           onOpenPasteSpotifyLink={() => setImportModalTab('link')}
           onOpenCreatePlaylist={() => setCreatePlaylistOpen(true)}
           onOpenAddLocal={() => setAddLocalOpen(true)}
+          onDeletePlaylist={requestDeletePlaylist}
         />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -1463,6 +1597,7 @@ export default function App() {
                 recentIds={recentIds}
                 likedTrackIds={likedTrackIds}
                 followedArtists={loadFollowedArtistsFromStorage()}
+                playCounts={playCounts}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 liveStatus={liveStatus}
@@ -1481,6 +1616,9 @@ export default function App() {
               <ExploreView
                 tracks={tracks}
                 playlists={playlists}
+                recentIds={recentIds}
+                followedArtists={loadFollowedArtistsFromStorage()}
+                playCounts={playCounts}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 likedTrackIds={likedTrackIds}
@@ -1588,8 +1726,10 @@ export default function App() {
                 onReorderTrack={handleReorderPlaylistTrack}
                 onUpdatePlaylist={handleUpdatePlaylist}
                 onRemoveTrack={handleRemovePlaylistTrack}
-                onDeletePlaylist={handleDeletePlaylist}
+                onDeletePlaylist={requestDeletePlaylist}
                 onExportCsv={handleExportCsv}
+                autoMatchProgress={autoMatchProgress}
+                onAutoMatchTracks={(targets) => void handleAutoMatchAll(targets)}
               />
             )}
 
@@ -1641,7 +1781,7 @@ export default function App() {
         {rightPanelOpen && (
           <>
             <div
-              className="fixed inset-x-0 top-0 bottom-[84px] z-30 bg-black/55 backdrop-blur-[2px] xl:hidden"
+              className="fixed inset-x-0 top-0 bottom-[84px] z-30 bg-black/50 md:hidden"
               aria-hidden="true"
               onClick={() => setRightPanelOpen(false)}
             />
@@ -1654,6 +1794,9 @@ export default function App() {
               recentTracks={recentTracks}
               queueContextLabel={queueContextLabel}
               smartShuffle={smartShuffle}
+              isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
+              onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
+              onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
               onTabChange={setRightPanelTab}
               onClose={() => setRightPanelOpen(false)}
               onSeek={handleSeek}
@@ -1815,14 +1958,40 @@ export default function App() {
         />
       )}
 
+      {deletePlaylistTarget && (
+        <DeletePlaylistModal
+          playlist={deletePlaylistTarget}
+          onConfirm={handleDeletePlaylist}
+          onClose={() => setDeletePlaylistTarget(null)}
+        />
+      )}
+
       {/* Subtle Action Toast */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-[102px] left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#303038] bg-[#1b1b21] px-4 py-2 text-[12.5px] font-medium text-[#FCFCFC] shadow-xl"
+          className={`fixed bottom-[102px] left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-[#303038] bg-[#1b1b21] px-4 py-2 text-[12.5px] font-medium text-[#FCFCFC] shadow-xl ${
+            toastAction ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
         >
-          {toast}
+          <span>{toast}</span>
+          {toastAction && (
+            <button
+              type="button"
+              onClick={() => {
+                toastAction.onClick();
+                if (toastTimerRef.current !== null) {
+                  window.clearTimeout(toastTimerRef.current);
+                }
+                setToast(null);
+                setToastAction(null);
+              }}
+              className="rounded-full bg-[#D01840]/20 px-2.5 py-0.5 text-[11.5px] font-semibold text-[#F06078] transition-colors hover:bg-[#D01840] hover:text-[#FCFCFC]"
+            >
+              {toastAction.label}
+            </button>
+          )}
         </div>
       )}
     </div>

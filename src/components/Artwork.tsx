@@ -42,15 +42,24 @@ function buildArtworkCandidates(
       push(smaller);
     }
 
-    // If a YouTube maxres/sd thumbnail fails, fall back cleanly to hqdefault
+    // For YouTube thumbnails, prefer crisp black-bar-free 16:9 variants before falling back to 4:3 hqdefault
     const ytMatch = raw.match(/^(https:\/\/i\.ytimg\.com\/vi\/[^/]+)\/(?:maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg/i);
     if (ytMatch) {
+      candidates.length = 0;
+      push(`${ytMatch[1]}/maxresdefault.jpg`);
+      push(`${ytMatch[1]}/mqdefault.jpg`);
       push(`${ytMatch[1]}/hqdefault.jpg`);
+      push(raw);
     }
   }
 
   push(fallbackImageUrl);
   return candidates;
+}
+
+function isLetterboxedYouTubeThumb(url?: string): boolean {
+  if (!url) return false;
+  return /i\.ytimg\.com\/vi\/[^/]+\/(?:hqdefault|sddefault|default)\.jpg/i.test(url);
 }
 
 /**
@@ -105,78 +114,30 @@ export function Artwork({
       role={activeSrc ? undefined : 'img'}
       aria-label={activeSrc ? undefined : alt}
     >
-      {/* Instant geometric sleeve (shown immediately while raster cover decodes or if unavailable) */}
-      <svg
-        viewBox="0 0 100 100"
-        className={`h-full w-full transition-opacity duration-200 ${loaded ? 'opacity-0' : 'opacity-95'}`}
-        preserveAspectRatio="xMidYMid slice"
+      {/* Minimal obsidian fallback sleeve (quiet, non-distracting when no official image is available) */}
+      <div
+        className={`flex h-full w-full items-center justify-center transition-opacity duration-200 ${
+          loaded ? 'opacity-0' : 'opacity-100'
+        }`}
+        style={{
+          background: `radial-gradient(circle at 32% 28%, ${c2} 0%, ${c1} 68%, #09090d 100%)`,
+        }}
         aria-hidden="true"
       >
-        {artwork.motif === 'rings' && (
-          <>
-            <circle cx="50" cy="50" r="38" fill="none" stroke={c3} strokeOpacity="0.3" strokeWidth="1.3" />
-            <circle cx="50" cy="50" r="27" fill="none" stroke={c3} strokeOpacity="0.48" strokeWidth="1.3" />
-            <circle cx="50" cy="50" r="16" fill="none" stroke={c3} strokeOpacity="0.68" strokeWidth="1.4" />
-            <circle cx="50" cy="50" r="5" fill={c3} fillOpacity="0.9" />
-          </>
-        )}
-        {artwork.motif === 'waves' && (
-          <>
-            <path d="M-5 65 Q 25 38, 50 58 T 105 52" fill="none" stroke={c3} strokeOpacity="0.72" strokeWidth="1.8" />
-            <path d="M-5 74 Q 25 48, 50 66 T 105 62" fill="none" stroke={c3} strokeOpacity="0.42" strokeWidth="1.5" />
-            <path d="M-5 54 Q 28 28, 52 46 T 105 40" fill="none" stroke={c3} strokeOpacity="0.28" strokeWidth="1.2" />
-          </>
-        )}
-        {artwork.motif === 'horizon' && (
-          <>
-            <rect x="0" y="58" width="100" height="42" fill={c1} fillOpacity="0.78" />
-            <line x1="0" y1="58" x2="100" y2="58" stroke={c3} strokeOpacity="0.8" strokeWidth="1.6" />
-            <circle cx="50" cy="58" r="22" fill={c3} fillOpacity="0.18" />
-            <circle cx="50" cy="58" r="10" fill={c3} fillOpacity="0.45" />
-          </>
-        )}
-        {artwork.motif === 'grid' && (
-          <>
-            <line x1="20" y1="0" x2="20" y2="100" stroke={c3} strokeOpacity="0.22" strokeWidth="1" />
-            <line x1="50" y1="0" x2="50" y2="100" stroke={c3} strokeOpacity="0.34" strokeWidth="1" />
-            <line x1="80" y1="0" x2="80" y2="100" stroke={c3} strokeOpacity="0.22" strokeWidth="1" />
-            <line x1="0" y1="25" x2="100" y2="25" stroke={c3} strokeOpacity="0.22" strokeWidth="1" />
-            <line x1="0" y1="55" x2="100" y2="55" stroke={c3} strokeOpacity="0.34" strokeWidth="1" />
-            <line x1="0" y1="80" x2="100" y2="80" stroke={c3} strokeOpacity="0.2" strokeWidth="1" />
-            <rect x="35" y="40" width="30" height="30" rx="3" fill={c3} fillOpacity="0.28" stroke={c3} strokeOpacity="0.72" strokeWidth="1.2" />
-          </>
-        )}
-        {artwork.motif === 'bars' && (
-          <>
-            {[22, 34, 46, 58, 70, 82].map((x, idx) => {
-              const h = [26, 48, 34, 60, 40, 28][idx];
-              return (
-                <rect
-                  key={x}
-                  x={x - 3}
-                  y={84 - h}
-                  width="6"
-                  height={h}
-                  rx="2"
-                  fill={c3}
-                  fillOpacity={0.3 + idx * 0.08}
-                />
-              );
-            })}
-          </>
-        )}
-        {artwork.motif === 'prism' && (
-          <>
-            <polygon points="50,14 84,78 16,78" fill="none" stroke={c3} strokeOpacity="0.75" strokeWidth="1.6" />
-            <polygon points="50,28 72,70 28,70" fill={c3} fillOpacity="0.18" />
-            <line x1="50" y1="14" x2="50" y2="78" stroke={c3} strokeOpacity="0.38" strokeWidth="1" />
-          </>
-        )}
-      </svg>
+        <svg
+          viewBox="0 0 100 100"
+          className="h-full w-full opacity-45"
+          preserveAspectRatio="xMidYMid slice"
+        >
+          <circle cx="50" cy="50" r="36" fill="none" stroke={c3} strokeOpacity="0.18" strokeWidth="1" />
+          <circle cx="50" cy="50" r="24" fill="none" stroke={c3} strokeOpacity="0.14" strokeWidth="1" />
+          <circle cx="50" cy="50" r="10" fill={c3} fillOpacity="0.08" />
+        </svg>
+      </div>
 
       {!loaded && !activeSrc && (
         <span
-          className="pointer-events-none absolute inset-0 flex items-center justify-center font-display text-[clamp(11px,32%,26px)] font-bold tracking-tight text-[#FCFCFC]/85 drop-shadow-sm"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center font-display text-[clamp(11px,28%,22px)] font-semibold tracking-wide text-[#FCFCFC]/65"
           aria-hidden="true"
         >
           {monogram}
@@ -202,8 +163,8 @@ export function Artwork({
             }
           }}
           className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
-            loaded ? 'opacity-100' : 'opacity-0'
-          }`}
+            isLetterboxedYouTubeThumb(activeSrc) ? 'scale-[1.38]' : ''
+          } ${loaded ? 'opacity-100' : 'opacity-0'}`}
         />
       )}
     </div>

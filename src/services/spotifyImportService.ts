@@ -298,6 +298,21 @@ async function lookupCandidatesForRow(
         return Array.from(candidates.values());
       }
     }
+    // Retry with "official audio" when the raw query surfaces shorts, live clips, or covers
+    if (!signal?.aborted) {
+      const ytAudioRes = await youtubeService.searchTracks(`${query} official audio`, 6, signal);
+      if (ytAudioRes.tracks.length > 0) {
+        for (const t of ytAudioRes.tracks) {
+          if (t.playable) candidates.set(t.id, t);
+        }
+        const ytAudioHit = matchRowToCatalog(row, Array.from(candidates.values()), {
+          includeExtendedSources: true,
+        });
+        if (ytAudioHit.matchedTrack) {
+          return Array.from(candidates.values());
+        }
+      }
+    }
   } catch {
     // Fall through to open full-stream sources
   }
@@ -406,11 +421,19 @@ export async function importFromSpotifyUrl(
     };
   }
 
-  // Initial instant pass against already-loaded playable sources (including YouTube & Audius)
+  // Initial instant pass against already-loaded FULL playable sources (never short-circuit on 30s previews)
+  const isFullPlayable = (t: Track): boolean =>
+    t.playable &&
+    !t.isPreview &&
+    t.source !== 'deezer' &&
+    t.source !== 'preview' &&
+    t.source !== 'radio' &&
+    t.source !== 'imported';
+
   const unmatchedRows: ExportifyRow[] = [];
   for (const row of metadata.tracks) {
     const localMatch = matchRowToCatalog(row, catalog, { includeExtendedSources: true });
-    if (!localMatch.matchedTrack) {
+    if (!localMatch.matchedTrack || !isFullPlayable(localMatch.matchedTrack)) {
       unmatchedRows.push(row);
     }
   }

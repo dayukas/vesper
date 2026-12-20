@@ -256,7 +256,9 @@ export function createMockMusicService(): MusicService {
       if (parsed.rows.length === 0) {
         return { preview: null, error: 'No valid tracks found in this CSV.' };
       }
-      const preview = buildImportPreview(playlistName, parsed.rows, parsed.skippedRows, catalog);
+      const preview = buildImportPreview(playlistName, parsed.rows, parsed.skippedRows, catalog, {
+        includeExtendedSources: true,
+      });
       return { preview };
     },
 
