@@ -481,6 +481,13 @@ export function ArtistView({
                               alt={track.album}
                               sizeClass="w-10 h-10 shrink-0"
                               roundedClass="rounded"
+                              priority={idx < 5}
+                              targetPx={240}
+                              fallbackImageUrl={
+                                track.youtubeVideoId
+                                  ? `https://i.ytimg.com/vi/${track.youtubeVideoId}/hqdefault.jpg`
+                                  : undefined
+                              }
                             />
                             <div className="min-w-0 flex-1">
                               <p

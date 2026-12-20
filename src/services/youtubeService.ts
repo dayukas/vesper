@@ -93,9 +93,17 @@ export interface YouTubeServiceResult {
   error?: string;
 }
 
+export interface SimilarTracksParams {
+  videoId?: string;
+  artist?: string;
+  title?: string;
+  limit?: number;
+}
+
 export interface YouTubeService {
   searchTracks(query: string, limit?: number, signal?: AbortSignal): Promise<YouTubeServiceResult>;
   fetchTrendingMusic(limit?: number, signal?: AbortSignal): Promise<YouTubeServiceResult>;
+  fetchSimilarTracks(params: SimilarTracksParams, signal?: AbortSignal): Promise<YouTubeServiceResult>;
   clearCache(): void;
 }
 
@@ -157,6 +165,49 @@ export function createYouTubeService(): YouTubeService {
           error: typeof data.error === 'string' ? data.error : undefined,
         };
         if (result.online && result.configured && result.tracks.length > 0) {
+          writeCache(cacheKey, result);
+        }
+        return result;
+      } catch {
+        return { tracks: [], configured: true, online: false };
+      }
+    },
+
+    async fetchSimilarTracks(
+      { videoId, artist = '', title = '', limit = 12 }: SimilarTracksParams,
+      signal?: AbortSignal
+    ): Promise<YouTubeServiceResult> {
+      const cleanId = videoId?.trim() || '';
+      const cleanArtist = artist.trim();
+      const cleanTitle = title.trim();
+      if (!cleanId && !cleanArtist && !cleanTitle) {
+        return { tracks: [], configured: true, online: true };
+      }
+
+      const cacheKey = cleanId
+        ? `yt:sim:${cleanId}:${limit}`
+        : `yt:sim:q:${normalizeText(cleanArtist)}:${normalizeText(cleanTitle)}:${limit}`;
+      const cached = readCache<YouTubeServiceResult>(cacheKey);
+      if (cached) return { ...cached, cached: true };
+
+      try {
+        const params = new URLSearchParams({ limit: String(limit) });
+        if (cleanId) params.set('videoId', cleanId);
+        if (cleanArtist) params.set('artist', cleanArtist);
+        if (cleanTitle) params.set('title', cleanTitle);
+        const res = await fetch(`/api/youtube/similar?${params.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        const data = (await res.json()) as Partial<YouTubeServiceResult>;
+        const result: YouTubeServiceResult = {
+          tracks: Array.isArray(data.tracks) ? data.tracks : [],
+          configured: true,
+          online: res.ok && data.online !== false,
+          cached: Boolean(data.cached),
+          error: typeof data.error === 'string' ? data.error : undefined,
+        };
+        if (result.online && result.tracks.length > 0) {
           writeCache(cacheKey, result);
         }
         return result;

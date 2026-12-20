@@ -97,3 +97,94 @@ export function formatCount(count: number): string {
   if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
   return Math.floor(count).toLocaleString('en-US');
 }
+
+/**
+ * Upgrade small CDN thumbnail URLs (YouTube Music, iTunes, Deezer) to crisp square covers.
+ * Preserves the original URL if it does not match a known safe CDN pattern.
+ */
+export function upgradeArtworkUrl(rawUrl?: string, targetPx = 544): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('https://')) return trimmed;
+
+  const size = Math.min(1000, Math.max(120, Math.round(targetPx)));
+
+  // YouTube Music / Google user content square thumbnails (=w60-h60, =w120-h120, =s120)
+  if (/^https:\/\/(?:yt3|lh3)\.googleusercontent\.com\//i.test(trimmed)) {
+    if (/=w\d+-h\d+/i.test(trimmed)) {
+      return trimmed.replace(/=w\d+-h\d+([^&]*)$/i, `=w${size}-h${size}$1`);
+    }
+    if (/=s\d+/i.test(trimmed)) {
+      return trimmed.replace(/=s\d+([^&]*)$/i, `=s${size}$1`);
+    }
+  }
+
+  // Apple / iTunes album art (60x60bb / 100x100bb -> 500x500bb)
+  if (/^https:\/\/is\d+-ssl\.mzstatic\.com\//i.test(trimmed)) {
+    return trimmed.replace(/\/\d+x\d+bb(\.[a-z]+)$/i, `/${size}x${size}bb$1`);
+  }
+
+  // Deezer CDN covers (56x56 / 250x250 -> 500x500)
+  if (/^https:\/\/(?:e-cdns-images|cdn-images)\.dzcdn\.net\//i.test(trimmed)) {
+    return trimmed.replace(/\/\d+x\d+-000000-/i, `/${size}x${size}-000000-`);
+  }
+
+  // YouTube video thumbnails: avoid tiny default.jpg
+  if (/^https:\/\/i\.ytimg\.com\/vi\/[^/]+\/default\.jpg/i.test(trimmed)) {
+    return trimmed.replace(/\/default\.jpg/i, '/hqdefault.jpg');
+  }
+
+  return trimmed;
+}
+
+/**
+ * Strip ugly upload noise from track titles (e.g. "[Official Video]", "(Lyrics)", "| HQ")
+ * while keeping meaningful edition tags like "(Remix)", "(Live)", or "(feat. ...)".
+ */
+export function formatDisplayTitle(rawTitle: string, artist?: string): string {
+  if (!rawTitle) return 'Untitled Track';
+  let cleaned = rawTitle
+    // Drop trailing pipe metadata ("Song Name | Official Video | Album")
+    .replace(/\s*\|\s*(?:official|lyrics?|audio|video|hd|hq|4k|8k|visualizer|music\s*video|full\s*song|topic).*$/i, '')
+    // Strip common upload noise in parens or brackets
+    .replace(
+      /\s*[\(\[]\s*(?:official\s*(?:music\s*|lyric(?:s)?\s*|hd\s*|4k\s*|audio\s*)?(?:video|audio|visualizer|mv|m\/v|version)|lyric(?:s)?\s*(?:video)?|audio\s*(?:only)?|full\s*(?:audio|song|track|album)|music\s*video|visualizer|hd|4k|hq|8k|explicit|clean\s*audio|prod\.?\s*(?:by\s+)?[^\)\]]+|out\s*now|free\s*download)\s*[\)\]]/gi,
+      ''
+    )
+    // Strip bare trailing "- Official Video" / "- Lyrics"
+    .replace(/\s+[-—–]\s+(?:official\s*(?:music\s*)?(?:video|audio)|lyric(?:s)?\s*video|visualizer|audio|mv)\s*$/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  // Remove redundant leading "Artist - " prefix when artist matches
+  if (artist) {
+    const cleanArtist = formatDisplayArtist(artist);
+    const dashMatch = cleaned.match(/^([^—–-]+?)\s+[—–-]\s+(.+)$/);
+    if (dashMatch && cleanArtist) {
+      const left = dashMatch[1].trim().toLowerCase();
+      const right = dashMatch[2].trim();
+      if (right.length >= 2 && (left === cleanArtist.toLowerCase() || cleanArtist.toLowerCase().includes(left))) {
+        cleaned = right;
+      }
+    }
+  }
+
+  return cleaned || rawTitle.trim();
+}
+
+/** Clean channel suffixes like "- Topic", "VEVO", or "Official" from artist names. */
+export function formatDisplayArtist(rawArtist: string): string {
+  if (!rawArtist) return 'Unknown Artist';
+  const cleaned = rawArtist
+    .replace(/\s*[-—–]\s*Topic$/i, '')
+    .replace(/\s+VEVO$/i, '')
+    .replace(/VEVO$/i, (m, offset, str) => (offset > 2 && /[a-z0-9]/.test(str[offset - 1]) ? '' : m))
+    .replace(/\s+Official(?:\s+Channel|\s+Music)?$/i, '')
+    .replace(/\s*\|\s*.*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[,\s]+|[,\s]+$/g, '')
+    .trim();
+
+  return cleaned || rawArtist.trim();
+}
+

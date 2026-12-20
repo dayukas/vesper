@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { AlbumSummary, NavRoute, Playlist, Track } from '../types/music';
 import type { UnifiedSearchSnapshot } from '../services/unifiedSearchService';
-import { formatTime } from '../utils/formatters';
+import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
@@ -293,7 +293,7 @@ export function SearchView({
               )}
             </div>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-              {freshReleases.slice(0, 10).map((alb) => (
+              {freshReleases.slice(0, 10).map((alb, idx) => (
                 <button
                   key={alb.id}
                   type="button"
@@ -311,6 +311,7 @@ export function SearchView({
                       alt={alb.title}
                       sizeClass="w-full h-full"
                       roundedClass="rounded-lg"
+                      priority={idx < 5}
                     />
                     <span className="absolute right-2 bottom-2 flex h-9 w-9 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
                       <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
@@ -461,6 +462,7 @@ export function SearchView({
               alt={alb.title}
               sizeClass="w-full h-full"
               roundedClass="rounded-xl"
+              priority
             />
           </div>
           <div className="mt-5 min-w-0 pr-14">
@@ -513,11 +515,12 @@ export function SearchView({
             alt={tr.title}
             sizeClass="w-full h-full"
             roundedClass="rounded-xl"
+            priority
           />
         </div>
         <div className="mt-5 min-w-0 pr-14">
           <h3 className="truncate font-display text-[26px] font-bold leading-tight tracking-tight text-[#FCFCFC]">
-            {tr.title}
+            {formatDisplayTitle(tr.title, tr.artist)}
           </h3>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#9b9ba6]">
             <span className="font-medium text-[#d4d4dc]">
@@ -532,7 +535,7 @@ export function SearchView({
               }}
               className="truncate hover:text-[#FCFCFC] hover:underline"
             >
-              {tr.artist}
+              {formatDisplayArtist(tr.artist)}
             </button>
           </p>
         </div>
@@ -760,6 +763,8 @@ export function SearchView({
                                   alt={track.title}
                                   sizeClass="w-11 h-11"
                                   roundedClass="rounded-md"
+                                  priority
+                                  targetPx={200}
                                 />
                                 <span
                                   className={`absolute inset-0 flex items-center justify-center bg-black/50 text-[#FCFCFC] transition-opacity ${
@@ -780,7 +785,7 @@ export function SearchView({
                                     isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                                   }`}
                                 >
-                                  {track.title}
+                                  {formatDisplayTitle(track.title, track.artist)}
                                 </p>
                                 <div className="mt-0.5 flex items-center gap-2 text-[12px] text-[#858590]">
                                   <button
@@ -791,7 +796,7 @@ export function SearchView({
                                     }}
                                     className="truncate hover:text-[#FCFCFC] hover:underline"
                                   >
-                                    {track.artist}
+                                    {formatDisplayArtist(track.artist)}
                                   </button>
                                   {track.isPreview && (
                                     <span className="shrink-0 text-[10.5px] text-[#F06078]/85">

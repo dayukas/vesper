@@ -236,12 +236,10 @@ export function RightPanel({
                 roundedClass="rounded-xl"
               />
               <p className="mt-4 font-display text-[15px] font-semibold text-[#FCFCFC]">
-                {currentTrack.isLive ? 'Live Radio Broadcast' : 'Instrumental or no synced lyrics'}
+                Instrumental or no synced lyrics
               </p>
               <p className="mt-1.5 max-w-[230px] text-[12.5px] leading-relaxed text-[#707070]">
-                {currentTrack.isLive
-                  ? `${currentTrack.streamFrequency ?? 'Live stream'} · ${currentTrack.formatLabel}`
-                  : 'Time-coded LRC lyrics are not available for this track yet.'}
+                Time-coded LRC lyrics are not available for this track yet.
               </p>
             </div>
           ) : (

@@ -41,7 +41,12 @@ import { audioEngine } from './services/audioEngine';
 import { computeSmartShuffleOrder } from './utils/smartShuffle';
 import { formatCacheSize } from './utils/cacheSharding';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from './utils/accentColor';
-import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './utils/autoplay';
+import {
+  buildAutoplaySeedQueries,
+  filterAndDiversifySimilarTracks,
+  pickNextAutoplayTrack,
+  pickSimilarOnlineTracks,
+} from './utils/autoplay';
 import {
   buildBackupPayload,
   loadFollowedArtistsFromStorage,
@@ -115,7 +120,6 @@ export default function App() {
     youtube: false,
     jamendo: false,
     audius: true,
-    radioBrowser: true,
     deezer: true,
   });
   const lastVideoSizeRef = useRef<'compact' | 'expanded'>('compact');
@@ -370,7 +374,7 @@ export default function App() {
           }
         },
       });
-    }, 180);
+    }, 90);
 
     return () => {
       window.clearTimeout(timer);
@@ -568,6 +572,84 @@ export default function App() {
   }, [currentTrack, isPlaying, currentTimeSec, startEngineForTrack]);
 
   const autoplayBusyRef = useRef(false);
+  const prefetchedSeedIdsRef = useRef<Set<string>>(new Set());
+
+  const fetchSimilarForAutoplay = useCallback(
+    async (seedTrack: Track | null, existingIds: Set<string>, maxCount = 6): Promise<Track[]> => {
+      if (seedTrack && !seedTrack.isLive) {
+        const simRes = await youtubeService.fetchSimilarTracks({
+          videoId: seedTrack.youtubeVideoId,
+          artist: seedTrack.artist,
+          title: seedTrack.title,
+          limit: 16,
+        });
+        if (simRes.tracks.length > 0) {
+          const picks = filterAndDiversifySimilarTracks(seedTrack, simRes.tracks, existingIds, maxCount);
+          if (picks.length > 0) return picks;
+        }
+      }
+
+      // Fallback when automix returns empty: query YouTube Music & Audius by artist/genre
+      const queries = buildAutoplaySeedQueries(seedTrack);
+      const results = await Promise.allSettled([
+        ...queries.map((q) => youtubeService.searchTracks(q, 8)),
+        onlineStreamingService.searchAudiusTracks(queries[0], 6),
+      ]);
+      const onlineCandidates: Track[] = [];
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value.tracks.length > 0) {
+          onlineCandidates.push(...r.value.tracks);
+        }
+      }
+      return pickSimilarOnlineTracks(seedTrack, onlineCandidates, existingIds, maxCount);
+    },
+    []
+  );
+
+  // Seamless Spotify-style prefetch: when Autoplay is on and the current track is the
+  // last item in the queue, quietly load real similar songs ahead of time so there is
+  // zero silence when the song ends or the user clicks Next.
+  useEffect(() => {
+    if (!settings.autoplay || !currentTrack || currentTrack.isLive) return;
+    if (repeatMode === 'one' || repeatMode === 'all') return;
+    const idx = currentTrackId ? queueIds.indexOf(currentTrackId) : -1;
+    const remainingAfter = idx >= 0 ? queueIds.length - 1 - idx : 0;
+    if (remainingAfter > 0) return;
+    if (autoplayBusyRef.current) return;
+    if (prefetchedSeedIdsRef.current.has(currentTrack.id)) return;
+
+    prefetchedSeedIdsRef.current.add(currentTrack.id);
+    if (prefetchedSeedIdsRef.current.size > 40) {
+      const oldest = prefetchedSeedIdsRef.current.values().next().value;
+      if (oldest) prefetchedSeedIdsRef.current.delete(oldest);
+    }
+
+    const seedTrack = currentTrack;
+    const existingIds = new Set([...recentIds, ...queueIds, seedTrack.id]);
+    let cancelled = false;
+
+    fetchSimilarForAutoplay(seedTrack, existingIds, 6).then((picks) => {
+      if (cancelled || picks.length === 0) return;
+      handleAddOnlineTracks(picks);
+      setQueueIds((prev) => {
+        const additions = picks.map((t) => t.id).filter((id) => !prev.includes(id));
+        return additions.length > 0 ? [...prev, ...additions] : prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    settings.autoplay,
+    repeatMode,
+    currentTrack,
+    currentTrackId,
+    queueIds,
+    recentIds,
+    fetchSimilarForAutoplay,
+    handleAddOnlineTracks,
+  ]);
 
   const handleNext = useCallback(() => {
     if (queueTracks.length === 0 && !settings.autoplay) return;
@@ -588,45 +670,45 @@ export default function App() {
       return;
     }
 
-    // Infinite Autoplay when the queue ends
+    // Infinite Autoplay: fetch real similar songs (YouTube Music getUpNext automix) first
     if (settings.autoplay) {
-      const localPick = pickNextAutoplayTrack(currentTrack, tracks, recentIds, queueIds);
-      if (localPick) {
-        setQueueIds((prev) => (prev.includes(localPick.id) ? prev : [...prev, localPick.id]));
-        setQueueContextLabel('Autoplay');
-        setCurrentTrackId(localPick.id);
-        setCurrentTimeSec(0);
-        setIsPlaying(true);
-        startEngineForTrack(localPick, 0);
-        setRecentIds((prev) => [localPick.id, ...prev.filter((id) => id !== localPick.id)].slice(0, 24));
-        return;
-      }
-
       if (!autoplayBusyRef.current) {
         autoplayBusyRef.current = true;
-        const seedQuery = buildAutoplaySeedQuery(currentTrack);
-        onlineStreamingService
-          .searchWithFallback(seedQuery, 8)
-          .then((res) => {
-            const existingIds = new Set([...recentIds, ...queueIds]);
-            const freshPick = res.tracks.find((t) => t.playable && !existingIds.has(t.id)) ?? res.tracks.find((t) => t.playable);
-            if (!freshPick) {
+        const seedTrack = currentTrack;
+        const existingIds = new Set([...recentIds, ...queueIds, ...(seedTrack ? [seedTrack.id] : [])]);
+
+        fetchSimilarForAutoplay(seedTrack, existingIds, 6)
+          .then((picks) => {
+            if (picks.length > 0) {
+              const first = picks[0];
+              handleAddOnlineTracks(picks);
+              setQueueIds((prev) => [...prev, ...picks.map((t) => t.id).filter((id) => !prev.includes(id))]);
+              setQueueContextLabel(seedTrack ? `Similar to ${seedTrack.title}` : 'Autoplay');
+              setCurrentTrackId(first.id);
+              setCurrentTimeSec(0);
+              setIsPlaying(true);
+              startEngineForTrack(first, 0);
+              setRecentIds((prev) => [first.id, ...prev.filter((id) => id !== first.id)].slice(0, 24));
+              showToast(seedTrack ? `Playing similar to ${seedTrack.title}` : 'Autoplay added similar tracks');
+              return;
+            }
+
+            // Offline / empty fallback: pick the closest playable track still in local library
+            const fallbackPick = pickNextAutoplayTrack(seedTrack, tracks, recentIds, queueIds);
+            if (!fallbackPick) {
               youtubePlayerController.pause();
               audioEngine.pause();
               setIsPlaying(false);
               setCurrentTimeSec(0);
               return;
             }
-            const additions = res.tracks.filter((t) => t.playable);
-            handleAddOnlineTracks(additions);
-            setQueueIds((prev) => [...prev, ...additions.map((t) => t.id).filter((id) => !prev.includes(id))]);
+            setQueueIds((prev) => (prev.includes(fallbackPick.id) ? prev : [...prev, fallbackPick.id]));
             setQueueContextLabel('Autoplay');
-            setCurrentTrackId(freshPick.id);
+            setCurrentTrackId(fallbackPick.id);
             setCurrentTimeSec(0);
             setIsPlaying(true);
-            startEngineForTrack(freshPick, 0);
-            setRecentIds((prev) => [freshPick.id, ...prev.filter((id) => id !== freshPick.id)].slice(0, 24));
-            showToast('Autoplay added similar tracks');
+            startEngineForTrack(fallbackPick, 0);
+            setRecentIds((prev) => [fallbackPick.id, ...prev.filter((id) => id !== fallbackPick.id)].slice(0, 24));
           })
           .finally(() => {
             autoplayBusyRef.current = false;
@@ -649,6 +731,7 @@ export default function App() {
     recentIds,
     settings.autoplay,
     startEngineForTrack,
+    fetchSimilarForAutoplay,
     handleAddOnlineTracks,
     showToast,
   ]);
@@ -1074,11 +1157,16 @@ export default function App() {
     showToast(`Exported "${playlist.name}.csv".`);
   };
 
-  const handleConfirmImport = (preview: ImportPreview, matchedNewTracks: Track[] = []) => {
+  const handleConfirmImport = (
+    preview: ImportPreview,
+    matchedNewTracks: Track[] = [],
+    options?: { autoPlay?: boolean; startTrackId?: string }
+  ) => {
     const existingIds = new Set(tracks.map((t) => t.id));
     const additions = matchedNewTracks.filter((t) => !existingIds.has(t.id));
     const baseTracks = additions.length > 0 ? [...tracks, ...additions] : tracks;
     const { playlist, newTracks } = musicService.materializeImport(preview, baseTracks);
+    const mergedAll = [...baseTracks, ...newTracks];
     if (additions.length > 0 || newTracks.length > 0) {
       setTracks((prev) => {
         const seen = new Set(prev.map((t) => t.id));
@@ -1089,6 +1177,24 @@ export default function App() {
     setPlaylists((prev) => [playlist, ...prev]);
     setImportModalTab(null);
     navigate({ view: 'playlist', playlistId: playlist.id });
+
+    if (options?.autoPlay) {
+      const byId = new Map(mergedAll.map((t) => [t.id, t]));
+      const playablePlaylistTracks = playlist.trackIds
+        .map((id) => byId.get(id))
+        .filter((t): t is Track => Boolean(t && t.playable));
+      const startTrack =
+        (options.startTrackId ? playablePlaylistTracks.find((t) => t.id === options.startTrackId) : undefined) ??
+        playablePlaylistTracks[0];
+      if (startTrack) {
+        playTrack(startTrack, playablePlaylistTracks, playlist.name);
+        showToast(
+          `Playing "${startTrack.title}" (${preview.matchedCount} of ${preview.totalRows} matched).`
+        );
+        return;
+      }
+    }
+
     showToast(
       `Imported "${playlist.name}" (${preview.matchedCount} matched, ${preview.unmatchedCount} unmatched).`
     );
@@ -1341,14 +1447,11 @@ export default function App() {
             searchQuery={searchQuery}
             canGoBack={historyIndex > 0}
             canGoForward={historyIndex < history.length - 1}
-            rightPanelOpen={rightPanelOpen}
-            rightPanelTab={rightPanelTab}
             onGoBack={goBack}
             onGoForward={goForward}
             onSearchChange={handleSearchChange}
             onSearchSubmit={handleSearchSubmit}
             onSearchFocus={handleSearchFocus}
-            onToggleRightPanel={handleToggleRightPanel}
             onOpenAddLocal={() => setAddLocalOpen(true)}
           />
 
@@ -1359,11 +1462,13 @@ export default function App() {
                 playlists={playlists}
                 recentIds={recentIds}
                 likedTrackIds={likedTrackIds}
+                followedArtists={loadFollowedArtistsFromStorage()}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 liveStatus={liveStatus}
                 autoMatchProgress={autoMatchProgress}
                 onAutoMatchAll={handleAutoMatchAll}
+                onAddOnlineTracks={handleAddOnlineTracks}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
                 onSmartShufflePlay={handleSmartShufflePlay}
@@ -1665,7 +1770,11 @@ export default function App() {
         <ImportCsvModal
           catalog={tracks}
           initialTab={importModalTab}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
           previewFn={musicService.previewExportifyImport}
+          onPreviewPlay={playTrack}
+          onTogglePlay={handleTogglePlay}
           onConfirmImport={handleConfirmImport}
           onClose={() => setImportModalTab(null)}
         />

@@ -3,25 +3,19 @@ import {
   ChevronLeft,
   ChevronRight,
   FolderPlus,
-  ListMusic,
-  Mic2,
   Search,
   X,
 } from 'lucide-react';
-import type { RightPanelTab } from '../types/music';
 
 interface TopBarProps {
   searchQuery: string;
   canGoBack: boolean;
   canGoForward: boolean;
-  rightPanelOpen: boolean;
-  rightPanelTab: RightPanelTab;
   onGoBack: () => void;
   onGoForward: () => void;
   onSearchChange: (q: string) => void;
   onSearchSubmit: (q: string) => void;
   onSearchFocus?: () => void;
-  onToggleRightPanel: (tab: RightPanelTab) => void;
   onOpenAddLocal: () => void;
 }
 
@@ -29,14 +23,11 @@ export function TopBar({
   searchQuery,
   canGoBack,
   canGoForward,
-  rightPanelOpen,
-  rightPanelTab,
   onGoBack,
   onGoForward,
   onSearchChange,
   onSearchSubmit,
   onSearchFocus,
-  onToggleRightPanel,
   onOpenAddLocal,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -82,7 +73,7 @@ export function TopBar({
             e.preventDefault();
             onSearchSubmit(searchQuery);
           }}
-          className="relative min-w-[150px] max-w-[460px] flex-1"
+          className="relative min-w-[150px] max-w-[520px] flex-1"
           role="search"
         >
           <label htmlFor="vesper-global-search" className="sr-only">
@@ -122,8 +113,8 @@ export function TopBar({
         </form>
       </div>
 
-      {/* Right: Functional Quick Controls */}
-      <div className="flex shrink-0 items-center gap-1.5 lg:gap-2">
+      {/* Right: Add Files (Lyrics & Queue live in the PlayerBar only to avoid duplicate chrome) */}
+      <div className="flex shrink-0 items-center">
         <button
           type="button"
           onClick={onOpenAddLocal}
@@ -131,41 +122,7 @@ export function TopBar({
           className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-white/[0.06] bg-[#1e1e24] px-2.5 text-[13px] font-medium text-[#FCFCFC] transition-all hover:border-white/[0.12] hover:bg-[#282830] whitespace-nowrap lg:px-3.5"
         >
           <FolderPlus className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
-          <span className="hidden lg:inline">Add Files</span>
-        </button>
-
-        <div className="mx-0.5 h-5 w-px bg-white/[0.08] lg:mx-1" aria-hidden="true" />
-
-        <button
-          type="button"
-          onClick={() => onToggleRightPanel('lyrics')}
-          aria-pressed={rightPanelOpen && rightPanelTab === 'lyrics'}
-          aria-label="Toggle lyrics panel"
-          title="Toggle lyrics panel (L)"
-          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-all whitespace-nowrap lg:px-3 ${
-            rightPanelOpen && rightPanelTab === 'lyrics'
-              ? 'border border-[#F06078]/30 bg-[#24161c] text-[#F06078]'
-              : 'border border-transparent text-[#B8B8C0] hover:bg-[#17171d] hover:text-[#FCFCFC]'
-          }`}
-        >
-          <Mic2 className="h-4 w-4" aria-hidden="true" />
-          <span className="hidden xl:inline">Lyrics</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onToggleRightPanel('queue')}
-          aria-pressed={rightPanelOpen && rightPanelTab === 'queue'}
-          aria-label="Toggle queue panel"
-          title="Toggle queue panel (Q)"
-          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-all whitespace-nowrap lg:px-3 ${
-            rightPanelOpen && rightPanelTab === 'queue'
-              ? 'border border-[#F06078]/30 bg-[#24161c] text-[#F06078]'
-              : 'border border-transparent text-[#B8B8C0] hover:bg-[#17171d] hover:text-[#FCFCFC]'
-          }`}
-        >
-          <ListMusic className="h-4 w-4" aria-hidden="true" />
-          <span className="hidden xl:inline">Queue</span>
+          <span className="hidden sm:inline">Add Files</span>
         </button>
       </div>
     </header>

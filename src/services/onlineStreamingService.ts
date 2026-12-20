@@ -7,7 +7,6 @@ import { catalogSearchService } from './catalogSearchService';
 
 const AUDIUS_BASE = 'https://api.audius.co/v1';
 const AUDIUS_APP_NAME = 'vesper';
-const RADIO_BROWSER_BASE = 'https://de1.api.radio-browser.info/json';
 const CACHE_KEY = 'vesper_online_cache_v1';
 const CACHE_TTL_MS = 1000 * 60 * 15; // 15 minutes
 
@@ -105,22 +104,6 @@ interface AudiusPlaylistRaw {
   track_count?: number;
 }
 
-// Radio Browser response shape
-interface RadioBrowserStationRaw {
-  stationuuid: string;
-  name: string;
-  url_resolved?: string;
-  url?: string;
-  favicon?: string;
-  tags?: string;
-  country?: string;
-  countrycode?: string;
-  bitrate?: number;
-  codec?: string;
-  votes?: number;
-  clickcount?: number;
-}
-
 function mapAudiusTrack(raw: AudiusTrackRaw): Track {
   const artworkUrl =
     raw.artwork?.['480x480'] || raw.artwork?.['1000x1000'] || raw.artwork?.['150x150'];
@@ -155,56 +138,6 @@ function mapAudiusTrack(raw: AudiusTrackRaw): Track {
   };
 }
 
-function mapRadioStation(raw: RadioBrowserStationRaw): Track {
-  const stream = raw.url_resolved || raw.url || '';
-  const tags = (raw.tags || '')
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean);
-  const primaryGenre = tags[0]
-    ? tags[0].charAt(0).toUpperCase() + tags[0].slice(1)
-    : 'Radio';
-  const codec = raw.codec ? raw.codec.toUpperCase() : 'MP3';
-  const br = raw.bitrate && raw.bitrate > 0 ? `${raw.bitrate} kbps` : 'Live';
-  const countryLabel = raw.country || raw.countrycode || 'Global';
-
-  return {
-    id: `rad-live-${raw.stationuuid}`,
-    title: raw.name?.trim() || 'Live Radio Station',
-    artist: `${countryLabel} · ${primaryGenre}`,
-    album: 'Radio Browser Live',
-    durationSec: 0,
-    source: 'radio',
-    playable: Boolean(stream),
-    isLive: true,
-    streamUrl: stream,
-    listeners: raw.clickcount ?? raw.votes ?? 0,
-    streamFrequency: raw.countrycode || 'WEB',
-    formatLabel: `Live · ${codec} ${br}`,
-    genre: primaryGenre,
-    country: countryLabel,
-    tags: tags.slice(0, 4),
-    energy: 0.55,
-    plays: raw.clickcount ?? 0,
-    addedAt: new Date().toISOString().slice(0, 10),
-    synthRootHz: 123.47,
-    subtitle: tags.length > 0 ? `Tags: ${tags.slice(0, 4).join(', ')}` : `Live internet radio from ${countryLabel}.`,
-    artwork: {
-      imageUrl: raw.favicon && raw.favicon.startsWith('https://') ? raw.favicon : undefined,
-      palette: ['#1b060b', '#4d0f1d', '#f85038'],
-      motif: deterministicMotif(raw.stationuuid),
-      monogram: (raw.name || 'FM').slice(0, 2).toUpperCase(),
-    },
-  };
-}
-
-export interface RadioSearchParams {
-  query?: string;
-  tag?: string;
-  country?: string;
-  limit?: number;
-}
-
 export type FallbackSource = 'youtube' | 'audius' | 'jamendo' | 'archive' | 'deezer' | 'itunes' | null;
 
 export interface OnlineStreamingService {
@@ -214,10 +147,6 @@ export interface OnlineStreamingService {
     limit?: number,
     signal?: AbortSignal
   ): Promise<{ playlists: Playlist[]; tracks: Track[]; online: boolean }>;
-  searchRadioStations(
-    params?: RadioSearchParams,
-    signal?: AbortSignal
-  ): Promise<{ stations: Track[]; online: boolean }>;
   searchJamendoTracks(
     query: string,
     limit?: number,
@@ -243,7 +172,6 @@ export interface OnlineStreamingService {
  * 4. Internet Archive (free FLAC/OGG/MP3 live concerts & audio via `/api/archive/*`)
  * 5. Deezer Public API (via `/api/deezer/*`, charts, 1000px covers & 30s previews)
  * 6. iTunes Search (fast cover art & 30s preview fallback)
- * - Live Radio: Radio Browser with dynamic `_api._tcp.radio-browser.info` SRV mirror discovery
  *
  * Ready to swap 1:1 with Tauri v2 Rust `invoke(...)` HTTP proxy commands.
  */
@@ -338,67 +266,6 @@ export function createOnlineStreamingService(): OnlineStreamingService {
         return { ...payload, online: true };
       } catch {
         return { playlists: [], tracks: [], online: false };
-      }
-    },
-
-    async searchRadioStations(params: RadioSearchParams = {}, signal?: AbortSignal) {
-      const { query = '', tag = '', country = '', limit = 18 } = params;
-      const cacheKey = `radio:${normalizeText(query)}:${normalizeText(tag)}:${normalizeText(country)}:${limit}`;
-      const cached = readCache<Track[]>(cacheKey);
-      if (cached) return { stations: cached, online: true };
-
-      // 1. Prefer server proxy with dynamic _api._tcp.radio-browser.info SRV mirror discovery
-      try {
-        const proxyParams = new URLSearchParams({ limit: String(limit) });
-        if (query.trim()) proxyParams.set('q', query.trim());
-        if (tag.trim()) proxyParams.set('tag', tag.trim());
-        if (country.trim()) proxyParams.set('country', country.trim());
-        const proxyRes = await fetch(`/api/radio/stations?${proxyParams.toString()}`, {
-          signal,
-          headers: { Accept: 'application/json' },
-        });
-        if (proxyRes.ok) {
-          const json = (await proxyRes.json()) as { stations?: Track[]; online?: boolean };
-          if (Array.isArray(json.stations) && json.stations.length > 0) {
-            writeCache(cacheKey, json.stations);
-            return { stations: json.stations, online: true };
-          }
-        }
-      } catch {
-        // Fall through to direct mirror lookup
-      }
-
-      try {
-        const search = new URLSearchParams({
-          limit: String(limit),
-          hidebroken: 'true',
-          lastcheckok: '1',
-          order: 'clickcount',
-          reverse: 'true',
-        });
-        if (query.trim()) search.set('name', query.trim());
-        if (tag.trim()) search.set('tag', tag.trim());
-        if (country.trim()) search.set('country', country.trim());
-
-        const url = `${RADIO_BROWSER_BASE}/stations/search?${search.toString()}`;
-        const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-        if (!res.ok) throw new Error(`Radio Browser HTTP ${res.status}`);
-        const raw = (await res.json()) as RadioBrowserStationRaw[];
-
-        const stations = raw
-          .filter((s) => s && s.stationuuid && (s.url_resolved || s.url))
-          .sort((a, b) => {
-            const aHttps = (a.url_resolved || a.url || '').startsWith('https://') ? 1 : 0;
-            const bHttps = (b.url_resolved || b.url || '').startsWith('https://') ? 1 : 0;
-            if (aHttps !== bHttps) return bHttps - aHttps;
-            return (b.clickcount ?? 0) - (a.clickcount ?? 0);
-          })
-          .map(mapRadioStation);
-
-        if (stations.length > 0) writeCache(cacheKey, stations);
-        return { stations, online: true };
-      } catch {
-        return { stations: [], online: false };
       }
     },
 

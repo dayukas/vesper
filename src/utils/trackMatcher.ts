@@ -28,8 +28,66 @@ function normalizeIsrc(raw?: string): string {
  *  5. Token Jaccard fuzzy score (strict duration guard ±20s)
  */
 export interface MatchOptions {
-  /** When true, also consider YouTube, Deezer, and preview sources during manual Auto-Match All. */
+  /** When true, also consider YouTube, Deezer, and preview sources (Spotify link import & Auto-Match All). */
   includeExtendedSources?: boolean;
+}
+
+const SOURCE_PRIORITY: Record<Track['source'], number> = {
+  local: 0,
+  youtube: 1,
+  audius: 2,
+  jamendo: 3,
+  ccmixter: 4,
+  openverse: 4,
+  archive: 5,
+  deezer: 6,
+  preview: 7,
+  radio: 99,
+  imported: 99,
+};
+
+const NOISE_VERSION_RE =
+  /\b(karaoke|8d\s*audio|nightcore|slowed|reverb|sped\s*up|instrumental|backing\s*track|tribute|cover|piano\s*tutorial|guitar\s*lesson|drum\s*cover|reaction)\b/i;
+
+function stripEditionSuffixes(raw: string): string {
+  return raw
+    .replace(/\s*\(with\s+[^)]*\)/gi, ' ')
+    .replace(/\s*\[\s*with\s+[^\]]*\]/gi, ' ')
+    .replace(
+      /\s+[-—–]\s+(?:\d{4}\s+)?(?:remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|single\s+version|album\s+version|deluxe(?:\s+edition)?|explicit|clean|mono|stereo|acoustic|live(?:\s+at\s+.*)?|bonus\s+track|original\s+mix|extended\s+mix|from\s+["“].*)$/i,
+      ''
+    )
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function matchNormalize(raw: string): string {
+  return normalizeText(stripEditionSuffixes(raw));
+}
+
+function isImpostorVersion(rowTitle: string, candidateTitle: string, candidateSubtitle?: string): boolean {
+  const rowLower = rowTitle.toLowerCase();
+  const candText = `${candidateTitle} ${candidateSubtitle ?? ''}`;
+  const match = candText.match(NOISE_VERSION_RE);
+  if (!match) return false;
+  // Allow only if the user's source track actually asks for that variant (e.g. "Instrumental")
+  return !rowLower.includes(match[1].toLowerCase().trim());
+}
+
+function isPreviewTrack(t: Track): boolean {
+  return Boolean(t.isPreview || t.source === 'deezer' || t.source === 'preview');
+}
+
+function compareCandidates(a: Track, b: Track, rowDurSec: number): number {
+  const pa = SOURCE_PRIORITY[a.source] ?? 10;
+  const pb = SOURCE_PRIORITY[b.source] ?? 10;
+  if (pa !== pb) return pa - pb;
+  if (rowDurSec > 0) {
+    const da = a.durationSec > 0 ? Math.abs(a.durationSec - rowDurSec) : 9999;
+    const db = b.durationSec > 0 ? Math.abs(b.durationSec - rowDurSec) : 9999;
+    if (da !== db) return da - db;
+  }
+  return (b.plays ?? 0) - (a.plays ?? 0);
 }
 
 export function matchRowToCatalog(
@@ -51,7 +109,7 @@ export function matchRowToCatalog(
   const rowIsrc = normalizeIsrc(row.isrc);
   const rawTitle = row.trackName.toLowerCase().trim();
   const rawArtist = row.artistNames.toLowerCase().trim();
-  const normTitle = normalizeText(row.trackName);
+  const normTitle = matchNormalize(row.trackName);
   const normArtist = normalizeText(row.artistNames.split(',')[0] ?? row.artistNames);
   const rowDurSec = row.durationMs > 0 ? row.durationMs / 1000 : 0;
 
@@ -65,57 +123,86 @@ export function matchRowToCatalog(
 
   // 2. Exact ISRC match (canonical cross-source recording identifier)
   if (rowIsrc.length >= 10) {
-    const isrcMatch = playableCatalog.find((t) => normalizeIsrc(t.isrc) === rowIsrc);
-    if (isrcMatch) {
-      return { row, matchedTrack: isrcMatch, confidence: 1, matchReason: 'isrc' };
+    const isrcMatches = playableCatalog.filter((t) => normalizeIsrc(t.isrc) === rowIsrc);
+    if (isrcMatches.length > 0) {
+      isrcMatches.sort((a, b) => compareCandidates(a, b, rowDurSec));
+      return { row, matchedTrack: isrcMatches[0], confidence: 1, matchReason: 'isrc' };
     }
   }
 
+  const filteredCatalog = options.includeExtendedSources
+    ? playableCatalog.filter((t) => !isImpostorVersion(row.trackName, t.title, t.subtitle))
+    : playableCatalog;
+
   const durationWithin = (candidate: Track, toleranceSec: number): boolean => {
     if (rowDurSec <= 0 || candidate.durationSec <= 0) return true;
-    return Math.abs(candidate.durationSec - rowDurSec) <= toleranceSec;
+    // Official Deezer / iTunes previews are capped at 30s — allow them only as ranked-last fallbacks.
+    if (options.includeExtendedSources && isPreviewTrack(candidate)) return true;
+    // Official YouTube music videos often carry 20–65s of intro/outro credits compared to studio audio.
+    const effectiveTol =
+      options.includeExtendedSources && candidate.source === 'youtube'
+        ? Math.max(toleranceSec, 75)
+        : toleranceSec;
+    return Math.abs(candidate.durationSec - rowDurSec) <= effectiveTol;
   };
 
-  // 3. Exact title + artist match (prefer closest duration within ±15s)
-  const exactMatches = playableCatalog.filter(
+  // 3. Exact title + artist match (prefer full streams, then closest duration)
+  const exactMatches = filteredCatalog.filter(
     (t) =>
       t.title.toLowerCase().trim() === rawTitle &&
       t.artist.toLowerCase().trim() === rawArtist &&
       durationWithin(t, 15)
   );
   if (exactMatches.length > 0) {
-    exactMatches.sort((a, b) => Math.abs(a.durationSec - rowDurSec) - Math.abs(b.durationSec - rowDurSec));
+    exactMatches.sort((a, b) => compareCandidates(a, b, rowDurSec));
     return { row, matchedTrack: exactMatches[0], confidence: 0.99, matchReason: 'exact' };
   }
 
-  // 4. Normalized title + primary artist match (reject wild duration mismatches like 14-min DJ mixes)
-  const normMatches = playableCatalog.filter((t) => {
-    const tTitle = normalizeText(t.title);
+  // 4. Normalized title + primary artist match (handles "(feat. ...)", "- Remastered", etc.)
+  const normMatches = filteredCatalog.filter((t) => {
+    const tTitle = matchNormalize(t.title);
     const tArtist = normalizeText(t.artist.split(',')[0] ?? t.artist);
-    return tTitle === normTitle && tArtist === normArtist && durationWithin(t, 12);
+    const artistOk =
+      tArtist === normArtist ||
+      (normArtist.length >= 3 && (tArtist.includes(normArtist) || normArtist.includes(tArtist)));
+    return tTitle === normTitle && artistOk && durationWithin(t, 12);
   });
   if (normMatches.length > 0) {
-    normMatches.sort((a, b) => Math.abs(a.durationSec - rowDurSec) - Math.abs(b.durationSec - rowDurSec));
+    normMatches.sort((a, b) => compareCandidates(a, b, rowDurSec));
     return { row, matchedTrack: normMatches[0], confidence: 0.92, matchReason: 'normalized' };
   }
 
-  // 5. Token Jaccard fuzzy score with strict duration tolerance (±20s)
+  // 5. Token Jaccard fuzzy score with source-priority tie breaking
   let bestTrack: Track | null = null;
   let bestScore = 0;
 
-  for (const candidate of playableCatalog) {
+  for (const candidate of filteredCatalog) {
     if (!durationWithin(candidate, 20)) continue;
-    const tTitle = normalizeText(candidate.title);
+    const tTitle = matchNormalize(candidate.title);
     const tArtist = normalizeText(candidate.artist);
     const titleScore = tokenJaccard(normTitle, tTitle);
     const artistScore = tokenJaccard(normArtist, tArtist);
-    const durDiff = rowDurSec > 0 && candidate.durationSec > 0 ? Math.abs(candidate.durationSec - rowDurSec) : 999;
-    const durBonus = durDiff <= 2 ? 0.14 : durDiff <= 5 ? 0.09 : durDiff <= 12 ? 0.03 : 0;
+    const preview = isPreviewTrack(candidate);
+    const durDiff =
+      !preview && rowDurSec > 0 && candidate.durationSec > 0
+        ? Math.abs(candidate.durationSec - rowDurSec)
+        : 999;
+    const durBonus = durDiff <= 2 ? 0.14 : durDiff <= 5 ? 0.09 : durDiff <= 15 ? 0.04 : 0;
+    const sourceBonus = options.includeExtendedSources
+      ? Math.max(0, (6 - (SOURCE_PRIORITY[candidate.source] ?? 6)) * 0.015)
+      : 0;
 
-    const score = titleScore * 0.6 + artistScore * 0.32 + durBonus;
-    if (titleScore >= 0.5 && artistScore >= 0.5 && score > bestScore) {
-      bestScore = score;
-      bestTrack = candidate;
+    const score = titleScore * 0.6 + artistScore * 0.32 + durBonus + sourceBonus;
+    if (titleScore >= 0.5 && artistScore >= 0.5) {
+      const betterScore = score > bestScore + 0.001;
+      const tiedBetterSource =
+        Math.abs(score - bestScore) <= 0.001 &&
+        bestTrack !== null &&
+        compareCandidates(candidate, bestTrack, rowDurSec) < 0;
+      if (betterScore || tiedBetterSource) {
+        bestScore = score;
+        bestTrack = candidate;
+      }
     }
   }
 
@@ -138,9 +225,10 @@ export function buildImportPreview(
   playlistName: string,
   rows: ExportifyRow[],
   skippedRows: number,
-  catalog: Track[]
+  catalog: Track[],
+  options: MatchOptions = {}
 ): ImportPreview {
-  const results = rows.map((row) => matchRowToCatalog(row, catalog));
+  const results = rows.map((row) => matchRowToCatalog(row, catalog, options));
   const matchedCount = results.filter((r) => r.matchedTrack !== null).length;
   const unmatchedCount = results.length - matchedCount;
 

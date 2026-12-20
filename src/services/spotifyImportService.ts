@@ -2,6 +2,9 @@ import type { ExportifyRow, ImportPreview, Track } from '../types/music';
 import { buildImportPreview, matchRowToCatalog } from '../utils/trackMatcher';
 import { onlineStreamingService } from './onlineStreamingService';
 import { internetArchiveService } from './internetArchiveService';
+import { youtubeService } from './youtubeService';
+import { deezerService } from './deezerService';
+import { catalogSearchService } from './catalogSearchService';
 
 export type SpotifyLinkKind = 'track' | 'album' | 'playlist';
 
@@ -26,6 +29,18 @@ export interface SpotifyMetadataResponse {
   note?: string;
 }
 
+export interface SpotifyImportProgress {
+  phase: 'metadata' | 'matching';
+  done: number;
+  total: number;
+  currentTitle?: string;
+}
+
+export interface SpotifyImportOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: SpotifyImportProgress) => void;
+}
+
 export interface SpotifyLinkImportResult {
   metadata: SpotifyMetadataResponse | null;
   preview: ImportPreview | null;
@@ -37,7 +52,7 @@ export interface SpotifyLinkImportResult {
 const SPOTIFY_ID_RE = /^[A-Za-z0-9]{15,30}$/;
 const SPOTIFY_KINDS = new Set<string>(['track', 'album', 'playlist']);
 const CACHE_TTL_MS = 1000 * 60 * 15;
-const MAX_LIVE_MATCH_ROWS = 8;
+const MAX_LIVE_MATCH_ROWS = 25;
 const LIVE_MATCH_CONCURRENCY = 3;
 
 const metadataCache = new Map<string, { expiresAt: number; data: SpotifyMetadataResponse }>();
@@ -261,18 +276,121 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
+async function lookupCandidatesForRow(
+  row: ExportifyRow,
+  signal?: AbortSignal
+): Promise<Track[]> {
+  const primaryArtist = row.artistNames.split(',')[0]?.trim() || row.artistNames;
+  const query = `${primaryArtist} ${row.trackName}`.trim();
+  const candidates = new Map<string, Track>();
+
+  // 1. YouTube Music first — highest match rate for full-length mainstream songs.
+  try {
+    const ytRes = await youtubeService.searchTracks(query, 6, signal);
+    if (ytRes.tracks.length > 0) {
+      for (const t of ytRes.tracks) {
+        if (t.playable) candidates.set(t.id, t);
+      }
+      const ytHit = matchRowToCatalog(row, Array.from(candidates.values()), {
+        includeExtendedSources: true,
+      });
+      if (ytHit.matchedTrack) {
+        return Array.from(candidates.values());
+      }
+    }
+  } catch {
+    // Fall through to open full-stream sources
+  }
+
+  if (signal?.aborted) return Array.from(candidates.values());
+
+  // 2. Open full-length streams: Audius, Jamendo, and Internet Archive in parallel
+  const [audRes, jamRes, arcTrack] = await Promise.allSettled([
+    onlineStreamingService.searchAudiusTracks(query, 4, signal),
+    onlineStreamingService.searchJamendoTracks(query, 4, signal),
+    searchInternetArchiveTrack(row.trackName, primaryArtist, signal),
+  ]);
+
+  if (audRes.status === 'fulfilled') {
+    for (const t of audRes.value.tracks) {
+      if (t.playable) candidates.set(t.id, t);
+    }
+  }
+  if (jamRes.status === 'fulfilled') {
+    for (const t of jamRes.value.tracks) {
+      if (t.playable) candidates.set(t.id, t);
+    }
+  }
+  if (arcTrack.status === 'fulfilled' && arcTrack.value?.playable) {
+    candidates.set(arcTrack.value.id, arcTrack.value);
+  }
+
+  const fullStreamHit = matchRowToCatalog(row, Array.from(candidates.values()), {
+    includeExtendedSources: true,
+  });
+  if (fullStreamHit.matchedTrack) {
+    return Array.from(candidates.values());
+  }
+
+  if (signal?.aborted) return Array.from(candidates.values());
+
+  // 3. Last-resort official 30s previews (Deezer, then iTunes) so users still get playable audio
+  const [dzrRes, itvRes] = await Promise.allSettled([
+    deezerService.searchTracks(query, 4, signal),
+    catalogSearchService.searchTracks(query, 4, signal),
+  ]);
+
+  if (dzrRes.status === 'fulfilled') {
+    for (const t of dzrRes.value.tracks) {
+      if (t.playable) candidates.set(t.id, t);
+    }
+  }
+  if (itvRes.status === 'fulfilled') {
+    for (const t of itvRes.value.tracks) {
+      if (t.playable) candidates.set(t.id, t);
+    }
+  }
+
+  return Array.from(candidates.values());
+}
+
+/**
+ * Resolve a single Spotify metadata row against live full-stream & preview sources.
+ */
+export async function matchSingleTrack(
+  row: ExportifyRow,
+  catalog: Track[],
+  signal?: AbortSignal
+): Promise<Track | null> {
+  const existingHit = matchRowToCatalog(row, catalog, { includeExtendedSources: true });
+  if (existingHit.matchedTrack) return existingHit.matchedTrack;
+
+  const liveCandidates = await lookupCandidatesForRow(row, signal);
+  const hit = matchRowToCatalog(row, [...catalog, ...liveCandidates], {
+    includeExtendedSources: true,
+  });
+  return hit.matchedTrack;
+}
+
 /**
  * Full "Paste Spotify Link" workflow:
  * 1. Extract public metadata only via /api/spotify/metadata.
- * 2. Match all tracks against the existing legal catalog (Local, Audius, Internet Archive, Jamendo).
- * 3. For the first few unmatched tracks, run bounded live lookups against Audius, Jamendo & Internet Archive.
- * 4. Return a standard ImportPreview ready for Vesper's existing materializeImport().
+ * 2. Match all tracks against the already-loaded library (Local, YouTube, Audius, Jamendo, Archive).
+ * 3. For unmatched tracks (up to 25), cascade YouTube Music -> Audius/Jamendo/Archive -> Deezer/iTunes.
+ * 4. Return a standard ImportPreview with matched playable tracks ready to play immediately.
  */
 export async function importFromSpotifyUrl(
   rawUrl: string,
   catalog: Track[],
-  signal?: AbortSignal
+  signalOrOptions?: AbortSignal | SpotifyImportOptions
 ): Promise<SpotifyLinkImportResult> {
+  const options: SpotifyImportOptions =
+    signalOrOptions && 'aborted' in signalOrOptions
+      ? { signal: signalOrOptions }
+      : signalOrOptions ?? {};
+  const { signal, onProgress } = options;
+
+  onProgress?.({ phase: 'metadata', done: 0, total: 1 });
   const { metadata, error } = await fetchSpotifyMetadata(rawUrl, signal);
   if (error || !metadata) {
     return { metadata: null, preview: null, matchedNewTracks: [], error };
@@ -288,45 +406,58 @@ export async function importFromSpotifyUrl(
     };
   }
 
-  // Initial pass against already-loaded legal sources
+  // Initial instant pass against already-loaded playable sources (including YouTube & Audius)
   const unmatchedRows: ExportifyRow[] = [];
   for (const row of metadata.tracks) {
-    const localMatch = matchRowToCatalog(row, catalog);
+    const localMatch = matchRowToCatalog(row, catalog, { includeExtendedSources: true });
     if (!localMatch.matchedTrack) {
       unmatchedRows.push(row);
     }
   }
 
-  // Bounded live search across enabled legal sources (Audius, Jamendo, Internet Archive)
   const candidatePool = new Map<string, Track>();
   const rowsToLookup = unmatchedRows.slice(0, MAX_LIVE_MATCH_ROWS);
+  let doneCount = 0;
+
+  if (rowsToLookup.length > 0) {
+    onProgress?.({
+      phase: 'matching',
+      done: 0,
+      total: rowsToLookup.length,
+      currentTitle: rowsToLookup[0]?.trackName,
+    });
+  }
 
   await runWithConcurrency(rowsToLookup, LIVE_MATCH_CONCURRENCY, async (row) => {
     if (signal?.aborted) return;
-    const primaryArtist = row.artistNames.split(',')[0]?.trim() || row.artistNames;
-    const query = `${primaryArtist} ${row.trackName}`.trim();
-
-    const [audRes, jamRes, arcTrack] = await Promise.allSettled([
-      onlineStreamingService.searchAudiusTracks(query, 4, signal),
-      onlineStreamingService.searchJamendoTracks(query, 4, signal),
-      searchInternetArchiveTrack(row.trackName, primaryArtist, signal),
-    ]);
-
-    if (audRes.status === 'fulfilled') {
-      for (const t of audRes.value.tracks) candidatePool.set(t.id, t);
+    onProgress?.({
+      phase: 'matching',
+      done: doneCount,
+      total: rowsToLookup.length,
+      currentTitle: row.trackName,
+    });
+    const found = await lookupCandidatesForRow(row, signal);
+    for (const t of found) {
+      candidatePool.set(t.id, t);
     }
-    if (jamRes.status === 'fulfilled') {
-      for (const t of jamRes.value.tracks) candidatePool.set(t.id, t);
-    }
-    if (arcTrack.status === 'fulfilled' && arcTrack.value) {
-      candidatePool.set(arcTrack.value.id, arcTrack.value);
-    }
+    doneCount += 1;
+    onProgress?.({
+      phase: 'matching',
+      done: doneCount,
+      total: rowsToLookup.length,
+      currentTitle: row.trackName,
+    });
   });
 
   const existingIds = new Set(catalog.map((t) => t.id));
-  const mergedCatalog = [...catalog, ...Array.from(candidatePool.values()).filter((t) => !existingIds.has(t.id))];
+  const mergedCatalog = [
+    ...catalog,
+    ...Array.from(candidatePool.values()).filter((t) => !existingIds.has(t.id)),
+  ];
 
-  const preview = buildImportPreview(metadata.name, metadata.tracks, 0, mergedCatalog);
+  const preview = buildImportPreview(metadata.name, metadata.tracks, 0, mergedCatalog, {
+    includeExtendedSources: true,
+  });
   preview.origin = 'spotify_link';
   preview.coverUrl = metadata.coverUrl;
 
@@ -340,7 +471,7 @@ export async function importFromSpotifyUrl(
 
   let note = metadata.note;
   if (!note && unmatchedRows.length > MAX_LIVE_MATCH_ROWS) {
-    note = `Checked live online sources for the first ${MAX_LIVE_MATCH_ROWS} unmatched tracks; all ${metadata.tracks.length} rows were matched against your loaded library. Use Exportify CSV for large playlists with ISRC.`;
+    note = `Matched live streams for the first ${MAX_LIVE_MATCH_ROWS} tracks. Import the playlist and click Auto-Match All to resolve the rest.`;
   }
 
   return {
@@ -355,6 +486,7 @@ export const spotifyImportService = {
   parseSpotifyUrl,
   fetchSpotifyMetadata,
   searchInternetArchiveTrack,
+  matchSingleTrack,
   importFromSpotifyUrl,
   clearCache() {
     metadataCache.clear();

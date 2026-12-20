@@ -167,12 +167,10 @@ export function FullscreenLyricsModal({
           {safeLyrics.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <p className="font-display text-[26px] font-bold text-[#FCFCFC]/90">
-                {currentTrack.isLive ? 'Live Radio Broadcast' : 'Enjoy the music'}
+                Enjoy the music
               </p>
               <p className="mt-2 max-w-md text-[15px] text-[#B8B8C0]">
-                {currentTrack.isLive
-                  ? `${currentTrack.streamFrequency ?? 'On Air'} · ${currentTrack.formatLabel}`
-                  : 'No time-synced lyrics found for this track yet.'}
+                No time-synced lyrics found for this track yet.
               </p>
             </div>
           ) : (

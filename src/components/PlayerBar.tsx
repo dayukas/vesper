@@ -19,7 +19,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { EQSettings, RepeatMode, RightPanelTab, Track } from '../types/music';
-import { formatTime } from '../utils/formatters';
+import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 import { EqualizerPopover } from './EqualizerPopover';
@@ -132,6 +132,13 @@ export function PlayerBar({
                 alt={`${currentTrack.album} cover`}
                 sizeClass="w-[52px] h-[52px]"
                 roundedClass="rounded-lg"
+                priority
+                targetPx={240}
+                fallbackImageUrl={
+                  currentTrack.youtubeVideoId
+                    ? `https://i.ytimg.com/vi/${currentTrack.youtubeVideoId}/hqdefault.jpg`
+                    : undefined
+                }
               />
               {onOpenFullscreenLyrics && (
                 <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
@@ -148,11 +155,11 @@ export function PlayerBar({
                     title={currentTrack.album ? `Open album: ${currentTrack.album}` : 'Open details'}
                     className="block max-w-full truncate text-left font-display text-[14px] font-semibold text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
                   >
-                    {currentTrack.title}
+                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
                   </button>
                 ) : (
                   <p className="truncate font-display text-[14px] font-semibold text-[#FCFCFC]">
-                    {currentTrack.title}
+                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
                   </p>
                 )}
               </div>
@@ -161,22 +168,22 @@ export function PlayerBar({
                   <button
                     type="button"
                     onClick={() => onOpenArtist(currentTrack.artist)}
-                    title={`Open artist: ${currentTrack.artist}`}
+                    title={`Open artist: ${formatDisplayArtist(currentTrack.artist)}`}
                     className="truncate transition-colors hover:text-[#FCFCFC] hover:underline"
                   >
-                    {currentTrack.artist}
+                    {formatDisplayArtist(currentTrack.artist)}
                   </button>
                 ) : (
-                  <span className="truncate">{currentTrack.artist}</span>
+                  <span className="truncate">{formatDisplayArtist(currentTrack.artist)}</span>
                 )}
                 {!currentTrack.isLive && currentTrack.album && onOpenAlbum && (
                   <>
-                    <span className="text-[#5c5c66]" aria-hidden="true">·</span>
+                    <span className="hidden text-[#5c5c66] xl:inline" aria-hidden="true">·</span>
                     <button
                       type="button"
                       onClick={() => onOpenAlbum(currentTrack)}
                       title={`Open album: ${currentTrack.album}`}
-                      className="hidden truncate text-[#8a8a94] transition-colors hover:text-[#FCFCFC] hover:underline md:inline"
+                      className="hidden truncate text-[#8a8a94] transition-colors hover:text-[#FCFCFC] hover:underline xl:inline"
                     >
                       {currentTrack.album}
                     </button>

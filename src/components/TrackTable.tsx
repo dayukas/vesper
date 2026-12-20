@@ -14,7 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Playlist, SortDirection, SortField, Track } from '../types/music';
-import { formatTime } from '../utils/formatters';
+import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 
@@ -240,12 +240,14 @@ export function TrackTable({
                   alt={track.album}
                   sizeClass={`w-9 h-9 shrink-0 ${isUnmatched ? 'opacity-55 grayscale' : ''}`}
                   roundedClass="rounded-md"
+                  priority={index < 8}
+                  targetPx={160}
                 />
                 <div className="min-w-0 flex-1 overflow-hidden">
                   <div className="flex min-w-0 items-center gap-2">
                     {isUnmatched ? (
                       <span className="min-w-0 truncate text-[13.5px] font-medium text-[#B8B8C0]">
-                        {track.title}
+                        {formatDisplayTitle(track.title, track.artist)}
                       </span>
                     ) : (
                       <button
@@ -255,7 +257,7 @@ export function TrackTable({
                           isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                         }`}
                       >
-                        {track.title}
+                        {formatDisplayTitle(track.title, track.artist)}
                       </button>
                     )}
                     {track.featuredTag && (
@@ -264,7 +266,7 @@ export function TrackTable({
                       </span>
                     )}
                   </div>
-                  <p className="truncate text-[12px] text-[#707070]">{track.artist}</p>
+                  <p className="truncate text-[12px] text-[#707070]">{formatDisplayArtist(track.artist)}</p>
                 </div>
               </div>
 
