@@ -1,5 +1,48 @@
-import type { Track } from '../types/music';
+import type { ArtworkVariant, Playlist, Track } from '../types/music';
 import { normalizeText } from './formatters';
+
+export type OfflineSongsFilter = 'all' | 'full' | 'preview' | 'local';
+export type OfflineSortBy = 'recent' | 'title' | 'artist' | 'size' | 'duration';
+
+export interface OfflineStats {
+  totalCount: number;
+  fullCount: number;
+  previewCount: number;
+  localCount: number;
+  totalBytes: number;
+}
+
+export interface OfflinePlaylistGroup {
+  playlist: Playlist;
+  savedCount: number;
+  totalCount: number;
+  totalBytes: number;
+  tracks: Track[];
+}
+
+export interface OfflineArtistGroup {
+  name: string;
+  trackCount: number;
+  totalBytes: number;
+  artwork?: ArtworkVariant;
+  tracks: Track[];
+}
+
+export interface OfflineAlbumGroup {
+  key: string;
+  title: string;
+  artist: string;
+  trackCount: number;
+  totalBytes: number;
+  artwork?: ArtworkVariant;
+  tracks: Track[];
+}
+
+export interface OfflineLibraryGroups {
+  playlists: OfflinePlaylistGroup[];
+  artists: OfflineArtistGroup[];
+  albums: OfflineAlbumGroup[];
+}
 
 export interface PlaylistOfflineSummary {
   totalCount: number;
@@ -66,6 +109,7 @@ export function buildMergedOfflineTrack(existing: Track, saved: Track): Track {
     offlineCached: true,
     offlineSizeBytes: saved.offlineSizeBytes,
     offlineIsPreview: saved.offlineIsPreview,
+    offlineSavedAt: saved.offlineSavedAt ?? existing.offlineSavedAt,
     durationSec:
       saved.durationSec > 35 || upgradedFromPreview
         ? saved.durationSec
@@ -299,4 +343,226 @@ export function rankOfflineAudioCandidates(target: Track, candidates: Track[]): 
       return b.score - a.score;
     })
     .map((s) => s.track);
+}
+
+/**
+ * Validates that a downloaded HTTP Content-Type is plausible audio (or binary stream),
+ * rejecting HTML, JSON, XML, and plain-text error responses.
+ */
+export function isValidAudioContentType(contentType: string): boolean {
+  const ct = String(contentType || '').toLowerCase().split(';')[0].trim();
+  if (!ct) return true; // Missing content-type is checked via magic-byte prefix sniffing
+  if (
+    ct.includes('text/html') ||
+    ct.includes('application/json') ||
+    ct.includes('text/plain') ||
+    ct.includes('application/xml') ||
+    ct.includes('text/xml') ||
+    ct.startsWith('image/')
+  ) {
+    return false;
+  }
+  return (
+    ct.startsWith('audio/') ||
+    ct === 'application/ogg' ||
+    ct === 'application/flac' ||
+    ct === 'application/octet-stream' ||
+    ct === 'binary/octet-stream' ||
+    ct === 'video/mp4'
+  );
+}
+
+/**
+ * Detects HTML, XML, or JSON error payloads returned inside a 200 OK blob body.
+ */
+export function looksLikeNonAudioPayloadStart(prefix: string): boolean {
+  const trimmed = String(prefix || '').replace(/^\uFEFF/, '').trimStart().toLowerCase();
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html') ||
+    trimmed.startsWith('<?xml') ||
+    trimmed.startsWith('<error') ||
+    trimmed.startsWith('{"error"') ||
+    trimmed.startsWith('{"message"') ||
+    trimmed.startsWith('{ "error"')
+  );
+}
+
+/**
+ * Computes summary counts and storage size for offline-available tracks (cached + local files).
+ */
+export function getOfflineStats(tracks: Track[]): OfflineStats {
+  let totalCount = 0;
+  let fullCount = 0;
+  let previewCount = 0;
+  let localCount = 0;
+  let totalBytes = 0;
+
+  for (const t of tracks) {
+    const isLocal = t.source === 'local';
+    const isOffline = Boolean(t.offlineCached || t.blobUrl || isLocal);
+    if (!isOffline) continue;
+    totalCount += 1;
+    totalBytes += t.offlineSizeBytes ?? 0;
+    if (isLocal && !t.offlineCached) {
+      localCount += 1;
+    } else if (isPreviewOnlyTrack(t)) {
+      previewCount += 1;
+    } else {
+      fullCount += 1;
+    }
+  }
+
+  return { totalCount, fullCount, previewCount, localCount, totalBytes };
+}
+
+/**
+ * Groups offline-available tracks into Playlists, Artists, and Albums for organized browsing.
+ */
+export function buildOfflineLibraryGroups(
+  tracks: Track[],
+  playlists: Playlist[]
+): OfflineLibraryGroups {
+  const offlineTracks = tracks.filter((t) => Boolean(t.offlineCached || t.blobUrl || t.source === 'local'));
+  const offlineById = new Map(offlineTracks.map((t) => [t.id, t]));
+
+  const playlistGroups: OfflinePlaylistGroup[] = [];
+  for (const pl of playlists) {
+    const seen = new Set<string>();
+    const savedTracks: Track[] = [];
+    let totalBytes = 0;
+    for (const id of pl.trackIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const hit = offlineById.get(id);
+      if (hit) {
+        savedTracks.push(hit);
+        totalBytes += hit.offlineSizeBytes ?? 0;
+      }
+    }
+    if (savedTracks.length > 0) {
+      playlistGroups.push({
+        playlist: pl,
+        savedCount: savedTracks.length,
+        totalCount: seen.size || pl.trackIds.length,
+        totalBytes,
+        tracks: savedTracks,
+      });
+    }
+  }
+  playlistGroups.sort((a, b) => b.savedCount - a.savedCount || a.playlist.name.localeCompare(b.playlist.name));
+
+  const artistMap = new Map<string, OfflineArtistGroup>();
+  const albumMap = new Map<string, OfflineAlbumGroup>();
+
+  for (const t of offlineTracks) {
+    const primaryArtist = (t.artist || 'Unknown Artist')
+      .split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b)\s*/i)[0]?.trim() || 'Unknown Artist';
+    const artistKey = primaryArtist.toLowerCase();
+    const existingArtist = artistMap.get(artistKey);
+    if (existingArtist) {
+      existingArtist.trackCount += 1;
+      existingArtist.totalBytes += t.offlineSizeBytes ?? 0;
+      existingArtist.tracks.push(t);
+      if (!existingArtist.artwork?.imageUrl && t.artwork?.imageUrl) {
+        existingArtist.artwork = t.artwork;
+      }
+    } else {
+      artistMap.set(artistKey, {
+        name: primaryArtist,
+        trackCount: 1,
+        totalBytes: t.offlineSizeBytes ?? 0,
+        artwork: t.artwork,
+        tracks: [t],
+      });
+    }
+
+    const albumTitle = (t.album || 'Singles').trim() || 'Singles';
+    const albumKey = `${albumTitle.toLowerCase()}::${artistKey}`;
+    const existingAlbum = albumMap.get(albumKey);
+    if (existingAlbum) {
+      existingAlbum.trackCount += 1;
+      existingAlbum.totalBytes += t.offlineSizeBytes ?? 0;
+      existingAlbum.tracks.push(t);
+      if (!existingAlbum.artwork?.imageUrl && t.artwork?.imageUrl) {
+        existingAlbum.artwork = t.artwork;
+      }
+    } else {
+      albumMap.set(albumKey, {
+        key: albumKey,
+        title: albumTitle,
+        artist: primaryArtist,
+        trackCount: 1,
+        totalBytes: t.offlineSizeBytes ?? 0,
+        artwork: t.artwork,
+        tracks: [t],
+      });
+    }
+  }
+
+  const artists = Array.from(artistMap.values()).sort(
+    (a, b) => b.trackCount - a.trackCount || a.name.localeCompare(b.name)
+  );
+  const albums = Array.from(albumMap.values()).sort(
+    (a, b) => b.trackCount - a.trackCount || a.title.localeCompare(b.title)
+  );
+
+  return { playlists: playlistGroups, artists, albums };
+}
+
+/**
+ * Filters and sorts offline-available songs by category (All / Full / Previews / Local),
+ * free-text query, and sort criterion.
+ */
+export function filterAndSortOfflineTracks(
+  tracks: Track[],
+  options: {
+    filter?: OfflineSongsFilter;
+    sortBy?: OfflineSortBy;
+    sortDir?: 'asc' | 'desc';
+    query?: string;
+  } = {}
+): Track[] {
+  const { filter = 'all', sortBy = 'recent', sortDir = sortBy === 'recent' || sortBy === 'size' ? 'desc' : 'asc', query = '' } = options;
+  const q = normalizeText(query);
+
+  const filtered = tracks.filter((t) => {
+    const isLocal = t.source === 'local';
+    if (!t.offlineCached && !t.blobUrl && !isLocal) return false;
+    if (filter === 'local' && !isLocal) return false;
+    if (filter === 'preview' && (isLocal || !isPreviewOnlyTrack(t))) return false;
+    if (filter === 'full' && (isLocal && !t.offlineCached ? true : isPreviewOnlyTrack(t))) return false;
+    if (q && !normalizeText(`${t.title} ${t.artist} ${t.album} ${t.genre} ${t.formatLabel}`).includes(q)) {
+      return false;
+    }
+    return true;
+  });
+
+  const mult = sortDir === 'asc' ? 1 : -1;
+  return [...filtered].sort((a, b) => {
+    switch (sortBy) {
+      case 'recent': {
+        const ta = a.offlineSavedAt || a.addedAt || '';
+        const tb = b.offlineSavedAt || b.addedAt || '';
+        const cmp = ta.localeCompare(tb);
+        return cmp !== 0 ? cmp * mult : a.title.localeCompare(b.title);
+      }
+      case 'size': {
+        const diff = (a.offlineSizeBytes ?? 0) - (b.offlineSizeBytes ?? 0);
+        return diff !== 0 ? diff * mult : a.title.localeCompare(b.title);
+      }
+      case 'duration': {
+        const diff = a.durationSec - b.durationSec;
+        return diff !== 0 ? diff * mult : a.title.localeCompare(b.title);
+      }
+      case 'artist': {
+        const cmp = a.artist.localeCompare(b.artist);
+        return cmp !== 0 ? cmp * mult : a.title.localeCompare(b.title);
+      }
+      case 'title':
+      default:
+        return a.title.localeCompare(b.title) * mult;
+    }
+  });
 }

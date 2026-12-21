@@ -120,6 +120,7 @@ import {
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 import { YouTubeMiniDock } from './components/YouTubeMiniDock';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import type { FailedDownloadItem } from './components/OfflineLibrarySection';
 import {
   PartyDrawer,
   type PartyCreateSourceOptions,
@@ -171,6 +172,7 @@ import {
 import {
   buildMergedOfflineTrack,
   formatBytes,
+  isPreviewOnlyTrack,
   isTrackAvailableOffline,
   type PlaylistDownloadProgress,
   usesExternalYouTubePlayer,
@@ -188,8 +190,6 @@ import {
   savePartyDisplayName,
   shouldResyncPosition,
   trackToPartyTrack,
-  type PartyReaction,
-  type PartyReactionEmoji,
   type PartyRoomState,
   type PartySyncSnapshot,
   type PartyTrack,
@@ -285,7 +285,6 @@ export default function App() {
   const [partyDisplayName, setPartyDisplayName] = useState<string>(() => loadPartyDisplayName());
   const [partyInitialJoinCode, setPartyInitialJoinCode] = useState<string>('');
   const [partyError, setPartyError] = useState<string | null>(null);
-  const [partyReactions, setPartyReactions] = useState<Array<PartyReaction & { leftPct: number }>>([]);
   const [eq, setEq] = useState<EQSettings>(DEFAULT_EQ);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [providerStatus, setProviderStatus] = useState<ProviderStatus>({
@@ -341,7 +340,14 @@ export default function App() {
     (ClearOfflineConfirmTarget & { trackIds?: string[]; playlistId?: string }) | null
   >(null);
   const isOnline = useOnlineStatus();
-  const [downloadingTrackId, setDownloadingTrackId] = useState<string | null>(null);
+  const [activeDownloadIds, setActiveDownloadIds] = useState<Set<string>>(() => new Set());
+  const activeDownloadIdsRef = useRef<Set<string>>(new Set());
+  const downloadingTrackId = useMemo(
+    () => (activeDownloadIds.size > 0 ? Array.from(activeDownloadIds)[0] : null),
+    [activeDownloadIds]
+  );
+  const [failedDownloads, setFailedDownloads] = useState<Record<string, FailedDownloadItem>>({});
+  const [upgradingPreviews, setUpgradingPreviews] = useState(false);
   const [playlistDownloadProgress, setPlaylistDownloadProgress] = useState<PlaylistDownloadProgress>({
     playlistId: null,
     running: false,
@@ -1815,13 +1821,6 @@ export default function App() {
         applyPartyRoomState(room, false);
       },
       onSync: (sync) => applyPartySync(sync),
-      onReaction: (reaction) => {
-        const leftPct = 15 + Math.random() * 70;
-        setPartyReactions((prev) => [...prev.slice(-14), { ...reaction, leftPct }]);
-        window.setTimeout(() => {
-          setPartyReactions((prev) => prev.filter((r) => r.id !== reaction.id));
-        }, 2500);
-      },
       onError: (msg) => {
         setPartyError(msg);
         showToast(msg);
@@ -2105,10 +2104,6 @@ export default function App() {
     if (!room) return;
     const found = room.queue.find((q) => q.id === trackId);
     if (found) partyClient.sendSetTrack(found, 0, true);
-  };
-
-  const handlePartyReaction = (emoji: PartyReactionEmoji) => {
-    partyClient.sendReaction(emoji);
   };
 
   const handlePartySearchTracks = useCallback(
@@ -3426,10 +3421,28 @@ export default function App() {
   }, [showToast]);
 
   // ── Offline Downloads & In-App IndexedDB Storage ─────────────────────────────
+  const markTrackDownloading = useCallback((trackId: string, busy: boolean) => {
+    const next = new Set(activeDownloadIdsRef.current);
+    if (busy) next.add(trackId);
+    else next.delete(trackId);
+    activeDownloadIdsRef.current = next;
+    setActiveDownloadIds(next);
+  }, []);
+
+  const clearFailedDownload = useCallback((trackId: string) => {
+    setFailedDownloads((prev) => {
+      if (!(trackId in prev)) return prev;
+      const next = { ...prev };
+      delete next[trackId];
+      return next;
+    });
+  }, []);
+
   const handleSaveTrackOffline = useCallback(
-    async (track: Track) => {
-      if (downloadingTrackId || playlistDownloadProgress.running) return;
-      setDownloadingTrackId(track.id);
+    async (track: Track, options?: { forceUpgrade?: boolean }) => {
+      if (activeDownloadIdsRef.current.has(track.id)) return;
+      markTrackDownloading(track.id, true);
+      clearFailedDownload(track.id);
       try {
         let targetTrack = track;
         if (!track.playable && track.source === 'imported' && !effectiveOffline) {
@@ -3440,7 +3453,15 @@ export default function App() {
             setTracks((prev) => prev.map((t) => (t.id === track.id ? targetTrack : t)));
           }
         }
-        const saved = await saveTrackOffline(targetTrack);
+        const previousBlobUrl = track.blobUrl;
+        const saved = await saveTrackOffline(targetTrack, options);
+        if (options?.forceUpgrade && previousBlobUrl && previousBlobUrl !== saved.blobUrl && track.source !== 'local') {
+          try {
+            URL.revokeObjectURL(previousBlobUrl);
+          } catch {
+            // Ignore revoke error
+          }
+        }
         setTracks((prev) => {
           let found = false;
           const next = prev.map((t) => {
@@ -3451,17 +3472,28 @@ export default function App() {
           return found ? next : [saved, ...next];
         });
         showToast(
-          `Saved "${saved.title}" offline${
-            saved.offlineSizeBytes ? ` (${formatBytes(saved.offlineSizeBytes)})` : ''
-          }.`
+          options?.forceUpgrade
+            ? `Upgraded "${saved.title}" to full offline audio${
+                saved.offlineSizeBytes ? ` (${formatBytes(saved.offlineSizeBytes)})` : ''
+              }.`
+            : `Saved "${saved.title}" offline${
+                saved.offlineSizeBytes ? ` (${formatBytes(saved.offlineSizeBytes)})` : ''
+              }.`
         );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Could not save track offline.');
+        const message = err instanceof Error ? err.message : 'Could not save track offline.';
+        if (!options?.forceUpgrade) {
+          setFailedDownloads((prev) => ({
+            ...prev,
+            [track.id]: { track, error: message, mode: 'offline', timestamp: Date.now() },
+          }));
+        }
+        showToast(message);
       } finally {
-        setDownloadingTrackId(null);
+        markTrackDownloading(track.id, false);
       }
     },
-    [downloadingTrackId, playlistDownloadProgress.running, effectiveOffline, showToast]
+    [effectiveOffline, showToast, markTrackDownloading, clearFailedDownload]
   );
 
   const handleRemoveOfflineTrack = useCallback(
@@ -3593,19 +3625,82 @@ export default function App() {
 
   const handleDownloadTrackFile = useCallback(
     async (track: Track) => {
-      if (downloadingTrackId) return;
-      setDownloadingTrackId(track.id);
+      if (activeDownloadIdsRef.current.has(track.id)) return;
+      markTrackDownloading(track.id, true);
+      clearFailedDownload(track.id);
       try {
         const { filename } = await downloadTrackFileToDevice(track);
         showToast(`Downloading "${filename}" to your device.`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Download failed for this track.');
+        const message = err instanceof Error ? err.message : 'Download failed for this track.';
+        setFailedDownloads((prev) => ({
+          ...prev,
+          [track.id]: { track, error: message, mode: 'file', timestamp: Date.now() },
+        }));
+        showToast(message);
       } finally {
-        setDownloadingTrackId(null);
+        markTrackDownloading(track.id, false);
       }
     },
-    [downloadingTrackId, showToast]
+    [showToast, markTrackDownloading, clearFailedDownload]
   );
+
+  const handleRetryFailedDownload = useCallback(
+    (item: FailedDownloadItem) => {
+      if (item.mode === 'file') {
+        void handleDownloadTrackFile(item.track);
+      } else {
+        void handleSaveTrackOffline(item.track);
+      }
+    },
+    [handleDownloadTrackFile, handleSaveTrackOffline]
+  );
+
+  const handleClearFailedDownloads = useCallback(() => {
+    setFailedDownloads({});
+  }, []);
+
+  const handleUpgradeAllPreviews = useCallback(async () => {
+    if (upgradingPreviews) return;
+    const targets = tracksRef.current.filter((t) => t.offlineCached && isPreviewOnlyTrack(t));
+    if (targets.length === 0) {
+      showToast('No preview-only offline tracks to upgrade.');
+      return;
+    }
+    setUpgradingPreviews(true);
+    let upgradedCount = 0;
+    try {
+      for (const track of targets) {
+        markTrackDownloading(track.id, true);
+        try {
+          const prevBlob = track.blobUrl;
+          const saved = await saveTrackOffline(track, { forceUpgrade: true });
+          if (prevBlob && prevBlob !== saved.blobUrl && track.source !== 'local') {
+            try {
+              URL.revokeObjectURL(prevBlob);
+            } catch {
+              // Ignore revoke error
+            }
+          }
+          setTracks((prev) =>
+            prev.map((t) => (t.id === saved.id ? buildMergedOfflineTrack(t, saved) : t))
+          );
+          upgradedCount += 1;
+        } catch {
+          // Keep existing 30s preview copy untouched if no full version exists
+        } finally {
+          markTrackDownloading(track.id, false);
+        }
+      }
+      if (upgradedCount > 0) {
+        showToast(`Upgraded ${upgradedCount} of ${targets.length} preview${targets.length === 1 ? '' : 's'} to full offline audio.`);
+      } else {
+        showToast('No full-length open versions found for those previews yet.');
+      }
+    } finally {
+      setUpgradingPreviews(false);
+    }
+  }, [upgradingPreviews, showToast, markTrackDownloading]);
 
   const handleSavePlaylistOffline = useCallback(
     async (playlistTracks: Track[], playlist: Playlist) => {
@@ -3671,10 +3766,11 @@ export default function App() {
           const idx = cursor++;
           const baseTrack = pending[idx];
           const targetTrack = resolvedTrackMap.get(baseTrack.id) ?? baseTrack;
-          setDownloadingTrackId(targetTrack.id);
+          markTrackDownloading(targetTrack.id, true);
           try {
             const saved = await saveTrackOffline(targetTrack);
             savedCount += 1;
+            clearFailedDownload(saved.id);
             setTracks((prev) =>
               prev.map((t) =>
                 t.id === saved.id
@@ -3682,9 +3778,19 @@ export default function App() {
                   : t
               )
             );
-          } catch {
+          } catch (err) {
             failedCount += 1;
+            setFailedDownloads((prev) => ({
+              ...prev,
+              [targetTrack.id]: {
+                track: targetTrack,
+                error: err instanceof Error ? err.message : 'Unavailable for offline download.',
+                mode: 'offline',
+                timestamp: Date.now(),
+              },
+            }));
           } finally {
+            markTrackDownloading(targetTrack.id, false);
             done += 1;
             setPlaylistDownloadProgress({
               playlistId: playlist.id,
@@ -3700,8 +3806,6 @@ export default function App() {
       };
 
       await Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-      setDownloadingTrackId(null);
       setPlaylistDownloadProgress({
         playlistId: null,
         running: false,
@@ -4271,7 +4375,7 @@ export default function App() {
                 onOpenImportCsv={() => setImportModalTab('csv')}
                 onOpenPasteSpotifyLink={() => setImportModalTab('link')}
                 onOpenAddLocal={() => setAddLocalOpen(true)}
-                onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+                onSaveTrackOffline={(t, opts) => void handleSaveTrackOffline(t, opts)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onClearOfflineTracks={requestClearAllOfflineTracks}
                 onRemoveRecentTrack={handleRemoveRecentTrack}
@@ -4281,6 +4385,14 @@ export default function App() {
                 onClearUnmatchedTracks={handleClearUnmatchedTracks}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
                 downloadingTrackId={downloadingTrackId}
+                activeDownloadIds={activeDownloadIds}
+                failedDownloads={Object.values(failedDownloads).sort((a, b) => b.timestamp - a.timestamp)}
+                upgradingPreviews={upgradingPreviews}
+                onRetryFailedDownload={handleRetryFailedDownload}
+                onDismissFailedDownload={clearFailedDownload}
+                onClearFailedDownloads={handleClearFailedDownloads}
+                onUpgradeAllPreviews={() => void handleUpgradeAllPreviews()}
+                onOpenPlaylist={(playlistId) => navigate({ view: 'playlist', playlistId })}
                 onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
                 onOpenAlbumForTrack={handleOpenAlbumForTrack}
               />
@@ -4793,27 +4905,8 @@ export default function App() {
         onLoadPlaylistToParty={handleLoadPlaylistToParty}
         onSaveQueueAsPlaylist={handleSavePartyQueueAsPlaylist}
         onSendChat={(text) => partyClient.sendChat(text)}
-        onSendReaction={handlePartyReaction}
         onClearError={() => setPartyError(null)}
       />
-
-      {/* Floating Party Reactions */}
-      {partyReactions.length > 0 && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[104px] z-50 h-40 overflow-hidden" aria-hidden="true">
-          {partyReactions.map((r) => (
-            <div
-              key={r.id}
-              style={{ left: `${r.leftPct}%` }}
-              className="vesper-reaction-float absolute bottom-0 flex -translate-x-1/2 flex-col items-center"
-            >
-              <span className="text-3xl drop-shadow-[0_4px_12px_rgba(0,0,0,0.6)]">{r.emoji}</span>
-              <span className="mt-0.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-[#FCFCFC]">
-                {r.memberName}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Subtle Action Toast */}
       {toast && (

@@ -200,6 +200,8 @@ export interface Track {
   offlineSizeBytes?: number;
   /** True when the cached offline audio is a 30s official preview fallback while the primary track is full length */
   offlineIsPreview?: boolean;
+  /** ISO timestamp when the track was saved to offline storage */
+  offlineSavedAt?: string;
 }
 
 export interface Playlist {

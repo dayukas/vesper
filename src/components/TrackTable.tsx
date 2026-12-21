@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpCircle,
   ArrowUpDown,
   Check,
   Download,
@@ -19,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { Playlist, SortDirection, SortField, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
-import { formatBytes } from '../utils/offline';
+import { formatBytes, isPreviewOnlyTrack } from '../utils/offline';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
@@ -46,10 +47,11 @@ interface TrackTableProps {
   onMoveTrack?: (index: number, direction: 'up' | 'down') => void;
   onReorderTrack?: (fromIndex: number, toIndex: number) => void;
   onRemoveTrack?: (trackId: string) => void;
-  onSaveTrackOffline?: (track: Track) => void;
+  onSaveTrackOffline?: (track: Track, options?: { forceUpgrade?: boolean }) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
+  activeDownloadIds?: Set<string>;
   directOfflineRemove?: boolean;
   onDirectRemoveTrack?: (trackId: string) => void;
   directRemoveLabel?: string;
@@ -82,6 +84,7 @@ export function TrackTable({
   onRemoveOfflineTrack,
   onDownloadTrackFile,
   downloadingTrackId = null,
+  activeDownloadIds,
   directOfflineRemove = false,
   onDirectRemoveTrack,
   directRemoveLabel = 'Remove',
@@ -93,6 +96,7 @@ export function TrackTable({
   const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
   const canDragReorder = Boolean(showPlaylistOrderControls && onReorderTrack);
   const hasDownloadHandlers = Boolean(onSaveTrackOffline || onDownloadTrackFile || onRemoveOfflineTrack);
+  const isTrackDownloading = (id: string) => Boolean(activeDownloadIds?.has(id) || downloadingTrackId === id);
 
   if (tracks.length === 0) {
     return (
@@ -295,8 +299,8 @@ export function TrackTable({
                       </span>
                     )}
                   </div>
-                  <div className="flex min-w-0 items-center gap-1.5 truncate text-[12px] text-[#707070]">
-                    <span className="min-w-0 truncate">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-[#707070]">
+                    <span className="min-w-0 flex-1 truncate">
                       {onOpenArtist && !track.isLive ? (
                         <ArtistLinks artist={track.artist} onOpenArtist={onOpenArtist} />
                       ) : (
@@ -304,25 +308,23 @@ export function TrackTable({
                       )}
                     </span>
                     {track.offlineCached && (
-                      <>
+                      <span
+                        title={
+                          track.offlineIsPreview
+                            ? 'Saved offline as official 30s preview (full stream unavailable for direct download)'
+                            : 'Full track saved for offline listening'
+                        }
+                        className={`inline-flex shrink-0 items-center gap-1 font-medium whitespace-nowrap ${
+                          track.offlineIsPreview ? 'text-[#f0b35e]' : 'text-[#70d69c]'
+                        }`}
+                      >
                         <span className="text-[#52525c]" aria-hidden="true">·</span>
-                        <span
-                          title={
-                            track.offlineIsPreview
-                              ? 'Saved offline as official 30s preview (full stream unavailable for direct download)'
-                              : 'Full track saved for offline listening'
-                          }
-                          className={`inline-flex shrink-0 items-center gap-1 font-medium ${
-                            track.offlineIsPreview ? 'text-[#f0b35e]' : 'text-[#70d69c]'
-                          }`}
-                        >
-                          <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          <span>
-                            {track.offlineIsPreview ? '30s Preview' : 'Offline'}
-                            {track.offlineSizeBytes ? ` · ${formatBytes(track.offlineSizeBytes)}` : ''}
-                          </span>
-                        </span>
-                      </>
+                        <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{track.offlineIsPreview ? '30s' : 'Offline'}</span>
+                        {track.offlineSizeBytes ? (
+                          <span className="hidden @md:inline">· {formatBytes(track.offlineSizeBytes)}</span>
+                        ) : null}
+                      </span>
                     )}
                     {isUnmatched && (
                       <span className="shrink-0 text-[11px] font-medium text-[#F85038]/85 @xl:hidden">
@@ -454,6 +456,22 @@ export function TrackTable({
 
                       {directOfflineRemove && track.offlineCached && onRemoveOfflineTrack ? (
                         <>
+                          {onSaveTrackOffline && isPreviewOnlyTrack(track) && (
+                            <button
+                              type="button"
+                              disabled={isTrackDownloading(track.id)}
+                              onClick={() => onSaveTrackOffline(track, { forceUpgrade: true })}
+                              title="Try upgrading this 30s preview to a full song"
+                              aria-label={`Upgrade ${track.title} to full audio`}
+                              className="rounded-full p-1.5 text-[#F06078] opacity-85 transition-colors group-hover:opacity-100 hover:bg-[#D01840]/20 hover:text-[#FCFCFC] disabled:opacity-50"
+                            >
+                              {isTrackDownloading(track.id) ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                          )}
                           {onDownloadTrackFile && (
                             <button
                               type="button"
@@ -462,7 +480,7 @@ export function TrackTable({
                               aria-label={`Download ${track.title} file`}
                               className="hidden rounded-full p-1.5 text-[#707070] opacity-70 transition-colors group-hover:opacity-100 hover:bg-[#242428] hover:text-[#70d69c] @xl:inline-flex"
                             >
-                              {downloadingTrackId === track.id ? (
+                              {isTrackDownloading(track.id) ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
                               ) : (
                                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -496,7 +514,7 @@ export function TrackTable({
                                   : 'text-[#707070] opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
                               }`}
                             >
-                              {downloadingTrackId === track.id ? (
+                              {isTrackDownloading(track.id) ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
                               ) : track.offlineCached ? (
                                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -733,7 +751,7 @@ export function TrackTable({
                               track.offlineCached ? 'text-[#70d69c] hover:text-[#F85038]' : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
                             }`}
                           >
-                            {downloadingTrackId === track.id ? (
+                            {isTrackDownloading(track.id) ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
                             ) : track.offlineCached ? (
                               <Check className="h-3.5 w-3.5" aria-hidden="true" />

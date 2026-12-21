@@ -37,6 +37,9 @@ const OPENVERSE_API_BASE = 'https://api.openverse.org/v1';
 const CCMIXTER_API_BASE = 'https://ccmixter.org/api/query';
 const PHISHIN_API_BASE = 'https://phish.in/api/v2';
 const LISTENBRAINZ_API_BASE = 'https://api.listenbrainz.org/1';
+const AUDIUS_API_BASE = 'https://api.audius.co/v1';
+const WIKIMEDIA_API_BASE = 'https://commons.wikimedia.org/w/api.php';
+const ITUNES_API_BASE = 'https://itunes.apple.com/search';
 const RADIO_BROWSER_FALLBACK_HOSTS = [
   'de1.api.radio-browser.info',
   'nl1.api.radio-browser.info',
@@ -103,7 +106,12 @@ const openverseCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200
 const ccmixterCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 20, 150);
 const phishinCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 60);
 const listenBrainzCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 40);
+const audiusCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 20, 200);
+const wikimediaCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 150);
 const radioCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 15, 100);
+
+let deezerCooldownUntil = 0;
+const DEEZER_COOLDOWN_MS = 1000 * 60 * 5;
 
 let radioHostsCache: { expiresAt: number; hosts: string[] } = { expiresAt: 0, hosts: [] };
 let mbQueue: Promise<void> = Promise.resolve();
@@ -667,16 +675,36 @@ function isAllowedJamendoMediaHost(rawUrl: string): boolean {
   }
 }
 
-async function fetchJsonWithTimeout(url: string): Promise<{ ok: boolean; status: number; data: unknown }> {
+async function fetchJsonWithTimeout(
+  url: string,
+  timeoutMs = UPSTREAM_TIMEOUT_MS,
+  extraHeaders?: Record<string, string>
+): Promise<{ ok: boolean; status: number; data: unknown }> {
   const res = await fetch(url, {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    headers: { Accept: 'application/json', 'User-Agent': VESPER_USER_AGENT, ...extraHeaders },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
     return { ok: false, status: res.status, data: null };
   }
   const data = await res.json();
   return { ok: true, status: res.status, data };
+}
+
+async function fetchDeezerJson(url: string): Promise<{ ok: boolean; status: number; data: unknown; cooledDown?: boolean }> {
+  if (Date.now() < deezerCooldownUntil) {
+    return { ok: false, status: 403, data: null, cooledDown: true };
+  }
+  try {
+    const resp = await fetchJsonWithTimeout(url, 6000);
+    if (!resp.ok && (resp.status === 403 || resp.status === 429 || resp.status >= 500)) {
+      deezerCooldownUntil = Date.now() + DEEZER_COOLDOWN_MS;
+    }
+    return resp;
+  } catch {
+    deezerCooldownUntil = Date.now() + DEEZER_COOLDOWN_MS;
+    return { ok: false, status: 502, data: null };
+  }
 }
 
 async function fetchTextWithTimeout(url: string): Promise<{ ok: boolean; status: number; text: string }> {
@@ -1426,9 +1454,9 @@ async function createApp() {
     }
 
     try {
-      const resp = await fetchJsonWithTimeout(`${DEEZER_API_BASE}/chart/0/tracks?limit=${limit}`);
+      const resp = await fetchDeezerJson(`${DEEZER_API_BASE}/chart/0/tracks?limit=${limit}`);
       if (!resp.ok) {
-        res.status(502).json({ tracks: [], online: false });
+        res.json({ tracks: [], online: false, cached: false });
         return;
       }
       const data = (resp.data as { data?: DeezerTrackRaw[] })?.data ?? [];
@@ -1440,7 +1468,7 @@ async function createApp() {
       if (tracks.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ tracks: [], online: false });
+      res.json({ tracks: [], online: false, cached: false });
     }
   });
 
@@ -1454,9 +1482,9 @@ async function createApp() {
     }
 
     try {
-      const resp = await fetchJsonWithTimeout(`${DEEZER_API_BASE}/chart/0/albums?limit=${limit}`);
+      const resp = await fetchDeezerJson(`${DEEZER_API_BASE}/chart/0/albums?limit=${limit}`);
       if (!resp.ok) {
-        res.status(502).json({ albums: [], online: false });
+        res.json({ albums: [], online: false, cached: false });
         return;
       }
       const data = (resp.data as { data?: DeezerAlbumRaw[] })?.data ?? [];
@@ -1465,7 +1493,7 @@ async function createApp() {
       if (albums.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ albums: [], online: false });
+      res.json({ albums: [], online: false, cached: false });
     }
   });
 
@@ -1485,11 +1513,11 @@ async function createApp() {
     }
 
     try {
-      const resp = await fetchJsonWithTimeout(
+      const resp = await fetchDeezerJson(
         `${DEEZER_API_BASE}/search/track?q=${encodeURIComponent(q)}&limit=${limit}`
       );
       if (!resp.ok) {
-        res.status(502).json({ tracks: [], online: false });
+        res.json({ tracks: [], online: false, cached: false });
         return;
       }
       const data = (resp.data as { data?: DeezerTrackRaw[] })?.data ?? [];
@@ -1498,7 +1526,7 @@ async function createApp() {
       if (tracks.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ tracks: [], online: false });
+      res.json({ tracks: [], online: false, cached: false });
     }
   });
 
@@ -1518,11 +1546,11 @@ async function createApp() {
     }
 
     try {
-      const resp = await fetchJsonWithTimeout(
+      const resp = await fetchDeezerJson(
         `${DEEZER_API_BASE}/search/album?q=${encodeURIComponent(q)}&limit=${limit}`
       );
       if (!resp.ok) {
-        res.status(502).json({ albums: [], online: false });
+        res.json({ albums: [], online: false, cached: false });
         return;
       }
       const data = (resp.data as { data?: DeezerAlbumRaw[] })?.data ?? [];
@@ -1531,7 +1559,7 @@ async function createApp() {
       if (albums.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ albums: [], online: false });
+      res.json({ albums: [], online: false, cached: false });
     }
   });
 
@@ -1551,11 +1579,11 @@ async function createApp() {
     }
 
     try {
-      const resp = await fetchJsonWithTimeout(
+      const resp = await fetchDeezerJson(
         `${DEEZER_API_BASE}/search/artist?q=${encodeURIComponent(q)}&limit=${limit}`
       );
       if (!resp.ok) {
-        res.status(502).json({ artists: [], online: false });
+        res.json({ artists: [], online: false, cached: false });
         return;
       }
       const data =
@@ -1589,7 +1617,7 @@ async function createApp() {
       if (artists.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ artists: [], online: false });
+      res.json({ artists: [], online: false, cached: false });
     }
   });
 
@@ -1609,11 +1637,11 @@ async function createApp() {
     }
 
     try {
-      const searchResp = await fetchJsonWithTimeout(
+      const searchResp = await fetchDeezerJson(
         `${DEEZER_API_BASE}/search/artist?q=${encodeURIComponent(artist)}&limit=6`
       );
       if (!searchResp.ok) {
-        res.status(502).json({ relatedArtists: [], tracks: [], online: false });
+        res.json({ relatedArtists: [], tracks: [], online: false, cached: false });
         return;
       }
 
@@ -1638,8 +1666,8 @@ async function createApp() {
       }
 
       const [relatedResp, seedTopResp] = await Promise.all([
-        fetchJsonWithTimeout(`${DEEZER_API_BASE}/artist/${matched.id}/related?limit=${limit + 3}`),
-        fetchJsonWithTimeout(`${DEEZER_API_BASE}/artist/${matched.id}/top?limit=5`),
+        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${matched.id}/related?limit=${limit + 3}`),
+        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${matched.id}/top?limit=5`),
       ]);
 
       const rawRelated =
@@ -1675,7 +1703,7 @@ async function createApp() {
       const relTrackResults = await Promise.all(
         relatedArtists.slice(0, 4).map(async (rel) => {
           try {
-            const topResp = await fetchJsonWithTimeout(`${DEEZER_API_BASE}/artist/${rel.id}/top?limit=3`);
+            const topResp = await fetchDeezerJson(`${DEEZER_API_BASE}/artist/${rel.id}/top?limit=3`);
             if (!topResp.ok) return [] as Array<Record<string, unknown>>;
             const rawTracks = (topResp.data as { data?: DeezerTrackRaw[] })?.data ?? [];
             return rawTracks.map(mapDeezerTrack).filter(Boolean) as Array<Record<string, unknown>>;
@@ -1717,7 +1745,7 @@ async function createApp() {
       }
       res.json(payload);
     } catch {
-      res.status(502).json({ relatedArtists: [], tracks: [], online: false });
+      res.json({ relatedArtists: [], tracks: [], online: false, cached: false });
     }
   });
 
@@ -1736,9 +1764,9 @@ async function createApp() {
     }
 
     try {
-      const resp = await fetchJsonWithTimeout(`${DEEZER_API_BASE}/album/${id}`);
+      const resp = await fetchDeezerJson(`${DEEZER_API_BASE}/album/${id}`);
       if (!resp.ok) {
-        res.status(502).json({ tracks: [], online: false });
+        res.json({ tracks: [], online: false, cached: false });
         return;
       }
       const albumRaw = resp.data as DeezerAlbumRaw & { tracks?: { data?: DeezerTrackRaw[] } };
@@ -1782,7 +1810,7 @@ async function createApp() {
       if (items.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
     } catch {
-      res.status(502).json({ tracks: [], online: false });
+      res.json({ tracks: [], online: false, cached: false });
     }
   });
 
@@ -2815,6 +2843,500 @@ async function createApp() {
     }
   });
 
+  // ── 15b. Server-side Audius search proxy (avoids browser CORS/adblock drops) ──
+  const mapServerAudiusTrack = (raw: {
+    id?: string;
+    title?: string;
+    duration?: number;
+    genre?: string;
+    mood?: string | null;
+    play_count?: number;
+    release_date?: string | null;
+    artwork?: { '150x150'?: string; '480x480'?: string; '1000x1000'?: string } | null;
+    user?: { name?: string; handle?: string };
+    description?: string | null;
+    bpm?: number | null;
+  }) => {
+    const id = String(raw?.id || '').trim();
+    const title = String(raw?.title || '').trim();
+    if (!id || !title) return null;
+    const artworkUrl =
+      safeHttpsUrl(raw.artwork?.['480x480']) ||
+      safeHttpsUrl(raw.artwork?.['1000x1000']) ||
+      safeHttpsUrl(raw.artwork?.['150x150']);
+    const yearMatch = String(raw.release_date || '').match(/\d{4}/);
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      id: `aud-live-${id}`,
+      title,
+      artist: String(raw.user?.name || raw.user?.handle || 'Audius Artist').trim(),
+      album: raw.mood ? `${raw.mood} Sessions` : 'Audius Stream',
+      durationSec: typeof raw.duration === 'number' && raw.duration > 0 ? Math.round(raw.duration) : 210,
+      source: 'audius',
+      playable: true,
+      streamUrl: `${AUDIUS_API_BASE}/tracks/${encodeURIComponent(id)}/stream?app_name=vesper`,
+      formatLabel: 'Audius · 320 kbps',
+      genre: raw.genre || 'Electronic',
+      year: yearMatch ? Number(yearMatch[0]) : undefined,
+      bpm: typeof raw.bpm === 'number' ? raw.bpm : undefined,
+      energy: 0.68,
+      plays: typeof raw.play_count === 'number' ? raw.play_count : 0,
+      addedAt: today,
+      subtitle: raw.description || undefined,
+      artwork: {
+        imageUrl: artworkUrl,
+        palette: ['#14080d', '#3e1222', '#f06078'] as [string, string, string],
+        motif: deterministicMotif(id || title),
+        monogram: title.slice(0, 2).toUpperCase(),
+      },
+    };
+  };
+
+  const fetchAudiusTracksServer = async (q: string, limit: number) => {
+    const cacheKey = `aud:${q.toLowerCase()}:${limit}`;
+    const cached = audiusCache.get(cacheKey);
+    if (cached && Array.isArray(cached.tracks)) return cached.tracks as Array<Record<string, unknown>>;
+    const resp = await fetchJsonWithTimeout(
+      `${AUDIUS_API_BASE}/tracks/search?query=${encodeURIComponent(q)}&app_name=vesper&limit=${limit}`,
+      6000
+    );
+    if (!resp.ok) return [] as Array<Record<string, unknown>>;
+    const raw = ((resp.data as { data?: Array<Parameters<typeof mapServerAudiusTrack>[0]> })?.data ?? []);
+    const tracks = raw.map(mapServerAudiusTrack).filter(Boolean) as Array<Record<string, unknown>>;
+    if (tracks.length > 0) audiusCache.set(cacheKey, { tracks, online: true });
+    return tracks;
+  };
+
+  app.get('/api/audius/search', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 10, 25);
+    if (!q) {
+      res.json({ tracks: [], online: true });
+      return;
+    }
+    try {
+      const tracks = await fetchAudiusTracksServer(q, limit);
+      res.json({ tracks, online: true });
+    } catch {
+      res.json({ tracks: [], online: false });
+    }
+  });
+
+  // ── 15c. Wikimedia Commons public-domain & CC audio search proxy (keyless) ──
+  const cleanWikiAudioTitle = (rawTitle: string): string =>
+    rawTitle
+      .replace(/^File:/i, '')
+      .replace(/\.(ogg|oga|opus|mp3|flac|wav|m4a)$/i, '')
+      .replace(/[_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const fetchWikimediaTracksServer = async (q: string, limit: number) => {
+    const cacheKey = `wiki:${q.toLowerCase()}:${limit}`;
+    const cached = wikimediaCache.get(cacheKey);
+    if (cached && Array.isArray(cached.tracks)) return cached.tracks as Array<Record<string, unknown>>;
+
+    const params = new URLSearchParams({
+      action: 'query',
+      generator: 'search',
+      gsrnamespace: '6',
+      gsrlimit: String(Math.min(Math.max(limit * 2, 8), 20)),
+      gsrsearch: `filetype:audio ${q}`,
+      prop: 'imageinfo',
+      iiprop: 'url|mime|size',
+      format: 'json',
+    });
+    const resp = await fetchJsonWithTimeout(`${WIKIMEDIA_API_BASE}?${params.toString()}`, 6000);
+    if (!resp.ok) return [] as Array<Record<string, unknown>>;
+
+    const pagesObj = (resp.data as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            pageid?: number;
+            title?: string;
+            imageinfo?: Array<{ url?: string; mime?: string; size?: number }>;
+          }
+        >;
+      };
+    })?.query?.pages;
+    if (!pagesObj) return [] as Array<Record<string, unknown>>;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const tracks: Array<Record<string, unknown>> = [];
+    for (const page of Object.values(pagesObj)) {
+      const info = page.imageinfo?.[0];
+      const audioUrl = safeHttpsUrl(info?.url);
+      if (!audioUrl || !page.pageid || !page.title) continue;
+      const mime = String(info?.mime || '').toLowerCase();
+      const sizeBytes = Number(info?.size || 0);
+      if (sizeBytes > 0 && sizeBytes < 60_000) continue; // Skip tiny sound effects / spoken clips
+      if (sizeBytes > 60 * 1024 * 1024) continue;
+      if (!/\.(ogg|oga|opus|mp3|flac|wav|m4a)(\?|$)/i.test(audioUrl) && !mime.includes('audio') && !mime.includes('ogg')) {
+        continue;
+      }
+      const extMatch = audioUrl.match(/\.(ogg|oga|opus|mp3|flac|wav|m4a)(\?|$)/i);
+      const extLabel = (extMatch?.[1] || 'OGG').toUpperCase().replace('OGA', 'OGG');
+      const cleaned = cleanWikiAudioTitle(page.title);
+      if (!cleaned) continue;
+
+      const split = cleaned.split(/\s+[-–—]\s+/);
+      const artist = split.length >= 2 && split[0].length <= 48 ? split[0].trim() : 'Wikimedia Commons';
+      const title = split.length >= 2 && split[0].length <= 48 ? split.slice(1).join(' - ').trim() : cleaned;
+      const approxDuration = sizeBytes > 0 ? Math.min(900, Math.max(45, Math.round(sizeBytes / 16000))) : 180;
+
+      tracks.push({
+        id: `wiki-${page.pageid}`,
+        title: title || cleaned,
+        artist,
+        album: 'Wikimedia Commons Audio',
+        durationSec: approxDuration,
+        source: 'archive',
+        playable: true,
+        streamUrl: audioUrl,
+        formatLabel: `Wikimedia · ${extLabel}`,
+        genre: 'Public Domain',
+        energy: 0.5,
+        plays: 0,
+        addedAt: today,
+        artwork: {
+          palette: ['#10181f', '#244052', '#70d69c'] as [string, string, string],
+          motif: deterministicMotif(String(page.pageid)),
+          monogram: (artist[0] || title[0] || 'W').toUpperCase(),
+        },
+      });
+      if (tracks.length >= limit) break;
+    }
+
+    if (tracks.length > 0) wikimediaCache.set(cacheKey, { tracks, online: true });
+    return tracks;
+  };
+
+  app.get('/api/wikimedia/search', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 8, 20);
+    if (!q) {
+      res.json({ tracks: [], online: true });
+      return;
+    }
+    try {
+      const tracks = await fetchWikimediaTracksServer(q, limit);
+      res.json({ tracks, online: true });
+    } catch {
+      res.json({ tracks: [], online: false });
+    }
+  });
+
+  // ── 15d. Unified multi-provider downloadable audio search (/api/audio/resolve) ──
+  app.get('/api/audio/resolve', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 18, 40);
+    if (!q) {
+      res.json({ tracks: [], providers: {}, online: true });
+      return;
+    }
+
+    const perProvider = Math.max(4, Math.min(8, Math.ceil(limit / 3)));
+    const today = new Date().toISOString().slice(0, 10);
+
+    const searchOpenverse = async () => {
+      const resp = await fetchJsonWithTimeout(
+        `${OPENVERSE_API_BASE}/audio/?q=${encodeURIComponent(q)}&category=music&page_size=${perProvider}`,
+        6000
+      );
+      if (!resp.ok) return [] as Array<Record<string, unknown>>;
+      const results = ((resp.data as { results?: Array<Record<string, unknown>> })?.results ?? []);
+      return results
+        .map((item) => {
+          const url = safeHttpsUrl(item.url);
+          const id = String(item.id || '').trim();
+          const title = String(item.title || '').trim();
+          const durSec = Math.round(Math.max(0, Number(item.duration || 0)) / 1000);
+          if (!url || !id || !title || (durSec > 0 && durSec < 25)) return null;
+          const ft = String(item.filetype || 'MP3').toUpperCase();
+          return {
+            id: `ov-${id}`,
+            title,
+            artist: String(item.creator || 'Independent Artist').trim(),
+            album: String(item.source || 'Openverse Collection').trim(),
+            durationSec: durSec || 180,
+            source: 'openverse',
+            playable: true,
+            streamUrl: url,
+            formatLabel: `${String(item.license || 'CC').toUpperCase()} ${ft}`.trim(),
+            genre: 'Creative Commons',
+            plays: 0,
+            addedAt: today,
+            artwork: {
+              imageUrl: safeHttpsUrl(item.thumbnail),
+              palette: ['#1d111a', '#D01840', '#F06078'] as [string, string, string],
+              motif: deterministicMotif(id),
+              monogram: title.slice(0, 2).toUpperCase(),
+            },
+          };
+        })
+        .filter(Boolean) as Array<Record<string, unknown>>;
+    };
+
+    const searchCcmixter = async () => {
+      const resp = await fetch(
+        `${CCMIXTER_API_BASE}?f=json&limit=${perProvider}&search=${encodeURIComponent(q)}`,
+        { headers: { 'User-Agent': VESPER_USER_AGENT }, signal: AbortSignal.timeout(6000) }
+      );
+      if (!resp.ok) return [] as Array<Record<string, unknown>>;
+      const rawText = await resp.text();
+      const rawArr = JSON.parse(rawText) as Array<{
+        upload_id?: number;
+        upload_name?: string;
+        user_real_name?: string;
+        user_name?: string;
+        license_name?: string;
+        files?: Array<{
+          download_url?: string;
+          file_format_info?: { 'format-name'?: string; ps?: string };
+        }>;
+      }>;
+      if (!Array.isArray(rawArr)) return [] as Array<Record<string, unknown>>;
+      return rawArr
+        .map((item) => {
+          const mp3 = (item.files ?? []).find((f) => {
+            const url = String(f.download_url || '').toLowerCase();
+            return url.startsWith('https://ccmixter.org/content/') && url.endsWith('.mp3');
+          });
+          if (!mp3?.download_url || !item.upload_id || !item.upload_name) return null;
+          const ps = String(mp3.file_format_info?.ps || '').split(':').map(Number);
+          const durSec =
+            ps.length === 2 && ps.every((n) => Number.isFinite(n) && n >= 0)
+              ? ps[0] * 60 + ps[1]
+              : ps.length === 3 && ps.every((n) => Number.isFinite(n) && n >= 0)
+              ? ps[0] * 3600 + ps[1] * 60 + ps[2]
+              : 180;
+          if (durSec > 0 && durSec < 25) return null;
+          return {
+            id: `ccm-${item.upload_id}`,
+            title: item.upload_name.trim(),
+            artist: String(item.user_real_name || item.user_name || 'ccMixter Artist').trim(),
+            album: 'ccMixter',
+            durationSec: durSec,
+            source: 'ccmixter',
+            playable: true,
+            streamUrl: `/api/ccmixter/stream?url=${encodeURIComponent(mp3.download_url)}`,
+            formatLabel: `${String(item.license_name || 'CC').slice(0, 12)} MP3`,
+            genre: 'Creative Commons',
+            plays: 0,
+            addedAt: today,
+            artwork: {
+              palette: ['#181020', '#502878', '#F06078'] as [string, string, string],
+              motif: deterministicMotif(String(item.upload_id)),
+              monogram: item.upload_name.slice(0, 2).toUpperCase(),
+            },
+          };
+        })
+        .filter(Boolean) as Array<Record<string, unknown>>;
+    };
+
+    const searchArchive = async () => {
+      const escaped = q.replace(/["'\\]/g, ' ').trim();
+      const aq = `mediatype:audio AND (${escaped})`;
+      const url = `${ARCHIVE_API_BASE}/advancedsearch.php?q=${encodeURIComponent(aq)}&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=downloads&sort[]=downloads+desc&rows=${perProvider}&output=json`;
+      const resp = await fetchJsonWithTimeout(url, 6000);
+      if (!resp.ok) return [] as Array<Record<string, unknown>>;
+      const docs = ((resp.data as { response?: { docs?: Array<{ identifier?: string; title?: string; creator?: string | string[]; downloads?: number }> } })?.response?.docs ?? []);
+      const metaItems = await Promise.allSettled(
+        docs.slice(0, Math.min(4, perProvider)).map(async (doc) => {
+          if (!doc.identifier) return null;
+          const mResp = await fetchJsonWithTimeout(`${ARCHIVE_API_BASE}/metadata/${encodeURIComponent(doc.identifier)}/files`, 4500);
+          if (!mResp.ok) return null;
+          const files = ((mResp.data as { result?: Array<{ name?: string; format?: string; length?: string; size?: string }> })?.result ?? []);
+          const bestFile =
+            files.find((f) => f.name && /\.mp3$/i.test(f.name) && Number(f.size || 0) > 60_000 && Number(f.size || 0) < 55 * 1024 * 1024) ||
+            files.find((f) => f.name && /\.(ogg|flac|m4a)$/i.test(f.name) && Number(f.size || 0) > 60_000 && Number(f.size || 0) < 55 * 1024 * 1024);
+          if (!bestFile?.name) return null;
+          const creator = Array.isArray(doc.creator) ? doc.creator.join(', ') : doc.creator || 'Internet Archive';
+          const rawLen = Number(bestFile.length || 0);
+          const durSec = Number.isFinite(rawLen) && rawLen > 20 ? Math.round(rawLen) : parseMmSsDuration(bestFile.length) || 240;
+          const ext = (bestFile.name.match(/\.(mp3|ogg|flac|m4a)$/i)?.[1] || 'MP3').toUpperCase();
+          return {
+            id: `arc-${doc.identifier}-${bestFile.name.replace(/[^a-z0-9]/gi, '').slice(-10)}`,
+            title: String(doc.title || bestFile.name).trim(),
+            artist: String(creator).trim(),
+            album: 'Internet Archive',
+            durationSec: durSec,
+            source: 'archive',
+            playable: true,
+            streamUrl: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(bestFile.name)}`,
+            formatLabel: `Archive · ${ext}`,
+            genre: 'Archive',
+            plays: Number(doc.downloads || 0),
+            addedAt: today,
+            artwork: {
+              imageUrl: `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`,
+              palette: ['#121216', '#2c303a', '#F06078'] as [string, string, string],
+              motif: deterministicMotif(doc.identifier),
+              monogram: String(doc.title || 'IA').slice(0, 2).toUpperCase(),
+            },
+          };
+        })
+      );
+      return metaItems
+        .map((r) => (r.status === 'fulfilled' ? r.value : null))
+        .filter(Boolean) as Array<Record<string, unknown>>;
+    };
+
+    const searchItunes = async () => {
+      const resp = await fetchJsonWithTimeout(
+        `${ITUNES_API_BASE}?term=${encodeURIComponent(q)}&media=music&entity=song&limit=${perProvider}`,
+        5000
+      );
+      if (!resp.ok) return [] as Array<Record<string, unknown>>;
+      const items = ((resp.data as { results?: Array<{
+        trackId?: number;
+        trackName?: string;
+        artistName?: string;
+        collectionName?: string;
+        previewUrl?: string;
+        artworkUrl100?: string;
+        trackTimeMillis?: number;
+        primaryGenreName?: string;
+      }> })?.results ?? []);
+      return items
+        .map((item) => {
+          const previewUrl = safeHttpsUrl(item.previewUrl);
+          if (!previewUrl || !item.trackId || !item.trackName) return null;
+          const art = safeHttpsUrl(item.artworkUrl100?.replace('100x100bb', '600x600bb'));
+          return {
+            id: `itv-${item.trackId}`,
+            title: item.trackName.trim(),
+            artist: String(item.artistName || 'Artist').trim(),
+            album: String(item.collectionName || 'Single').trim(),
+            durationSec: 30,
+            fullDurationSec: item.trackTimeMillis ? Math.round(item.trackTimeMillis / 1000) : undefined,
+            source: 'preview',
+            playable: true,
+            isPreview: true,
+            streamUrl: previewUrl,
+            formatLabel: 'iTunes · 30s Preview',
+            genre: item.primaryGenreName || 'Pop',
+            plays: 0,
+            addedAt: today,
+            artwork: {
+              imageUrl: art,
+              palette: ['#181014', '#4a1b2a', '#F06078'] as [string, string, string],
+              motif: deterministicMotif(String(item.trackId)),
+              monogram: item.trackName.slice(0, 2).toUpperCase(),
+            },
+          };
+        })
+        .filter(Boolean) as Array<Record<string, unknown>>;
+    };
+
+    const searchJamendo = async () => {
+      const clientId = process.env.JAMENDO_CLIENT_ID;
+      if (!clientId) return [] as Array<Record<string, unknown>>;
+      const resp = await fetchJsonWithTimeout(
+        `${JAMENDO_API_BASE}/tracks/?client_id=${encodeURIComponent(clientId)}&format=json&limit=${perProvider}&search=${encodeURIComponent(q)}&audioformat=mp32`,
+        5500
+      );
+      if (!resp.ok) return [] as Array<Record<string, unknown>>;
+      const items = ((resp.data as { results?: Array<{
+        id?: string;
+        name?: string;
+        artist_name?: string;
+        album_name?: string;
+        duration?: number;
+        audio?: string;
+        image?: string;
+      }> })?.results ?? []);
+      return items
+        .map((item) => {
+          const url = safeHttpsUrl(item.audio);
+          if (!url || !item.id || !item.name) return null;
+          return {
+            id: `jam-${item.id}`,
+            title: item.name.trim(),
+            artist: String(item.artist_name || 'Jamendo Artist').trim(),
+            album: String(item.album_name || 'Jamendo').trim(),
+            durationSec: Number(item.duration || 180),
+            source: 'jamendo',
+            playable: true,
+            streamUrl: url,
+            formatLabel: 'Jamendo · MP3',
+            genre: 'Creative Commons',
+            plays: 0,
+            addedAt: today,
+            artwork: {
+              imageUrl: safeHttpsUrl(item.image),
+              palette: ['#18121c', '#6a1b3a', '#F06078'] as [string, string, string],
+              motif: deterministicMotif(item.id),
+              monogram: item.name.slice(0, 2).toUpperCase(),
+            },
+          };
+        })
+        .filter(Boolean) as Array<Record<string, unknown>>;
+    };
+
+    const searchDeezer = async () => {
+      if (Date.now() < deezerCooldownUntil) return [] as Array<Record<string, unknown>>;
+      const resp = await fetchDeezerJson(
+        `${DEEZER_API_BASE}/search/track?q=${encodeURIComponent(q)}&limit=${perProvider}`
+      );
+      if (!resp.ok) return [] as Array<Record<string, unknown>>;
+      const data = ((resp.data as { data?: DeezerTrackRaw[] })?.data ?? []);
+      return data.map(mapDeezerTrack).filter(Boolean) as Array<Record<string, unknown>>;
+    };
+
+    const [audRes, jamRes, arcRes, ovRes, ccmRes, wikiRes, itvRes, dzRes] = await Promise.allSettled([
+      fetchAudiusTracksServer(q, perProvider),
+      searchJamendo(),
+      searchArchive(),
+      searchOpenverse(),
+      searchCcmixter(),
+      fetchWikimediaTracksServer(q, Math.max(4, perProvider)),
+      searchItunes(),
+      searchDeezer(),
+    ]);
+
+    const unwrap = (r: PromiseSettledResult<Array<Record<string, unknown>>>) =>
+      r.status === 'fulfilled' ? r.value : [];
+
+    const buckets = {
+      audius: unwrap(audRes),
+      jamendo: unwrap(jamRes),
+      archive: unwrap(arcRes),
+      openverse: unwrap(ovRes),
+      ccmixter: unwrap(ccmRes),
+      wikimedia: unwrap(wikiRes),
+      itunes: unwrap(itvRes),
+      deezer: unwrap(dzRes),
+    };
+
+    // Full open sources first, 30s previews last, deduplicated by streamUrl
+    const seen = new Set<string>();
+    const combined: Array<Record<string, unknown>> = [];
+    for (const key of ['audius', 'jamendo', 'archive', 'openverse', 'ccmixter', 'wikimedia', 'itunes', 'deezer'] as const) {
+      for (const item of buckets[key]) {
+        const u = String(item.streamUrl || '');
+        if (!u || seen.has(u)) continue;
+        seen.add(u);
+        combined.push(item);
+      }
+    }
+
+    const providers = {
+      audius: buckets.audius.length,
+      jamendo: buckets.jamendo.length,
+      archive: buckets.archive.length,
+      openverse: buckets.openverse.length,
+      ccmixter: buckets.ccmixter.length,
+      wikimedia: buckets.wikimedia.length,
+      itunes: buckets.itunes.length,
+      deezer: buckets.deezer.length,
+    };
+
+    res.json({ tracks: combined.slice(0, limit), providers, online: true });
+  });
+
   // ── 16. SSRF-safe audio download proxy for device file saves & IndexedDB offline caching ─
   const isPrivateOrUnsafeIp = (ipRaw: string): boolean => {
     const ip = ipRaw.trim().replace(/^\[|\]$/g, '').toLowerCase();
@@ -2866,6 +3388,16 @@ async function createApp() {
     return parsed;
   };
 
+  const ALLOWED_DOWNLOAD_MIMES = [
+    'audio/',
+    'application/ogg',
+    'application/flac',
+    'application/octet-stream',
+    'binary/octet-stream',
+    'video/mp4',
+  ];
+  const REJECTED_DOWNLOAD_MIMES = ['text/html', 'application/json', 'text/plain', 'application/xml', 'text/xml'];
+
   app.get('/api/audio/download', async (req: Request, res: Response) => {
     const rawUrl = String(req.query.url || '').trim();
     const rawFilename = String(req.query.filename || 'vesper-track.mp3').trim();
@@ -2881,14 +3413,27 @@ async function createApp() {
       return;
     }
 
-    try {
-      let currentUrl = await assertSafePublicHttpsUrl(rawUrl);
-      let upstream: globalThis.Response | null = null;
-      for (let hop = 0; hop < 5; hop++) {
+    const clientAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) clientAbort.abort();
+    };
+    req.on('close', onClose);
+
+    const fetchWithRedirects = async (startUrl: string): Promise<{ upstream: globalThis.Response; finalUrl: URL }> => {
+      let currentUrl = await assertSafePublicHttpsUrl(startUrl);
+      for (let hop = 0; hop < 6; hop++) {
+        const timeoutSignal = AbortSignal.timeout(25000);
+        const signal =
+          typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([clientAbort.signal, timeoutSignal])
+            : timeoutSignal;
         const resp = await fetch(currentUrl.toString(), {
           redirect: 'manual',
-          headers: { 'User-Agent': VESPER_USER_AGENT },
-          signal: AbortSignal.timeout(25000),
+          headers: {
+            'User-Agent': VESPER_USER_AGENT,
+            Accept: 'audio/*,*/*;q=0.8',
+          },
+          signal,
         });
         if (resp.status >= 300 && resp.status < 400) {
           const loc = resp.headers.get('location');
@@ -2897,24 +3442,42 @@ async function createApp() {
           currentUrl = await assertSafePublicHttpsUrl(next.toString());
           continue;
         }
-        upstream = resp;
-        break;
+        return { upstream: resp, finalUrl: currentUrl };
+      }
+      throw new Error('Too many redirects from audio source.');
+    };
+
+    try {
+      let result: { upstream: globalThis.Response; finalUrl: URL };
+      try {
+        result = await fetchWithRedirects(rawUrl);
+        if (!result.upstream.ok && result.upstream.status >= 500 && !clientAbort.signal.aborted) {
+          result = await fetchWithRedirects(rawUrl);
+        }
+      } catch (firstErr) {
+        if (clientAbort.signal.aborted) return;
+        const msg = firstErr instanceof Error ? firstErr.message : '';
+        if (msg.includes('Blocked') || msg.includes('HTTPS') || msg.includes('Credentials')) {
+          throw firstErr;
+        }
+        result = await fetchWithRedirects(rawUrl);
       }
 
+      const { upstream, finalUrl } = result;
       if (!upstream || !upstream.ok) {
-        res.status(502).json({ error: 'Upstream audio stream unavailable.' });
+        if (!res.headersSent) {
+          res.status(upstream?.status === 404 ? 404 : 502).json({ error: 'Upstream audio stream unavailable.' });
+        }
         return;
       }
 
       const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
-      const pathname = currentUrl.pathname.toLowerCase();
+      const pathname = finalUrl.pathname.toLowerCase();
+      const isRejectedMime = REJECTED_DOWNLOAD_MIMES.some((m) => contentType.includes(m));
       const looksAudioMime =
-        contentType.startsWith('audio/') ||
-        contentType.startsWith('application/octet-stream') ||
-        contentType.startsWith('binary/octet-stream') ||
-        contentType.startsWith('video/mp4') ||
-        /\.(mp3|m4a|aac|ogg|opus|flac|wav)$/i.test(pathname);
-      if (!looksAudioMime || contentType.includes('text/html')) {
+        ALLOWED_DOWNLOAD_MIMES.some((m) => contentType.startsWith(m)) ||
+        /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i.test(pathname);
+      if (isRejectedMime || !looksAudioMime) {
         res.status(415).json({ error: 'Upstream URL does not point to downloadable audio.' });
         return;
       }
@@ -2937,6 +3500,7 @@ async function createApp() {
       const utf8Filename = encodeURIComponent(safeFilename);
 
       res.setHeader('Content-Type', contentType || 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader(
         'Content-Disposition',
         `attachment; filename="${asciiFilename}"; filename*=UTF-8''${utf8Filename}`
@@ -2949,25 +3513,37 @@ async function createApp() {
       }
       let written = 0;
       const reader = upstream.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          written += value.byteLength;
-          if (written > maxBytes) {
-            await reader.cancel();
-            res.destroy();
-            return;
+      try {
+        while (true) {
+          if (clientAbort.signal.aborted) {
+            await reader.cancel().catch(() => {});
+            break;
           }
-          res.write(value);
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            written += value.byteLength;
+            if (written > maxBytes) {
+              await reader.cancel().catch(() => {});
+              res.destroy();
+              return;
+            }
+            res.write(value);
+          }
         }
+        if (!res.writableEnded) res.end();
+      } catch {
+        await reader.cancel().catch(() => {});
+        if (!res.writableEnded) res.end();
       }
-      res.end();
     } catch (err) {
+      if (clientAbort.signal.aborted) return;
       const msg = err instanceof Error ? err.message : 'Blocked audio download URL.';
       const status = msg.includes('Blocked') || msg.includes('HTTPS') ? 403 : 400;
       if (!res.headersSent) res.status(status).json({ error: msg });
       else res.end();
+    } finally {
+      req.off('close', onClose);
     }
   });
 

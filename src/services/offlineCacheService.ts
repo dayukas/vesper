@@ -5,6 +5,8 @@ import {
   inferAudioExtension,
   isDirectDownloadableTrack,
   isPreviewOnlyTrack,
+  isValidAudioContentType,
+  looksLikeNonAudioPayloadStart,
   rankOfflineAudioCandidates,
 } from '../utils/offline';
 import { buildCleanResolverQuery, getCleanTitleOnly } from './fullTrackResolverService';
@@ -12,6 +14,7 @@ import { onlineStreamingService } from './onlineStreamingService';
 import { internetArchiveService } from './internetArchiveService';
 import { ccmixterService } from './ccmixterService';
 import { openverseService } from './openverseService';
+import { wikimediaService } from './wikimediaService';
 import { deezerService } from './deezerService';
 import { catalogSearchService } from './catalogSearchService';
 
@@ -92,6 +95,7 @@ function hydrateRecordToTrack(record: StoredOfflineRecord): Track {
     blobUrl: audioUrl,
     offlineCached: true,
     offlineSizeBytes: sizeBytes,
+    offlineSavedAt: record.savedAt,
     artwork: {
       ...snap.artwork,
       imageUrl: artUrl,
@@ -132,17 +136,137 @@ async function measureAudioBlobDurationSec(blob: Blob): Promise<number | null> {
   }
 }
 
+async function searchAudiusViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+  try {
+    const res = await fetch(
+      `/api/audius/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+    );
+    if (res.ok) {
+      const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
+      if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+        return { tracks: data.tracks, online: data.online !== false };
+      }
+    }
+  } catch {
+    // Fall back to direct browser Audius request below
+  }
+  return onlineStreamingService.searchAudiusTracks(query, limit);
+}
+
+async function searchPhishinViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+  try {
+    const res = await fetch(
+      `/api/phishin/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+    );
+    if (!res.ok) return { tracks: [], online: false };
+    const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
+    return { tracks: Array.isArray(data.tracks) ? data.tracks : [], online: data.online !== false };
+  } catch {
+    return { tracks: [], online: false };
+  }
+}
+
+export interface DownloadableSearchResult {
+  tracks: Track[];
+  providers: Record<string, number>;
+  online: boolean;
+}
+
+/**
+ * Searches all legal, direct-downloadable audio providers (Audius, Jamendo, Internet Archive,
+ * Openverse, ccMixter, Wikimedia Commons, Phish.in, iTunes/Deezer previews) via the unified
+ * server resolver, with direct client-side fallback if needed.
+ */
+export async function searchDownloadableTracks(
+  query: string,
+  limit = 24,
+  signal?: AbortSignal
+): Promise<DownloadableSearchResult> {
+  const clean = query.trim();
+  if (!clean) return { tracks: [], providers: {}, online: true };
+
+  try {
+    const res = await fetch(
+      `/api/audio/resolve?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`,
+      { signal, headers: { Accept: 'application/json' } }
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        tracks?: Track[];
+        providers?: Record<string, number>;
+        online?: boolean;
+      };
+      if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+        return {
+          tracks: data.tracks,
+          providers: data.providers ?? {},
+          online: data.online !== false,
+        };
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+
+  // Fallback fan-out if unified endpoint failed or returned empty
+  const [aud, jam, arc, ov, ccm, wiki, phish, itv] = await Promise.allSettled([
+    searchAudiusViaServer(clean, 8),
+    onlineStreamingService.searchJamendoTracks(clean, 6),
+    internetArchiveService.searchTracks(clean, 6),
+    openverseService.searchTracks(clean, 6),
+    ccmixterService.searchTracks(clean, 6),
+    wikimediaService.searchTracks(clean, 6),
+    searchPhishinViaServer(clean, 4),
+    catalogSearchService.searchTracks(clean, 6),
+  ]);
+
+  const pull = (r: PromiseSettledResult<{ tracks: Track[] }>) =>
+    r.status === 'fulfilled' ? r.value.tracks : [];
+
+  const buckets = {
+    audius: pull(aud),
+    jamendo: pull(jam),
+    archive: pull(arc),
+    openverse: pull(ov),
+    ccmixter: pull(ccm),
+    wikimedia: pull(wiki),
+    phishin: pull(phish),
+    itunes: pull(itv),
+  };
+
+  const seen = new Set<string>();
+  const tracks: Track[] = [];
+  for (const key of ['audius', 'jamendo', 'archive', 'openverse', 'ccmixter', 'wikimedia', 'phishin', 'itunes'] as const) {
+    for (const t of buckets[key]) {
+      if (!t.streamUrl || seen.has(t.streamUrl)) continue;
+      seen.add(t.streamUrl);
+      tracks.push(t);
+    }
+  }
+
+  return {
+    tracks: tracks.slice(0, limit),
+    providers: Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, v.length])),
+    online: true,
+  };
+}
+
 /**
  * Resolves ranked downloadable audio candidates (full open sources first: Audius, Jamendo,
- * Internet Archive, Openverse, ccMixter; then official 30s Deezer/iTunes audio fallback)
- * and tries them in order so failed CDN nodes don't abort playlist downloads.
+ * Internet Archive, Openverse, ccMixter, Wikimedia Commons, Phish.in; then official 30s
+ * Deezer/iTunes audio fallback) and tries them in order so failed CDN nodes don't abort downloads.
  */
-async function resolveAudioBlobForTrack(track: Track): Promise<{
+async function resolveAudioBlobForTrack(
+  track: Track,
+  options: { requireFullOnly?: boolean } = {}
+): Promise<{
   audioBlob: Blob;
   resolvedFrom?: Track;
   resolvedHint: string;
 }> {
-  if (track.blobUrl) {
+  if (track.blobUrl && !options.requireFullOnly) {
     const audioBlob = await fetchAudioBlob(track.blobUrl);
     return { audioBlob, resolvedHint: track.filePath || track.streamUrl || '' };
   }
@@ -178,18 +302,20 @@ async function resolveAudioBlobForTrack(track: Track): Promise<{
   );
 
   const primaryQ = searchQueries[0] || track.title;
-  const [audRes, jamRes, arcRes, ovRes, ccmRes, dzRes, itvRes] = await Promise.allSettled([
-    onlineStreamingService.searchAudiusTracks(primaryQ, 8),
+  const [audRes, jamRes, arcRes, ovRes, ccmRes, wikiRes, phishRes, dzRes, itvRes] = await Promise.allSettled([
+    searchAudiusViaServer(primaryQ, 8),
     onlineStreamingService.searchJamendoTracks(primaryQ, 6),
     internetArchiveService.searchTracks(primaryQ, 6),
     openverseService.searchTracks(primaryQ, 5),
     ccmixterService.searchTracks(primaryQ, 5),
+    wikimediaService.searchTracks(primaryQ, 5),
+    searchPhishinViaServer(primaryQ, 4),
     deezerService.searchTracks(primaryQ, 6),
     catalogSearchService.searchTracks(primaryQ, 6),
   ]);
 
   const pool: Track[] = [];
-  for (const res of [audRes, jamRes, arcRes, ovRes, ccmRes, dzRes, itvRes]) {
+  for (const res of [audRes, jamRes, arcRes, ovRes, ccmRes, wikiRes, phishRes, dzRes, itvRes]) {
     if (res.status === 'fulfilled') {
       pool.push(...res.value.tracks);
     }
@@ -204,13 +330,14 @@ async function resolveAudioBlobForTrack(track: Track): Promise<{
     const extraPool: Track[] = [...pool];
     await Promise.all(
       extraQueries.map(async (altQ) => {
-        const [aud2, arc2, dz2, itv2] = await Promise.allSettled([
-          onlineStreamingService.searchAudiusTracks(altQ, 8),
+        const [aud2, arc2, wiki2, ov2, itv2] = await Promise.allSettled([
+          searchAudiusViaServer(altQ, 8),
           internetArchiveService.searchTracks(altQ, 5),
-          deezerService.searchTracks(altQ, 6),
+          wikimediaService.searchTracks(altQ, 5),
+          openverseService.searchTracks(altQ, 5),
           catalogSearchService.searchTracks(altQ, 6),
         ]);
-        for (const res of [aud2, arc2, dz2, itv2]) {
+        for (const res of [aud2, arc2, wiki2, ov2, itv2]) {
           if (res.status === 'fulfilled') extraPool.push(...res.value.tracks);
         }
       })
@@ -218,7 +345,7 @@ async function resolveAudioBlobForTrack(track: Track): Promise<{
     ranked = rankOfflineAudioCandidates(track, extraPool);
   }
 
-  for (const cand of ranked.slice(0, 8)) {
+  for (const cand of ranked.slice(0, 10)) {
     if (!cand.streamUrl) continue;
     const ext = inferAudioExtension(cand.streamUrl);
     const entry = {
@@ -231,7 +358,10 @@ async function resolveAudioBlobForTrack(track: Track): Promise<{
   }
 
   // Always exhaust ALL full-length open stream candidates before touching 30s previews
-  const attempts = [...fullAttempts, ...previewAttempts];
+  const attempts = options.requireFullOnly ? fullAttempts : [...fullAttempts, ...previewAttempts];
+  if (options.requireFullOnly && attempts.length === 0) {
+    throw new Error(`No full-length downloadable version found yet for "${track.title}".`);
+  }
 
   let lastError: Error | null = null;
   for (const attempt of attempts) {
@@ -256,15 +386,70 @@ async function resolveAudioBlobForTrack(track: Track): Promise<{
 }
 
 async function fetchAudioBlob(url: string): Promise<Blob> {
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error(`Download failed (${resp.status}).`);
+  const isBlob = url.startsWith('blob:');
+  const maxAttempts = isBlob ? 1 : 2;
+  let lastErr: Error | null = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 30000) : null;
+    try {
+      const resp = await fetch(url, { signal: controller.signal });
+      if (!resp.ok) {
+        const err = new Error(
+          resp.status === 415
+            ? 'Source did not return downloadable audio.'
+            : `Download failed (${resp.status}).`
+        );
+        // Retry once on transient 5xx server errors
+        if (resp.status >= 500 && attempt + 1 < maxAttempts) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        throw err;
+      }
+
+      const contentType = resp.headers.get('content-type') || '';
+      if (!isBlob && !isValidAudioContentType(contentType)) {
+        throw new Error('Source returned non-audio content instead of an audio file.');
+      }
+
+      const blob = await resp.blob();
+      if (blob.size < 1024 || (!isBlob && !isValidAudioContentType(blob.type))) {
+        throw new Error('Source did not return valid audio data.');
+      }
+
+      // Sniff first 256 bytes to reject HTML/JSON/XML error payloads served with a wrong MIME type
+      if (!isBlob) {
+        const headText = await blob.slice(0, 256).text().catch(() => '');
+        if (looksLikeNonAudioPayloadStart(headText)) {
+          throw new Error('Source returned an error page instead of audio.');
+        }
+      }
+
+      return blob;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        lastErr = new Error('Download timed out. Try again or pick another source.');
+      } else {
+        lastErr = err instanceof Error ? err : new Error('Download failed.');
+      }
+      if (attempt + 1 < maxAttempts) {
+        const msg = lastErr.message.toLowerCase();
+        if (msg.includes('non-audio') || msg.includes('error page') || msg.includes('valid audio')) {
+          throw lastErr;
+        }
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
   }
-  const blob = await resp.blob();
-  if (blob.size < 1024 || (blob.type && blob.type.includes('text/html'))) {
-    throw new Error('Source did not return valid audio data.');
-  }
-  return blob;
+
+  throw lastErr ?? new Error('Download failed.');
 }
 
 async function tryFetchArtworkBlob(imageUrl?: string): Promise<Blob | undefined> {
@@ -310,15 +495,20 @@ export async function getOfflineAudioBlob(trackId: string): Promise<Blob | null>
   }
 }
 
-export async function saveTrackOffline(track: Track): Promise<Track> {
+export async function saveTrackOffline(
+  track: Track,
+  options: { forceUpgrade?: boolean } = {}
+): Promise<Track> {
   const existingBlob = await getOfflineAudioBlob(track.id);
-  if (existingBlob) {
+  const canSkipExisting = existingBlob && !(options.forceUpgrade && isPreviewOnlyTrack(track));
+  if (canSkipExisting && existingBlob) {
     const existingRecordTrack: Track = {
       ...track,
       playable: true,
       blobUrl: track.blobUrl || URL.createObjectURL(existingBlob),
       offlineCached: true,
       offlineSizeBytes: existingBlob.size,
+      offlineSavedAt: track.offlineSavedAt,
     };
     if (existingRecordTrack.durationSec <= 35 && existingBlob.size > 950_000) {
       const measured = await measureAudioBlobDurationSec(existingBlob);
@@ -334,7 +524,9 @@ export async function saveTrackOffline(track: Track): Promise<Track> {
     return existingRecordTrack;
   }
 
-  const { audioBlob, resolvedFrom } = await resolveAudioBlobForTrack(track);
+  const { audioBlob, resolvedFrom } = await resolveAudioBlobForTrack(track, {
+    requireFullOnly: Boolean(options.forceUpgrade && existingBlob),
+  });
   const measuredDuration = await measureAudioBlobDurationSec(audioBlob);
   const coverUrl = track.artwork?.imageUrl || resolvedFrom?.artwork?.imageUrl;
   const artBlob = await tryFetchArtworkBlob(coverUrl);
