@@ -82,7 +82,7 @@ export function TopBar({
   const effectivelyOffline = offlineMode || !isOnline;
 
   return (
-    <header className="relative z-20 flex h-[64px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.05] bg-[#070709]/90 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:gap-4 lg:px-5">
+    <header className="relative z-20 flex h-[64px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.04] bg-[#070709]/88 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:gap-4 lg:px-5">
       {/* Left: Mobile Menu + History Navigation */}
       <div className="flex shrink-0 items-center gap-1">
         {onOpenMobileMenu && (
@@ -127,10 +127,10 @@ export function TopBar({
             aria-label="Home"
             aria-current={isHomeActive ? 'page' : undefined}
             title="Home"
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all duration-150 sm:h-10 sm:w-10 ${
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 ${
               isHomeActive
-                ? 'bg-[#22222a] text-[#FCFCFC] ring-1 ring-white/[0.12]'
-                : 'bg-[#16161c] text-[#a0a0ae] hover:scale-[1.04] hover:bg-[#1f1f27] hover:text-[#FCFCFC]'
+                ? 'bg-white/[0.12] text-[#FCFCFC]'
+                : 'bg-white/[0.05] text-[#9e9eac] hover:bg-white/[0.1] hover:text-[#FCFCFC]'
             }`}
           >
             <Home
@@ -164,7 +164,7 @@ export function TopBar({
             onFocus={() => onSearchFocus?.()}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={effectivelyOffline ? 'Search offline...' : 'What do you want to play?'}
-            className="h-9 w-full min-w-0 rounded-full border border-transparent bg-[#16161c] pr-8 pl-9.5 text-[13px] text-[#FCFCFC] placeholder-[#828290] transition-all duration-150 hover:bg-[#1d1d24] hover:border-white/[0.08] focus:border-white/[0.22] focus:bg-[#1c1c24] focus:outline-none sm:h-10 sm:pl-10.5 sm:text-[13.5px] lg:pr-14"
+            className="h-9 w-full min-w-0 rounded-full border border-transparent bg-white/[0.055] pr-8 pl-9.5 text-[13px] text-[#FCFCFC] placeholder-[#7e7e8c] transition-colors duration-150 hover:bg-white/[0.08] focus:border-white/[0.16] focus:bg-white/[0.09] focus:outline-none sm:pl-10 sm:text-[13.5px] lg:pr-14"
           />
           {searchQuery ? (
             <button
@@ -279,7 +279,7 @@ export function TopBar({
             aria-label="Sign in with Google"
             title="Sign in with Google"
             data-testid="google-signin-btn"
-            className="ml-1 inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-3.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-55 whitespace-nowrap"
+            className="ml-1 inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15] disabled:opacity-55 whitespace-nowrap"
           >
             {authBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

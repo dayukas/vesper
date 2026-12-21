@@ -16,6 +16,7 @@ import {
   Pause,
   Play,
   Plus,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import type { Playlist, SortDirection, SortField, Track } from '../types/music';
@@ -39,6 +40,7 @@ interface TrackTableProps {
   onToggleLike: (trackId: string) => void;
   onPlayNext: (trackId: string) => void;
   onAddToPlaylist: (trackId: string, playlistId: string) => void;
+  onMoreLikeThis?: (track: Track) => void;
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
   onOpenArtist?: (artistName: string) => void;
@@ -72,6 +74,7 @@ export function TrackTable({
   onToggleLike,
   onPlayNext,
   onAddToPlaylist,
+  onMoreLikeThis,
   onOpenSpotify,
   onLinkTrack,
   onOpenArtist,
@@ -100,8 +103,8 @@ export function TrackTable({
 
   if (tracks.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.02] px-6 py-16 text-center">
-        <p className="text-[14px] text-[#B8B8C0]">{emptyMessage}</p>
+      <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
+        <p className="max-w-[38ch] text-[14px] leading-relaxed text-[#8d8d9b]">{emptyMessage}</p>
       </div>
     );
   }
@@ -597,6 +600,20 @@ export function TrackTable({
                             className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
                             role="menu"
                           >
+                            {onMoreLikeThis && track.playable && !track.isLive && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  onMoreLikeThis(track);
+                                  setMenuTrackId(null);
+                                }}
+                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[#F06078] transition-colors hover:bg-[#D01840]/15"
+                              >
+                                <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>More like this vibe</span>
+                              </button>
+                            )}
                             <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
                               Add to playlist
                             </p>

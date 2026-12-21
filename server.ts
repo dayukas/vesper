@@ -120,7 +120,7 @@ let mbLastRequestAt = 0;
 // Lazy Innertube singleton for quota-free YouTube Music & YouTube video search + automix
 let innertubePromise: Promise<Innertube> | null = null;
 let innertubeCooldownUntil = 0;
-const INNERTUBE_COOLDOWN_MS = 1000 * 60 * 5;
+const INNERTUBE_COOLDOWN_MS = 1000 * 20;
 
 function getInnertube(): Promise<Innertube> {
   if (!innertubePromise) {
@@ -246,19 +246,24 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
       // Continue to Tier 2
     }
 
-    // Check if Tier 1 studio songs actually match the query words closely
+    // Check if Tier 1 studio songs actually match the query words closely (Unicode-safe for JP/KR/AR/RU)
     const queryWords = q
       .toLowerCase()
-      .replace(/[^a-z0-9\s]+/g, ' ')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
       .split(/\s+/)
-      .filter((w) => w.length >= 3 && !['official', 'audio', 'video', 'original', 'music'].includes(w));
+      .filter((w) => w.length >= 2 && !['official', 'audio', 'video', 'original', 'music', 'lyrics', 'lyric'].includes(w));
     const strongTier1Hits =
       queryWords.length === 0
         ? items.length
         : items.filter((it) => {
-            const hay = `${String(it.title || '')} ${String(it.artist || '')}`.toLowerCase();
+            const hay = `${String(it.title || '')} ${String(it.artist || '')}`
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '');
             const hits = queryWords.filter((w) => hay.includes(w)).length;
-            return hits >= Math.min(queryWords.length, Math.max(2, Math.ceil(queryWords.length * 0.7)));
+            return hits >= Math.min(queryWords.length, Math.max(1, Math.ceil(queryWords.length * 0.65)));
           }).length;
 
     // Tier 2: YouTube Music videos (great for OSTs, soundtracks & non-Art-Track uploads)
@@ -318,9 +323,12 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
       queryWords.length === 0
         ? items.length
         : items.filter((it) => {
-            const hay = `${String(it.title || '')} ${String(it.artist || '')}`.toLowerCase();
+            const hay = `${String(it.title || '')} ${String(it.artist || '')}`
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '');
             const hits = queryWords.filter((w) => hay.includes(w)).length;
-            return hits >= Math.min(queryWords.length, Math.max(2, Math.ceil(queryWords.length * 0.7)));
+            return hits >= Math.min(queryWords.length, Math.max(1, Math.ceil(queryWords.length * 0.65)));
           }).length;
 
     if (items.length < Math.min(3, limit) || strongCombinedHits < 2) {
@@ -369,7 +377,10 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
     if (queryWords.length > 0 && strongTier1Hits < 2) {
       items.sort((a, b) => {
         const scoreItem = (it: Record<string, unknown>) => {
-          const hay = `${String(it.title || '')} ${String(it.artist || '')}`.toLowerCase();
+          const hay = `${String(it.title || '')} ${String(it.artist || '')}`
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
           const hits = queryWords.filter((w) => hay.includes(w)).length;
           const studioBonus = String(it.formatLabel || '').includes('Studio') ? 0.25 : 0;
           return hits + studioBonus;
@@ -750,8 +761,12 @@ function parseSpotifyPublicLink(raw: string): ParsedSpotifyLink | null {
     };
   }
 
-  // Allow users to omit https:// only for exact open.spotify.com/ prefix
-  const candidate = trimmed.startsWith('open.spotify.com/') ? `https://${trimmed}` : trimmed;
+  // Allow users to omit https:// or pass http:// for exact open.spotify.com/ prefix
+  const candidate = trimmed.startsWith('open.spotify.com/')
+    ? `https://${trimmed}`
+    : trimmed.startsWith('http://open.spotify.com/')
+    ? trimmed.replace(/^http:/i, 'https:')
+    : trimmed;
   let parsed: URL;
   try {
     parsed = new URL(candidate);
@@ -771,6 +786,10 @@ function parseSpotifyPublicLink(raw: string): ParsedSpotifyLink | null {
   if (segments[idx] === 'embed') {
     idx += 1;
   }
+  // Support legacy /user/<username>/playlist/<id> share links
+  if (segments[idx]?.toLowerCase() === 'user' && segments[idx + 2]?.toLowerCase() === 'playlist') {
+    idx += 2;
+  }
 
   const rawKind = segments[idx]?.toLowerCase();
   const rawId = segments[idx + 1];
@@ -784,6 +803,49 @@ function parseSpotifyPublicLink(raw: string): ParsedSpotifyLink | null {
     id: rawId,
     canonicalUrl: `https://open.spotify.com/${kind}/${rawId}`,
   };
+}
+
+async function resolveSpotifyShortLinkIfNeeded(rawUrl: string): Promise<string> {
+  const trimmed = rawUrl.trim();
+  const candidate = /^spotify\.link\//i.test(trimmed) || /^spoti\.fi\//i.test(trimmed)
+    ? `https://${trimmed}`
+    : trimmed;
+  let currentUrl: URL;
+  try {
+    currentUrl = new URL(candidate);
+  } catch {
+    return trimmed;
+  }
+  const host = currentUrl.hostname.toLowerCase();
+  if (currentUrl.protocol !== 'https:' || (host !== 'spotify.link' && host !== 'spoti.fi')) {
+    return trimmed;
+  }
+  try {
+    let urlStr = currentUrl.toString();
+    for (let hop = 0; hop < 3; hop++) {
+      const resp = await fetch(urlStr, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': VESPER_USER_AGENT },
+        signal: AbortSignal.timeout(5000),
+      });
+      const loc = resp.headers.get('location');
+      if (!loc) break;
+      const next = new URL(loc, urlStr);
+      const nextHost = next.hostname.toLowerCase();
+      if (next.protocol === 'https:' && nextHost === 'open.spotify.com') {
+        return next.toString();
+      }
+      if (next.protocol === 'https:' && (nextHost === 'spotify.link' || nextHost === 'spoti.fi')) {
+        urlStr = next.toString();
+        continue;
+      }
+      break;
+    }
+  } catch {
+    // Fall through cleanly
+  }
+  return trimmed;
 }
 
 function cleanSpotifyText(raw: unknown): string {
@@ -1817,10 +1879,11 @@ async function createApp() {
   // ── 7. Spotify public metadata-only parser (never streams or returns audio previews) ─
   app.get('/api/spotify/metadata', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    const parsed = parseSpotifyPublicLink(rawUrl);
+    const resolvedUrl = await resolveSpotifyShortLinkIfNeeded(rawUrl);
+    const parsed = parseSpotifyPublicLink(resolvedUrl);
     if (!parsed) {
       res.status(400).json({
-        error: 'Paste a valid public Spotify track, album, or playlist link (open.spotify.com/...).',
+        error: 'Paste a valid public Spotify track, album, or playlist link (open.spotify.com/... or spotify.link/...).',
       });
       return;
     }
@@ -1914,7 +1977,18 @@ async function createApp() {
             if (!title) continue;
             const rawUri = cleanSpotifyText(entry.uri);
             const validUri = /^spotify:track:[A-Za-z0-9]{15,30}$/.test(rawUri) ? rawUri : undefined;
-            const artist = cleanSpotifyText(entry.subtitle) || (parsed.kind === 'album' ? subtitle : '') || 'Unknown Artist';
+            const entryArtists = Array.isArray(entry.artists)
+              ? (entry.artists as Array<{ name?: unknown }>)
+                  .map((a) => cleanSpotifyText(a?.name))
+                  .filter(Boolean)
+                  .join(', ')
+              : '';
+            const rawSubtitleArtist = cleanSpotifyText(entry.subtitle);
+            const artist =
+              entryArtists ||
+              rawSubtitleArtist.replace(/\s*,\s*/g, ', ') ||
+              (parsed.kind === 'album' ? subtitle : '') ||
+              'Unknown Artist';
             const rawDuration = Number(entry.duration);
             const durationMs = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : 0;
 

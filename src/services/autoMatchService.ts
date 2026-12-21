@@ -136,10 +136,16 @@ export async function autoMatchUnmatchedTracks(
               ? matchRowToCatalog(row, allCandidates, { includeExtendedSources: true })
               : null;
 
-          // Retry with "official audio", then clean title alone (catches OSTs, artist typos, romanizations)
+          // Retry with "official audio", "lyrics", then clean title alone (catches OSTs, artist typos, romanizations)
           if (!hit?.matchedTrack && lookupCandidates === defaultLookupCandidates && !signal?.aborted) {
             const extraQueries = Array.from(
-              new Set([`${query} official audio`, cleanTitle].filter((q) => q && q !== query))
+              new Set(
+                [
+                  `${primaryArtist} - ${cleanTitle} official audio`,
+                  `${query} lyrics`,
+                  cleanTitle,
+                ].filter((q) => q && q !== query)
+              )
             );
             for (const eq of extraQueries) {
               if (signal?.aborted) break;
@@ -152,15 +158,36 @@ export async function autoMatchUnmatchedTracks(
             }
           }
 
-          // Last-resort official 30s previews (Deezer, iTunes) so tracks never stay dead Metadata Only
+          // Canonical alias check via Deezer & iTunes, re-querying YouTube if canonical spelling differs
           if (!hit?.matchedTrack && lookupCandidates === defaultLookupCandidates && !signal?.aborted) {
             const [dzrRes, itvRes] = await Promise.allSettled([
-              deezerService.searchTracks(query, 4, signal),
-              catalogSearchService.searchTracks(query, 4, signal),
+              deezerService.searchTracks(query, 5, signal),
+              catalogSearchService.searchTracks(query, 5, signal),
             ]);
-            if (dzrRes.status === 'fulfilled') allCandidates.push(...dzrRes.value.tracks);
-            if (itvRes.status === 'fulfilled') allCandidates.push(...itvRes.value.tracks);
-            hit = matchRowToCatalog(row, allCandidates, { includeExtendedSources: true });
+            const aliasTracks: Track[] = [];
+            if (dzrRes.status === 'fulfilled') {
+              allCandidates.push(...dzrRes.value.tracks);
+              aliasTracks.push(...dzrRes.value.tracks);
+            }
+            if (itvRes.status === 'fulfilled') {
+              allCandidates.push(...itvRes.value.tracks);
+              aliasTracks.push(...itvRes.value.tracks);
+            }
+            const bestAlias = aliasTracks[0];
+            if (bestAlias && !signal?.aborted) {
+              const canonQuery = buildCleanResolverQuery(bestAlias.title, bestAlias.artist);
+              if (canonQuery && canonQuery.toLowerCase() !== query.toLowerCase()) {
+                const ytAlias = await youtubeService.searchTracks(canonQuery, 8, signal);
+                if (ytAlias.tracks.length > 0) {
+                  allCandidates.push(...ytAlias.tracks);
+                }
+              }
+            }
+            // Only use smart best-playable fallback for live default lookups so custom strict lookup tests stay exact
+            hit = matchRowToCatalog(row, allCandidates, {
+              includeExtendedSources: true,
+              allowBestPlayableFallback: true,
+            });
           }
 
           if (hit?.matchedTrack) {

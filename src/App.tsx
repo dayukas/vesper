@@ -40,12 +40,8 @@ import { audioEngine } from './services/audioEngine';
 import { computeSmartShuffleOrder } from './utils/smartShuffle';
 import { formatCacheSize } from './utils/cacheSharding';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from './utils/accentColor';
-import {
-  buildAutoplaySeedQueries,
-  filterAndDiversifySimilarTracks,
-  pickNextAutoplayTrack,
-  pickSimilarOnlineTracks,
-} from './utils/autoplay';
+import { pickNextAutoplayTrack } from './utils/autoplay';
+import { normalizeText } from './utils/formatters';
 import {
   buildBackupPayload,
   loadFollowedArtistsFromStorage,
@@ -97,14 +93,38 @@ import { PlayerBar } from './components/PlayerBar';
 import { RightPanel } from './components/RightPanel';
 import { HomeView } from './components/HomeView';
 import type { CuratedMixCard } from './utils/discoveryEngine';
-import { expandMixToTarget } from './services/mixExpanderService';
+import { expandMixToTarget, fetchRelatedArtistsPreview } from './services/mixExpanderService';
+import {
+  loadRecentCollections,
+  makeRecentCollectionKey,
+  recordRecentCollection,
+  saveRecentCollections,
+  type RecentCollectionEntry,
+} from './utils/recentPlaylists';
+import {
+  buildContinuationQueries,
+  buildEnhancedVibeQueries,
+  buildForwardQueueIds,
+  buildPlaylistTasteCentroid,
+  createEmptySkipFeedback,
+  recordEarlySkipFeedback,
+  rerankWithMMRAndDiversity,
+  type SkipFeedbackState,
+} from './utils/vibeQueue';
 import { ExploreView } from './components/ExploreView';
+import { LabsView } from './components/LabsView';
 import { LibraryView } from './components/LibraryView';
 import { AlbumDetailView } from './components/AlbumDetailView';
 import { ArtistView } from './components/ArtistView';
 import { PlaylistView } from './components/PlaylistView';
 import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
+import {
+  DEFAULT_LAB_STATE,
+  labStateToEq,
+  sanitizeLabState,
+  type LabEffectState,
+} from './utils/labsMixer';
 import {
   AddLocalFilesModal,
   ClearOfflineModal,
@@ -245,10 +265,8 @@ export default function App() {
   const mixExpandAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => mixExpandAbortRef.current?.abort(), []);
 
-  // Right dock panel (docked open by default on wide desktops; drawer closed by default on <1280px)
-  const [rightPanelOpen, setRightPanelOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
-  );
+  // Right dock panel starts collapsed so the browsing canvas breathes like Apple Music / Tidal / Roon
+  const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('now_playing');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -280,6 +298,14 @@ export default function App() {
   const [shuffleHistory, setShuffleHistory] = useState<ShuffleHistoryMap>(() => loadShuffleHistory());
   const [lyricsOffsets, setLyricsOffsets] = useState<Record<string, number>>(() => loadLyricsOffsets());
   const [vibeBoosts, setVibeBoosts] = useState<VibeBoostEntry[]>(() => loadVibeBoosts());
+  const [recentCollections, setRecentCollections] = useState<RecentCollectionEntry[]>(() =>
+    loadRecentCollections()
+  );
+  const [activeCollectionKey, setActiveCollectionKey] = useState<string | null>(null);
+  const [continuationState, setContinuationState] = useState<{
+    startTrackId: string | null;
+    label: string | null;
+  }>({ startTrackId: null, label: null });
   const [partyOpen, setPartyOpen] = useState(false);
   const [partyStatus, setPartyStatus] = useState<PartyConnectionStatus>('disconnected');
   const [partyRoom, setPartyRoom] = useState<PartyRoomState | null>(null);
@@ -288,6 +314,15 @@ export default function App() {
   const [partyInitialJoinCode, setPartyInitialJoinCode] = useState<string>('');
   const [partyError, setPartyError] = useState<string | null>(null);
   const [eq, setEq] = useState<EQSettings>(DEFAULT_EQ);
+  const [labEffects, setLabEffects] = useState<LabEffectState>(() => {
+    try {
+      const raw = localStorage.getItem('vesper_labs_state_v1');
+      if (!raw) return DEFAULT_LAB_STATE;
+      return sanitizeLabState(JSON.parse(raw) as Partial<LabEffectState>);
+    } catch {
+      return DEFAULT_LAB_STATE;
+    }
+  });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [providerStatus, setProviderStatus] = useState<ProviderStatus>({
     youtube: false,
@@ -760,6 +795,52 @@ export default function App() {
     [recentIds, trackById]
   );
 
+  const recordCollection = useCallback(
+    (entry: Omit<RecentCollectionEntry, 'key' | 'playedAt'> & { playedAt?: number }) => {
+      const nextKey = makeRecentCollectionKey(entry.kind, entry.id);
+      setActiveCollectionKey(nextKey);
+      setRecentCollections((prev) => recordRecentCollection(prev, entry));
+    },
+    []
+  );
+
+  const handleClearRecentCollections = useCallback(() => {
+    setRecentCollections([]);
+    setActiveCollectionKey(null);
+    saveRecentCollections([]);
+  }, []);
+
+  const handleRecordRecentMix = useCallback(
+    (mix: CuratedMixCard, resolvedCover?: string) => {
+      const displayName =
+        mix.kind === 'radio-station' ? `${mix.title} Radio` : mix.title;
+      const cover = resolvedCover ?? mix.coverUrl ?? mix.artwork.imageUrl;
+      recordCollection({
+        id: mix.id,
+        kind: 'mix',
+        title: displayName,
+        subtitle: mix.subtitle,
+        coverUrl: cover,
+        artwork: cover ? { ...mix.artwork, imageUrl: cover } : mix.artwork,
+        trackCount: mix.tracks.length || mix.targetCount,
+        mixKind: mix.kind,
+        shortNumber: mix.shortNumber,
+        accentColor: mix.accentColor,
+        surfaceColor: mix.surfaceColor,
+      });
+    },
+    [recordCollection]
+  );
+
+  // Index of the first continuation/vibe track inside RightPanel's `upNext` slice
+  const continuationStartIndex = useMemo(() => {
+    if (!continuationState.startTrackId) return null;
+    const currentIdx = currentTrackId ? queueTracks.findIndex((t) => t.id === currentTrackId) : -1;
+    const upNext = currentIdx >= 0 ? queueTracks.slice(currentIdx + 1) : queueTracks;
+    const idx = upNext.findIndex((t) => t.id === continuationState.startTrackId);
+    return idx >= 0 ? idx : null;
+  }, [continuationState.startTrackId, queueTracks, currentTrackId]);
+
   // Navigation helpers
   const navigate = useCallback((nextRoute: NavRoute) => {
     setMobileSidebarOpen(false);
@@ -771,7 +852,36 @@ export default function App() {
     if (nextRoute.view === 'search') {
       setSearchQuery(nextRoute.query);
     }
-  }, [historyIndex]);
+    if (nextRoute.view === 'playlist') {
+      const pl = playlistsRef.current.find((p) => p.id === nextRoute.playlistId);
+      if (pl) {
+        recordCollection({
+          id: pl.id,
+          kind: 'playlist',
+          title: pl.name,
+          coverUrl: pl.artwork?.imageUrl,
+          artwork: pl.artwork,
+          trackCount: pl.trackIds.length,
+        });
+      }
+    } else if (nextRoute.view === 'album') {
+      const alb = nextRoute.album;
+      recordCollection({
+        id: alb.id,
+        kind: 'album',
+        title: alb.title,
+        subtitle: alb.artist,
+        coverUrl: alb.coverUrl,
+        artwork: {
+          palette: alb.palette,
+          motif: alb.motif,
+          monogram: alb.monogram ?? alb.title.slice(0, 2).toUpperCase(),
+          imageUrl: alb.coverUrl,
+        },
+        trackCount: alb.trackCount,
+      });
+    }
+  }, [historyIndex, recordCollection]);
 
   const goBack = () => {
     if (historyIndex > 0) setHistoryIndex((i) => i - 1);
@@ -953,27 +1063,41 @@ export default function App() {
         return additions.length > 0 ? [...prev, ...additions] : prev;
       });
 
-      const clickedIdx = playableContext.findIndex((t) => t.id === track.id);
-      const orderedIds =
-        clickedIdx >= 0
-          ? [
-              ...playableContext.slice(clickedIdx).map((t) => (t.id === track.id ? trackToPlay.id : t.id)),
-              ...playableContext.slice(0, clickedIdx).map((t) => t.id),
-            ]
-          : [trackToPlay.id, ...playableContext.filter((t) => t.id !== track.id && t.id !== trackToPlay.id).map((t) => t.id)];
+      // Forward-only queue: do NOT wrap around earlier tracks to replay when a playlist finishes
+      const orderedIds = buildForwardQueueIds(playableContext, track.id, trackToPlay.id);
+      const resolvedLabel = contextLabel || trackToPlay.artist;
 
       setQueueIds(orderedIds);
+      setQueueContextLabel(resolvedLabel);
+
+      // Remember the full source playlist/mix/album so Autoplay continues with its complete vibe
+      playlistContextTracksRef.current = playableContext;
+      playlistContextLabelRef.current = contextLabel || '';
+      continuationTrackIdsRef.current = new Set();
+      prefetchedContextKeyRef.current = '';
+      setContinuationState({ startTrackId: null, label: null });
+
       if (contextLabel) {
-        setQueueContextLabel(contextLabel);
-      } else {
-        setQueueContextLabel(trackToPlay.artist);
+        const matchedPl = playlistsRef.current.find(
+          (p) => normalizeText(p.name) === normalizeText(contextLabel)
+        );
+        if (matchedPl) {
+          recordCollection({
+            id: matchedPl.id,
+            kind: 'playlist',
+            title: matchedPl.name,
+            coverUrl: matchedPl.artwork?.imageUrl,
+            artwork: matchedPl.artwork,
+            trackCount: matchedPl.trackIds.length,
+          });
+        }
       }
     } else {
       setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [...prev, trackToPlay]));
       setQueueIds((prev) => {
         const idx = prev.indexOf(trackToPlay.id);
         if (idx >= 0) {
-          return [...prev.slice(idx), ...prev.slice(0, idx)];
+          return prev.slice(idx);
         }
         return [trackToPlay.id, ...prev];
       });
@@ -1012,7 +1136,7 @@ export default function App() {
           // Preview keeps playing cleanly if background resolution fails
         });
     }
-  }, [startEngineForTrack, tracks, showToast, recordTrackPlay, effectiveOffline]);
+  }, [startEngineForTrack, tracks, showToast, recordTrackPlay, effectiveOffline, recordCollection]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -1058,6 +1182,12 @@ export default function App() {
 
   const autoplayBusyRef = useRef(false);
   const prefetchedSeedIdsRef = useRef<Set<string>>(new Set());
+  const prefetchedContextKeyRef = useRef<string>('');
+  const playlistContextTracksRef = useRef<Track[]>([]);
+  const playlistContextLabelRef = useRef<string>('');
+  const continuationTrackIdsRef = useRef<Set<string>>(new Set());
+  const skipFeedbackRef = useRef<SkipFeedbackState>(createEmptySkipFeedback());
+  const isAutoAdvanceRef = useRef(false);
 
   const blockedTrackIdSet = useMemo(
     () => new Set(blockedTracks.map((entry) => entry.id)),
@@ -1100,6 +1230,10 @@ export default function App() {
     saveVibeBoosts(vibeBoosts);
   }, [vibeBoosts]);
 
+  useEffect(() => {
+    saveRecentCollections(recentCollections);
+  }, [recentCollections]);
+
   // Reset A-B loop points cleanly whenever the active track changes
   useEffect(() => {
     setLoopA(null);
@@ -1127,70 +1261,199 @@ export default function App() {
   }, [sleepMode, showToast]);
 
   const fetchSimilarForAutoplay = useCallback(
-    async (seedTrack: Track | null, existingIds: Set<string>, maxCount = 6): Promise<Track[]> => {
-      const mergedExclude = new Set([...existingIds, ...blockedTrackIdSet]);
-      if (seedTrack && !seedTrack.isLive) {
-        const simRes = await youtubeService.fetchSimilarTracks({
-          videoId: seedTrack.youtubeVideoId,
-          artist: seedTrack.artist,
-          title: seedTrack.title,
-          limit: 16,
-        });
-        if (simRes.tracks.length > 0) {
-          const allowed = simRes.tracks.filter((t) => !isArtistBlocked(t.artist, blockedArtistKeySet));
-          const picks = filterAndDiversifySimilarTracks(seedTrack, allowed, mergedExclude, maxCount);
-          if (picks.length > 0) return picks;
+    async (
+      seedTrack: Track | null,
+      existingIds: Set<string>,
+      maxCount = 8,
+      options?: {
+        contextTracks?: Track[];
+        contextLabel?: string;
+        mode?: 'continuation' | 'vibe';
+      }
+    ): Promise<Track[]> => {
+      const mode = options?.mode ?? 'continuation';
+      const sourceList =
+        options?.contextTracks && options.contextTracks.length > 0
+          ? options.contextTracks
+          : seedTrack
+          ? [seedTrack]
+          : [];
+      const centroid = buildPlaylistTasteCentroid(
+        sourceList,
+        options?.contextLabel || seedTrack?.title || 'Your vibe',
+        {
+          likedTrackIds,
+          anchorTrack: seedTrack,
+          skipFeedback: skipFeedbackRef.current,
+        }
+      );
+
+      // Pull real related-artist peers from Deezer (cached) alongside YouTube Music listener-overlap Up Next
+      const relatedSeeds = Array.from(
+        new Set([
+          ...(seedTrack ? [seedTrack.artist.split(/[,&]|feat\.|ft\./i)[0]?.trim() || seedTrack.artist] : []),
+          ...centroid.topArtists.slice(0, 2),
+        ])
+      )
+        .filter(Boolean)
+        .slice(0, mode === 'vibe' ? 1 : 2);
+
+      const [relatedResults, simResult] = await Promise.allSettled([
+        Promise.allSettled(relatedSeeds.map((artist) => fetchRelatedArtistsPreview(artist))),
+        seedTrack && !seedTrack.isLive
+          ? youtubeService.fetchSimilarTracks({
+              videoId: seedTrack.youtubeVideoId,
+              artist: seedTrack.artist,
+              title: seedTrack.title,
+              limit: 20,
+            })
+          : Promise.resolve({ tracks: [] as Track[], online: true }),
+      ]);
+
+      const relatedArtists: string[] = [];
+      const seenRelated = new Set<string>();
+      if (relatedResults.status === 'fulfilled') {
+        for (const r of relatedResults.value) {
+          if (r.status !== 'fulfilled') continue;
+          for (const name of r.value.relatedArtists) {
+            const k = normalizeText(name);
+            if (!k || seenRelated.has(k)) continue;
+            seenRelated.add(k);
+            relatedArtists.push(name);
+          }
         }
       }
 
-      // Fallback when automix returns empty: query YouTube Music & Audius by artist/genre
-      const queries = buildAutoplaySeedQueries(seedTrack);
-      const results = await Promise.allSettled([
-        ...queries.map((q) => youtubeService.searchTracks(q, 8)),
-        onlineStreamingService.searchAudiusTracks(queries[0], 6),
-      ]);
-      const onlineCandidates: Track[] = [];
-      for (const r of results) {
-        if (r.status === 'fulfilled' && r.value.tracks.length > 0) {
-          onlineCandidates.push(
-            ...r.value.tracks.filter((t) => !isArtistBlocked(t.artist, blockedArtistKeySet))
-          );
+      const automixRankMap = new Map<string, number>();
+      const candidatePool: Track[] = [];
+      if (simResult.status === 'fulfilled' && simResult.value.tracks.length > 0) {
+        simResult.value.tracks.forEach((t, idx) => {
+          automixRankMap.set(t.id, idx);
+          candidatePool.push(t);
+        });
+      }
+
+      // Complement listener-overlap with multi-angle vibe/centroid queries so playlist
+      // continuation matches the WHOLE playlist's taste instead of only the final song.
+      const queries =
+        mode === 'vibe' && seedTrack
+          ? buildEnhancedVibeQueries(seedTrack, relatedArtists, 3)
+          : buildContinuationQueries(centroid, seedTrack, relatedArtists, 4);
+
+      const needMore =
+        candidatePool.length < Math.max(12, maxCount * 2) ||
+        (mode === 'continuation' && sourceList.length >= 2);
+
+      if (needMore && queries.length > 0) {
+        const searchResults = await Promise.allSettled([
+          ...queries.map((q) => youtubeService.searchTracks(q, 10)),
+          onlineStreamingService.searchAudiusTracks(queries[0], 8),
+        ]);
+        for (const r of searchResults) {
+          if (r.status === 'fulfilled' && r.value.tracks.length > 0) {
+            candidatePool.push(...r.value.tracks);
+          }
         }
       }
-      return pickSimilarOnlineTracks(seedTrack, onlineCandidates, mergedExclude, maxCount);
+
+      const mergedExclude = new Set([
+        ...existingIds,
+        ...blockedTrackIdSet,
+        ...skipFeedbackRef.current.skippedTrackIds,
+      ]);
+
+      const ranked = rerankWithMMRAndDiversity(candidatePool, centroid, {
+        excludeIds: mergedExclude,
+        blockedArtistKeys: blockedArtistKeySet,
+        anchorTrack: seedTrack,
+        relatedArtists,
+        skipFeedback: skipFeedbackRef.current,
+        automixRankMap,
+        maxCount,
+        lambda: mode === 'vibe' ? 0.78 : 0.7,
+        artistCooldown: 2,
+        maxPerArtist: 2,
+      });
+
+      if (ranked.length > 0) return ranked;
+
+      // Graceful local fallback against saved catalog if external lookups return nothing
+      return rerankWithMMRAndDiversity(
+        tracks.filter((t) => !mergedExclude.has(t.id)),
+        centroid,
+        {
+          excludeIds: mergedExclude,
+          blockedArtistKeys: blockedArtistKeySet,
+          anchorTrack: seedTrack,
+          relatedArtists,
+          skipFeedback: skipFeedbackRef.current,
+          maxCount,
+          lambda: 0.72,
+          artistCooldown: 2,
+          maxPerArtist: 2,
+        }
+      );
     },
-    [blockedTrackIdSet, blockedArtistKeySet]
+    [blockedTrackIdSet, blockedArtistKeySet, likedTrackIds, tracks]
   );
 
-  // Seamless Spotify-style prefetch: when Autoplay is on and the current track is the
-  // last item in the queue, quietly load real similar songs ahead of time so there is
-  // zero silence when the song ends or the user clicks Next.
+  // Seamless playlist-aware prefetch: when Autoplay is on and ≤2 tracks remain in the queue,
+  // quietly queue same-taste continuation tracks derived from the entire playlist centroid so
+  // playback flows effortlessly past the final song without replaying earlier tracks.
   useEffect(() => {
     if (!settings.autoplay || !currentTrack || currentTrack.isLive || effectiveOffline) return;
     if (repeatMode === 'one' || repeatMode === 'all') return;
     const idx = currentTrackId ? queueIds.indexOf(currentTrackId) : -1;
     const remainingAfter = idx >= 0 ? queueIds.length - 1 - idx : 0;
-    if (remainingAfter > 0) return;
+    if (remainingAfter > 2) return;
     if (autoplayBusyRef.current) return;
-    if (prefetchedSeedIdsRef.current.has(currentTrack.id)) return;
 
-    prefetchedSeedIdsRef.current.add(currentTrack.id);
+    const tailId = queueIds[queueIds.length - 1] ?? currentTrack.id;
+    const prefetchKey = `${tailId}|${playlistContextLabelRef.current}`;
+    if (prefetchedContextKeyRef.current === prefetchKey || prefetchedSeedIdsRef.current.has(prefetchKey)) {
+      return;
+    }
+
+    prefetchedContextKeyRef.current = prefetchKey;
+    prefetchedSeedIdsRef.current.add(prefetchKey);
     if (prefetchedSeedIdsRef.current.size > 40) {
       const oldest = prefetchedSeedIdsRef.current.values().next().value;
       if (oldest) prefetchedSeedIdsRef.current.delete(oldest);
     }
 
-    const seedTrack = currentTrack;
-    const existingIds = new Set([...recentIds, ...queueIds, seedTrack.id]);
+    const tailTrack = trackById.get(tailId) ?? currentTrack;
+    const sourceTracks = playlistContextTracksRef.current;
+    const sourceLabel = playlistContextLabelRef.current;
+    const existingIds = new Set([
+      ...recentIds,
+      ...queueIds,
+      ...sourceTracks.map((t) => t.id),
+      tailTrack.id,
+    ]);
     let cancelled = false;
 
-    fetchSimilarForAutoplay(seedTrack, existingIds, 6).then((picks) => {
+    fetchSimilarForAutoplay(tailTrack, existingIds, 8, {
+      contextTracks: sourceTracks,
+      contextLabel: sourceLabel,
+      mode: 'continuation',
+    }).then((picks) => {
       if (cancelled || picks.length === 0) return;
       handleAddOnlineTracks(picks);
+      picks.forEach((p) => continuationTrackIdsRef.current.add(p.id));
       setQueueIds((prev) => {
         const additions = picks.map((t) => t.id).filter((id) => !prev.includes(id));
         return additions.length > 0 ? [...prev, ...additions] : prev;
       });
+      setContinuationState((prev) =>
+        prev.startTrackId
+          ? prev
+          : {
+              startTrackId: picks[0].id,
+              label: sourceLabel
+                ? `Continuing from ${sourceLabel}`
+                : 'Continuing with the same vibe',
+            }
+      );
     });
 
     return () => {
@@ -1203,12 +1466,26 @@ export default function App() {
     currentTrackId,
     queueIds,
     recentIds,
+    trackById,
     fetchSimilarForAutoplay,
     handleAddOnlineTracks,
     effectiveOffline,
   ]);
 
   const handleNext = useCallback(() => {
+    const isAutoAdvance = isAutoAdvanceRef.current;
+    isAutoAdvanceRef.current = false;
+
+    // Real-time negative feedback: skipping an autoplay/continuation track within 25s steers future picks away
+    if (
+      !isAutoAdvance &&
+      currentTrack &&
+      continuationTrackIdsRef.current.has(currentTrack.id) &&
+      currentTimeSecRef.current < 25
+    ) {
+      skipFeedbackRef.current = recordEarlySkipFeedback(skipFeedbackRef.current, currentTrack);
+    }
+
     if (queueTracks.length === 0 && !settings.autoplay) return;
     if (repeatMode === 'one' && currentTrack) {
       if (!isOfflinePlayableTrack(currentTrack, effectiveOffline)) {
@@ -1252,23 +1529,45 @@ export default function App() {
       return;
     }
 
-    // Infinite Autoplay: fetch real similar songs (YouTube Music getUpNext automix) first when online
+    // Infinite Playlist Continuation: continue with same-taste tracks derived from the entire playlist centroid
     if (settings.autoplay) {
+      const sourceTracks = playlistContextTracksRef.current;
+      const sourceLabel = playlistContextLabelRef.current;
+
       if (effectiveOffline) {
-        const fallbackPick = pickNextAutoplayTrack(
-          currentTrack,
-          tracks.filter((t) => !blockedTrackIdSet.has(t.id) && isOfflinePlayableTrack(t, true)),
-          recentIds,
-          queueIds
+        const offlinePool = tracks.filter(
+          (t) => !blockedTrackIdSet.has(t.id) && isOfflinePlayableTrack(t, true)
         );
-        if (fallbackPick) {
-          setQueueIds((prev) => (prev.includes(fallbackPick.id) ? prev : [...prev, fallbackPick.id]));
-          setQueueContextLabel('Offline Autoplay');
-          setCurrentTrackId(fallbackPick.id);
+        const centroid = buildPlaylistTasteCentroid(
+          sourceTracks.length > 0 ? sourceTracks : currentTrack ? [currentTrack] : [],
+          sourceLabel || currentTrack?.title || 'Offline Autoplay',
+          { likedTrackIds, anchorTrack: currentTrack, skipFeedback: skipFeedbackRef.current }
+        );
+        const offlinePick =
+          rerankWithMMRAndDiversity(offlinePool, centroid, {
+            excludeIds: new Set([...recentIds, ...queueIds, ...skipFeedbackRef.current.skippedTrackIds]),
+            blockedArtistKeys: blockedArtistKeySet,
+            anchorTrack: currentTrack,
+            skipFeedback: skipFeedbackRef.current,
+            maxCount: 1,
+          })[0] ?? pickNextAutoplayTrack(currentTrack, offlinePool, recentIds, queueIds);
+
+        if (offlinePick) {
+          continuationTrackIdsRef.current.add(offlinePick.id);
+          setQueueIds((prev) => (prev.includes(offlinePick.id) ? prev : [...prev, offlinePick.id]));
+          setContinuationState((prev) =>
+            prev.startTrackId
+              ? prev
+              : {
+                  startTrackId: offlinePick.id,
+                  label: sourceLabel ? `Continuing from ${sourceLabel}` : 'Offline Autoplay',
+                }
+          );
+          setCurrentTrackId(offlinePick.id);
           setCurrentTimeSec(0);
           setIsPlaying(true);
-          startEngineForTrack(fallbackPick, 0);
-          setRecentIds((prev) => [fallbackPick.id, ...prev.filter((id) => id !== fallbackPick.id)].slice(0, 24));
+          startEngineForTrack(offlinePick, 0);
+          setRecentIds((prev) => [offlinePick.id, ...prev.filter((id) => id !== offlinePick.id)].slice(0, 24));
           return;
         }
         youtubePlayerController.pause();
@@ -1281,25 +1580,52 @@ export default function App() {
       if (!autoplayBusyRef.current) {
         autoplayBusyRef.current = true;
         const seedTrack = currentTrack;
-        const existingIds = new Set([...recentIds, ...queueIds, ...(seedTrack ? [seedTrack.id] : [])]);
+        const existingIds = new Set([
+          ...recentIds,
+          ...queueIds,
+          ...sourceTracks.map((t) => t.id),
+          ...(seedTrack ? [seedTrack.id] : []),
+        ]);
 
-        fetchSimilarForAutoplay(seedTrack, existingIds, 6)
+        fetchSimilarForAutoplay(seedTrack, existingIds, 8, {
+          contextTracks: sourceTracks,
+          contextLabel: sourceLabel,
+          mode: 'continuation',
+        })
           .then((picks) => {
             if (picks.length > 0) {
               const first = picks[0];
               handleAddOnlineTracks(picks);
+              picks.forEach((p) => continuationTrackIdsRef.current.add(p.id));
               setQueueIds((prev) => [...prev, ...picks.map((t) => t.id).filter((id) => !prev.includes(id))]);
-              setQueueContextLabel(seedTrack ? `Similar to ${seedTrack.title}` : 'Autoplay');
+              setContinuationState((prev) =>
+                prev.startTrackId
+                  ? prev
+                  : {
+                      startTrackId: first.id,
+                      label: sourceLabel
+                        ? `Continuing from ${sourceLabel}`
+                        : seedTrack
+                        ? `Similar to ${seedTrack.title}`
+                        : 'Continuing with the same vibe',
+                    }
+              );
               setCurrentTrackId(first.id);
               setCurrentTimeSec(0);
               setIsPlaying(true);
               startEngineForTrack(first, 0);
               setRecentIds((prev) => [first.id, ...prev.filter((id) => id !== first.id)].slice(0, 24));
-              showToast(seedTrack ? `Playing similar to ${seedTrack.title}` : 'Autoplay added similar tracks');
+              showToast(
+                sourceLabel
+                  ? `Continuing the "${sourceLabel}" vibe`
+                  : seedTrack
+                  ? `Playing similar to ${seedTrack.title}`
+                  : 'Autoplay added similar tracks'
+              );
               return;
             }
 
-            // Offline / empty fallback: pick the closest playable track still in local library
+            // Empty fallback: pick closest playable track still in local library
             const fallbackPick = pickNextAutoplayTrack(
               seedTrack,
               tracks.filter((t) => !blockedTrackIdSet.has(t.id) && isOfflinePlayableTrack(t, effectiveOffline)),
@@ -1313,8 +1639,11 @@ export default function App() {
               setCurrentTimeSec(0);
               return;
             }
+            continuationTrackIdsRef.current.add(fallbackPick.id);
             setQueueIds((prev) => (prev.includes(fallbackPick.id) ? prev : [...prev, fallbackPick.id]));
-            setQueueContextLabel('Autoplay');
+            setContinuationState((prev) =>
+              prev.startTrackId ? prev : { startTrackId: fallbackPick.id, label: 'Autoplay' }
+            );
             setCurrentTrackId(fallbackPick.id);
             setCurrentTimeSec(0);
             setIsPlaying(true);
@@ -1341,7 +1670,9 @@ export default function App() {
     currentTrack,
     currentTrackId,
     tracks,
+    likedTrackIds,
     blockedTrackIdSet,
+    blockedArtistKeySet,
     recentIds,
     settings.autoplay,
     effectiveOffline,
@@ -1407,6 +1738,7 @@ export default function App() {
         showToast('Sleep timer paused playback.');
         return;
       }
+      isAutoAdvanceRef.current = true;
       handleNextRef.current();
     };
   }, [sleepMode, showToast]);
@@ -1629,6 +1961,46 @@ export default function App() {
     setEq(nextEq);
     audioEngine.setEq(nextEq);
   };
+
+  useEffect(() => {
+    audioEngine.setLabEffects({
+      reverbMix: labEffects.reverbMix,
+      filterCutoffHz: labEffects.filterCutoffHz,
+      filterSweep: labEffects.filterSweep,
+      delayMix: labEffects.delayMix,
+      delayTimeMs: labEffects.delayTimeMs,
+      delayFeedback: labEffects.delayFeedback,
+      warmth: labEffects.warmth,
+      preservesPitch: labEffects.preservesPitch,
+    });
+    try {
+      localStorage.setItem('vesper_labs_state_v1', JSON.stringify(labEffects));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [labEffects]);
+
+  const handleChangeLabEffects = useCallback((nextRaw: LabEffectState) => {
+    const next = sanitizeLabState(nextRaw);
+    setLabEffects(next);
+    const clampedRate = clampPlaybackRate(next.speed);
+    setPlaybackRate(clampedRate);
+    audioEngine.setPlaybackRate(clampedRate);
+    youtubePlayerController.setPlaybackRate(clampedRate);
+    audioEngine.setLabEffects({
+      reverbMix: next.reverbMix,
+      filterCutoffHz: next.filterCutoffHz,
+      filterSweep: next.filterSweep,
+      delayMix: next.delayMix,
+      delayTimeMs: next.delayTimeMs,
+      delayFeedback: next.delayFeedback,
+      warmth: next.warmth,
+      preservesPitch: next.preservesPitch,
+    });
+    const nextEq = labStateToEq(next);
+    setEq(nextEq);
+    audioEngine.setEq(nextEq);
+  }, []);
 
   const handleSetSleepMinutes = useCallback(
     (minutes: number | null) => {
@@ -2494,6 +2866,28 @@ export default function App() {
     setQueueIds(orderedIds);
     if (contextLabel) setQueueContextLabel(contextLabel);
 
+    playlistContextTracksRef.current = playable;
+    playlistContextLabelRef.current = contextLabel || '';
+    continuationTrackIdsRef.current = new Set();
+    prefetchedContextKeyRef.current = '';
+    setContinuationState({ startTrackId: null, label: null });
+
+    if (contextLabel) {
+      const matchedPl = playlistsRef.current.find(
+        (p) => normalizeText(p.name) === normalizeText(contextLabel)
+      );
+      if (matchedPl) {
+        recordCollection({
+          id: matchedPl.id,
+          kind: 'playlist',
+          title: matchedPl.name,
+          coverUrl: matchedPl.artwork?.imageUrl,
+          artwork: matchedPl.artwork,
+          trackCount: matchedPl.trackIds.length,
+        });
+      }
+    }
+
     const firstId = orderedIds[0];
     setShuffleHistory((prev) => ({
       ...prev,
@@ -2544,10 +2938,19 @@ export default function App() {
 
       const existingIds = new Set([...recentIds, ...queueIds, track.id]);
       try {
-        const picks = await fetchSimilarForAutoplay(track, existingIds, 8);
+        const picks = await fetchSimilarForAutoplay(track, existingIds, 12, {
+          contextTracks: [track],
+          contextLabel: track.title,
+          mode: 'vibe',
+        });
         if (picks.length > 0) {
           handleAddOnlineTracks(picks);
           const pickIds = picks.map((p) => p.id);
+          playlistContextTracksRef.current = [track, ...picks];
+          playlistContextLabelRef.current = `More like ${track.title}`;
+          continuationTrackIdsRef.current = new Set(pickIds);
+          prefetchedContextKeyRef.current = '';
+
           setQueueIds((prev) => {
             const anchorId = isSwitchingTrack ? track.id : currentTrackId;
             const filtered = prev.filter((id) => !pickIds.includes(id));
@@ -2557,8 +2960,12 @@ export default function App() {
             }
             return anchorId ? [anchorId, ...pickIds, ...filtered.filter((id) => id !== anchorId)] : [...pickIds, ...filtered];
           });
+          setContinuationState({
+            startTrackId: picks[0].id,
+            label: `More like ${track.title}`,
+          });
           setQueueContextLabel(`More like ${track.title}`);
-          showToast(`Tuned to "${track.title}" vibe · queued ${picks.length} similar tracks.`);
+          showToast(`Tuned to "${track.title}" vibe · queued ${picks.length} matching tracks.`);
           return;
         }
       } catch {
@@ -2669,6 +3076,33 @@ export default function App() {
     navigate({ view: 'playlist', playlistId: pl.id });
     showToast(`Created playlist "${name}".`);
   };
+
+  const handleSaveLabMixPlaylist = useCallback(
+    (name: string, mixTracks: Track[]) => {
+      if (mixTracks.length === 0) return;
+      const now = new Date().toISOString().slice(0, 10);
+      const firstCover = mixTracks.find((t) => t.artwork?.imageUrl)?.artwork?.imageUrl;
+      const cleanName = name.trim().slice(0, 48) || 'Labs Mix';
+      const pl: Playlist = {
+        id: `pl-lab-${Date.now().toString(36)}`,
+        name: cleanName,
+        description: `Mixed in Vesper Labs (${mixTracks.length} tracks)`,
+        trackIds: mixTracks.map((t) => t.id),
+        createdAt: now,
+        updatedAt: now,
+        origin: 'user',
+        artwork: {
+          palette: ['#18080e', '#381321', '#f06078'],
+          motif: 'prism',
+          monogram: cleanName.slice(0, 2).toUpperCase(),
+          ...(firstCover ? { imageUrl: firstCover } : {}),
+        },
+      };
+      setPlaylists((prev) => [pl, ...prev]);
+      showToast(`Saved "${cleanName}" (${mixTracks.length} tracks) to your Library.`);
+    },
+    [showToast]
+  );
 
   const handleAddToPlaylist = (trackId: string, playlistId: string) => {
     const incoming = trackById.get(trackId);
@@ -2795,11 +3229,121 @@ export default function App() {
       };
       setActiveCuratedMix(mix);
       setActiveCuratedMixTracks(initialTracks);
+      recordCollection({
+        id: mix.id,
+        kind: 'mix',
+        title: displayName,
+        subtitle: mix.subtitle,
+        coverUrl: cover,
+        artwork: cover ? { ...mix.artwork, imageUrl: cover } : mix.artwork,
+        trackCount: initialTracks.length || mix.targetCount,
+        mixKind: mix.kind,
+        shortNumber: mix.shortNumber,
+        accentColor: mix.accentColor,
+        surfaceColor: mix.surfaceColor,
+      });
       navigate({ view: 'mix', playlist: mixPlaylist, tracks: initialTracks });
       if (effectiveOffline) return;
       void runCuratedMixExpansion(mix, false);
     },
-    [navigate, effectiveOffline, runCuratedMixExpansion]
+    [navigate, effectiveOffline, runCuratedMixExpansion, recordCollection]
+  );
+
+  const handleOpenRecentCollection = useCallback(
+    (entry: RecentCollectionEntry, resolvedMix?: CuratedMixCard) => {
+      recordCollection({
+        id: entry.id,
+        kind: entry.kind,
+        title: entry.title,
+        subtitle: entry.subtitle,
+        coverUrl: entry.coverUrl,
+        artwork: entry.artwork,
+        trackCount: entry.trackCount,
+        mixKind: entry.mixKind,
+        shortNumber: entry.shortNumber,
+        accentColor: entry.accentColor,
+        surfaceColor: entry.surfaceColor,
+      });
+      if (entry.kind === 'playlist') {
+        navigate({ view: 'playlist', playlistId: entry.id });
+        return;
+      }
+      if (entry.kind === 'mix' && resolvedMix) {
+        handleOpenCuratedMix(resolvedMix, resolvedMix.tracks);
+        return;
+      }
+      if (entry.kind === 'album') {
+        navigate({
+          view: 'album',
+          album: {
+            id: entry.id,
+            title: entry.title,
+            artist: entry.subtitle || 'Artist',
+            coverUrl: entry.coverUrl,
+            trackCount: entry.trackCount,
+            palette: entry.artwork.palette,
+            motif: entry.artwork.motif,
+            monogram: entry.artwork.monogram,
+            source: 'local',
+          },
+        });
+      }
+    },
+    [recordCollection, navigate, handleOpenCuratedMix]
+  );
+
+  const handlePlayRecentCollection = useCallback(
+    (entry: RecentCollectionEntry, resolvedMix?: CuratedMixCard) => {
+      recordCollection({
+        id: entry.id,
+        kind: entry.kind,
+        title: entry.title,
+        subtitle: entry.subtitle,
+        coverUrl: entry.coverUrl,
+        artwork: entry.artwork,
+        trackCount: entry.trackCount,
+        mixKind: entry.mixKind,
+        shortNumber: entry.shortNumber,
+        accentColor: entry.accentColor,
+        surfaceColor: entry.surfaceColor,
+      });
+      if (entry.kind === 'playlist') {
+        const pl = playlistsRef.current.find((p) => p.id === entry.id);
+        if (!pl) return;
+        const plTracks = pl.trackIds
+          .map((id) => trackById.get(id))
+          .filter((t): t is Track => Boolean(t && t.playable));
+        if (plTracks.length > 0) {
+          playTrack(plTracks[0], plTracks, pl.name);
+        } else {
+          navigate({ view: 'playlist', playlistId: pl.id });
+        }
+        return;
+      }
+      if (entry.kind === 'mix' && resolvedMix) {
+        const displayName =
+          resolvedMix.kind === 'radio-station' ? `${resolvedMix.title} Radio` : resolvedMix.title;
+        if (resolvedMix.tracks.length > 0) {
+          playTrack(resolvedMix.tracks[0], resolvedMix.tracks, displayName);
+        } else {
+          handleOpenCuratedMix(resolvedMix, resolvedMix.tracks);
+        }
+        return;
+      }
+      if (entry.kind === 'album') {
+        const albumMatches = tracks.filter(
+          (t) =>
+            t.playable &&
+            normalizeText(t.album || '') === normalizeText(entry.title)
+        );
+        if (albumMatches.length > 0) {
+          playTrack(albumMatches[0], albumMatches, entry.title);
+        } else {
+          handleOpenRecentCollection(entry, resolvedMix);
+        }
+      }
+    },
+    [recordCollection, trackById, playTrack, navigate, handleOpenCuratedMix, tracks, handleOpenRecentCollection]
   );
 
   const handleRefreshCuratedMix = useCallback(() => {
@@ -4389,6 +4933,12 @@ export default function App() {
                 onOpenSpotify={setSpotifyTrack}
                 onOpenAlbumForTrack={handleOpenAlbumForTrack}
                 onMoreLikeThis={(t) => void handleMoreLikeThis(t)}
+                recentCollections={recentCollections}
+                activeCollectionKey={activeCollectionKey}
+                onOpenRecentCollection={handleOpenRecentCollection}
+                onPlayRecentCollection={handlePlayRecentCollection}
+                onClearRecentCollections={handleClearRecentCollections}
+                onRecordRecentMix={handleRecordRecentMix}
                 effectiveOffline={effectiveOffline}
                 onNotifyOffline={() => showToast('You are offline — save tracks offline first or disable Offline Mode.')}
               />
@@ -4421,6 +4971,28 @@ export default function App() {
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
                 downloadingTrackId={downloadingTrackId}
+              />
+            )}
+
+            {currentRoute.view === 'labs' && (
+              <LabsView
+                tracks={tracks}
+                playlists={playlists}
+                likedTrackIds={likedTrackIds}
+                currentTrack={currentTrack}
+                isPlaying={isPlaying}
+                labEffects={labEffects}
+                onChangeLabEffects={handleChangeLabEffects}
+                onPlayTrack={playTrack}
+                onTogglePlay={handleTogglePlay}
+                onPauseMainPlayer={() => {
+                  if (isPlaying) {
+                    setIsPlaying(false);
+                    audioEngine.pause();
+                    youtubePlayerController.pause();
+                  }
+                }}
+                onSaveMixAsPlaylist={handleSaveLabMixPlaylist}
               />
             )}
 
@@ -4549,6 +5121,7 @@ export default function App() {
                   onSmartShufflePlay={handleSmartShufflePlay}
                   onToggleLike={handleToggleLike}
                   onPlayNext={handlePlayNext}
+                  onMoreLikeThis={(t) => void handleMoreLikeThis(t)}
                   onAddToPlaylist={handleAddToPlaylist}
                   onOpenSpotify={setSpotifyTrack}
                   onLinkTrack={setLinkTrackTarget}
@@ -4680,6 +5253,9 @@ export default function App() {
               smartShuffle={smartShuffle}
               isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
               onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
+              onMoreLikeThis={currentTrack ? () => void handleMoreLikeThis(currentTrack) : undefined}
+              continuationStartIndex={continuationStartIndex}
+              continuationLabel={continuationState.label}
               onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
               onOpenAlbum={handleOpenAlbumForTrack}
               onTabChange={setRightPanelTab}

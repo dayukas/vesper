@@ -641,7 +641,7 @@ export function LibraryView({
                   ? 'Filter offline music...'
                   : 'Filter unmatched tracks...'
               }
-              className="h-9 w-full rounded-full border border-white/[0.07] bg-white/[0.045] pr-3 pl-9 text-[12.5px] text-[#FCFCFC] placeholder-[#707078] transition-colors focus:border-[#D01840]/60 focus:bg-white/[0.07] focus:outline-none"
+              className="h-9 w-full rounded-full border border-transparent bg-white/[0.05] pr-3 pl-9 text-[12.5px] text-[#FCFCFC] placeholder-[#7a7a88] transition-colors hover:bg-white/[0.075] focus:border-white/[0.16] focus:bg-white/[0.085] focus:outline-none"
             />
           </div>
 

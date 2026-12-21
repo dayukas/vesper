@@ -56,8 +56,8 @@ export interface SpotifyLinkImportResult {
 const SPOTIFY_ID_RE = /^[A-Za-z0-9]{15,30}$/;
 const SPOTIFY_KINDS = new Set<string>(['track', 'album', 'playlist']);
 const CACHE_TTL_MS = 1000 * 60 * 15;
-const MAX_LIVE_MATCH_ROWS = 25;
-const LIVE_MATCH_CONCURRENCY = 3;
+const MAX_LIVE_MATCH_ROWS = 150;
+const LIVE_MATCH_CONCURRENCY = 4;
 
 const metadataCache = new Map<string, { expiresAt: number; data: SpotifyMetadataResponse }>();
 
@@ -75,6 +75,21 @@ function safeHttpsImageUrl(raw: unknown): string | undefined {
  * Pure validator for public Spotify track, album, or playlist links and URIs.
  * Designed to match the server route parser 1:1 (and swap easily to Tauri v2 Rust).
  */
+export function isSpotifyShortLink(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  const candidate = /^spotify\.link\//i.test(trimmed) || /^spoti\.fi\//i.test(trimmed)
+    ? `https://${trimmed}`
+    : trimmed;
+  try {
+    const u = new URL(candidate);
+    const host = u.hostname.toLowerCase();
+    return u.protocol === 'https:' && (host === 'spotify.link' || host === 'spoti.fi');
+  } catch {
+    return false;
+  }
+}
+
 export function parseSpotifyUrl(rawUrl: string): ParsedSpotifyUrl | null {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
@@ -91,7 +106,11 @@ export function parseSpotifyUrl(rawUrl: string): ParsedSpotifyUrl | null {
     };
   }
 
-  const candidate = trimmed.startsWith('open.spotify.com/') ? `https://${trimmed}` : trimmed;
+  const candidate = trimmed.startsWith('open.spotify.com/')
+    ? `https://${trimmed}`
+    : trimmed.startsWith('http://open.spotify.com/')
+    ? trimmed.replace(/^http:/i, 'https:')
+    : trimmed;
   let parsed: URL;
   try {
     parsed = new URL(candidate);
@@ -110,6 +129,9 @@ export function parseSpotifyUrl(rawUrl: string): ParsedSpotifyUrl | null {
   }
   if (segments[idx] === 'embed') {
     idx += 1;
+  }
+  if (segments[idx]?.toLowerCase() === 'user' && segments[idx + 2]?.toLowerCase() === 'playlist') {
+    idx += 2;
   }
 
   const rawKind = segments[idx]?.toLowerCase();
@@ -146,14 +168,16 @@ export async function fetchSpotifyMetadata(
   forceRefresh = false
 ): Promise<{ metadata: SpotifyMetadataResponse | null; error?: string }> {
   const parsed = parseSpotifyUrl(rawUrl);
-  if (!parsed) {
+  const shortLink = !parsed && isSpotifyShortLink(rawUrl);
+  if (!parsed && !shortLink) {
     return {
       metadata: null,
-      error: 'Paste a valid public Spotify track, album, or playlist URL (open.spotify.com/...).',
+      error: 'Paste a valid public Spotify track, album, or playlist URL (open.spotify.com/... or spotify.link/...).',
     };
   }
 
-  const cacheKey = `${parsed.kind}:${parsed.id}`;
+  const lookupTarget = parsed ? parsed.canonicalUrl : rawUrl.trim();
+  const cacheKey = parsed ? `${parsed.kind}:${parsed.id}` : `short:${lookupTarget}`;
   const cached = !forceRefresh ? metadataCache.get(cacheKey) : undefined;
   if (cached && Date.now() < cached.expiresAt) {
     return { metadata: cached.data };
@@ -161,7 +185,7 @@ export async function fetchSpotifyMetadata(
 
   try {
     const refreshParam = forceRefresh ? '&refresh=1' : '';
-    const resp = await fetch(`/api/spotify/metadata?url=${encodeURIComponent(parsed.canonicalUrl)}${refreshParam}`, {
+    const resp = await fetch(`/api/spotify/metadata?url=${encodeURIComponent(lookupTarget)}${refreshParam}`, {
       headers: { Accept: 'application/json' },
       signal,
     });
@@ -223,10 +247,20 @@ export async function fetchSpotifyMetadata(
       })
       .filter((r): r is ExportifyRow => r !== null);
 
+    const resolvedKind: SpotifyLinkKind =
+      parsed?.kind ??
+      (body.kind === 'track' || body.kind === 'album' || body.kind === 'playlist'
+        ? (body.kind as SpotifyLinkKind)
+        : 'playlist');
+    const resolvedId = parsed?.id ?? (typeof body.spotifyId === 'string' ? body.spotifyId : 'import');
+    const resolvedUrl =
+      parsed?.canonicalUrl ??
+      (typeof body.spotifyUrl === 'string' ? body.spotifyUrl : `https://open.spotify.com/${resolvedKind}/${resolvedId}`);
+
     const normalized: SpotifyMetadataResponse = {
-      kind: parsed.kind,
-      spotifyId: parsed.id,
-      spotifyUrl: parsed.canonicalUrl,
+      kind: resolvedKind,
+      spotifyId: resolvedId,
+      spotifyUrl: resolvedUrl,
       name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Spotify Import',
       subtitle: typeof body.subtitle === 'string' ? body.subtitle.trim() : '',
       coverUrl,
@@ -282,11 +316,11 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
-async function lookupCandidatesForRow(
+export async function lookupCandidatesForRow(
   row: ExportifyRow,
   signal?: AbortSignal
 ): Promise<Track[]> {
-  const primaryArtist = row.artistNames.split(',')[0]?.trim() || row.artistNames;
+  const primaryArtist = row.artistNames.split(/[,;&]|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || row.artistNames.trim();
   const cleanTitle = getCleanTitleOnly(row.trackName) || row.trackName.trim();
   const query = buildCleanResolverQuery(row.trackName, row.artistNames) || `${primaryArtist} ${cleanTitle}`.trim();
   const candidates = new Map<string, Track>();
@@ -295,15 +329,22 @@ async function lookupCandidatesForRow(
     const hit = matchRowToCatalog(row, Array.from(candidates.values()), {
       includeExtendedSources: true,
     });
-    return Boolean(hit.matchedTrack && !hit.matchedTrack.isPreview && hit.matchedTrack.source !== 'deezer' && hit.matchedTrack.source !== 'preview');
+    return Boolean(
+      hit.matchedTrack &&
+        !hit.matchedTrack.isPreview &&
+        hit.matchedTrack.source !== 'deezer' &&
+        hit.matchedTrack.source !== 'preview'
+    );
   };
 
-  // 1. YouTube Music / Video multi-pass cascade: clean query -> official audio -> title-only (OSTs/typos/romanizations)
+  // 1. YouTube Music / Video multi-pass cascade:
+  //    clean query -> official audio -> lyrics (studio master when MV geo-blocked) -> title-only (OSTs/typos/romanizations)
   const ytQueries = Array.from(
     new Set(
       [
         query,
-        `${query} official audio`,
+        `${primaryArtist} - ${cleanTitle} official audio`.trim(),
+        `${query} lyrics`.trim(),
         cleanTitle,
       ].filter((q) => q && q.length >= 2)
     )
@@ -367,20 +408,53 @@ async function lookupCandidatesForRow(
 
   if (signal?.aborted) return Array.from(candidates.values());
 
-  // 3. Last-resort official 30s previews (Deezer, then iTunes) so users still get playable audio
+  // 3. Canonical alias check via Deezer & iTunes (also provides official 30s preview fallback)
   const [dzrRes, itvRes] = await Promise.allSettled([
-    deezerService.searchTracks(query, 4, signal),
-    catalogSearchService.searchTracks(query, 4, signal),
+    deezerService.searchTracks(query, 5, signal),
+    catalogSearchService.searchTracks(query, 5, signal),
   ]);
 
+  const aliasTracks: Track[] = [];
   if (dzrRes.status === 'fulfilled') {
     for (const t of dzrRes.value.tracks) {
-      if (t.playable) candidates.set(t.id, t);
+      if (t.playable) {
+        candidates.set(t.id, t);
+        aliasTracks.push(t);
+      }
     }
   }
   if (itvRes.status === 'fulfilled') {
     for (const t of itvRes.value.tracks) {
-      if (t.playable) candidates.set(t.id, t);
+      if (t.playable) {
+        candidates.set(t.id, t);
+        aliasTracks.push(t);
+      }
+    }
+  }
+
+  // If Deezer/iTunes resolved a canonical spelling/artist different from Spotify's query,
+  // re-query YouTube with that canonical name to upgrade from a 30s preview to a FULL song!
+  if (aliasTracks.length > 0 && !signal?.aborted) {
+    const bestAlias = matchRowToCatalog(row, aliasTracks, {
+      includeExtendedSources: true,
+      allowBestPlayableFallback: true,
+    }).matchedTrack ?? aliasTracks[0];
+    if (bestAlias) {
+      const canonicalQuery = buildCleanResolverQuery(bestAlias.title, bestAlias.artist);
+      if (
+        canonicalQuery &&
+        canonicalQuery.toLowerCase() !== query.toLowerCase() &&
+        !ytQueries.some((q) => q.toLowerCase() === canonicalQuery.toLowerCase())
+      ) {
+        try {
+          const ytAlias = await youtubeService.searchTracks(canonicalQuery, 8, signal);
+          for (const t of ytAlias.tracks) {
+            if (t.playable) candidates.set(t.id, t);
+          }
+        } catch {
+          // Keep preview fallback
+        }
+      }
     }
   }
 
@@ -396,50 +470,35 @@ export async function matchSingleTrack(
   signal?: AbortSignal
 ): Promise<Track | null> {
   const existingHit = matchRowToCatalog(row, catalog, { includeExtendedSources: true });
-  if (existingHit.matchedTrack) return existingHit.matchedTrack;
+  if (
+    existingHit.matchedTrack &&
+    !existingHit.matchedTrack.isPreview &&
+    existingHit.matchedTrack.source !== 'deezer' &&
+    existingHit.matchedTrack.source !== 'preview'
+  ) {
+    return existingHit.matchedTrack;
+  }
 
   const liveCandidates = await lookupCandidatesForRow(row, signal);
   const hit = matchRowToCatalog(row, [...catalog, ...liveCandidates], {
     includeExtendedSources: true,
+    allowBestPlayableFallback: true,
   });
   return hit.matchedTrack;
 }
 
 /**
- * Full "Paste Spotify Link" workflow:
- * 1. Extract public metadata only via /api/spotify/metadata.
- * 2. Match all tracks against the already-loaded library (Local, YouTube, Audius, Jamendo, Archive).
- * 3. For unmatched tracks (up to 25), cascade YouTube Music -> Audius/Jamendo/Archive -> Deezer/iTunes.
- * 4. Return a standard ImportPreview with matched playable tracks ready to play immediately.
+ * Live multi-pass matcher for any list of ExportifyRows (used by both Spotify URL imports,
+ * Exportify CSV imports, and "Retry Unmatched" buttons).
  */
-export async function importFromSpotifyUrl(
-  rawUrl: string,
+export async function matchImportRowsLive(
+  playlistName: string,
+  rows: ExportifyRow[],
   catalog: Track[],
-  signalOrOptions?: AbortSignal | SpotifyImportOptions
-): Promise<SpotifyLinkImportResult> {
-  const options: SpotifyImportOptions =
-    signalOrOptions && 'aborted' in signalOrOptions
-      ? { signal: signalOrOptions }
-      : signalOrOptions ?? {};
+  options: SpotifyImportOptions = {},
+  skippedRows = 0
+): Promise<{ preview: ImportPreview; matchedNewTracks: Track[]; remainingUnmatched: number }> {
   const { signal, onProgress } = options;
-
-  onProgress?.({ phase: 'metadata', done: 0, total: 1 });
-  const { metadata, error } = await fetchSpotifyMetadata(rawUrl, signal);
-  if (error || !metadata) {
-    return { metadata: null, preview: null, matchedNewTracks: [], error };
-  }
-
-  if (metadata.tracks.length === 0) {
-    return {
-      metadata,
-      preview: null,
-      matchedNewTracks: [],
-      note: metadata.note,
-      error: metadata.note || 'No tracks were found for this Spotify link. Try Exportify CSV import.',
-    };
-  }
-
-  // Initial instant pass against already-loaded FULL playable sources (never short-circuit on 30s previews)
   const isFullPlayable = (t: Track): boolean =>
     t.playable &&
     !t.isPreview &&
@@ -449,7 +508,7 @@ export async function importFromSpotifyUrl(
     t.source !== 'imported';
 
   const unmatchedRows: ExportifyRow[] = [];
-  for (const row of metadata.tracks) {
+  for (const row of rows) {
     const localMatch = matchRowToCatalog(row, catalog, { includeExtendedSources: true });
     if (!localMatch.matchedTrack || !isFullPlayable(localMatch.matchedTrack)) {
       unmatchedRows.push(row);
@@ -496,14 +555,11 @@ export async function importFromSpotifyUrl(
     ...Array.from(candidatePool.values()).filter((t) => !existingIds.has(t.id)),
   ];
 
-  const preview = buildImportPreview(metadata.name, metadata.tracks, 0, mergedCatalog, {
+  const preview = buildImportPreview(playlistName, rows, skippedRows, mergedCatalog, {
     includeExtendedSources: true,
+    allowBestPlayableFallback: true,
   });
-  preview.origin = 'spotify_link';
-  preview.coverUrl = metadata.coverUrl;
-  preview.sourceUrl = metadata.kind === 'playlist' ? metadata.spotifyUrl : undefined;
 
-  // Keep only newly discovered tracks that actually matched a row in the preview
   const matchedNewById = new Map<string, Track>();
   for (const res of preview.results) {
     if (res.matchedTrack && !existingIds.has(res.matchedTrack.id)) {
@@ -511,15 +567,66 @@ export async function importFromSpotifyUrl(
     }
   }
 
+  return {
+    preview,
+    matchedNewTracks: Array.from(matchedNewById.values()),
+    remainingUnmatched: Math.max(0, unmatchedRows.length - MAX_LIVE_MATCH_ROWS),
+  };
+}
+
+/**
+ * Full "Paste Spotify Link" workflow:
+ * 1. Extract public metadata only via /api/spotify/metadata.
+ * 2. Match all tracks against the already-loaded library (Local, YouTube, Audius, Jamendo, Archive).
+ * 3. For unmatched tracks (up to 25), cascade YouTube Music -> Audius/Jamendo/Archive -> Deezer/iTunes.
+ * 4. Return a standard ImportPreview with matched playable tracks ready to play immediately.
+ */
+export async function importFromSpotifyUrl(
+  rawUrl: string,
+  catalog: Track[],
+  signalOrOptions?: AbortSignal | SpotifyImportOptions
+): Promise<SpotifyLinkImportResult> {
+  const options: SpotifyImportOptions =
+    signalOrOptions && 'aborted' in signalOrOptions
+      ? { signal: signalOrOptions }
+      : signalOrOptions ?? {};
+  const { signal, onProgress } = options;
+
+  onProgress?.({ phase: 'metadata', done: 0, total: 1 });
+  const { metadata, error } = await fetchSpotifyMetadata(rawUrl, signal);
+  if (error || !metadata) {
+    return { metadata: null, preview: null, matchedNewTracks: [], error };
+  }
+
+  if (metadata.tracks.length === 0) {
+    return {
+      metadata,
+      preview: null,
+      matchedNewTracks: [],
+      note: metadata.note,
+      error: metadata.note || 'No tracks were found for this Spotify link. Try Exportify CSV import.',
+    };
+  }
+
+  const { preview, matchedNewTracks, remainingUnmatched } = await matchImportRowsLive(
+    metadata.name,
+    metadata.tracks,
+    catalog,
+    { signal, onProgress }
+  );
+  preview.origin = 'spotify_link';
+  preview.coverUrl = metadata.coverUrl;
+  preview.sourceUrl = metadata.kind === 'playlist' ? metadata.spotifyUrl : undefined;
+
   let note = metadata.note;
-  if (!note && unmatchedRows.length > MAX_LIVE_MATCH_ROWS) {
-    note = `Matched live streams for the first ${MAX_LIVE_MATCH_ROWS} tracks. Import the playlist and click Auto-Match All to resolve the rest.`;
+  if (!note && remainingUnmatched > 0) {
+    note = `Matched live streams for the first ${MAX_LIVE_MATCH_ROWS} tracks. Import the playlist and click Auto-Match to resolve the remaining ${remainingUnmatched}.`;
   }
 
   return {
     metadata,
     preview,
-    matchedNewTracks: Array.from(matchedNewById.values()),
+    matchedNewTracks,
     note,
   };
 }
@@ -567,59 +674,20 @@ export async function checkSpotifyPlaylistUpdates(
     };
   }
 
-  const isFullPlayable = (t: Track): boolean =>
-    t.playable &&
-    !t.isPreview &&
-    t.source !== 'deezer' &&
-    t.source !== 'preview' &&
-    t.source !== 'radio' &&
-    t.source !== 'imported';
-
-  const unmatchedNewRows: ExportifyRow[] = [];
-  for (const row of addedRows) {
-    const hit = matchRowToCatalog(row, catalog, { includeExtendedSources: true });
-    if (!hit.matchedTrack || !isFullPlayable(hit.matchedTrack)) {
-      unmatchedNewRows.push(row);
-    }
-  }
-
-  const candidatePool = new Map<string, Track>();
-  await runWithConcurrency(
-    unmatchedNewRows.slice(0, MAX_LIVE_MATCH_ROWS),
-    LIVE_MATCH_CONCURRENCY,
-    async (row) => {
-      if (signal?.aborted) return;
-      const found = await lookupCandidatesForRow(row, signal);
-      for (const t of found) {
-        candidatePool.set(t.id, t);
-      }
-    }
+  const { preview, matchedNewTracks } = await matchImportRowsLive(
+    metadata.name,
+    addedRows,
+    catalog,
+    { signal }
   );
-
-  const existingIds = new Set(catalog.map((t) => t.id));
-  const mergedCatalog = [
-    ...catalog,
-    ...Array.from(candidatePool.values()).filter((t) => !existingIds.has(t.id)),
-  ];
-
-  const preview = buildImportPreview(metadata.name, addedRows, 0, mergedCatalog, {
-    includeExtendedSources: true,
-  });
   preview.origin = 'spotify_link';
   preview.coverUrl = metadata.coverUrl;
   preview.sourceUrl = metadata.spotifyUrl;
 
-  const matchedNewById = new Map<string, Track>();
-  for (const res of preview.results) {
-    if (res.matchedTrack && !existingIds.has(res.matchedTrack.id)) {
-      matchedNewById.set(res.matchedTrack.id, res.matchedTrack);
-    }
-  }
-
   return {
     checkedAt,
     addedRows,
-    matchedNewTracks: Array.from(matchedNewById.values()),
+    matchedNewTracks,
     preview,
     totalRemoteTracks: metadata.totalReportedTracks || metadata.tracks.length,
   };
@@ -627,9 +695,12 @@ export async function checkSpotifyPlaylistUpdates(
 
 export const spotifyImportService = {
   parseSpotifyUrl,
+  isSpotifyShortLink,
   fetchSpotifyMetadata,
   checkSpotifyPlaylistUpdates,
   searchInternetArchiveTrack,
+  lookupCandidatesForRow,
+  matchImportRowsLive,
   matchSingleTrack,
   importFromSpotifyUrl,
   clearCache() {

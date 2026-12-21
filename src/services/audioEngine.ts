@@ -1,4 +1,5 @@
 import type { EQSettings, LoudnessMode, Track } from '../types/music';
+import { sweepValueToFilter } from '../utils/labsMixer';
 
 export const LOUDNESS_GAIN_MULTIPLIER: Record<LoudnessMode, number> = {
   off: 1.0,
@@ -21,6 +22,16 @@ class VesperAudioEngine {
   private bassFilter: BiquadFilterNode | null = null;
   private midFilter: BiquadFilterNode | null = null;
   private trebleFilter: BiquadFilterNode | null = null;
+  private lowPassFilter: BiquadFilterNode | null = null;
+  private sweepFilter: BiquadFilterNode | null = null;
+  private tapeDrive: WaveShaperNode | null = null;
+  private delayNode: DelayNode | null = null;
+  private delayFeedbackGain: GainNode | null = null;
+  private delayWetGain: GainNode | null = null;
+  private convolver: ConvolverNode | null = null;
+  private dryGain: GainNode | null = null;
+  private wetGain: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
   private loudnessLimiter: DynamicsCompressorNode | null = null;
   private mediaElementSource: MediaElementAudioSourceNode | null = null;
   private htmlAudio: HTMLAudioElement | null = null;
@@ -37,6 +48,14 @@ class VesperAudioEngine {
   private outputDevice = 'System Default Output';
   private wasapiExclusive = false;
   private playbackRate = 1;
+  private preservesPitch = true;
+  private reverbMix = 0;
+  private filterCutoffHz = 20000;
+  private filterSweep = 0;
+  private delayMix = 0;
+  private delayTimeMs = 320;
+  private delayFeedback = 0.36;
+  private warmth = 0;
   private activeSourceUrl: string | null = null;
   private prefetchAudio: HTMLAudioElement | null = null;
   private prefetchedUrl: string | null = null;
@@ -76,6 +95,44 @@ class VesperAudioEngine {
       this.trebleFilter.type = 'highshelf';
       this.trebleFilter.frequency.value = 3800;
 
+      this.lowPassFilter = this.ctx.createBiquadFilter();
+      this.lowPassFilter.type = 'lowpass';
+      this.lowPassFilter.frequency.value = this.filterCutoffHz;
+      this.lowPassFilter.Q.value = 0.7;
+
+      // Bipolar DJ Sweep Filter (LPF <- Flat -> HPF)
+      this.sweepFilter = this.ctx.createBiquadFilter();
+      this.sweepFilter.type = 'lowpass';
+      this.sweepFilter.frequency.value = 20000;
+      this.sweepFilter.Q.value = 0.7;
+
+      // Analog tape soft-saturation WaveShaper
+      this.tapeDrive = this.ctx.createWaveShaper();
+      this.tapeDrive.oversample = '2x';
+      this.tapeDrive.curve = this.createWarmthCurve(this.warmth);
+
+      // Stereo echo / delay feedback bus
+      this.delayNode = this.ctx.createDelay(1.2);
+      this.delayNode.delayTime.value = this.delayTimeMs / 1000;
+      this.delayFeedbackGain = this.ctx.createGain();
+      this.delayFeedbackGain.gain.value = this.delayFeedback;
+      this.delayWetGain = this.ctx.createGain();
+      this.delayWetGain.gain.value = this.delayMix * 0.65;
+      this.delayNode.connect(this.delayFeedbackGain);
+      this.delayFeedbackGain.connect(this.delayNode);
+      this.delayNode.connect(this.delayWetGain);
+
+      // Procedural stereo hall impulse response for real zero-download reverb
+      this.convolver = this.ctx.createConvolver();
+      this.convolver.buffer = this.createHallImpulseResponse(this.ctx, 2.2, 2.8);
+
+      this.dryGain = this.ctx.createGain();
+      this.wetGain = this.ctx.createGain();
+
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 128;
+      this.analyser.smoothingTimeConstant = 0.78;
+
       this.loudnessLimiter = this.ctx.createDynamicsCompressor();
       this.loudnessLimiter.knee.value = 0;
       this.loudnessLimiter.ratio.value = 20;
@@ -90,11 +147,25 @@ class VesperAudioEngine {
 
       this.bassFilter.connect(this.midFilter);
       this.midFilter.connect(this.trebleFilter);
-      this.trebleFilter.connect(this.loudnessLimiter);
-      this.loudnessLimiter.connect(this.ctx.destination);
+      this.trebleFilter.connect(this.tapeDrive);
+      this.tapeDrive.connect(this.lowPassFilter);
+      this.lowPassFilter.connect(this.sweepFilter);
+
+      // Parallel dry + wet reverb + delay send feeding into loudness limiter -> analyser -> destination
+      this.sweepFilter.connect(this.dryGain);
+      this.dryGain.connect(this.loudnessLimiter);
+      this.sweepFilter.connect(this.convolver);
+      this.convolver.connect(this.wetGain);
+      this.wetGain.connect(this.loudnessLimiter);
+      this.sweepFilter.connect(this.delayNode);
+      this.delayWetGain.connect(this.loudnessLimiter);
+
+      this.loudnessLimiter.connect(this.analyser);
+      this.analyser.connect(this.ctx.destination);
 
       this.masterGain.connect(this.bassFilter);
       this.applyEq();
+      this.applyLabNodes();
       this.applyLoudnessLimiter();
       return this.ctx;
     } catch {
@@ -142,6 +213,92 @@ class VesperAudioEngine {
     this.bassFilter.gain.value = this.eq.bassDb;
     this.midFilter.gain.value = this.eq.midDb;
     this.trebleFilter.gain.value = this.eq.trebleDb;
+  }
+
+  private createHallImpulseResponse(
+    ctx: AudioContext,
+    durationSec: number,
+    decay: number
+  ): AudioBuffer {
+    const rate = ctx.sampleRate;
+    const length = Math.max(1, Math.floor(rate * durationSec));
+    const impulse = ctx.createBuffer(2, length, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const channelData = impulse.getChannelData(ch);
+      let seed = ch === 0 ? 1234567 : 7654321;
+      for (let i = 0; i < length; i++) {
+        // Deterministic PRNG so reverb sounds identical and lush every session
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const white = (seed / 0xffffffff) * 2 - 1;
+        const env = Math.pow(1 - i / length, decay);
+        // Gentle early fade-in prevents harsh initial transient
+        const attack = Math.min(1, i / Math.max(1, rate * 0.018));
+        channelData[i] = white * env * attack * 0.72;
+      }
+    }
+    return impulse;
+  }
+
+  private createWarmthCurve(amount: number): Float32Array<ArrayBuffer> {
+    const samples = 512;
+    const curve = new Float32Array(new ArrayBuffer(samples * 4));
+    const drive = Math.max(0, Math.min(1, amount));
+    if (drive < 0.02) {
+      for (let i = 0; i < samples; i++) {
+        curve[i] = (i * 2) / (samples - 1) - 1;
+      }
+      return curve;
+    }
+    const k = drive * 18;
+    const norm = Math.tanh(k) || 1;
+    for (let i = 0; i < samples; i++) {
+      const x = (i * 2) / (samples - 1) - 1;
+      curve[i] = Math.tanh(x * k) / norm;
+    }
+    return curve;
+  }
+
+  private applyLabNodes() {
+    const now = this.ctx?.currentTime ?? 0;
+    if (this.lowPassFilter) {
+      this.lowPassFilter.frequency.setTargetAtTime(this.filterCutoffHz, now, 0.02);
+    }
+    if (this.sweepFilter) {
+      const f = sweepValueToFilter(this.filterSweep);
+      this.sweepFilter.type = f.type;
+      this.sweepFilter.frequency.setTargetAtTime(f.frequency, now, 0.02);
+      this.sweepFilter.Q.value = Math.abs(this.filterSweep) > 0.08 ? 1.5 : 0.7;
+    }
+    if (this.tapeDrive) {
+      this.tapeDrive.curve = this.createWarmthCurve(this.warmth);
+    }
+    if (this.delayNode && this.delayFeedbackGain && this.delayWetGain) {
+      this.delayNode.delayTime.setTargetAtTime(this.delayTimeMs / 1000, now, 0.03);
+      this.delayFeedbackGain.gain.setTargetAtTime(this.delayFeedback, now, 0.02);
+      this.delayWetGain.gain.setTargetAtTime(this.delayMix * 0.65, now, 0.02);
+    }
+    if (this.dryGain && this.wetGain) {
+      const wet = Math.max(0, Math.min(1, this.reverbMix));
+      this.dryGain.gain.setTargetAtTime(1 - wet * 0.35, now, 0.02);
+      this.wetGain.gain.setTargetAtTime(wet * 0.88, now, 0.02);
+    }
+    const applyPitchFlag = (el: HTMLAudioElement | null) => {
+      if (!el) return;
+      const extended = el as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+        mozPreservesPitch?: boolean;
+      };
+      try {
+        extended.preservesPitch = this.preservesPitch;
+        extended.webkitPreservesPitch = this.preservesPitch;
+        extended.mozPreservesPitch = this.preservesPitch;
+      } catch {
+        // Ignore unsupported browser flags
+      }
+    };
+    applyPitchFlag(this.htmlAudio);
+    applyPitchFlag(this.fallbackAudio);
   }
 
   private getEffectiveGain(): number {
@@ -285,6 +442,7 @@ class VesperAudioEngine {
       this.fallbackAudio.src = mediaUrl;
     }
     this.fallbackAudio.playbackRate = this.playbackRate;
+    this.applyLabNodes();
     if (!track.isLive && Number.isFinite(startSec) && startSec >= 0) {
       try {
         this.fallbackAudio.currentTime = startSec;
@@ -337,6 +495,7 @@ class VesperAudioEngine {
         audio.src = mediaUrl;
       }
       audio.playbackRate = this.playbackRate;
+      this.applyLabNodes();
       if (!track.isLive && Number.isFinite(startSec) && startSec > 0) {
         try {
           audio.currentTime = startSec;
@@ -501,6 +660,53 @@ class VesperAudioEngine {
 
   public getPlaybackRate(): number {
     return this.playbackRate;
+  }
+
+  public setLabEffects(params: {
+    reverbMix?: number;
+    filterCutoffHz?: number;
+    filterSweep?: number;
+    delayMix?: number;
+    delayTimeMs?: number;
+    delayFeedback?: number;
+    warmth?: number;
+    preservesPitch?: boolean;
+  }) {
+    if (typeof params.reverbMix === 'number' && Number.isFinite(params.reverbMix)) {
+      this.reverbMix = Math.max(0, Math.min(1, params.reverbMix));
+    }
+    if (typeof params.filterCutoffHz === 'number' && Number.isFinite(params.filterCutoffHz)) {
+      this.filterCutoffHz = Math.max(800, Math.min(20000, params.filterCutoffHz));
+    }
+    if (typeof params.filterSweep === 'number' && Number.isFinite(params.filterSweep)) {
+      this.filterSweep = Math.max(-1, Math.min(1, params.filterSweep));
+    }
+    if (typeof params.delayMix === 'number' && Number.isFinite(params.delayMix)) {
+      this.delayMix = Math.max(0, Math.min(1, params.delayMix));
+    }
+    if (typeof params.delayTimeMs === 'number' && Number.isFinite(params.delayTimeMs)) {
+      this.delayTimeMs = Math.max(120, Math.min(650, params.delayTimeMs));
+    }
+    if (typeof params.delayFeedback === 'number' && Number.isFinite(params.delayFeedback)) {
+      this.delayFeedback = Math.max(0, Math.min(0.75, params.delayFeedback));
+    }
+    if (typeof params.warmth === 'number' && Number.isFinite(params.warmth)) {
+      this.warmth = Math.max(0, Math.min(1, params.warmth));
+    }
+    if (typeof params.preservesPitch === 'boolean') {
+      this.preservesPitch = params.preservesPitch;
+    }
+    this.applyLabNodes();
+  }
+
+  public getFrequencyData(target: Uint8Array<ArrayBuffer>): boolean {
+    if (!this.analyser || !this.isPlaying || this.usingCorsBypass) return false;
+    try {
+      this.analyser.getByteFrequencyData(target);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   public setAudioOutput(device: string, wasapiExclusive: boolean) {

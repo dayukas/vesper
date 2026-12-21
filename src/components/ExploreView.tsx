@@ -353,7 +353,11 @@ export function ExploreView({
                   type="button"
                   disabled={forYouTracks.length === 0}
                   onClick={() => onSmartShufflePlay(forYouTracks)}
-                  className="vesper-crimson-glow inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 whitespace-nowrap"
+                  className={`inline-flex h-9.5 items-center gap-1.5 rounded-full px-4.5 text-[12.5px] font-semibold transition-colors disabled:opacity-40 whitespace-nowrap ${
+                    topForYou
+                      ? 'bg-white/[0.09] text-[#FCFCFC] hover:bg-white/[0.15]'
+                      : 'vesper-crimson-glow bg-[#D01840] text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]'
+                  }`}
                 >
                   <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Shuffle For You</span>
@@ -376,7 +380,11 @@ export function ExploreView({
                   type="button"
                   disabled={rankedCharts.length === 0}
                   onClick={() => onSmartShufflePlay(rankedCharts)}
-                  className="vesper-crimson-glow inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 whitespace-nowrap"
+                  className={`inline-flex h-9.5 items-center gap-1.5 rounded-full px-4.5 text-[12.5px] font-semibold transition-colors disabled:opacity-40 whitespace-nowrap ${
+                    topChart
+                      ? 'bg-white/[0.09] text-[#FCFCFC] hover:bg-white/[0.15]'
+                      : 'vesper-crimson-glow bg-[#D01840] text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]'
+                  }`}
                 >
                   <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Shuffle Chart</span>

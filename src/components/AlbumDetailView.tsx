@@ -25,9 +25,9 @@ interface AlbumDetailViewProps {
   currentTrackId: string | null;
   isPlaying: boolean;
   onBack: () => void;
-  onPlayTrack: (track: Track, contextTracks: Track[]) => void;
+  onPlayTrack: (track: Track, contextTracks: Track[], contextLabel?: string) => void;
   onTogglePlay: () => void;
-  onSmartShufflePlay: (contextTracks: Track[]) => void;
+  onSmartShufflePlay: (contextTracks: Track[], contextLabel?: string) => void;
   onSearchAudius: (query: string) => void;
   onAddOnlineTracks?: (newTracks: Track[]) => void;
   onOpenArtist?: (artistName: string) => void;
@@ -153,7 +153,7 @@ export function AlbumDetailView({
           )
         );
         onAddOnlineTracks?.([hit.track]);
-        onPlayTrack(hit.track, [hit.track, ...playableTracks]);
+        onPlayTrack(hit.track, [hit.track, ...playableTracks], album.title);
         return;
       }
       // Fallback to search view if no confident full match was returned
@@ -272,7 +272,7 @@ export function AlbumDetailView({
               <>
                 <button
                   type="button"
-                  onClick={() => onPlayTrack(playableTracks[0], playableTracks)}
+                  onClick={() => onPlayTrack(playableTracks[0], playableTracks, album.title)}
                   className="vesper-crimson-glow inline-flex h-9.5 items-center gap-2 rounded-md bg-[#D01840] px-5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
                 >
                   <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -280,7 +280,7 @@ export function AlbumDetailView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSmartShufflePlay(playableTracks)}
+                  onClick={() => onSmartShufflePlay(playableTracks, album.title)}
                   disabled={playableTracks.length < 2}
                   className="inline-flex h-9.5 items-center gap-2 rounded-md bg-white/[0.07] px-4 text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] disabled:opacity-40"
                 >
@@ -353,7 +353,7 @@ export function AlbumDetailView({
                         <button
                           type="button"
                           onClick={() =>
-                            isCurrent ? onTogglePlay() : onPlayTrack(item.track!, playableTracks)
+                            isCurrent ? onTogglePlay() : onPlayTrack(item.track!, playableTracks, album.title)
                           }
                           aria-label={active ? `Pause ${item.title}` : `Play ${item.title}`}
                           className="flex h-7 w-7 items-center justify-center rounded-full text-[#B8B8C0] hover:bg-[#D01840] hover:text-[#FCFCFC]"
@@ -387,7 +387,7 @@ export function AlbumDetailView({
                         onClick={() => {
                           if (item.track) {
                             if (isCurrent) onTogglePlay();
-                            else onPlayTrack(item.track, playableTracks);
+                            else onPlayTrack(item.track, playableTracks, album.title);
                           } else {
                             void handleResolveAndPlay(item);
                           }

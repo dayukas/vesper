@@ -67,6 +67,7 @@ export type NavRoute =
   | { view: 'mix'; playlist: Playlist; tracks: Track[] }
   | { view: 'album'; album: AlbumSummary }
   | { view: 'artist'; artistName: string }
+  | { view: 'labs' }
   | { view: 'search'; query: string }
   | { view: 'settings' };
 

@@ -1,8 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  buildHomeRecentShortcuts,
+  formatRecentCollectionMeta,
+  getRecentGridLayout,
+  isSafeRecentCoverUrl,
+  makeRecentCollectionKey,
+  recordRecentCollection,
+  removeRecentCollection,
+} from './recentPlaylists';
+import {
+  buildContinuationQueries,
+  buildEnhancedVibeQueries,
+  buildForwardQueueIds,
+  buildPlaylistTasteCentroid,
+  createEmptySkipFeedback,
+  recordEarlySkipFeedback,
+  rerankWithMMRAndDiversity,
+} from './vibeQueue';
+import {
+  buildLabMix,
+  computeBpmSyncRate,
+  computeCrossfaderGains,
+  computeDeckCompatibility,
+  computeLoopBounds,
+  computeMixTransitionScore,
+  computeTransitionQuality,
+  formatCutoffHz,
+  formatSweepLabel,
+  LAB_PRESETS,
+  labStateToEq,
+  sanitizeLabState,
+  sweepValueToFilter,
+} from './labsMixer';
 import { formatTime, formatTotalDuration, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl, normalizeText } from './formatters';
 import { parseCsvLine, parseExportifyCsv, serializeTracksToCsv } from './exportifyParser';
-import { buildImportPreview, matchRowToCatalog } from './trackMatcher';
+import { buildImportPreview, computeDiceSimilarity, foldStylizedText, matchRowToCatalog } from './trackMatcher';
 import { computeSmartShuffleOrder } from './smartShuffle';
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from './lyrics';
 import { buildLibraryAlbums, createMockMusicService } from '../services/musicService';
@@ -102,7 +135,7 @@ import {
   normalizeMiniPlayerCorner,
   normalizeYouTubeMiniPlayerMode,
 } from './miniPlayer';
-import { fetchSpotifyMetadata, parseSpotifyUrl, spotifyImportService } from '../services/spotifyImportService';
+import { fetchSpotifyMetadata, isSpotifyShortLink, parseSpotifyUrl, spotifyImportService } from '../services/spotifyImportService';
 import { theAudioDbService } from '../services/theAudioDbService';
 import { internetArchiveService } from '../services/internetArchiveService';
 import {
@@ -3509,6 +3542,491 @@ test('isOfflinePlayableTrack and pickAdjacentOfflinePlayableTrack skip uncached 
   assert.equal(pickAdjacentOfflinePlayableTrack(queue, 'q3', 'prev', true, true)?.id, 'q1');
   // If nothing in queue is cached offline, returns null instead of playing online track
   assert.equal(pickAdjacentOfflinePlayableTrack([onlineMid], 'q2', 'next', true, true), null);
+});
+
+test('recentPlaylists records newest-first deduped collections, rejects unsafe URLs, drops deleted playlists, and never backfills random items', () => {
+  assert.equal(isSafeRecentCoverUrl('https://cdn.example.com/art.jpg'), true);
+  assert.equal(isSafeRecentCoverUrl('/assets/local.png'), true);
+  assert.equal(isSafeRecentCoverUrl('data:image/png;base64,abc'), true);
+  assert.equal(isSafeRecentCoverUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeRecentCoverUrl(''), false);
+
+  assert.equal(getRecentGridLayout(0), 'empty');
+  assert.equal(getRecentGridLayout(1), 'single');
+  assert.equal(getRecentGridLayout(2), 'pair');
+  assert.equal(getRecentGridLayout(3), 'trio');
+  assert.equal(getRecentGridLayout(4), 'grid');
+  assert.equal(getRecentGridLayout(8), 'grid');
+
+  const baseArt = { palette: ['#111', '#222', '#333'] as [string, string, string], motif: 'waves' as const, monogram: 'PL' };
+  let stored = recordRecentCollection([], {
+    id: 'pl-1',
+    kind: 'playlist',
+    title: 'Night Drive',
+    coverUrl: 'javascript:alert(1)',
+    artwork: baseArt,
+    trackCount: 12,
+    playedAt: 100,
+  });
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].coverUrl, undefined);
+  assert.equal(stored[0].key, makeRecentCollectionKey('playlist', 'pl-1'));
+
+  stored = recordRecentCollection(stored, {
+    id: 'pl-deleted',
+    kind: 'playlist',
+    title: 'Deleted List',
+    artwork: baseArt,
+    playedAt: 200,
+  });
+  stored = recordRecentCollection(stored, {
+    id: 'pl-1',
+    kind: 'playlist',
+    title: 'Night Drive',
+    coverUrl: 'https://cdn.example.com/night.jpg',
+    artwork: baseArt,
+    trackCount: 15,
+    playedAt: 300,
+  });
+  // Deduped and moved to index 0
+  assert.equal(stored.length, 2);
+  assert.equal(stored[0].id, 'pl-1');
+  assert.equal(stored[0].playedAt, 300);
+
+  // Removing an item drops only that key
+  const afterRemove = removeRecentCollection(stored, makeRecentCollectionKey('playlist', 'pl-deleted'));
+  assert.equal(afterRemove.length, 1);
+  assert.equal(afterRemove[0].id, 'pl-1');
+
+  // Fill cap check: recording 20 distinct collections trims to 16
+  let capped = stored;
+  for (let i = 0; i < 20; i++) {
+    capped = recordRecentCollection(capped, {
+      id: `mix-cap-${i}`,
+      kind: 'mix',
+      title: `Mix ${i}`,
+      artwork: baseArt,
+      playedAt: 400 + i,
+    });
+  }
+  assert.equal(capped.length, 16);
+
+  const playlists = [
+    {
+      id: 'pl-1',
+      name: 'Night Drive Renamed',
+      description: '',
+      trackIds: ['a', 'b', 'c'],
+      createdAt: '2026-01-01',
+      updatedAt: 'Today',
+      origin: 'user' as const,
+      artwork: { ...baseArt, imageUrl: 'https://cdn.example.com/live-night.jpg' },
+    },
+    {
+      id: 'pl-2',
+      name: 'Unvisited Playlist',
+      description: '',
+      trackIds: ['d'],
+      createdAt: '2026-01-01',
+      updatedAt: 'Today',
+      origin: 'user' as const,
+      artwork: baseArt,
+    },
+  ];
+  const curatedMixes = Array.from({ length: 8 }, (_, idx) => ({
+    id: `daily-${idx}`,
+    shelf: 'made-for' as const,
+    kind: 'daily-mix' as const,
+    title: `Daily Mix 0${idx + 1}`,
+    shortNumber: `0${idx + 1}`,
+    subtitle: 'Electronic, Chill',
+    description: '',
+    accentColor: '#f06078',
+    accentTextColor: '#fcfcfc',
+    surfaceColor: '#220b12',
+    seedArtists: [],
+    seedQueries: [],
+    featuredArtists: [],
+    refreshKey: `k-${idx}`,
+    updatedLabel: 'Today',
+    targetCount: 25,
+    artwork: baseArt,
+    tracks: [],
+  }));
+
+  // Empty history MUST return [] — never add random playlists or mixes
+  assert.deepEqual(
+    buildHomeRecentShortcuts([], playlists, curatedMixes, (m) => `https://cdn.example.com/${m.id}.jpg`, 8),
+    []
+  );
+
+  // When only pl-1 (and a deleted playlist) were visited, return ONLY pl-1 (no backfill)
+  const shortcuts = buildHomeRecentShortcuts(
+    stored,
+    playlists,
+    curatedMixes,
+    (m) => `https://cdn.example.com/${m.id}.jpg`,
+    8
+  );
+  assert.equal(shortcuts.length, 1);
+  assert.equal(shortcuts[0].id, 'pl-1');
+  assert.equal(shortcuts[0].title, 'Night Drive Renamed');
+  assert.equal(shortcuts[0].coverUrl, 'https://cdn.example.com/live-night.jpg');
+  assert.equal(shortcuts[0].trackCount, 3);
+  assert.equal(shortcuts.some((s) => s.id === 'pl-deleted'), false);
+  assert.equal(shortcuts.some((s) => s.id === 'pl-2'), false);
+  assert.equal(shortcuts.some((s) => s.id === 'daily-0'), false);
+
+  // Recording a curated mix refreshes rich mixKind / shortNumber / accent metadata
+  const withMix = recordRecentCollection(stored, {
+    id: 'daily-0',
+    kind: 'mix',
+    title: 'Daily Mix 01',
+    artwork: baseArt,
+    playedAt: 500,
+  });
+  const mixShortcuts = buildHomeRecentShortcuts(
+    withMix,
+    playlists,
+    curatedMixes,
+    (m) => `https://cdn.example.com/${m.id}.jpg`,
+    8
+  );
+  assert.equal(mixShortcuts.length, 2);
+  assert.equal(mixShortcuts[0].id, 'daily-0');
+  assert.equal(mixShortcuts[0].mixKind, 'daily-mix');
+  assert.equal(mixShortcuts[0].shortNumber, '01');
+  assert.equal(mixShortcuts[0].coverUrl, 'https://cdn.example.com/daily-0.jpg');
+  assert.equal(formatRecentCollectionMeta(mixShortcuts[0]), 'Daily Mix · 25 songs');
+  assert.equal(formatRecentCollectionMeta(mixShortcuts[1]), 'Playlist · 3 songs');
+  assert.equal(
+    formatRecentCollectionMeta({
+      ...mixShortcuts[0],
+      mixKind: 'release-radar',
+    }),
+    'New Releases'
+  );
+  assert.equal(
+    formatRecentCollectionMeta({
+      ...mixShortcuts[0],
+      kind: 'album',
+      title: 'After Hours',
+      subtitle: 'The Weeknd',
+    }),
+    'Album · The Weeknd'
+  );
+});
+
+test('buildForwardQueueIds queues strictly forward without wrapping earlier playlist tracks', () => {
+  const ctx = [
+    makeTrack({ id: 't1', title: 'One' }),
+    makeTrack({ id: 't2', title: 'Two' }),
+    makeTrack({ id: 't3', title: 'Three' }),
+    makeTrack({ id: 't4', title: 'Four' }),
+  ];
+
+  // Clicking track 3 queues [t3, t4] — must NOT wrap around to [t1, t2]
+  assert.deepEqual(buildForwardQueueIds(ctx, 't3'), ['t3', 't4']);
+  // Upgraded replacement track swaps cleanly in-place
+  assert.deepEqual(buildForwardQueueIds(ctx, 't2', 't2-full'), ['t2-full', 't3', 't4']);
+  // Track outside context stays at head followed by context
+  assert.deepEqual(buildForwardQueueIds(ctx, 't99'), ['t99', 't1', 't2', 't3', 't4']);
+});
+
+test('buildPlaylistTasteCentroid dampens dominant artists, extracts title vibe tokens, and detects intentional edits', () => {
+  const playlistTracks = [
+    makeTrack({ id: 's1', title: 'Night Phonk (Slowed + Reverb)', artist: 'Alpha', genre: 'Phonk', energy: 0.9, bpm: 130, year: 2024 }),
+    makeTrack({ id: 's2', title: 'Drift Phonk (Slowed)', artist: 'Alpha', genre: 'Phonk', energy: 0.88, bpm: 132, year: 2024 }),
+    makeTrack({ id: 's3', title: 'Shadow Run', artist: 'Alpha', genre: 'Phonk', energy: 0.85, bpm: 128, year: 2023 }),
+    makeTrack({ id: 's4', title: 'Midnight Highway', artist: 'Beta', genre: 'Synthwave', energy: 0.72, bpm: 118, year: 2022 }),
+  ];
+  const centroid = buildPlaylistTasteCentroid(playlistTracks, 'Late Night Phonk Drive');
+
+  assert.equal(centroid.allowsEdits, true);
+  assert.ok(centroid.topVibeTokens.includes('phonk'));
+  assert.ok(centroid.topVibeTokens.includes('late night'));
+  assert.ok(centroid.sourceTrackIds.has('s1'));
+  // Sub-linear dampening: 3 tracks from Alpha should weigh strictly less than 3× a single track
+  const alphaW = centroid.artistWeights.get('alpha') ?? 0;
+  const betaW = centroid.artistWeights.get('beta') ?? 0;
+  assert.ok(alphaW > betaW);
+  assert.ok(alphaW < betaW * 3);
+  assert.ok(centroid.avgEnergy !== null && centroid.avgEnergy > 0.75);
+});
+
+test('rerankWithMMRAndDiversity excludes source playlist tracks, spaces artists, and adapts to early skips', () => {
+  const source = [
+    makeTrack({ id: 'src-1', title: 'Midnight Echo', artist: 'Nova', genre: 'Synthwave', energy: 0.7, bpm: 112, source: 'youtube' }),
+    makeTrack({ id: 'src-2', title: 'Neon Rain', artist: 'Vex', genre: 'Synthwave', energy: 0.74, bpm: 115, source: 'youtube' }),
+  ];
+  const centroid = buildPlaylistTasteCentroid(source, 'Late Night Synthwave');
+
+  const candidates = [
+    // Duplicate of source by different id (same core key) — must be excluded
+    makeTrack({ id: 'dup-src-1', title: 'Midnight Echo (Official Audio)', artist: 'Nova', genre: 'Synthwave', energy: 0.7, bpm: 112, source: 'youtube' }),
+    // Same artist burst
+    makeTrack({ id: 'c-peer-1', title: 'Starlight', artist: 'Solstice', genre: 'Synthwave', energy: 0.72, bpm: 114, source: 'youtube' }),
+    makeTrack({ id: 'c-peer-2', title: 'Chrome Horizon', artist: 'Solstice', genre: 'Synthwave', energy: 0.73, bpm: 113, source: 'youtube' }),
+    makeTrack({ id: 'c-peer-3', title: 'Pulse Wave', artist: 'Solstice', genre: 'Synthwave', energy: 0.71, bpm: 112, source: 'youtube' }),
+    // Fresh related peer
+    makeTrack({ id: 'c-kairo-1', title: 'Velvet Grid', artist: 'Kairo', genre: 'Synthwave', energy: 0.72, bpm: 116, source: 'youtube' }),
+    // Unrelated genre preview
+    makeTrack({ id: 'c-prev', title: 'Acoustic Porch', artist: 'Oak', genre: 'Folk', energy: 0.25, bpm: 80, source: 'deezer', isPreview: true }),
+    // Artist we will early-skip
+    makeTrack({ id: 'c-skip-1', title: 'Static Drift', artist: 'SkipMe', genre: 'Synthwave', energy: 0.73, bpm: 114, source: 'youtube' }),
+    makeTrack({ id: 'c-skip-2', title: 'Static Drift 2', artist: 'SkipMe', genre: 'Synthwave', energy: 0.73, bpm: 114, source: 'youtube' }),
+  ];
+
+  const feedback = recordEarlySkipFeedback(createEmptySkipFeedback(), candidates[6]);
+  const picks = rerankWithMMRAndDiversity(candidates, centroid, {
+    relatedArtists: ['Solstice', 'Kairo'],
+    skipFeedback: feedback,
+    maxCount: 4,
+    artistCooldown: 2,
+    maxPerArtist: 2,
+  });
+
+  // Excluded source duplicate and skipped track ID
+  assert.equal(picks.some((t) => t.id === 'dup-src-1'), false);
+  assert.equal(picks.some((t) => t.id === 'c-skip-1'), false);
+  // First two picks should be distinct artists (Solstice & Kairo, never two Solstice back-to-back)
+  assert.notEqual(picks[0]?.artist, picks[1]?.artist);
+  assert.ok(picks.some((t) => t.id === 'c-kairo-1'));
+  // Penalized artist should not outrank matching fresh peer
+  assert.notEqual(picks[0]?.artist, 'SkipMe');
+
+  const contQueries = buildContinuationQueries(centroid, source[1], ['Solstice', 'Kairo'], 4);
+  assert.ok(contQueries.length >= 2);
+  assert.ok(contQueries[0].includes('Solstice'));
+
+  const vibeQueries = buildEnhancedVibeQueries(source[0], ['Kairo'], 3);
+  assert.ok(vibeQueries.length >= 2);
+  assert.ok(vibeQueries.some((q) => q.includes('Kairo')));
+});
+
+test('sanitizeLabState, labStateToEq, and formatCutoffHz clamp safely and match presets', () => {
+  const clamped = sanitizeLabState({
+    speed: 4.5,
+    preservesPitch: false,
+    reverbMix: -0.5,
+    filterCutoffHz: 100,
+    bassDb: 14,
+    midDb: -12,
+    trebleDb: 9,
+    presetId: 'custom-1',
+  });
+  assert.equal(clamped.speed, 1.5);
+  assert.equal(clamped.preservesPitch, false);
+  assert.equal(clamped.reverbMix, 0);
+  assert.equal(clamped.filterCutoffHz, 800);
+  assert.equal(clamped.bassDb, 6);
+  assert.equal(clamped.midDb, -6);
+  assert.equal(clamped.trebleDb, 6);
+
+  const eq = labStateToEq(clamped);
+  assert.deepEqual(eq, { enabled: true, preset: 'Custom', bassDb: 6, midDb: -6, trebleDb: 6 });
+
+  for (const preset of LAB_PRESETS) {
+    assert.ok(preset.state.bassDb >= -6 && preset.state.bassDb <= 6);
+    assert.ok(preset.state.speed >= 0.65 && preset.state.speed <= 1.5);
+  }
+
+  assert.equal(formatCutoffHz(20000), 'Open');
+  assert.equal(formatCutoffHz(3200), '3.2 kHz');
+  assert.equal(formatCutoffHz(850), '850 Hz');
+});
+
+test('buildLabMix blends decks by ratio, removes duplicates, spaces artists, and shapes flow', () => {
+  const deckA = [
+    makeTrack({ id: 'a1', title: 'Dawn Drift', artist: 'Aria', durationSec: 180, energy: 0.25, bpm: 90 }),
+    makeTrack({ id: 'a2', title: 'Solaris', artist: 'Aria', durationSec: 200, energy: 0.55, bpm: 110 }),
+    makeTrack({ id: 'a3', title: 'Night Pulse', artist: 'Cinder', durationSec: 210, energy: 0.88, bpm: 128 }),
+    makeTrack({ id: 'a4', title: 'Unplayable', artist: 'Ghost', playable: false, durationSec: 150, energy: 0.5 }),
+  ];
+  const deckB = [
+    // Duplicate of a1 by core key — must be removed
+    makeTrack({ id: 'b-dup', title: 'Dawn Drift (Official Video)', artist: 'Aria', durationSec: 180, energy: 0.25, bpm: 90 }),
+    makeTrack({ id: 'b1', title: 'Velvet Rain', artist: 'Nova', durationSec: 190, energy: 0.35, bpm: 96 }),
+    makeTrack({ id: 'b2', title: 'Chrome City', artist: 'Vex', durationSec: 195, energy: 0.72, bpm: 120 }),
+    makeTrack({ id: 'b3', title: 'Hyperion', artist: 'Kairo', durationSec: 220, energy: 0.94, bpm: 136 }),
+  ];
+
+  // Empty decks
+  const empty = buildLabMix([], [], { maxTracks: 10 });
+  assert.equal(empty.items.length, 0);
+  assert.equal(empty.avgBpm, null);
+
+  // Alternating 50/50 blend without duplicates or unplayable songs
+  const alt = buildLabMix(deckA, deckB, { ratioB: 0.5, maxTracks: 6, flowStyle: 'alternating', seed: 7 });
+  assert.equal(alt.items.length, 6);
+  assert.equal(alt.tracks.some((t) => t.id === 'a4'), false);
+  assert.equal(alt.tracks.some((t) => t.id === 'b-dup'), false);
+  assert.equal(alt.items.filter((i) => i.deck === 'A').length, 3);
+  assert.equal(alt.items.filter((i) => i.deck === 'B').length, 3);
+  assert.ok(alt.avgBpm !== null && alt.avgBpm > 90 && alt.avgBpm < 136);
+  assert.ok(alt.totalDurationSec > 0);
+  // First two items should come from distinct decks
+  assert.notEqual(alt.items[0].deck, alt.items[1].deck);
+
+  // Peak-energy rises monotonically
+  const ramp = buildLabMix(deckA, deckB, { ratioB: 0.5, maxTracks: 6, flowStyle: 'peak-energy', seed: 3 });
+  assert.ok((ramp.tracks[0].energy ?? 0) <= (ramp.tracks[ramp.tracks.length - 1].energy ?? 0));
+
+  // Chill-fade descends
+  const chill = buildLabMix(deckA, deckB, { ratioB: 0.5, maxTracks: 6, flowStyle: 'chill-fade', seed: 3 });
+  assert.ok((chill.tracks[0].energy ?? 0) >= (chill.tracks[chill.tracks.length - 1].energy ?? 0));
+
+  // Smooth arc and random fusion preserve valid track sets
+  const arc = buildLabMix(deckA, deckB, { ratioB: 0.5, maxTracks: 6, flowStyle: 'smooth-arc', seed: 9 });
+  assert.equal(arc.items.length, 6);
+  const fusion = buildLabMix(deckA, deckB, { ratioB: 0.5, maxTracks: 6, flowStyle: 'random-fusion', seed: 9 });
+  assert.equal(fusion.items.length, 6);
+
+  // BPM Bridge maximizes transition smoothness and annotates per-pair transition hints
+  const bridged = buildLabMix(deckA, deckB, { ratioB: 0.5, maxTracks: 6, flowStyle: 'bpm-bridge', seed: 5 });
+  assert.equal(bridged.items.length, 6);
+  assert.ok(bridged.transitionScore !== null && bridged.transitionScore >= 50);
+  assert.equal(bridged.items[0].transitionFromPrev, undefined);
+  assert.ok(bridged.items[1].transitionFromPrev !== undefined);
+});
+
+test('crossfader curves, BPM sync, sweep filter, and transition quality math stay accurate', () => {
+  // Equal-power maintains constant total power (~1.0) at center (no -3dB dip)
+  const centerEqPow = computeCrossfaderGains(0.5, 'equal-power');
+  const power = centerEqPow.gainA ** 2 + centerEqPow.gainB ** 2;
+  assert.ok(Math.abs(power - 1) < 0.01);
+  assert.deepEqual(computeCrossfaderGains(0, 'equal-power'), { gainA: 1, gainB: 0 });
+  assert.deepEqual(computeCrossfaderGains(1, 'equal-power'), { gainA: 0, gainB: 1 });
+  assert.deepEqual(computeCrossfaderGains(0.5, 'linear'), { gainA: 0.5, gainB: 0.5 });
+  assert.deepEqual(computeCrossfaderGains(0.5, 'sharp-cut'), { gainA: 1, gainB: 1 });
+
+  // BPM sync matches direct & half/double-time relations cleanly
+  assert.equal(computeBpmSyncRate(120, 126), 1.05);
+  assert.equal(computeBpmSyncRate(70, 140), 1);
+  assert.equal(computeBpmSyncRate(140, 72), 1.03);
+  assert.equal(computeBpmSyncRate(80, 180), 1.13); // folds to 160 -> 180
+
+  // Bipolar sweep filter maps cleanly
+  const lpf = sweepValueToFilter(-1);
+  assert.equal(lpf.type, 'lowpass');
+  assert.ok(lpf.frequency <= 300);
+  const flat = sweepValueToFilter(0);
+  assert.equal(flat.frequency, 20000);
+  const hpf = sweepValueToFilter(1);
+  assert.equal(hpf.type, 'highpass');
+  assert.ok(hpf.frequency >= 3000);
+  assert.equal(formatSweepLabel(0), 'Flat');
+  assert.equal(formatSweepLabel(-0.5), 'LPF 50%');
+  assert.equal(formatSweepLabel(0.5), 'HPF 50%');
+
+  // Transition quality favors matching BPM, energy, and genre
+  const smoothA = makeTrack({ id: 't1', title: 'One', artist: 'A', bpm: 122, energy: 0.72, genre: 'House' });
+  const smoothB = makeTrack({ id: 't2', title: 'Two', artist: 'B', bpm: 124, energy: 0.75, genre: 'House' });
+  const clashC = makeTrack({ id: 't3', title: 'Three', artist: 'C', bpm: 84, energy: 0.2, genre: 'Ambient' });
+  const qGood = computeTransitionQuality(smoothA, smoothB);
+  const qJump = computeTransitionQuality(smoothA, clashC);
+  assert.equal(qGood.label, 'Seamless');
+  assert.ok(qGood.score > qJump.score);
+  assert.equal(computeMixTransitionScore([smoothA, smoothB]), qGood.score);
+});
+
+test('Spotify URL parser supports /user/.../playlist/... and spotify.link short links', () => {
+  const userPl = parseSpotifyUrl('https://open.spotify.com/user/alice123/playlist/37i9dQZF1DXcBWIGoYBM5M?si=xyz');
+  assert.deepEqual(userPl, {
+    kind: 'playlist',
+    id: '37i9dQZF1DXcBWIGoYBM5M',
+    canonicalUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+  });
+
+  const httpPl = parseSpotifyUrl('http://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M');
+  assert.equal(httpPl?.canonicalUrl, 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M');
+
+  assert.equal(isSpotifyShortLink('https://spotify.link/abc123XYZ'), true);
+  assert.equal(isSpotifyShortLink('spoti.fi/3abcXYZ'), true);
+  assert.equal(isSpotifyShortLink('https://evil.example/spotify.link/abc'), false);
+});
+
+test('matchRowToCatalog handles stylized names, typos, Unicode scripts, Cover Me titles, and smart fallback', () => {
+  assert.equal(foldStylizedText('A$AP Rocky & P!nk'), 'ASAP Rocky and Pink');
+  assert.ok(computeDiceSimilarity('Hutari no Kimoti', 'Futari no Kimochi') > 0.65);
+
+  const catalog: Track[] = [
+    makeTrack({ id: 'asap', title: 'Praise The Lord', artist: 'ASAP Rocky', durationSec: 205, source: 'youtube', playable: true }),
+    makeTrack({ id: 'coverme', title: 'Cover Me', artist: 'Bruce Springsteen', durationSec: 206, source: 'youtube', playable: true }),
+    makeTrack({ id: 'jp', title: '夜に駆ける', artist: 'YOASOBI', durationSec: 261, source: 'youtube', playable: true }),
+    makeTrack({ id: 'ar', title: 'تملي معاك', artist: 'Amr Diab', durationSec: 249, source: 'youtube', playable: true }),
+    makeTrack({ id: 'ost', title: 'Futari no Kimochi', artist: 'Kaoru Wada', durationSec: 175, source: 'youtube', playable: true }),
+    makeTrack({ id: 'mv-long', title: 'Long Intro Song', artist: 'Nova', durationSec: 280, source: 'youtube', playable: true }),
+    makeTrack({ id: 'junk', title: 'Long Intro Song Piano Tutorial', artist: 'Teacher', durationSec: 280, source: 'youtube', playable: true }),
+  ];
+
+  // Stylized artist ($ -> s)
+  const hitAsap = matchRowToCatalog(
+    { trackName: 'Praise The Lord', artistNames: 'A$AP Rocky', albumName: 'Testing', durationMs: 205000 },
+    catalog,
+    { includeExtendedSources: true }
+  );
+  assert.equal(hitAsap.matchedTrack?.id, 'asap');
+
+  // Song actually titled "Cover Me" must NOT be falsely rejected
+  const hitCover = matchRowToCatalog(
+    { trackName: 'Cover Me', artistNames: 'Bruce Springsteen', albumName: 'Born in the USA', durationMs: 206000 },
+    catalog,
+    { includeExtendedSources: true }
+  );
+  assert.equal(hitCover.matchedTrack?.id, 'coverme');
+
+  // Japanese & Arabic titles stay intact
+  const hitJp = matchRowToCatalog(
+    { trackName: '夜に駆ける', artistNames: 'YOASOBI', albumName: 'The Book', durationMs: 261000 },
+    catalog,
+    { includeExtendedSources: true }
+  );
+  assert.equal(hitJp.matchedTrack?.id, 'jp');
+
+  const hitAr = matchRowToCatalog(
+    { trackName: 'تملي معاك', artistNames: 'Amr Diab', albumName: 'Tamally Maak', durationMs: 249000 },
+    catalog,
+    { includeExtendedSources: true }
+  );
+  assert.equal(hitAr.matchedTrack?.id, 'ar');
+
+  // Romanization typo + misspelled artist resolves via duration + Dice similarity
+  const hitOst = matchRowToCatalog(
+    { trackName: 'Hutari no Kimoti', artistNames: 'Innuyasha OST', albumName: 'OST', durationMs: 175000 },
+    catalog,
+    { includeExtendedSources: true }
+  );
+  assert.equal(hitOst.matchedTrack?.id, 'ost');
+
+  // YouTube music video with +80s intro still matches and never picks piano tutorial
+  const hitMv = matchRowToCatalog(
+    { trackName: 'Long Intro Song', artistNames: 'Nova', albumName: 'Single', durationMs: 200000 },
+    catalog,
+    { includeExtendedSources: true, allowBestPlayableFallback: true }
+  );
+  assert.equal(hitMv.matchedTrack?.id, 'mv-long');
+
+  // Hard noise tutorial never matched even under fallback
+  const noJunk = matchRowToCatalog(
+    { trackName: 'Completely Unrelated Tune', artistNames: 'Nobody', albumName: 'X', durationMs: 180000 },
+    catalog,
+    { includeExtendedSources: true, allowBestPlayableFallback: true }
+  );
+  assert.equal(noJunk.matchedTrack, null);
+});
+
+test('computeLoopBounds and computeDeckCompatibility keep Live Decks safe and accurate', () => {
+  const loop = computeLoopBounds(198, 8, 200);
+  assert.deepEqual(loop, { startSec: 192, endSec: 200, lengthSec: 8 });
+  assert.equal(computeLoopBounds(0, 0, 200), null);
+  assert.equal(computeLoopBounds(0, 4, 0), null);
+
+  assert.equal(computeDeckCompatibility(120, 1, 120, 1).status, 'locked');
+  assert.equal(computeDeckCompatibility(70, 1, 140, 1).status, 'locked'); // half/double-time locked
+  assert.equal(computeDeckCompatibility(120, 1, 124, 1).status, 'blend-ready');
+  assert.equal(computeDeckCompatibility(100, 1, 128, 1).status, 'sync-needed');
+  assert.equal(computeDeckCompatibility(null, 1, 128, 1).status, 'unknown');
 });
 
 

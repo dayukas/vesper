@@ -41,6 +41,11 @@ import { buildCuratedHomeShelves, buildMixSubtitle, type CuratedMixCard } from '
 import { Artwork } from './Artwork';
 import { ArtistLinks } from './ArtistLinks';
 import { MadeForShelf, RecommendedStationsShelf, TopMixesShelf } from './DiscoveryShelves';
+import { RecentPlaylistsGrid } from './RecentPlaylistsGrid';
+import {
+  buildHomeRecentShortcuts,
+  type RecentCollectionEntry,
+} from '../utils/recentPlaylists';
 import { isArtistBlocked, type VibeBoostEntry } from '../utils/playbackTools';
 import { getPlaylistOfflineSummary, isTrackAvailableOffline } from '../utils/offline';
 
@@ -89,6 +94,12 @@ interface HomeViewProps {
   onOpenAlbumForTrack?: (track: Track) => void;
   effectiveOffline?: boolean;
   onNotifyOffline?: () => void;
+  recentCollections?: RecentCollectionEntry[];
+  activeCollectionKey?: string | null;
+  onOpenRecentCollection?: (entry: RecentCollectionEntry, resolvedMix?: CuratedMixCard) => void;
+  onPlayRecentCollection?: (entry: RecentCollectionEntry, resolvedMix?: CuratedMixCard) => void;
+  onClearRecentCollections?: () => void;
+  onRecordRecentMix?: (mix: CuratedMixCard, resolvedCover?: string) => void;
 }
 
 function getArtistInitials(name: string): string {
@@ -127,6 +138,12 @@ export function HomeView({
   onOpenAlbumForTrack,
   effectiveOffline = false,
   onNotifyOffline,
+  recentCollections = [],
+  activeCollectionKey = null,
+  onOpenRecentCollection,
+  onPlayRecentCollection,
+  onClearRecentCollections,
+  onRecordRecentMix,
 }: HomeViewProps) {
   const openArtist = useCallback(
     (artistName: string) => onNavigate({ view: 'artist', artistName }),
@@ -534,6 +551,11 @@ export function HomeView({
   const handlePlayCuratedCard = useCallback(
     async (mix: CuratedMixCard) => {
       const displayName = mix.kind === 'radio-station' ? `${mix.title} Radio` : mix.title;
+      const resolvedCover =
+        mix.coverUrl ??
+        (mix.seedArtists[0] ? getResolvedArtistImage(mix.seedArtists[0]) : undefined) ??
+        mix.artwork.imageUrl;
+      onRecordRecentMix?.(mix, resolvedCover);
       const existing = mix.tracks.filter(
         (t) =>
           t.playable &&
@@ -584,6 +606,8 @@ export function HomeView({
       onTogglePlay,
       onAddOnlineTracks,
       onPlayTrack,
+      getResolvedArtistImage,
+      onRecordRecentMix,
     ]
   );
 
@@ -672,13 +696,91 @@ export function HomeView({
 
   const trackById = useMemo(() => new Map(mergedTracks.map((t) => [t.id, t])), [mergedTracks]);
 
-  const recentTracks = useMemo(
-    () =>
-      recentIds
-        .map((id) => trackById.get(id))
-        .filter((t): t is Track => Boolean(t && t.playable && !isJunkHomeTrack(t) && (!useRealOnly || !isDemoSeedTrack(t))))
-        .slice(0, 6),
-    [recentIds, trackById, useRealOnly]
+  const allCuratedMixes = useMemo(
+    () => [
+      ...curatedShelves.madeFor,
+      ...curatedShelves.topMixes,
+      ...curatedShelves.stations,
+    ],
+    [curatedShelves]
+  );
+
+  const curatedMixById = useMemo(
+    () => new Map(allCuratedMixes.map((m) => [m.id, m])),
+    [allCuratedMixes]
+  );
+
+  const homeRecentShortcuts = useMemo(() => {
+    const usedCovers = new Set<string>();
+    return buildHomeRecentShortcuts(
+      recentCollections,
+      playlists,
+      allCuratedMixes,
+      (mix) => {
+        // Discover Weekly renders its bespoke geometric crimson cover directly in RecentCoverThumb
+        if (mix.kind === 'discover-weekly') {
+          return mix.coverUrl ?? mix.artwork.imageUrl;
+        }
+        if (mix.coverUrl && !usedCovers.has(mix.coverUrl)) {
+          usedCovers.add(mix.coverUrl);
+          return mix.coverUrl;
+        }
+        for (const artist of mix.seedArtists) {
+          const portrait = getResolvedArtistImage(artist);
+          if (portrait && !usedCovers.has(portrait)) {
+            usedCovers.add(portrait);
+            return portrait;
+          }
+        }
+        return mix.coverUrl ?? mix.artwork.imageUrl;
+      },
+      8
+    );
+  }, [recentCollections, playlists, allCuratedMixes, getResolvedArtistImage]);
+
+  const handleOpenShortcut = useCallback(
+    (entry: RecentCollectionEntry) => {
+      const liveMix = entry.kind === 'mix' ? curatedMixById.get(entry.id) : undefined;
+      if (onOpenRecentCollection) {
+        onOpenRecentCollection(entry, liveMix);
+        return;
+      }
+      if (entry.kind === 'playlist') {
+        onNavigate({ view: 'playlist', playlistId: entry.id });
+        return;
+      }
+      if (liveMix) {
+        handleOpenCuratedCard(liveMix);
+      }
+    },
+    [curatedMixById, onOpenRecentCollection, onNavigate, handleOpenCuratedCard]
+  );
+
+  const handlePlayShortcut = useCallback(
+    (entry: RecentCollectionEntry) => {
+      const liveMix = entry.kind === 'mix' ? curatedMixById.get(entry.id) : undefined;
+      if (onPlayRecentCollection) {
+        onPlayRecentCollection(entry, liveMix);
+        return;
+      }
+      if (entry.kind === 'playlist') {
+        const pl = playlists.find((p) => p.id === entry.id);
+        if (!pl) return;
+        const plTracks = pl.trackIds
+          .map((id) => trackById.get(id))
+          .filter((t): t is Track => Boolean(t && t.playable));
+        if (plTracks.length > 0) {
+          onPlayTrack(plTracks[0], plTracks, pl.name);
+        } else {
+          onNavigate({ view: 'playlist', playlistId: pl.id });
+        }
+        return;
+      }
+      if (liveMix) {
+        void handlePlayCuratedCard(liveMix);
+      }
+    },
+    [curatedMixById, onPlayRecentCollection, playlists, trackById, onPlayTrack, onNavigate, handlePlayCuratedCard]
   );
 
   // Unified "Trending Now" shelf blending top taste-aligned full tracks & global releases
@@ -791,7 +893,7 @@ export function HomeView({
   }, [activeSpotlightPlaylist, trackById]);
 
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-9 overflow-x-clip px-5 pb-10 xl:px-6">
+    <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-6 overflow-x-clip px-5 pb-10 xl:px-6">
       {/* 1. Atmospheric Stage Hero (Unboxed, integrated into canvas; 1 playlist = clean static, 2+ = corner switcher) */}
       {activeSpotlightPlaylist ? (
         <section
@@ -801,7 +903,7 @@ export function HomeView({
           onMouseLeave={() => setHeroPaused(false)}
           onFocusCapture={() => setHeroPaused(true)}
           onBlurCapture={() => setHeroPaused(false)}
-          className="group relative -mx-5 cursor-pointer overflow-hidden px-5 pt-7 pb-8 sm:pt-8 sm:pb-9 xl:-mx-6 xl:px-6"
+          className="group relative -mx-5 cursor-pointer overflow-hidden px-5 pt-5 pb-6 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
         >
           {/* Soft atmospheric wash from playlist cover bleeding cleanly into #070709 */}
           <img
@@ -865,7 +967,7 @@ export function HomeView({
 
           <div
             key={`slide-${activeSpotlightPlaylist.id}`}
-            className="vesper-view-enter relative z-10 flex flex-col gap-5 sm:flex-row sm:items-end sm:gap-7"
+            className="vesper-view-enter relative z-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-5"
           >
             {/* Left-anchored album sleeve framing (keeps light or detailed covers looking deliberate and grounded) */}
             <button
@@ -875,7 +977,7 @@ export function HomeView({
                 onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id });
               }}
               aria-label={`Open ${activeSpotlightPlaylist.name}`}
-              className="group/cover relative h-[136px] w-[136px] shrink-0 overflow-hidden rounded-xl bg-[#111116] ring-1 ring-white/[0.12] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)] transition-transform duration-300 hover:scale-[1.02] sm:h-[164px] sm:w-[164px] lg:h-[176px] lg:w-[176px]"
+              className="group/cover relative h-[112px] w-[112px] shrink-0 overflow-hidden rounded-lg bg-[#111116] ring-1 ring-white/[0.12] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.9)] transition-transform duration-300 hover:scale-[1.02] sm:h-[132px] sm:w-[132px] lg:h-[140px] lg:w-[140px]"
             >
               <Artwork
                 artwork={
@@ -938,7 +1040,7 @@ export function HomeView({
                 }}
                 className="block max-w-full text-left focus-visible:outline-2 focus-visible:outline-[#F06078]"
               >
-                <h1 className="line-clamp-2 max-w-[20ch] text-balance font-display text-[clamp(1.75rem,3vw,2.65rem)] leading-[1.06] font-bold tracking-[-0.03em] text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                <h1 className="line-clamp-2 max-w-[22ch] text-balance font-display text-[clamp(1.5rem,2.4vw,2.15rem)] leading-[1.08] font-bold tracking-[-0.03em] text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
                   {activeSpotlightPlaylist.name}
                 </h1>
               </button>
@@ -989,7 +1091,7 @@ export function HomeView({
                 )
               )}
 
-              <div className="mt-5 flex flex-wrap items-center gap-2.5">
+              <div className="mt-3.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={activeSpotlightTracks.length === 0}
@@ -1054,7 +1156,7 @@ export function HomeView({
       ) : heroTrack ? (
         <section
           aria-label="Featured track"
-          className="group relative -mx-5 overflow-hidden px-5 pt-7 pb-8 sm:pt-8 sm:pb-9 xl:-mx-6 xl:px-6"
+          className="group relative -mx-5 overflow-hidden px-5 pt-5 pb-6 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
         >
           <img
             src={heroImageUrl}
@@ -1076,8 +1178,8 @@ export function HomeView({
             aria-hidden="true"
           />
 
-          <div className="relative z-10 flex flex-col gap-5 sm:flex-row sm:items-end sm:gap-7">
-            <div className="h-[136px] w-[136px] shrink-0 overflow-hidden rounded-xl bg-[#111116] ring-1 ring-white/[0.12] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)] sm:h-[164px] sm:w-[164px] lg:h-[176px] lg:w-[176px]">
+          <div className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-5">
+            <div className="h-[112px] w-[112px] shrink-0 overflow-hidden rounded-lg bg-[#111116] ring-1 ring-white/[0.12] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.9)] sm:h-[132px] sm:w-[132px] lg:h-[140px] lg:w-[140px]">
               <Artwork
                 artwork={heroTrack.artwork}
                 alt={heroTrack.artwork.imageUrl ? `${heroTrack.title} cover art` : heroTrack.title}
@@ -1118,7 +1220,7 @@ export function HomeView({
                 )}
               </p>
 
-              <h1 className="line-clamp-2 max-w-[18ch] text-balance font-display text-[clamp(1.75rem,3vw,2.65rem)] leading-[1.06] font-bold tracking-[-0.03em] text-[#FCFCFC]">
+              <h1 className="line-clamp-2 max-w-[20ch] text-balance font-display text-[clamp(1.5rem,2.4vw,2.15rem)] leading-[1.08] font-bold tracking-[-0.03em] text-[#FCFCFC]">
                 {formatDisplayTitle(heroTrack.title, heroTrack.artist)}
               </h1>
               <p className="mt-2 truncate text-[14.5px] text-[#B8B8C0]">
@@ -1141,7 +1243,7 @@ export function HomeView({
                 ) : null}
               </p>
 
-              <div className="mt-5 flex flex-wrap items-center gap-2.5">
+              <div className="mt-3.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() =>
@@ -1173,80 +1275,20 @@ export function HomeView({
         </section>
       ) : null}
 
-      {/* 2. Jump Back In (Recently Played compact strip) */}
-      {recentTracks.length > 0 && (
-        <section aria-labelledby="heading-recently-played">
-          <div className="mb-3.5 flex items-baseline justify-between">
-            <h2 id="heading-recently-played" className="font-display text-[19px] font-bold tracking-tight text-[#FCFCFC]">
-              Recently Played
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'recent' })}
-              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#8a8a96] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <span>See all</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {recentTracks.map((track) => {
-              const isCurrent = currentTrackId === track.id;
-              const active = isCurrent && isPlaying;
-              return (
-                <div
-                  key={track.id}
-                  className={`group flex items-center gap-3 overflow-hidden rounded-lg pr-3 transition-colors duration-150 ${
-                    isCurrent
-                      ? 'bg-[#221218]'
-                      : 'bg-white/[0.04] hover:bg-white/[0.08]'
-                  }`}
-                >
-                  <div className="relative h-13 w-13 shrink-0 overflow-hidden bg-[#14141a]">
-                    <Artwork
-                      artwork={track.artwork}
-                      alt={track.title}
-                      sizeClass="w-13 h-13"
-                      roundedClass="rounded-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, recentTracks))}
-                      aria-label={active ? `Pause ${track.title}` : `Play ${track.title}`}
-                      className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
-                        active
-                          ? 'opacity-100'
-                          : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                      }`}
-                    >
-                      {active ? (
-                        <Pause className="h-4 w-4 fill-current text-[#F06078]" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                  <div className="min-w-0 flex-1 py-1">
-                    <button
-                      type="button"
-                      onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, recentTracks))}
-                      className={`block w-full truncate text-left text-[13.5px] font-semibold transition-colors ${
-                        isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
-                      }`}
-                    >
-                      {formatDisplayTitle(track.title, track.artist)}
-                    </button>
-                    <div className="block max-w-full truncate text-left text-[12px] text-[#858592]">
-                      <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      {/* 2. Recent Playlists & Mixes (Adaptive quick-access grid; hidden when empty) */}
+      <RecentPlaylistsGrid
+        entries={homeRecentShortcuts}
+        activeKey={activeCollectionKey}
+        isPlaying={isPlaying}
+        loadingKey={
+          (loadingCuratedMixId ?? loadingLocalMixId)
+            ? `mix:${loadingCuratedMixId ?? loadingLocalMixId}`
+            : null
+        }
+        onOpen={handleOpenShortcut}
+        onPlay={handlePlayShortcut}
+        onClear={onClearRecentCollections}
+      />
 
       {/* 3. Curated Discovery Shelves (Made For, Recommended Stations, Your top mixes) */}
       <MadeForShelf
@@ -1296,8 +1338,8 @@ export function HomeView({
       {/* 5. Trending Now (Clean 2-column compact numbered rows to break card-grid fatigue) */}
       {trendingTracks.length > 0 && (
         <section aria-labelledby="heading-trending-now">
-          <div className="mb-3.5 flex items-baseline justify-between">
-            <h2 id="heading-trending-now" className="font-display text-[20px] font-bold tracking-tight text-[#FCFCFC]">
+          <div className="mb-2.5 flex items-baseline justify-between">
+            <h2 id="heading-trending-now" className="font-display text-[18.5px] font-bold tracking-tight text-[#FCFCFC]">
               Trending Now
             </h2>
             <button
@@ -1378,8 +1420,8 @@ export function HomeView({
 
       {/* 7. Browse by Mood */}
       <section aria-labelledby="heading-mood-browse">
-        <div className="mb-3.5 flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06]">
-          <h2 id="heading-mood-browse" className="pb-2.5 font-display text-[20px] font-bold tracking-tight text-[#FCFCFC]">
+        <div className="mb-2.5 flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06]">
+          <h2 id="heading-mood-browse" className="pb-2 font-display text-[18.5px] font-bold tracking-tight text-[#FCFCFC]">
             Moods
           </h2>
           <div className="no-scrollbar flex items-center gap-5 overflow-x-auto" role="tablist" aria-label="Filter tracks by mood">
@@ -1409,7 +1451,7 @@ export function HomeView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
           {moodTracks.map((track) => {
             const isCurrent = currentTrackId === track.id;
             const active = isCurrent && isPlaying;
@@ -1466,7 +1508,7 @@ export function HomeView({
 
       {/* 8. Personalized Artists (Borderless circular portraits directly on canvas) */}
       <section aria-labelledby="heading-home-artists">
-        <h2 id="heading-home-artists" className="mb-4 font-display text-[20px] font-bold tracking-tight text-[#FCFCFC]">
+        <h2 id="heading-home-artists" className="mb-3 font-display text-[18.5px] font-bold tracking-tight text-[#FCFCFC]">
           {tasteProfile.hasSignal ? 'Your Artists' : 'Popular Artists'}
         </h2>
         <div className="grid grid-cols-3 gap-4 sm:grid-cols-6">

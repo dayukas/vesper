@@ -14,6 +14,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Share2,
   Trash2,
@@ -69,6 +70,9 @@ export function ImportCsvModal({
   const [csvText, setCsvText] = useState('');
   const [csvError, setCsvError] = useState<string | null>(null);
   const [csvPreview, setCsvPreview] = useState<ImportPreview | null>(null);
+  const [csvNewTracks, setCsvNewTracks] = useState<Track[]>([]);
+  const [csvMatching, setCsvMatching] = useState(false);
+  const [csvProgress, setCsvProgress] = useState<SpotifyImportProgress | null>(null);
 
   // Paste Spotify Link state
   const [spotifyUrl, setSpotifyUrl] = useState('');
@@ -93,6 +97,12 @@ export function ImportCsvModal({
     if (!cleaned) return null;
     return spotifyImportService.parseSpotifyUrl(cleaned);
   }, [spotifyUrl]);
+
+  const detectedShortLink = useMemo(() => {
+    const cleaned = spotifyUrl.trim();
+    if (!cleaned || detectedSpotify) return false;
+    return spotifyImportService.isSpotifyShortLink(cleaned);
+  }, [spotifyUrl, detectedSpotify]);
 
   const linkStats = useMemo(() => {
     if (!linkPreview) return { full: 0, previews: 0, unmatched: 0 };
@@ -122,14 +132,109 @@ export function ImportCsvModal({
       .filter((t): t is Track => Boolean(t && t.playable));
   }, [linkPreview]);
 
+  const runCsvLiveMatch = async (basePreview: ImportPreview, name: string) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setCsvMatching(true);
+    setCsvProgress({ phase: 'matching', done: 0, total: basePreview.totalRows });
+
+    const rows = basePreview.results.map((r) => r.row);
+    const live = await spotifyImportService.matchImportRowsLive(
+      name.trim() || basePreview.playlistName,
+      rows,
+      catalog,
+      {
+        signal: controller.signal,
+        onProgress: (p) => setCsvProgress(p),
+      },
+      basePreview.skippedRows
+    );
+
+    if (controller.signal.aborted) return;
+    setCsvMatching(false);
+    setCsvProgress(null);
+    setCsvPreview(live.preview);
+    setCsvNewTracks(live.matchedNewTracks);
+  };
+
   const runPreview = (name: string, text: string) => {
     setCsvError(null);
+    setCsvNewTracks([]);
     const res = previewFn(name, text, catalog);
     if (res.error) {
       setCsvError(res.error);
       setCsvPreview(null);
-    } else {
-      setCsvPreview(res.preview);
+      return;
+    }
+    setCsvPreview(res.preview);
+    if (res.preview && res.preview.results.length > 0) {
+      void runCsvLiveMatch(res.preview, name);
+    }
+  };
+
+  const retryUnmatched = async (target: 'link' | 'csv') => {
+    const currentPreview = target === 'link' ? linkPreview : csvPreview;
+    if (!currentPreview || currentPreview.unmatchedCount === 0) return;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const setLoading = target === 'link' ? setLinkLoading : setCsvMatching;
+    const setProg = target === 'link' ? setLinkProgress : setCsvProgress;
+    const setPrev = target === 'link' ? setLinkPreview : setCsvPreview;
+    const setNew = target === 'link' ? setLinkNewTracks : setCsvNewTracks;
+    const existingNew = target === 'link' ? linkNewTracks : csvNewTracks;
+
+    const unmatchedRows = currentPreview.results
+      .filter((r) => !r.matchedTrack)
+      .map((r) => r.row);
+
+    setLoading(true);
+    setProg({ phase: 'matching', done: 0, total: unmatchedRows.length });
+
+    const retryRes = await spotifyImportService.matchImportRowsLive(
+      currentPreview.playlistName,
+      unmatchedRows,
+      [...catalog, ...existingNew],
+      {
+        signal: controller.signal,
+        onProgress: (p) => setProg(p),
+      },
+      0
+    );
+
+    if (controller.signal.aborted) return;
+    setLoading(false);
+    setProg(null);
+
+    const retryByKey = new Map<string, typeof retryRes.preview.results[number]>();
+    for (const r of retryRes.preview.results) {
+      const k = r.row.trackUri || `${r.row.trackName.toLowerCase()}::${r.row.artistNames.toLowerCase()}`;
+      if (r.matchedTrack) retryByKey.set(k, r);
+    }
+
+    if (retryByKey.size > 0) {
+      const updatedResults = currentPreview.results.map((r) => {
+        if (r.matchedTrack) return r;
+        const k = r.row.trackUri || `${r.row.trackName.toLowerCase()}::${r.row.artistNames.toLowerCase()}`;
+        return retryByKey.get(k) ?? r;
+      });
+      const matchedCount = updatedResults.filter((r) => r.matchedTrack !== null).length;
+      setPrev({
+        ...currentPreview,
+        results: updatedResults,
+        matchedCount,
+        unmatchedCount: updatedResults.length - matchedCount,
+      });
+      const seen = new Set(existingNew.map((t) => t.id));
+      const mergedNew = [
+        ...existingNew,
+        ...retryRes.matchedNewTracks.filter((t) => !seen.has(t.id)),
+      ];
+      setNew(mergedNew);
     }
   };
 
@@ -200,7 +305,10 @@ export function ImportCsvModal({
       const trimmed = text.trim();
       setSpotifyUrl(trimmed);
       setLinkError(null);
-      if (spotifyImportService.parseSpotifyUrl(trimmed)) {
+      if (
+        spotifyImportService.parseSpotifyUrl(trimmed) ||
+        spotifyImportService.isSpotifyShortLink(trimmed)
+      ) {
         void runSpotifyFetch(trimmed);
       }
     } catch {
@@ -294,6 +402,11 @@ export function ImportCsvModal({
                   {detectedSpotify && (
                     <span className="text-[11.5px] font-medium text-[#F06078] capitalize">
                       {detectedSpotify.kind} detected
+                    </span>
+                  )}
+                  {detectedShortLink && (
+                    <span className="text-[11.5px] font-medium text-[#F06078]">
+                      Short link detected
                     </span>
                   )}
                 </div>
@@ -460,10 +573,24 @@ export function ImportCsvModal({
                             <span className="text-[#C8C8D0]">{linkStats.previews} preview</span>
                           </>
                         )}
-                        {linkStats.unmatched > 0 && (
+                        {linkStats.unmatched > 0 ? (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="text-[#F85038]">{linkStats.unmatched} unmatched</span>
+                            <button
+                              type="button"
+                              disabled={linkLoading}
+                              onClick={() => void retryUnmatched('link')}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#FCFCFC] bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-40"
+                            >
+                              <RefreshCw className={`h-2.5 w-2.5 ${linkLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                              <span>Retry</span>
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-[#70d69c]">100% matched</span>
                           </>
                         )}
                       </p>
@@ -633,12 +760,50 @@ export function ImportCsvModal({
 
               {csvPreview && (
                 <div className="space-y-3 border-t border-white/[0.07] pt-4">
-                  <div className="flex items-center justify-between text-[13px]">
+                  {csvMatching && csvProgress && (
+                    <div className="space-y-1.5" role="status" aria-live="polite">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="truncate text-[#C8C8D0]">
+                          Matching online {csvProgress.done} / {csvProgress.total}
+                          {csvProgress.currentTitle ? ` — ${csvProgress.currentTitle}` : ''}
+                        </span>
+                        <span className="ml-2 shrink-0 font-mono text-[11px] text-[#707070] tabular-nums">
+                          {csvProgress.total > 0 ? `${Math.round((csvProgress.done / csvProgress.total) * 100)}%` : '…'}
+                        </span>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                        <div
+                          className="h-full rounded-full bg-[#D01840] transition-all duration-300"
+                          style={{
+                            width: `${csvProgress.total > 0 ? Math.max(8, Math.round((csvProgress.done / csvProgress.total) * 100)) : 12}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                     <span className="font-semibold text-[#FCFCFC]">Match preview</span>
                     <div className="flex items-center gap-2 font-mono text-[12px] tabular-nums">
-                      <span className="text-[#F06078]">{csvPreview.matchedCount} matched</span>
-                      <span className="text-[#707070]" aria-hidden="true">·</span>
-                      <span className="text-[#F85038]">{csvPreview.unmatchedCount} unmatched</span>
+                      <span className={csvPreview.unmatchedCount === 0 && !csvMatching ? 'text-[#70d69c]' : 'text-[#F06078]'}>
+                        {csvPreview.matchedCount} matched
+                        {csvPreview.unmatchedCount === 0 && !csvMatching ? ' (100%)' : ''}
+                      </span>
+                      {csvPreview.unmatchedCount > 0 && (
+                        <>
+                          <span className="text-[#707070]" aria-hidden="true">·</span>
+                          <span className="text-[#F85038]">{csvPreview.unmatchedCount} unmatched</span>
+                          <button
+                            type="button"
+                            disabled={csvMatching}
+                            onClick={() => void retryUnmatched('csv')}
+                            className="inline-flex items-center gap-1 rounded bg-white/[0.08] px-2 py-0.5 font-sans text-[11px] font-medium text-[#FCFCFC] hover:bg-white/[0.15] disabled:opacity-40"
+                          >
+                            <RefreshCw className={`h-2.5 w-2.5 ${csvMatching ? 'animate-spin' : ''}`} aria-hidden="true" />
+                            <span>Retry</span>
+                          </button>
+                        </>
+                      )}
                       {csvPreview.skippedRows > 0 && (
                         <>
                           <span className="text-[#707070]" aria-hidden="true">·</span>
@@ -733,19 +898,20 @@ export function ImportCsvModal({
           ) : (
             <button
               type="button"
+              disabled={csvMatching}
               onClick={() =>
                 onConfirmImport(
                   {
                     ...csvPreview,
                     playlistName: playlistName.trim() || csvPreview.playlistName,
                   },
-                  [],
+                  csvNewTracks,
                   { autoPlay: false }
                 )
               }
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#D01840] px-4 py-2 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#E4244E]"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#D01840] px-4 py-2 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#E4244E] disabled:opacity-50"
             >
-              <span>{`Import Playlist (${csvPreview.totalRows})`}</span>
+              <span>{csvMatching ? 'Matching…' : `Import Playlist (${csvPreview.totalRows})`}</span>
             </button>
           )}
         </div>

@@ -371,17 +371,11 @@ export function PlayerBar({
             }
             className={`relative hidden rounded-full p-2 transition-colors md:inline-flex ${
               smartShuffle
-                ? 'text-[#F06078] hover:bg-[#242428]'
-                : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
+                ? 'text-[#F06078] hover:bg-white/[0.07]'
+                : 'text-[#848492] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
             }`}
           >
             <Shuffle className="h-4 w-4" aria-hidden="true" />
-            {smartShuffle && (
-              <span
-                className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#D01840]"
-                aria-hidden="true"
-              />
-            )}
           </button>
 
           <button
@@ -427,20 +421,14 @@ export function PlayerBar({
             aria-label={`Repeat mode ${repeatMode}`}
             className={`relative hidden rounded-full p-2 transition-colors md:inline-flex ${
               repeatMode !== 'off'
-                ? 'text-[#F06078] hover:bg-[#242428]'
-                : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
+                ? 'text-[#F06078] hover:bg-white/[0.07]'
+                : 'text-[#848492] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
             }`}
           >
             {repeatMode === 'one' ? (
               <Repeat1 className="h-4 w-4" aria-hidden="true" />
             ) : (
               <Repeat className="h-4 w-4" aria-hidden="true" />
-            )}
-            {repeatMode !== 'off' && (
-              <span
-                className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#D01840]"
-                aria-hidden="true"
-              />
             )}
           </button>
         </div>
@@ -517,17 +505,11 @@ export function PlayerBar({
             title={autoplay ? 'Infinite Autoplay On (plays similar tracks when queue ends)' : 'Infinite Autoplay Off'}
             className={`relative hidden rounded-full p-2 transition-colors md:inline-flex ${
               autoplay
-                ? 'text-[#F06078] hover:bg-[#242428]'
-                : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
+                ? 'text-[#F06078] hover:bg-white/[0.07]'
+                : 'text-[#848492] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
             }`}
           >
             <InfinityIcon className="h-4 w-4" aria-hidden="true" />
-            {autoplay && (
-              <span
-                className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#D01840]"
-                aria-hidden="true"
-              />
-            )}
           </button>
         )}
 
@@ -623,17 +605,11 @@ export function PlayerBar({
                 title={toolsTooltip}
                 className={`relative rounded-full p-2 transition-colors ${
                   toolsOpen || toolsActive
-                    ? 'bg-[#242428] text-[#F06078]'
-                    : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+                    ? 'bg-white/[0.09] text-[#F06078]'
+                    : 'text-[#9e9eac] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
                 }`}
               >
                 <Timer className="h-4 w-4" aria-hidden="true" />
-                {toolsActive && (
-                  <span
-                    className="absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#D01840]"
-                    aria-hidden="true"
-                  />
-                )}
               </button>
               {toolsOpen && (
                 <PlaybackToolsPopover

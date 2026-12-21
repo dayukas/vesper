@@ -4,6 +4,7 @@ import {
   Disc3,
   Download,
   FileUp,
+  FlaskConical,
   Heart,
   Link2,
   Maximize2,
@@ -184,6 +185,13 @@ export function Sidebar({
       icon: Compass,
       active: route.view === 'explore',
       onClick: () => onNavigate({ view: 'explore' }),
+    },
+    {
+      key: 'labs',
+      label: 'Labs',
+      icon: FlaskConical,
+      active: route.view === 'labs',
+      onClick: () => onNavigate({ view: 'labs' }),
     },
   ];
 
@@ -434,12 +442,12 @@ export function Sidebar({
                 />
               )}
               <span
-                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#D01840] via-[#8E1B42] to-[#2e0917] shadow-inner ${
-                  isFavoritesActive ? 'ring-2 ring-[#F06078]/65' : 'ring-1 ring-white/[0.06]'
+                className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#b8163a] via-[#7c1738] to-[#280814] ${
+                  isFavoritesActive ? 'ring-1 ring-[#F06078]/60' : ''
                 }`}
                 aria-hidden="true"
               >
-                <Heart className="h-[19px] w-[19px] fill-[#FCFCFC] text-[#FCFCFC]" />
+                <Heart className="h-[17px] w-[17px] fill-[#FCFCFC] text-[#FCFCFC]" />
               </span>
               {!collapsed && (
                 <div className="min-w-0 flex-1">
@@ -477,12 +485,12 @@ export function Sidebar({
                 />
               )}
               <span
-                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0f5b66] via-[#0b3e4f] to-[#082230] shadow-inner ${
-                  isOfflineActive ? 'ring-2 ring-[#5eead4]/65' : 'ring-1 ring-white/[0.06]'
+                className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0e4f58] via-[#0a3542] to-[#081d28] ${
+                  isOfflineActive ? 'ring-1 ring-[#5eead4]/55' : ''
                 }`}
                 aria-hidden="true"
               >
-                <Download className="h-[19px] w-[19px] text-[#5eead4]" />
+                <Download className="h-[17px] w-[17px] text-[#5eead4]" />
               </span>
               {!collapsed && (
                 <div className="min-w-0 flex-1">
@@ -521,12 +529,12 @@ export function Sidebar({
                 />
               )}
               <span
-                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0e4f42] to-[#0a2420] ${
-                  isAlbumsActive ? 'ring-2 ring-[#4ade80]/60' : 'ring-1 ring-white/[0.06]'
+                className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0e463b] to-[#0a1f1b] ${
+                  isAlbumsActive ? 'ring-1 ring-[#4ade80]/55' : ''
                 }`}
                 aria-hidden="true"
               >
-                <Disc3 className="h-[19px] w-[19px] text-[#4ade80]" />
+                <Disc3 className="h-[17px] w-[17px] text-[#4ade80]" />
               </span>
               {!collapsed && (
                 <div className="min-w-0 flex-1">
@@ -602,24 +610,17 @@ export function Sidebar({
                         <Artwork
                           artwork={pl.artwork}
                           alt={pl.name}
-                          sizeClass="h-11 w-11 shrink-0"
+                          sizeClass="h-10.5 w-10.5 shrink-0"
                           roundedClass="rounded-md"
                           targetPx={140}
                           className={`transition-shadow duration-150 ${
                             active
                               ? collapsed
-                                ? 'ring-2 ring-[#F06078]/75'
-                                : 'ring-1 ring-[#F06078]/45'
-                              : 'ring-1 ring-white/[0.05] group-hover/pl:ring-white/[0.14]'
+                                ? 'ring-2 ring-[#F06078]/70'
+                                : 'ring-1 ring-[#F06078]/40'
+                              : ''
                           }`}
                         />
-                        {offlineSummary.status === 'full' && (
-                          <span
-                            title="Available offline"
-                            className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border border-[#08080c] bg-[#70d69c]"
-                            aria-hidden="true"
-                          />
-                        )}
                       </div>
                       {!collapsed && (
                         <div className="min-w-0 flex-1">
@@ -668,7 +669,7 @@ export function Sidebar({
                               <>
                                 <span aria-hidden="true">·</span>
                                 <span className="truncate font-medium text-[#F85038]">
-                                  {missingInPlaylist}!
+                                  {missingInPlaylist} left
                                 </span>
                               </>
                             )}
@@ -733,7 +734,7 @@ export function Sidebar({
             onClick={onOpenPasteSpotifyLink}
             title="Paste a public Spotify link"
             aria-label="Paste Spotify link"
-            className="flex h-8.5 w-full items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.03] text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+            className="flex h-8.5 w-full items-center justify-center rounded-lg bg-white/[0.05] text-[#9A9AA6] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC]"
           >
             <Link2 className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -743,9 +744,9 @@ export function Sidebar({
               type="button"
               onClick={onOpenPasteSpotifyLink}
               title="Paste a public Spotify link"
-              className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.025] px-2 text-[11.5px] font-medium text-[#a4a4b2] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-[#FCFCFC] whitespace-nowrap"
+              className="flex h-8.5 items-center justify-center gap-1.5 rounded-lg bg-white/[0.045] px-2 text-[11.5px] font-medium text-[#b0b0be] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <Link2 className="h-3.5 w-3.5 shrink-0 text-[#7c7c88]" aria-hidden="true" />
+              <Link2 className="h-3.5 w-3.5 shrink-0 text-[#868696]" aria-hidden="true" />
               <span>Paste Link</span>
             </button>
 
@@ -753,9 +754,9 @@ export function Sidebar({
               type="button"
               onClick={onOpenImportCsv}
               title="Import Exportify CSV"
-              className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.025] px-2 text-[11.5px] font-medium text-[#a4a4b2] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-[#FCFCFC] whitespace-nowrap"
+              className="flex h-8.5 items-center justify-center gap-1.5 rounded-lg bg-white/[0.045] px-2 text-[11.5px] font-medium text-[#b0b0be] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#7c7c88]" aria-hidden="true" />
+              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#868696]" aria-hidden="true" />
               <span>Import CSV</span>
             </button>
           </div>

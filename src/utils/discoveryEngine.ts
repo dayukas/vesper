@@ -52,31 +52,31 @@ export interface CuratedHomeShelves {
 }
 
 const DAILY_MIX_THEMES = [
-  { num: '01', accent: '#f06078', text: '#1a0409', surface: '#240c13', palette: ['#16070c', '#6e1930', '#f06078'] as [string, string, string] },
-  { num: '02', accent: '#d01840', text: '#fcfcfc', surface: '#290912', palette: ['#1a060b', '#87112b', '#d01840'] as [string, string, string] },
-  { num: '03', accent: '#ff7d66', text: '#1c0503', surface: '#290e0a', palette: ['#1c0907', '#782216', '#ff7d66'] as [string, string, string] },
-  { num: '04', accent: '#ff9eb0', text: '#24070f', surface: '#261017', palette: ['#1a0a0f', '#692438', '#ff9eb0'] as [string, string, string] },
-  { num: '05', accent: '#e68cb2', text: '#1c0611', surface: '#240d19', palette: ['#180912', '#5e203e', '#e68cb2'] as [string, string, string] },
-  { num: '06', accent: '#f0c4a8', text: '#1c0e07', surface: '#221611', palette: ['#17100c', '#543425', '#f0c4a8'] as [string, string, string] },
+  { num: '01', accent: '#f06078', text: '#fcfcfc', surface: '#220b12', palette: ['#16070c', '#6e1930', '#f06078'] as [string, string, string] },
+  { num: '02', accent: '#d01840', text: '#fcfcfc', surface: '#240912', palette: ['#1a060b', '#87112b', '#d01840'] as [string, string, string] },
+  { num: '03', accent: '#f07c66', text: '#fcfcfc', surface: '#240d0b', palette: ['#1c0907', '#782216', '#f07c66'] as [string, string, string] },
+  { num: '04', accent: '#e888a4', text: '#fcfcfc', surface: '#220e16', palette: ['#1a0a0f', '#692438', '#e888a4'] as [string, string, string] },
+  { num: '05', accent: '#c97ba3', text: '#fcfcfc', surface: '#1f0d18', palette: ['#180912', '#5e203e', '#c97ba3'] as [string, string, string] },
+  { num: '06', accent: '#d8b4a0', text: '#fcfcfc', surface: '#1d1411', palette: ['#17100c', '#543425', '#d8b4a0'] as [string, string, string] },
 ];
 
 const STATION_THEMES = [
-  { bg: '#a81434', ink: '#fcfcfc', ring: '#a81434', palette: ['#1a060b', '#6b1024', '#f06078'] as [string, string, string] },
-  { bg: '#261119', ink: '#fcfcfc', ring: '#261119', palette: ['#0e070a', '#3d1524', '#d01840'] as [string, string, string] },
-  { bg: '#f07186', ink: '#1a0409', ring: '#f07186', palette: ['#240910', '#751f33', '#f07186'] as [string, string, string] },
-  { bg: '#691939', ink: '#fcfcfc', ring: '#691939', palette: ['#17070e', '#4d132b', '#e66c96'] as [string, string, string] },
-  { bg: '#c93b2b', ink: '#fcfcfc', ring: '#c93b2b', palette: ['#210907', '#731f16', '#f85038'] as [string, string, string] },
-  { bg: '#f2a2b2', ink: '#21060d', ring: '#f2a2b2', palette: ['#240a12', '#6e283a', '#f2a2b2'] as [string, string, string] },
-  { bg: '#1e1920', ink: '#fcfcfc', ring: '#1e1920', palette: ['#0b0a0d', '#38222a', '#f06078'] as [string, string, string] },
-  { bg: '#dec0a8', ink: '#1a1008', ring: '#dec0a8', palette: ['#1c140e', '#573c2a', '#dec0a8'] as [string, string, string] },
+  { bg: '#5a1226', ink: '#fcfcfc', ring: '#5a1226', palette: ['#1a060b', '#5a1226', '#f06078'] as [string, string, string] },
+  { bg: '#21131b', ink: '#fcfcfc', ring: '#21131b', palette: ['#0e070a', '#381523', '#d01840'] as [string, string, string] },
+  { bg: '#42182d', ink: '#fcfcfc', ring: '#42182d', palette: ['#170710', '#42182d', '#e66c96'] as [string, string, string] },
+  { bg: '#3e1a18', ink: '#fcfcfc', ring: '#3e1a18', palette: ['#1c0907', '#5c211b', '#f85038'] as [string, string, string] },
+  { bg: '#2d1526', ink: '#fcfcfc', ring: '#2d1526', palette: ['#120810', '#3d1d34', '#d978a0'] as [string, string, string] },
+  { bg: '#1e1920', ink: '#fcfcfc', ring: '#1e1920', palette: ['#0b0a0d', '#332028', '#f06078'] as [string, string, string] },
+  { bg: '#36121d', ink: '#fcfcfc', ring: '#36121d', palette: ['#14060b', '#521829', '#f06078'] as [string, string, string] },
+  { bg: '#2a1d19', ink: '#fcfcfc', ring: '#2a1d19', palette: ['#140d0b', '#473028', '#d8b4a0'] as [string, string, string] },
 ];
 
 const TOP_MIX_THEMES = [
   { accent: '#d01840', text: '#fcfcfc', palette: ['#1a060b', '#751128', '#d01840'] as [string, string, string] },
-  { accent: '#f06078', text: '#1a0409', palette: ['#1c090e', '#6e1e33', '#f06078'] as [string, string, string] },
-  { accent: '#f86d56', text: '#1c0503', palette: ['#1f0a07', '#702216', '#f86d56'] as [string, string, string] },
-  { accent: '#ff9eb0', text: '#24070f', palette: ['#1f0b11', '#632537', '#ff9eb0'] as [string, string, string] },
-  { accent: '#e6c3a8', text: '#1c1109', palette: ['#1c130c', '#543824', '#e6c3a8'] as [string, string, string] },
+  { accent: '#f06078', text: '#fcfcfc', palette: ['#1c090e', '#6e1e33', '#f06078'] as [string, string, string] },
+  { accent: '#e86852', text: '#fcfcfc', palette: ['#1f0a07', '#702216', '#e86852'] as [string, string, string] },
+  { accent: '#e08aa4', text: '#fcfcfc', palette: ['#1f0b11', '#632537', '#e08aa4'] as [string, string, string] },
+  { accent: '#d8b4a0', text: '#fcfcfc', palette: ['#1c130c', '#543824', '#d8b4a0'] as [string, string, string] },
   { accent: '#9e224c', text: '#fcfcfc', palette: ['#1a070f', '#5e142f', '#d95782'] as [string, string, string] },
 ];
 

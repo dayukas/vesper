@@ -35,9 +35,10 @@ interface PlaylistViewProps {
   likedTrackIds: Set<string>;
   currentTrackId: string | null;
   isPlaying: boolean;
-  onPlayTrack: (track: Track, contextTracks: Track[]) => void;
+  onPlayTrack: (track: Track, contextTracks: Track[], contextLabel?: string) => void;
   onTogglePlay: () => void;
-  onSmartShufflePlay: (contextTracks: Track[]) => void;
+  onSmartShufflePlay: (contextTracks: Track[], contextLabel?: string) => void;
+  onMoreLikeThis?: (track: Track) => void;
   onToggleLike: (trackId: string) => void;
   onPlayNext: (trackId: string) => void;
   onAddToPlaylist: (trackId: string, playlistId: string) => void;
@@ -83,6 +84,7 @@ export function PlaylistView({
   onPlayTrack,
   onTogglePlay,
   onSmartShufflePlay,
+  onMoreLikeThis,
   onToggleLike,
   onPlayNext,
   onAddToPlaylist,
@@ -331,7 +333,7 @@ export function PlaylistView({
                 type="button"
                 onClick={() => {
                   const first = playableTracks[0] ?? orderedTracks[0];
-                  if (first) onPlayTrack(first, playableTracks.length > 0 ? playableTracks : orderedTracks);
+                  if (first) onPlayTrack(first, playableTracks.length > 0 ? playableTracks : orderedTracks, playlist.name);
                 }}
                 disabled={orderedTracks.length === 0}
                 className="vesper-crimson-glow inline-flex h-9.5 items-center gap-2 rounded-full bg-[#D01840] px-5.5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 disabled:shadow-none whitespace-nowrap"
@@ -342,7 +344,7 @@ export function PlaylistView({
 
               <button
                 type="button"
-                onClick={() => onSmartShufflePlay(playableTracks)}
+                onClick={() => onSmartShufflePlay(playableTracks, playlist.name)}
                 disabled={playableTracks.length < 2}
                 className="inline-flex h-9.5 items-center gap-2 rounded-full bg-white/[0.08] px-4 text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-40 whitespace-nowrap"
               >
@@ -594,11 +596,12 @@ export function PlaylistView({
         isPlaying={isPlaying}
         likedTrackIds={likedTrackIds}
         playlists={playlists}
-        onPlayTrack={onPlayTrack}
+        onPlayTrack={(track, ctx) => onPlayTrack(track, ctx, playlist.name)}
         onTogglePlay={onTogglePlay}
         onToggleLike={onToggleLike}
         onPlayNext={onPlayNext}
         onAddToPlaylist={onAddToPlaylist}
+        onMoreLikeThis={onMoreLikeThis}
         onOpenSpotify={onOpenSpotify}
         onLinkTrack={onLinkTrack}
         showPlaylistOrderControls={!isEphemeralMix && filterMode === 'all'}

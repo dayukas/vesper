@@ -11,6 +11,7 @@ import {
   Play,
   Plus,
   Shuffle,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import type { ArtistProfile, LyricLine, RightPanelTab, Track } from '../types/mu
 import { getActiveLyricIndex, sanitizeLyricsForDuration } from '../utils/lyrics';
 import { formatLyricsOffset } from '../utils/playbackTools';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
+import { splitArtistCredits } from '../utils/artistMatch';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
 import { theAudioDbService } from '../services/theAudioDbService';
@@ -93,6 +95,9 @@ interface RightPanelProps {
   smartShuffle: boolean;
   isLiked?: boolean;
   onToggleLike?: () => void;
+  onMoreLikeThis?: () => void;
+  continuationStartIndex?: number | null;
+  continuationLabel?: string | null;
   onOpenArtist?: (artistName: string) => void;
   onOpenAlbum?: (track: Track) => void;
   onTabChange: (tab: RightPanelTab) => void;
@@ -123,6 +128,9 @@ export function RightPanel({
   smartShuffle,
   isLiked = false,
   onToggleLike,
+  onMoreLikeThis,
+  continuationStartIndex = null,
+  continuationLabel = null,
   onOpenArtist,
   onOpenAlbum,
   onTabChange,
@@ -283,9 +291,8 @@ export function RightPanel({
 
   const primaryArtistName = useMemo(() => {
     if (!currentTrack?.artist) return '';
-    return formatDisplayArtist(currentTrack.artist)
-      .split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b)\s*/i)[0]
-      ?.trim() || formatDisplayArtist(currentTrack.artist);
+    const display = formatDisplayArtist(currentTrack.artist);
+    return splitArtistCredits(display)[0]?.trim() || display;
   }, [currentTrack?.artist]);
 
   useEffect(() => {
@@ -577,9 +584,12 @@ export function RightPanel({
       {tab === 'now_playing' && (
         <div className="relative flex-1 overflow-y-auto px-4 py-4 pb-8">
           {!currentTrack ? (
-            <p className="py-12 text-center text-[13px] text-[#707070]">
-              Play a track to see artwork, lyrics preview, and artist details.
-            </p>
+            <div className="flex flex-col items-center justify-center px-4 py-16 text-center">
+              <p className="font-display text-[14px] font-semibold text-[#d4d4de]">Nothing playing yet</p>
+              <p className="mt-1.5 max-w-[22ch] text-[12.5px] leading-relaxed text-[#7c7c8a]">
+                Pick a track to view artwork, synced lyrics, and artist notes.
+              </p>
+            </div>
           ) : (
             <div className="space-y-4">
               {/* Playing from context label */}
@@ -624,26 +634,39 @@ export function RightPanel({
                   </div>
                 </div>
 
-                {onToggleLike && (
-                  <button
-                    type="button"
-                    onClick={onToggleLike}
-                    aria-pressed={isLiked}
-                    aria-label={isLiked ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
-                    title={isLiked ? 'Saved to Liked Songs' : 'Add to Liked Songs'}
-                    className={`mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-all duration-150 ${
-                      isLiked
-                        ? 'border-[#D01840] bg-[#D01840] text-[#FCFCFC] hover:bg-[#F06078] hover:border-[#F06078] hover:text-[#070709]'
-                        : 'border-[#80808a] text-[#B8B8C0] hover:border-[#FCFCFC] hover:text-[#FCFCFC]'
-                    }`}
-                  >
-                    {isLiked ? (
-                      <Check className="h-3.5 w-3.5 stroke-[2.75]" aria-hidden="true" />
-                    ) : (
-                      <Plus className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                )}
+                <div className="mt-1 flex shrink-0 items-center gap-1.5">
+                  {onMoreLikeThis && (
+                    <button
+                      type="button"
+                      onClick={onMoreLikeThis}
+                      aria-label="Queue more like this vibe"
+                      title="More like this vibe"
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.06] text-[#B8B8C0] transition-colors hover:bg-[#D01840]/20 hover:text-[#F06078]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                  {onToggleLike && (
+                    <button
+                      type="button"
+                      onClick={onToggleLike}
+                      aria-pressed={isLiked}
+                      aria-label={isLiked ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
+                      title={isLiked ? 'Saved to Liked Songs' : 'Add to Liked Songs'}
+                      className={`flex h-7 w-7 items-center justify-center rounded-full border transition-all duration-150 ${
+                        isLiked
+                          ? 'border-[#D01840] bg-[#D01840] text-[#FCFCFC] hover:bg-[#F06078] hover:border-[#F06078] hover:text-[#070709]'
+                          : 'border-[#80808a] text-[#B8B8C0] hover:border-[#FCFCFC] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {isLiked ? (
+                        <Check className="h-3.5 w-3.5 stroke-[2.75]" aria-hidden="true" />
+                      ) : (
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Dynamic Dominant-Color Lyrics Preview Card */}
@@ -721,8 +744,8 @@ export function RightPanel({
                       onOpenArtist(primaryArtistName);
                     }
                   }}
-                  className={`overflow-hidden rounded-xl border border-white/[0.06] bg-[#131318] transition-colors ${
-                    onOpenArtist ? 'cursor-pointer hover:bg-[#191922]' : ''
+                  className={`overflow-hidden rounded-xl bg-white/[0.035] transition-colors ${
+                    onOpenArtist ? 'cursor-pointer hover:bg-white/[0.06]' : ''
                   }`}
                 >
                   <div className="relative h-36 w-full overflow-hidden bg-[#0c0c10]">
@@ -871,19 +894,19 @@ export function RightPanel({
                       ref={isActive ? activeLineRef : null}
                       type="button"
                       onClick={() => onSeek(line.timeSec)}
-                      className={`group flex w-full items-baseline justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
+                      className={`group flex w-full items-baseline justify-between gap-2.5 rounded-md px-1.5 py-1.5 text-left transition-all duration-200 ${
                         isActive
-                          ? 'bg-[#1a1216] text-[#FCFCFC]'
+                          ? 'text-[#FCFCFC]'
                           : isPast
-                          ? 'text-[#707070] hover:bg-[#131318] hover:text-[#B8B8C0]'
-                          : 'text-[#B8B8C0]/85 hover:bg-[#131318] hover:text-[#FCFCFC]'
+                          ? 'text-[#6c6c78] hover:text-[#B8B8C0]'
+                          : 'text-[#a2a2b0] hover:text-[#FCFCFC]'
                       }`}
                     >
                       <span
-                        className={`font-display leading-snug ${
+                        className={`font-display leading-snug transition-all duration-200 ${
                           isActive
-                            ? 'text-[17px] font-bold text-[#FCFCFC]'
-                            : 'text-[14px] font-medium'
+                            ? 'text-[18.5px] font-bold tracking-[-0.02em] text-[#FCFCFC]'
+                            : 'text-[14.5px] font-medium'
                         }`}
                       >
                         {line.text}
@@ -910,14 +933,14 @@ export function RightPanel({
       {tab === 'queue' && (
         <div className="flex-1 overflow-y-auto px-3.5 py-3.5">
           {/* Sub-tab switch between Up Next and Recently Played */}
-          <div className="mb-4 flex items-center gap-1 rounded-lg bg-[#14141b] p-1">
+          <div className="mb-4 flex items-center gap-1 rounded-full bg-white/[0.045] p-1">
             <button
               type="button"
               onClick={() => setQueueSubTab('upnext')}
-              className={`flex-1 rounded-md py-1.5 text-[12px] font-semibold transition-colors ${
+              className={`flex-1 rounded-full py-1.5 text-[12px] font-semibold transition-colors ${
                 queueSubTab === 'upnext'
-                  ? 'bg-[#24242c] text-[#FCFCFC]'
-                  : 'text-[#80808a] hover:text-[#FCFCFC]'
+                  ? 'bg-white/[0.12] text-[#FCFCFC]'
+                  : 'text-[#848492] hover:text-[#FCFCFC]'
               }`}
             >
               Up Next
@@ -925,10 +948,10 @@ export function RightPanel({
             <button
               type="button"
               onClick={() => setQueueSubTab('recent')}
-              className={`flex-1 rounded-md py-1.5 text-[12px] font-semibold transition-colors ${
+              className={`flex-1 rounded-full py-1.5 text-[12px] font-semibold transition-colors ${
                 queueSubTab === 'recent'
-                  ? 'bg-[#24242c] text-[#FCFCFC]'
-                  : 'text-[#80808a] hover:text-[#FCFCFC]'
+                  ? 'bg-white/[0.12] text-[#FCFCFC]'
+                  : 'text-[#848492] hover:text-[#FCFCFC]'
               }`}
             >
               Recent
@@ -1014,9 +1037,21 @@ export function RightPanel({
                 const realIndex = idx + realOffset;
                 const isDragging = draggedIdx === realIndex;
                 const isDropTarget = dropTargetIdx === realIndex && draggedIdx !== realIndex;
+                const showContinuationHeader =
+                  continuationStartIndex !== null &&
+                  continuationStartIndex >= 0 &&
+                  idx === continuationStartIndex;
                 return (
-                  <div
-                    key={`${track.id}-${idx}`}
+                  <div key={`${track.id}-${idx}`}>
+                    {showContinuationHeader && (
+                      <div className="mt-4 mb-2 flex items-center gap-2 border-t border-white/[0.06] px-1.5 pt-3.5">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+                        <p className="truncate text-[12px] font-semibold text-[#d4d4de]">
+                          {continuationLabel || 'Continuing with the same vibe'}
+                        </p>
+                      </div>
+                    )}
+                    <div
                     draggable
                     onDragStart={(e) => handleDragStart(e, realIndex)}
                     onDragOver={(e) => handleDragOver(e, realIndex)}
@@ -1097,6 +1132,7 @@ export function RightPanel({
                         <Trash2 className="h-3 w-3" aria-hidden="true" />
                       </button>
                     </div>
+                  </div>
                   </div>
                 );
               })}

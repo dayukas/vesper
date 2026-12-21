@@ -100,14 +100,14 @@ function ShelfHeader({
   onScrollRight: () => void;
 }) {
   return (
-    <div className="mb-4 flex items-end justify-between gap-3">
+    <div className="mb-2.5 flex items-end justify-between gap-3">
       <div className="min-w-0">
         {eyebrow && (
-          <p className="mb-0.5 truncate text-[12px] font-medium text-[#8a8a98]">{eyebrow}</p>
+          <p className="mb-0.5 truncate text-[11px] font-medium text-[#8a8a98]">{eyebrow}</p>
         )}
         <h2
           id={id}
-          className="font-display text-[22px] leading-[1.15] font-bold tracking-[-0.02em] text-[#FCFCFC]"
+          className="font-display text-[19px] leading-[1.15] font-bold tracking-[-0.02em] text-[#FCFCFC]"
         >
           {title}
         </h2>
@@ -173,7 +173,7 @@ function FloatingPlayButton({
         onClick();
       }}
       aria-label={label}
-      className={`absolute right-3 bottom-3 z-20 flex h-10.5 w-10.5 cursor-pointer items-center justify-center rounded-full transition-all duration-150 ${colorClasses} ${
+      className={`absolute right-2.5 bottom-2.5 z-20 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-all duration-150 ${colorClasses} ${
         active || loading
           ? 'translate-y-0 opacity-100'
           : 'translate-y-1.5 opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100'
@@ -239,23 +239,25 @@ function DiscoverWeeklyCover({ coverUrl }: { coverUrl?: string }) {
         <polygon points="74,174 114,184 106,214 66,204" fill="#ffc2cd" opacity="0.85" />
       </svg>
 
-      <div className="relative z-10 flex h-full w-full flex-col justify-between p-3.5">
-        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white/95 shadow-sm">
-          <VesperGlyph color="#1a060d" size={13} />
-        </span>
-
-        <div className="flex flex-col items-center justify-center text-center leading-[0.88] select-none">
-          <span className="font-display text-[22px] font-black tracking-[-0.04em] text-[#FCFCFC] drop-shadow-[0_4px_16px_rgba(0,0,0,0.6)] sm:text-[25px]">
-            DISCOVER
-          </span>
-          <span className="font-display text-[22px] font-black tracking-[-0.04em] text-[#FCFCFC] drop-shadow-[0_4px_16px_rgba(0,0,0,0.6)] sm:text-[25px]">
-            WEEKLY
+      <div className="relative z-10 flex h-full w-full flex-col justify-between p-4">
+        <div className="flex items-center justify-between">
+          <VesperGlyph color="rgba(255,255,255,0.72)" size={14} />
+          <span className="font-mono text-[10px] font-medium tracking-[0.06em] text-white/65 tabular-nums">
+            50
           </span>
         </div>
 
-        <span className="self-center rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-semibold tracking-[0.08em] text-[#FCFCFC]/90 uppercase backdrop-blur-sm">
-          50 songs
-        </span>
+        <div className="flex flex-col items-start justify-end text-left leading-[0.94] select-none">
+          <span className="mb-1 text-[9.5px] font-semibold tracking-[0.16em] text-[#ff9eb0] uppercase">
+            Weekly Mix
+          </span>
+          <span className="font-display text-[22px] font-extrabold tracking-[-0.035em] text-[#FCFCFC] drop-shadow-[0_4px_16px_rgba(0,0,0,0.55)]">
+            Discover
+          </span>
+          <span className="font-display text-[22px] font-extrabold tracking-[-0.035em] text-[#FCFCFC]/92 drop-shadow-[0_4px_16px_rgba(0,0,0,0.55)]">
+            Weekly
+          </span>
+        </div>
       </div>
     </div>
   );
@@ -299,37 +301,28 @@ function ReleaseRadarCover({
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(circle at 80% 10%, rgba(208,24,64,0.28) 0%, transparent 55%), linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.22) 52%, rgba(16,6,11,0.92) 100%)',
+            'radial-gradient(circle at 80% 10%, rgba(208,24,64,0.22) 0%, transparent 55%), linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.2) 48%, rgba(10,5,8,0.92) 100%)',
         }}
         aria-hidden="true"
       />
 
-      <span
-        className="pointer-events-none absolute top-2.5 left-2.5 flex h-5.5 w-5.5 items-center justify-center rounded-full bg-white/95 shadow-md"
-        aria-hidden="true"
-      >
-        <VesperGlyph color="#18070d" size={11} />
+      <span className="pointer-events-none absolute top-3 left-3 opacity-75" aria-hidden="true">
+        <VesperGlyph color="#FCFCFC" size={13} />
       </span>
 
-      {/* Vesper crimson-rose slanted two-tier "Release Radar" editorial banner */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-3.5 flex flex-col items-start">
-        <span
-          className="ml-2.5 -skew-x-12 rounded-[2px] px-2 py-0.5 font-display text-[11px] leading-none font-extrabold tracking-[0.02em] text-[#FCFCFC] shadow-sm"
-          style={{ background: 'linear-gradient(90deg, #D01840 0%, #F06078 100%)' }}
-        >
-          Release
+      <div className="pointer-events-none absolute inset-x-3.5 bottom-3.5 flex flex-col items-start">
+        <span className="mb-1 text-[9.5px] font-semibold tracking-[0.16em] text-[#F06078] uppercase">
+          New Releases
         </span>
-        <div
-          className="mt-0.5 flex w-full items-center px-3 py-1 shadow-[0_8px_20px_rgba(208,24,64,0.45)]"
-          style={{
-            background: 'linear-gradient(90deg, #D01840 0%, #F06078 58%, rgba(240,96,120,0.2) 100%)',
-          }}
-        >
-          <span className="-skew-x-8 font-display text-[22px] leading-[1.02] font-black tracking-[-0.03em] text-[#FCFCFC] drop-shadow-[0_2px_6px_rgba(0,0,0,0.35)]">
-            Radar
-          </span>
-        </div>
+        <span className="font-display text-[21px] leading-[1.02] font-extrabold tracking-[-0.03em] text-[#FCFCFC]">
+          Release Radar
+        </span>
       </div>
+      <span
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2.5px]"
+        style={{ background: 'linear-gradient(90deg, #D01840 0%, #F06078 65%, transparent 100%)' }}
+        aria-hidden="true"
+      />
     </div>
   );
 }
@@ -384,8 +377,8 @@ export function MadeForShelf({
         ref={railRef}
         className={
           expanded
-            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4'
-            : 'no-scrollbar flex gap-4 overflow-x-auto pb-1'
+            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
+            : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
         }
       >
         {mixes.map((mix) => {
@@ -403,11 +396,11 @@ export function MadeForShelf({
           return (
             <div
               key={mix.id}
-              className={`group flex min-w-0 flex-col rounded-xl p-2 transition-colors hover:bg-white/[0.04] ${
-                expanded ? 'w-full' : 'w-[170px] shrink-0 sm:w-[176px]'
+              className={`group flex min-w-0 flex-col transition-transform duration-200 ${
+                expanded ? 'w-full' : 'w-[152px] shrink-0 sm:w-[160px]'
               }`}
             >
-              <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#121218] shadow-[0_12px_28px_-14px_rgba(0,0,0,0.85)] ring-1 ring-white/[0.06]">
+              <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
                 <button
                   type="button"
                   onClick={() => onOpenMix(resolvedMix)}
@@ -454,38 +447,34 @@ export function MadeForShelf({
                       />
                     )}
                     <div
-                      className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/85 via-black/35 to-transparent"
+                      className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/88 via-black/28 to-black/10"
                       aria-hidden="true"
                     />
                     <span
-                      className="pointer-events-none absolute top-2.5 left-2.5 flex h-5.5 w-5.5 items-center justify-center rounded-full shadow-md"
-                      style={{ backgroundColor: mix.accentColor }}
+                      className="pointer-events-none absolute top-3 left-3 opacity-70"
                       aria-hidden="true"
                     >
-                      <VesperGlyph color={mix.accentTextColor} size={11} />
+                      <VesperGlyph color="#FCFCFC" size={12} />
                     </span>
 
-                    {/* Signature Daily Mix bottom pill bar */}
-                    <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex items-end justify-between gap-1.5">
-                      <span
-                        className="truncate rounded-[4px] px-2 py-0.5 text-[11px] font-bold tracking-[0.01em] shadow-sm"
-                        style={{
-                          backgroundColor: mix.accentColor,
-                          color: mix.accentTextColor,
-                        }}
-                      >
-                        Daily Mix
-                      </span>
-                      <span
-                        className="rounded-[4px] px-2 py-0 font-display text-[22px] leading-[1.08] font-black tracking-[-0.04em] tabular-nums shadow-sm"
-                        style={{
-                          backgroundColor: mix.accentColor,
-                          color: mix.accentTextColor,
-                        }}
-                      >
+                    {/* Editorial Daily Mix lockup (zero sticker box clutter) */}
+                    <div className="pointer-events-none absolute inset-x-3.5 bottom-3 flex items-end justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="block text-[9.5px] font-semibold tracking-[0.14em] text-white/80 uppercase">
+                          Daily Mix
+                        </span>
+                      </div>
+                      <span className="font-display text-[28px] leading-[0.9] font-extrabold tracking-[-0.04em] text-[#FCFCFC] tabular-nums drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)]">
                         {mix.shortNumber}
                       </span>
                     </div>
+                    <span
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2.5px]"
+                      style={{
+                        background: `linear-gradient(90deg, ${mix.accentColor} 0%, transparent 90%)`,
+                      }}
+                      aria-hidden="true"
+                    />
                   </div>
                 )}
 
@@ -500,7 +489,7 @@ export function MadeForShelf({
               <button
                 type="button"
                 onClick={() => onOpenMix(resolvedMix)}
-                className="mt-2.5 truncate text-left font-display text-[14.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
+                className="mt-2 truncate text-left font-display text-[13.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
               >
                 {mix.title}
               </button>
@@ -548,8 +537,8 @@ export function RecommendedStationsShelf({
         ref={railRef}
         className={
           expanded
-            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6'
-            : 'no-scrollbar flex gap-4 overflow-x-auto pb-1'
+            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6'
+            : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
         }
       >
         {mixes.map((mix) => {
@@ -573,16 +562,16 @@ export function RecommendedStationsShelf({
           return (
             <div
               key={mix.id}
-              className={`group flex min-w-0 flex-col rounded-xl p-2 transition-colors hover:bg-white/[0.04] ${
-                expanded ? 'w-full' : 'w-[174px] shrink-0 sm:w-[182px]'
+              className={`group flex min-w-0 flex-col ${
+                expanded ? 'w-full' : 'w-[152px] shrink-0 sm:w-[160px]'
               }`}
             >
               <div
-                className="relative flex aspect-square w-full flex-col justify-between gap-1 overflow-hidden rounded-lg p-3 select-none ring-1 ring-white/[0.08] shadow-[0_12px_28px_-14px_rgba(0,0,0,0.75)] transition-transform duration-200 group-hover:scale-[1.015]"
+                className="relative flex aspect-square w-full flex-col justify-between gap-1 overflow-hidden rounded-xl p-3.5 select-none shadow-[0_14px_30px_-16px_rgba(0,0,0,0.8)] transition-transform duration-200 group-hover:scale-[1.015]"
                 style={{
                   backgroundColor: mix.surfaceColor,
                   backgroundImage: isDarkSurface
-                    ? 'radial-gradient(circle at 84% 12%, rgba(240,96,120,0.18) 0%, transparent 56%), linear-gradient(180deg, rgba(255,255,255,0.04) 0%, rgba(0,0,0,0.28) 100%)'
+                    ? 'radial-gradient(circle at 82% 14%, rgba(240,96,120,0.2) 0%, transparent 56%), linear-gradient(180deg, rgba(255,255,255,0.03) 0%, rgba(0,0,0,0.36) 100%)'
                     : 'radial-gradient(circle at 84% 12%, rgba(255,255,255,0.22) 0%, transparent 55%), linear-gradient(180deg, transparent 48%, rgba(0,0,0,0.14) 100%)',
                   color: mix.accentTextColor,
                 }}
@@ -597,9 +586,9 @@ export function RecommendedStationsShelf({
                 />
 
                 <div className="pointer-events-none relative z-10 flex w-full shrink-0 items-center justify-between">
-                  <VesperGlyph color={mix.accentTextColor} size={14} />
-                  <span className="text-[9.5px] font-black tracking-[0.14em] uppercase opacity-90">
-                    RADIO
+                  <VesperGlyph color="rgba(255,255,255,0.68)" size={13} />
+                  <span className="text-[9.5px] font-semibold tracking-[0.16em] uppercase opacity-70">
+                    Radio
                   </span>
                 </div>
 
@@ -682,7 +671,7 @@ export function RecommendedStationsShelf({
               <button
                 type="button"
                 onClick={() => onOpenMix(resolvedMix)}
-                className="mt-2.5 truncate text-left font-display text-[14px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
+                className="mt-2 truncate text-left font-display text-[13.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
               >
                 {mix.title} Radio
               </button>
@@ -730,8 +719,8 @@ export function TopMixesShelf({
         ref={railRef}
         className={
           expanded
-            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3'
-            : 'no-scrollbar flex gap-4 overflow-x-auto pb-1'
+            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6'
+            : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
         }
       >
         {mixes.map((mix) => {
@@ -748,11 +737,11 @@ export function TopMixesShelf({
           return (
             <div
               key={mix.id}
-              className={`group flex min-w-0 flex-col rounded-xl p-2 transition-colors hover:bg-white/[0.04] ${
-                expanded ? 'w-full' : 'w-[170px] shrink-0 sm:w-[176px]'
+              className={`group flex min-w-0 flex-col ${
+                expanded ? 'w-full' : 'w-[152px] shrink-0 sm:w-[160px]'
               }`}
             >
-              <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#121218] shadow-[0_12px_28px_-14px_rgba(0,0,0,0.85)] ring-1 ring-white/[0.06]">
+              <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
                 <button
                   type="button"
                   onClick={() => onOpenMix(resolvedMix)}
@@ -785,32 +774,25 @@ export function TopMixesShelf({
                 )}
 
                 <div
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/88 via-black/26 to-black/8"
                   aria-hidden="true"
                 />
 
                 <span
-                  className="pointer-events-none absolute top-2.5 left-2.5 flex h-5 w-5 items-center justify-center rounded-full shadow-sm"
-                  style={{ backgroundColor: mix.accentColor }}
+                  className="pointer-events-none absolute top-3 left-3 opacity-70"
                   aria-hidden="true"
                 >
-                  <VesperGlyph color={mix.accentTextColor} size={10} />
+                  <VesperGlyph color="#FCFCFC" size={12} />
                 </span>
 
-                {/* Signature Top Mix bottom color-accented strip */}
-                <div className="pointer-events-none absolute inset-x-0 bottom-3 flex items-stretch">
+                {/* Editorial Top Mix bottom vignette + thin accent bar */}
+                <div className="pointer-events-none absolute inset-x-3.5 bottom-3.5 flex flex-col items-start gap-1.5">
                   <span
-                    className="w-1.5 shrink-0"
+                    className="h-[2.5px] w-6 rounded-full"
                     style={{ backgroundColor: mix.accentColor }}
                     aria-hidden="true"
                   />
-                  <span
-                    className="truncate py-1 pr-3 pl-2 font-display text-[13.5px] leading-tight font-extrabold tracking-[-0.02em] shadow-sm"
-                    style={{
-                      backgroundColor: mix.accentColor,
-                      color: mix.accentTextColor,
-                    }}
-                  >
+                  <span className="max-w-full truncate font-display text-[17px] leading-tight font-extrabold tracking-[-0.025em] text-[#FCFCFC] drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)]">
                     {mix.title}
                   </span>
                 </div>
@@ -826,7 +808,7 @@ export function TopMixesShelf({
               <button
                 type="button"
                 onClick={() => onOpenMix(resolvedMix)}
-                className="mt-2.5 truncate text-left font-display text-[14.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
+                className="mt-2 truncate text-left font-display text-[13.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
               >
                 {mix.title}
               </button>
