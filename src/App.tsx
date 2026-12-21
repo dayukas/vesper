@@ -4674,8 +4674,10 @@ export default function App() {
     try {
       const signedIn = await signInWithGoogle();
       showToast(`Signed in as ${signedIn.displayName} — syncing cloud library.`);
-    } catch {
-      showToast('Google sign-in was cancelled or blocked.');
+    } catch (error: any) {
+      const errorCode = error?.code || error?.message || 'unknown';
+      console.error('Google sign-in handler error:', errorCode, error);
+      showToast(`Google sign-in failed (${errorCode}).`);
     } finally {
       setAuthBusy(false);
     }

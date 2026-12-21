@@ -2,8 +2,10 @@ import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -109,6 +111,18 @@ async function testConnection(): Promise<void> {
 
 if (typeof window !== 'undefined') {
   void testConnection();
+  void getRedirectResult(auth)
+    .then(async (result) => {
+      if (result?.user) {
+        const info = toCloudUserInfo(result.user);
+        if (info) {
+          await ensureUserRootDocuments(info);
+        }
+      }
+    })
+    .catch((err) => {
+      console.error('Redirect result error:', err?.code || err, err);
+    });
 }
 
 export function toCloudUserInfo(user: User | null): CloudUserInfo | null {
@@ -131,13 +145,27 @@ export function subscribeAuthState(
 }
 
 export async function signInWithGoogle(): Promise<CloudUserInfo> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  const info = toCloudUserInfo(cred.user);
-  if (!info) {
-    throw new Error('Google sign-in did not return an authenticated user.');
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    const info = toCloudUserInfo(cred.user);
+    if (!info) {
+      throw new Error('Google sign-in did not return an authenticated user.');
+    }
+    await ensureUserRootDocuments(info);
+    return info;
+  } catch (error: any) {
+    const code = error?.code || error?.message || 'unknown';
+    console.error('Google sign-in error code:', code, error);
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request'
+    ) {
+      console.log('Popup blocked or closed, falling back to signInWithRedirect...');
+      await signInWithRedirect(auth, googleProvider);
+    }
+    throw error;
   }
-  await ensureUserRootDocuments(info);
-  return info;
 }
 
 export async function signOutAccount(): Promise<void> {
