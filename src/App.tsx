@@ -96,6 +96,8 @@ import { TopBar } from './components/TopBar';
 import { PlayerBar } from './components/PlayerBar';
 import { RightPanel } from './components/RightPanel';
 import { HomeView } from './components/HomeView';
+import type { CuratedMixCard } from './utils/discoveryEngine';
+import { expandMixToTarget } from './services/mixExpanderService';
 import { ExploreView } from './components/ExploreView';
 import { LibraryView } from './components/LibraryView';
 import { AlbumDetailView } from './components/AlbumDetailView';
@@ -174,6 +176,11 @@ import {
   usesExternalYouTubePlayer,
 } from './utils/offline';
 import {
+  removeIdsFromTracksAndPlaylists,
+  removeTrackIdFromList,
+  restoreRemovedTracksAndPlaylists,
+} from './utils/libraryManage';
+import {
   computeExpectedPartyPosition,
   extractPartyCodeFromSearch,
   loadPartyDisplayName,
@@ -220,13 +227,21 @@ export default function App() {
   const [history, setHistory] = useState<NavRoute[]>(() => {
     const initial = loadStartScreen();
     if (initial === 'explore') return [{ view: 'explore' }];
-    if (initial === 'library') return [{ view: 'library', sourceFilter: 'all' }];
+    if (initial === 'library') return [{ view: 'library', sourceFilter: 'recent' }];
     if (initial === 'favorites') return [{ view: 'library', sourceFilter: 'liked' }];
     return [{ view: 'home' }];
   });
   const [historyIndex, setHistoryIndex] = useState(0);
   const currentRoute = history[historyIndex];
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Live expansion state for curated Home mixes (Discover Weekly, Daily Mix, Radio, Top Mixes)
+  const [activeCuratedMix, setActiveCuratedMix] = useState<CuratedMixCard | null>(null);
+  const [activeCuratedMixTracks, setActiveCuratedMixTracks] = useState<Track[]>([]);
+  const [mixExpanding, setMixExpanding] = useState(false);
+  const [mixExpandNonce, setMixExpandNonce] = useState(0);
+  const mixExpandAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => mixExpandAbortRef.current?.abort(), []);
 
   // Right dock panel (docked open by default on wide desktops; drawer closed by default on <1280px)
   const [rightPanelOpen, setRightPanelOpen] = useState(() =>
@@ -2658,6 +2673,99 @@ export default function App() {
     [handleAddOnlineTracks, navigate, showToast]
   );
 
+  const runCuratedMixExpansion = useCallback(
+    async (mix: CuratedMixCard, forceRefresh: boolean) => {
+      mixExpandAbortRef.current?.abort();
+      const controller = new AbortController();
+      mixExpandAbortRef.current = controller;
+      setMixExpanding(true);
+      try {
+        const excludeIds = mix.excludePlayed
+          ? new Set<string>([...likedTrackIds, ...recentIds.slice(0, 20)])
+          : undefined;
+        const result = await expandMixToTarget(mix, tracks, {
+          targetCount: mix.targetCount,
+          forceRefresh,
+          excludeIds,
+          blockedTrackIds: blockedTrackIdSet,
+          blockedArtistKeys: blockedArtistKeySet,
+          signal: controller.signal,
+          onProgress: (incoming) => {
+            if (controller.signal.aborted) return;
+            setActiveCuratedMixTracks(incoming);
+          },
+        });
+        if (controller.signal.aborted) return;
+        setActiveCuratedMixTracks(result.tracks);
+        if (result.tracks.length > 0) {
+          handleAddOnlineTracks(result.tracks);
+        }
+        if (forceRefresh) {
+          showToast(`Refreshed "${mix.kind === 'radio-station' ? `${mix.title} Radio` : mix.title}" (${result.tracks.length} tracks).`);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          showToast('Could not finish loading this mix. Showing available tracks.');
+        }
+      } finally {
+        if (mixExpandAbortRef.current === controller) {
+          setMixExpanding(false);
+        }
+      }
+    },
+    [
+      tracks,
+      likedTrackIds,
+      recentIds,
+      blockedTrackIdSet,
+      blockedArtistKeySet,
+      handleAddOnlineTracks,
+      showToast,
+    ]
+  );
+
+  const handleOpenCuratedMix = useCallback(
+    (mix: CuratedMixCard, initialTracks: Track[]) => {
+      const displayName = mix.kind === 'radio-station' ? `${mix.title} Radio` : mix.title;
+      const cover =
+        mix.coverUrl ??
+        initialTracks.find((t) => t.artwork?.imageUrl)?.artwork.imageUrl ??
+        mix.artwork.imageUrl;
+      const mixPlaylist: Playlist = {
+        id: mix.id,
+        name: displayName,
+        description: mix.description,
+        trackIds: initialTracks.map((t) => t.id),
+        createdAt: new Date().toISOString().slice(0, 10),
+        updatedAt: mix.updatedLabel,
+        origin: 'curated',
+        artwork: cover ? { ...mix.artwork, imageUrl: cover } : mix.artwork,
+      };
+      setActiveCuratedMix(mix);
+      setActiveCuratedMixTracks(initialTracks);
+      navigate({ view: 'mix', playlist: mixPlaylist, tracks: initialTracks });
+      if (effectiveOffline) return;
+      void runCuratedMixExpansion(mix, false);
+    },
+    [navigate, effectiveOffline, runCuratedMixExpansion]
+  );
+
+  const handleRefreshCuratedMix = useCallback(() => {
+    if (!activeCuratedMix) return;
+    if (effectiveOffline) {
+      showToast('Connect to the internet to refresh this mix.');
+      return;
+    }
+    const nextNonce = mixExpandNonce + 1;
+    setMixExpandNonce(nextNonce);
+    const refreshedCard: CuratedMixCard = {
+      ...activeCuratedMix,
+      refreshKey: `${activeCuratedMix.refreshKey.replace(/-r\d+$/, '')}-r${nextNonce}`,
+    };
+    setActiveCuratedMix(refreshedCard);
+    void runCuratedMixExpansion(refreshedCard, true);
+  }, [activeCuratedMix, effectiveOffline, mixExpandNonce, runCuratedMixExpansion, showToast]);
+
   const handleMovePlaylistTrack = (playlistId: string, index: number, direction: 'up' | 'down') => {
     setPlaylists((prev) =>
       prev.map((pl) => {
@@ -2750,7 +2858,7 @@ export default function App() {
         void deleteCloudPlaylist(user.uid, playlistId).catch(() => {});
       }
       if (currentRoute.view === 'playlist' && currentRoute.playlistId === playlistId) {
-        navigate({ view: 'library', sourceFilter: 'all' });
+        navigate({ view: 'home' });
       }
       showToast(`Removed "${target.name}"`, {
         label: 'Undo',
@@ -3116,6 +3224,100 @@ export default function App() {
       setAutoMatchProgress({ running: false, done: 0, total: 0 });
     }
   };
+
+  const handleRemoveRecentTrack = useCallback(
+    (trackId: string) => {
+      const prevIds = recentIdsRef.current;
+      const targetIndex = prevIds.indexOf(trackId);
+      if (targetIndex < 0) return;
+      const label = trackById.get(trackId)?.title ?? 'track';
+      setRecentIds((prev) => removeTrackIdFromList(prev, trackId));
+      showToast(`Removed "${label}" from Recent`, {
+        label: 'Undo',
+        onClick: () => {
+          setRecentIds((prev) => {
+            if (prev.includes(trackId)) return prev;
+            const copy = [...prev];
+            copy.splice(Math.min(targetIndex, copy.length), 0, trackId);
+            return copy;
+          });
+        },
+      });
+    },
+    [trackById, showToast]
+  );
+
+  const handleClearRecentTracks = useCallback(() => {
+    const snapshot = [...recentIdsRef.current];
+    if (snapshot.length === 0) return;
+    setRecentIds([]);
+    showToast(`Cleared ${snapshot.length} recent ${snapshot.length === 1 ? 'track' : 'tracks'}`, {
+      label: 'Undo',
+      onClick: () => setRecentIds(snapshot),
+    });
+  }, [showToast]);
+
+  const handleClearFavorites = useCallback(() => {
+    const snapshot = Array.from(likedIdsRef.current);
+    if (snapshot.length === 0) return;
+    setLikedTrackIds(new Set());
+    showToast(`Removed ${snapshot.length} ${snapshot.length === 1 ? 'favorite' : 'favorites'}`, {
+      label: 'Undo',
+      onClick: () => setLikedTrackIds(new Set(snapshot)),
+    });
+  }, [showToast]);
+
+  const handleRemoveUnmatchedTrack = useCallback(
+    (trackId: string) => {
+      const idsToRemove = new Set([trackId]);
+      const result = removeIdsFromTracksAndPlaylists(tracksRef.current, playlistsRef.current, idsToRemove);
+      if (result.removedTracks.length === 0) return;
+      const label = result.removedTracks[0]?.title ?? 'track';
+      setTracks(result.tracks);
+      setPlaylists(result.playlists);
+      showToast(`Removed "${label}"`, {
+        label: 'Undo',
+        onClick: () => {
+          const restored = restoreRemovedTracksAndPlaylists(
+            tracksRef.current,
+            playlistsRef.current,
+            result.removedTracks,
+            result.removedFromPlaylists
+          );
+          setTracks(restored.tracks);
+          setPlaylists(restored.playlists);
+        },
+      });
+    },
+    [showToast]
+  );
+
+  const handleClearUnmatchedTracks = useCallback(() => {
+    const unmatchedIds = new Set(
+      tracksRef.current.filter((t) => !t.playable && t.source === 'imported').map((t) => t.id)
+    );
+    if (unmatchedIds.size === 0) return;
+    const result = removeIdsFromTracksAndPlaylists(tracksRef.current, playlistsRef.current, unmatchedIds);
+    if (result.removedTracks.length === 0) return;
+    setTracks(result.tracks);
+    setPlaylists(result.playlists);
+    showToast(
+      `Removed ${result.removedTracks.length} unmatched ${result.removedTracks.length === 1 ? 'track' : 'tracks'}`,
+      {
+        label: 'Undo',
+        onClick: () => {
+          const restored = restoreRemovedTracksAndPlaylists(
+            tracksRef.current,
+            playlistsRef.current,
+            result.removedTracks,
+            result.removedFromPlaylists
+          );
+          setTracks(restored.tracks);
+          setPlaylists(restored.playlists);
+        },
+      }
+    );
+  }, [showToast]);
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
     setSettings((prev) => {
@@ -3952,8 +4154,10 @@ export default function App() {
             searchQuery={searchQuery}
             canGoBack={historyIndex > 0}
             canGoForward={historyIndex < history.length - 1}
+            isHomeActive={currentRoute.view === 'home'}
             onGoBack={goBack}
             onGoForward={goForward}
+            onGoHome={() => navigate({ view: 'home' })}
             onSearchChange={handleSearchChange}
             onSearchSubmit={handleSearchSubmit}
             onSearchFocus={handleSearchFocus}
@@ -3993,6 +4197,8 @@ export default function App() {
                 blockedTrackIds={blockedTrackIdSet}
                 blockedArtistKeys={blockedArtistKeySet}
                 vibeBoosts={vibeBoosts}
+                userName={user?.displayName?.trim().split(/\s+/)[0]}
+                onOpenCuratedMix={handleOpenCuratedMix}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 liveStatus={liveStatus}
@@ -4045,7 +4251,7 @@ export default function App() {
                 recentIds={recentIds}
                 playlists={playlists}
                 likedTrackIds={likedTrackIds}
-                sourceFilter={currentRoute.sourceFilter ?? 'all'}
+                sourceFilter={currentRoute.sourceFilter ?? 'recent'}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 autoMatchProgress={autoMatchProgress}
@@ -4068,6 +4274,11 @@ export default function App() {
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onClearOfflineTracks={requestClearAllOfflineTracks}
+                onRemoveRecentTrack={handleRemoveRecentTrack}
+                onClearRecentTracks={handleClearRecentTracks}
+                onClearFavorites={handleClearFavorites}
+                onRemoveUnmatchedTrack={handleRemoveUnmatchedTrack}
+                onClearUnmatchedTracks={handleClearUnmatchedTracks}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
                 downloadingTrackId={downloadingTrackId}
                 onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
@@ -4120,54 +4331,75 @@ export default function App() {
               />
             )}
 
-            {((currentRoute.view === 'playlist' && activePlaylist) || currentRoute.view === 'mix') && (
-              <PlaylistView
-                playlist={currentRoute.view === 'mix' ? currentRoute.playlist : activePlaylist!}
-                allTracks={tracks}
-                playlists={playlists}
-                likedTrackIds={likedTrackIds}
-                currentTrackId={currentTrackId}
-                isPlaying={isPlaying}
-                onPlayTrack={playTrack}
-                onTogglePlay={handleTogglePlay}
-                onSmartShufflePlay={handleSmartShufflePlay}
-                onToggleLike={handleToggleLike}
-                onPlayNext={handlePlayNext}
-                onAddToPlaylist={handleAddToPlaylist}
-                onOpenSpotify={setSpotifyTrack}
-                onLinkTrack={setLinkTrackTarget}
-                onMoveTrack={handleMovePlaylistTrack}
-                onReorderTrack={handleReorderPlaylistTrack}
-                onUpdatePlaylist={handleUpdatePlaylist}
-                onRemoveTrack={handleRemovePlaylistTrack}
-                onDeletePlaylist={requestDeletePlaylist}
-                onExportCsv={handleExportCsv}
-                onRemoveDuplicates={handleRemovePlaylistDuplicates}
-                autoMatchProgress={autoMatchProgress}
-                onAutoMatchTracks={(targets) => void handleAutoMatchAll(targets)}
-                onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
-                onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
-                onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
-                onSavePlaylistOffline={(list, pl) => {
-                  if (currentRoute.view === 'mix' && currentRoute.tracks.length > 0) {
-                    handleAddOnlineTracks(currentRoute.tracks);
-                  }
-                  void handleSavePlaylistOffline(list, pl);
-                }}
-                onRemovePlaylistOffline={requestRemovePlaylistOffline}
-                playlistDownloadProgress={playlistDownloadProgress}
-                downloadingTrackId={downloadingTrackId}
-                isEphemeralMix={currentRoute.view === 'mix'}
-                mixTracks={currentRoute.view === 'mix' ? currentRoute.tracks : undefined}
-                onSaveMixToLibrary={handleSaveMixToLibrary}
-                onSharePlaylist={handleOpenSharePlaylist}
-                onCheckPlaylistUpdates={(id) => void handleCheckPlaylistUpdates(id)}
-                onTogglePlaylistAutoSync={handleTogglePlaylistAutoSync}
-                syncingPlaylistId={syncingPlaylistId}
-                onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
-                onOpenAlbumForTrack={handleOpenAlbumForTrack}
-              />
-            )}
+            {((currentRoute.view === 'playlist' && activePlaylist) || currentRoute.view === 'mix') && (() => {
+              const isLiveCuratedMix =
+                currentRoute.view === 'mix' && activeCuratedMix?.id === currentRoute.playlist.id;
+              const liveMixTracks = isLiveCuratedMix
+                ? activeCuratedMixTracks
+                : currentRoute.view === 'mix'
+                ? currentRoute.tracks
+                : undefined;
+              const resolvedPlaylist =
+                currentRoute.view === 'mix'
+                  ? isLiveCuratedMix
+                    ? {
+                        ...currentRoute.playlist,
+                        trackIds: activeCuratedMixTracks.map((t) => t.id),
+                      }
+                    : currentRoute.playlist
+                  : activePlaylist!;
+              return (
+                <PlaylistView
+                  playlist={resolvedPlaylist}
+                  allTracks={tracks}
+                  playlists={playlists}
+                  likedTrackIds={likedTrackIds}
+                  currentTrackId={currentTrackId}
+                  isPlaying={isPlaying}
+                  onPlayTrack={playTrack}
+                  onTogglePlay={handleTogglePlay}
+                  onSmartShufflePlay={handleSmartShufflePlay}
+                  onToggleLike={handleToggleLike}
+                  onPlayNext={handlePlayNext}
+                  onAddToPlaylist={handleAddToPlaylist}
+                  onOpenSpotify={setSpotifyTrack}
+                  onLinkTrack={setLinkTrackTarget}
+                  onMoveTrack={handleMovePlaylistTrack}
+                  onReorderTrack={handleReorderPlaylistTrack}
+                  onUpdatePlaylist={handleUpdatePlaylist}
+                  onRemoveTrack={handleRemovePlaylistTrack}
+                  onDeletePlaylist={requestDeletePlaylist}
+                  onExportCsv={handleExportCsv}
+                  onRemoveDuplicates={handleRemovePlaylistDuplicates}
+                  autoMatchProgress={autoMatchProgress}
+                  onAutoMatchTracks={(targets) => void handleAutoMatchAll(targets)}
+                  onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+                  onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
+                  onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                  onSavePlaylistOffline={(list, pl) => {
+                    if (liveMixTracks && liveMixTracks.length > 0) {
+                      handleAddOnlineTracks(liveMixTracks);
+                    }
+                    void handleSavePlaylistOffline(list, pl);
+                  }}
+                  onRemovePlaylistOffline={requestRemovePlaylistOffline}
+                  playlistDownloadProgress={playlistDownloadProgress}
+                  downloadingTrackId={downloadingTrackId}
+                  isEphemeralMix={currentRoute.view === 'mix'}
+                  mixTracks={liveMixTracks}
+                  mixExpanding={isLiveCuratedMix ? mixExpanding : false}
+                  mixTargetCount={isLiveCuratedMix ? activeCuratedMix?.targetCount : undefined}
+                  onRefreshMix={isLiveCuratedMix ? handleRefreshCuratedMix : undefined}
+                  onSaveMixToLibrary={handleSaveMixToLibrary}
+                  onSharePlaylist={handleOpenSharePlaylist}
+                  onCheckPlaylistUpdates={(id) => void handleCheckPlaylistUpdates(id)}
+                  onTogglePlaylistAutoSync={handleTogglePlaylistAutoSync}
+                  syncingPlaylistId={syncingPlaylistId}
+                  onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+                  onOpenAlbumForTrack={handleOpenAlbumForTrack}
+                />
+              );
+            })()}
 
             {currentRoute.view === 'search' && (
               <SearchView

@@ -61,6 +61,9 @@ interface PlaylistViewProps {
   downloadingTrackId?: string | null;
   isEphemeralMix?: boolean;
   mixTracks?: Track[];
+  mixExpanding?: boolean;
+  mixTargetCount?: number;
+  onRefreshMix?: () => void;
   onSaveMixToLibrary?: (playlist: Playlist, tracks: Track[]) => void;
   onSharePlaylist?: (playlist: Playlist, orderedTracks: Track[]) => void;
   onCheckPlaylistUpdates?: (playlistId: string) => void;
@@ -103,6 +106,9 @@ export function PlaylistView({
   downloadingTrackId = null,
   isEphemeralMix = false,
   mixTracks,
+  mixExpanding = false,
+  mixTargetCount,
+  onRefreshMix,
   onSaveMixToLibrary,
   onSharePlaylist,
   onCheckPlaylistUpdates,
@@ -397,6 +403,30 @@ export function PlaylistView({
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Remove dupes ({duplicateCount})</span>
+                </button>
+              )}
+
+              {isEphemeralMix && mixExpanding && (
+                <span className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#221218] px-3.5 text-[12.5px] font-medium text-[#F06078] tabular-nums whitespace-nowrap">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>
+                    Building mix… {orderedTracks.length}/{mixTargetCount ?? 50}
+                  </span>
+                </span>
+              )}
+
+              {isEphemeralMix && onRefreshMix && (
+                <button
+                  type="button"
+                  disabled={mixExpanding}
+                  onClick={onRefreshMix}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-55 whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 text-[#F06078] ${mixExpanding ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh Mix</span>
                 </button>
               )}
 

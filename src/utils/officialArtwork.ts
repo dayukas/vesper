@@ -259,7 +259,7 @@ export function hasRealUserMusic(
 }
 
 const JUNK_TITLE_RE =
-  /\b(voicemail|voice ?mail|podcast|interview|reaction|tutorial|lesson|how to|unboxing|behind the scenes|making of|teaser|trailer|shorts?|tiktok|tik tok|audio spectrum|1 ?hour|10 ?hours?|sped ?up|slowed\s*\+?\s*reverb|regmike|karaoke|instrumental cover|type beat|top\s+\d+\b|best\s+\d+\s+songs|playlist\s+mix|full\s+mix|non\s*stop\s+mix|compilation)\b/i;
+  /\b(voicemail|voice ?mail|podcast|interview|reaction|tutorial|lesson|how to|unboxing|behind the scenes|making of|teaser|trailer|shorts?|tiktok|tik tok|audio spectrum|1 ?hour|10 ?hours?|\d+\s*min(?:ute)?s?\s+loop|studio\s+remake|sped ?up|slowed\s*\+?\s*reverb|regmike|karaoke|instrumental cover|type beat|top\s+\d+\b|best\s+\d+\s+songs|playlist\s+mix|full\s+mix|non\s*stop\s+mix|compilation)\b/i;
 
 const SPAM_TAG_RE = /(?:^|\s)[#@][a-z0-9._-]{2,}/i;
 

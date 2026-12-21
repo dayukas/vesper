@@ -7,19 +7,21 @@ import {
   Loader2,
   Pause,
   Play,
-  RefreshCw,
   Shuffle,
   Sparkles,
 } from 'lucide-react';
 import { HERO_BANNER_IMAGE } from '../data/mockCatalog';
 import type { NavRoute, Playlist, Track } from '../types/music';
-import { deezerService } from '../services/deezerService';
 import { theAudioDbService } from '../services/theAudioDbService';
-import { onlineStreamingService } from '../services/onlineStreamingService';
-import { youtubeService } from '../services/youtubeService';
-import { buildDailyMixes, filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
+import {
+  expandMixToTarget,
+  fetchRelatedArtistsPreview,
+  getCachedMixEntry,
+  getCachedStationRelated,
+} from '../services/mixExpanderService';
+import { filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
 import { formatDisplayArtist, formatDisplayTitle, formatTime, normalizeText } from '../utils/formatters';
-import { matchesArtistName, splitArtistCredits } from '../utils/artistMatch';
+import { splitArtistCredits } from '../utils/artistMatch';
 import {
   fetchArtistPortrait,
   getCoreTrackKey,
@@ -30,18 +32,15 @@ import {
   isVideoThumbnailUrl,
 } from '../utils/officialArtwork';
 import {
-  buildArtistMixSubtitle,
-  buildLocalArtistMixSeed,
-  buildTasteDiscoveryQueries,
   buildTasteProfile,
-  extractRelatedArtistNames,
   formatPlaylistSpotlightSubtitle,
   getPersonalizedArtists,
-  getTasteRecommendations,
   scoreTrackForTaste,
 } from '../utils/taste';
+import { buildCuratedHomeShelves, buildMixSubtitle, type CuratedMixCard } from '../utils/discoveryEngine';
 import { Artwork } from './Artwork';
 import { ArtistLinks } from './ArtistLinks';
+import { MadeForShelf, RecommendedStationsShelf, TopMixesShelf } from './DiscoveryShelves';
 import { isArtistBlocked, type VibeBoostEntry } from '../utils/playbackTools';
 import { getPlaylistOfflineSummary } from '../utils/offline';
 
@@ -72,6 +71,9 @@ interface HomeViewProps {
   blockedTrackIds?: Set<string>;
   blockedArtistKeys?: Set<string>;
   vibeBoosts?: VibeBoostEntry[];
+  userName?: string;
+  loadingCuratedMixId?: string | null;
+  onOpenCuratedMix?: (mix: CuratedMixCard, initialTracks: Track[]) => void;
   onMoreLikeThis?: (track: Track) => void;
   currentTrackId: string | null;
   isPlaying: boolean;
@@ -85,67 +87,6 @@ interface HomeViewProps {
   onNavigate: (route: NavRoute) => void;
   onOpenSpotify: (track: Track) => void;
   onOpenAlbumForTrack?: (track: Track) => void;
-}
-
-const MIX_CARD_PALETTES = [
-  {
-    gradient: 'linear-gradient(155deg, #741129 0%, #340814 60%, #16060c 100%)',
-    ring: '#2c0913',
-    mark: '#F06078',
-  }, // Crimson velvet
-  {
-    gradient: 'linear-gradient(155deg, #5c1e34 0%, #270d19 60%, #12080e 100%)',
-    ring: '#220c16',
-    mark: '#F48CA1',
-  }, // Obsidian rose
-  {
-    gradient: 'linear-gradient(155deg, #6e2318 0%, #2d0f0b 60%, #140708 100%)',
-    ring: '#270d0a',
-    mark: '#F87D66',
-  }, // Ember coral
-  {
-    gradient: 'linear-gradient(155deg, #421839 0%, #1e0c1f 60%, #100812 100%)',
-    ring: '#1b0c1c',
-    mark: '#E58BB9',
-  }, // Deep plum
-  {
-    gradient: 'linear-gradient(155deg, #4e1523 0%, #220b14 60%, #11080c 100%)',
-    ring: '#1d0a11',
-    mark: '#F06078',
-  }, // Wine slate
-  {
-    gradient: 'linear-gradient(155deg, #561a20 0%, #260d12 60%, #12080c 100%)',
-    ring: '#210c10',
-    mark: '#F47C86',
-  }, // Burgundy dusk
-] as const;
-
-function VesperMixMark({ color }: { color: string }) {
-  return (
-    <svg
-      width="17"
-      height="17"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className="shrink-0"
-    >
-      <path
-        d="M3.5 5.5L10.3 19H13.7L20.5 5.5H17.4L12 16.2L6.6 5.5H3.5Z"
-        fill={color}
-      />
-      <path
-        d="M8.6 5.5L12 12.2L15.4 5.5H13.1L12 7.8L10.9 5.5H8.6Z"
-        fill={color}
-        fillOpacity="0.6"
-      />
-    </svg>
-  );
-}
-
-interface MixCardData {
-  relatedArtists: string[];
-  tracks: Track[];
 }
 
 function getArtistInitials(name: string): string {
@@ -167,6 +108,9 @@ export function HomeView({
   blockedTrackIds,
   blockedArtistKeys,
   vibeBoosts = [],
+  userName,
+  loadingCuratedMixId = null,
+  onOpenCuratedMix,
   onMoreLikeThis,
   currentTrackId,
   isPlaying,
@@ -187,28 +131,17 @@ export function HomeView({
   const [selectedMood, setSelectedMood] = useState<MoodId>('all');
   const [artistImages, setArtistImages] = useState<Record<string, string>>({});
   const [failedArtistImages, setFailedArtistImages] = useState<Record<string, boolean>>({});
-  const [tasteOnlineTracks, setTasteOnlineTracks] = useState<Track[]>([]);
-  const [tasteLoading, setTasteLoading] = useState(false);
+  const [stationRelatedMap, setStationRelatedMap] = useState<Record<string, string[]>>({});
   const [heroPlaylistIdx, setHeroPlaylistIdx] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
-  const [mixData, setMixData] = useState<Record<string, MixCardData>>({});
-  const [loadingMixArtist, setLoadingMixArtist] = useState<string | null>(null);
-  const mixDataRef = useRef<Record<string, MixCardData>>(mixData);
-  mixDataRef.current = mixData;
+  const [loadingLocalMixId, setLoadingLocalMixId] = useState<string | null>(null);
+  const [curatedCacheVersion, setCuratedCacheVersion] = useState(0);
   const artistImagesRef = useRef<Record<string, string>>(artistImages);
   artistImagesRef.current = artistImages;
   const failedArtistImagesRef = useRef<Record<string, boolean>>(failedArtistImages);
   failedArtistImagesRef.current = failedArtistImages;
-  const fetchedSignatureRef = useRef<string>('');
-  const mixFetchedRef = useRef<Set<string>>(new Set());
+  const relatedAttemptedRef = useRef<Set<string>>(new Set());
   const portraitAttemptedRef = useRef<Set<string>>(new Set());
-  const mixRailRef = useRef<HTMLDivElement>(null);
-
-  const scrollMixRail = (direction: -1 | 1) => {
-    const el = mixRailRef.current;
-    if (!el) return;
-    el.scrollBy({ left: direction * 392, behavior: 'smooth' });
-  };
 
   const showcasePlaylists = useMemo(
     () => getUserShowcasePlaylists(playlists),
@@ -339,9 +272,8 @@ export function HomeView({
       }
     };
     addFromList(tracks);
-    Object.values(mixData).forEach((entry) => addFromList(entry.tracks));
     return map;
-  }, [tracks, mixData]);
+  }, [tracks]);
 
   const getResolvedArtistImage = useCallback(
     (name?: string): string | undefined => {
@@ -353,26 +285,186 @@ export function HomeView({
     [artistImages, failedArtistImages, trackFallbackArtMap]
   );
 
-  const filterMixPool = useCallback(
-    (list: Track[]) =>
-      list.filter(
-        (t) =>
-          !blockedTrackIds?.has(t.id) &&
-          !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
-      ),
-    [blockedTrackIds, blockedArtistKeys]
-  );
+  const curatedShelves = useMemo(() => {
+    const built = buildCuratedHomeShelves({
+      tracks,
+      playlists,
+      likedTrackIds,
+      recentIds,
+      followedArtists,
+      playCounts,
+      blockedTrackIds,
+      blockedArtistKeys,
+      tasteProfile,
+      personalizedArtists,
+    });
+    const overlayCached = (card: CuratedMixCard): CuratedMixCard => {
+      const cached = getCachedMixEntry(card.id, card.refreshKey);
+      const leadName = card.seedArtists[0] ?? card.title;
+      const leadKey = normalizeText(leadName);
+      const liveRelated =
+        stationRelatedMap[leadKey] ?? getCachedStationRelated(leadName)?.relatedArtists;
+      const featuredFromRelated =
+        card.kind === 'radio-station'
+          ? liveRelated && liveRelated.length > 0
+            ? liveRelated.slice(0, 3)
+            : undefined
+          : card.kind === 'daily-mix'
+          ? liveRelated && liveRelated.length > 0
+            ? [leadName, ...liveRelated.slice(0, 2)]
+            : undefined
+          : undefined;
 
-  // Fetch real related artists & playable mixes for the personalized "Mixes For You" cards
+      if (!cached || cached.tracks.length === 0) {
+        if (featuredFromRelated) {
+          return {
+            ...card,
+            featuredArtists: featuredFromRelated,
+            subtitle:
+              card.kind === 'radio-station'
+                ? buildMixSubtitle(featuredFromRelated, 'with')
+                : buildMixSubtitle(featuredFromRelated, 'artists'),
+          };
+        }
+        return card;
+      }
+      const featured =
+        card.kind === 'radio-station'
+          ? featuredFromRelated ??
+            cached.relatedArtists.filter((a) => normalizeText(a) !== leadKey).slice(0, 3)
+          : card.kind === 'daily-mix' && featuredFromRelated
+          ? featuredFromRelated
+          : cached.relatedArtists.length > 0
+          ? cached.relatedArtists.slice(0, 3)
+          : card.featuredArtists;
+      const safeFeatured = featured.length > 0 ? featured : card.featuredArtists;
+      return {
+        ...card,
+        tracks: cached.tracks.slice(0, card.targetCount),
+        featuredArtists: safeFeatured,
+        subtitle:
+          card.kind === 'radio-station'
+            ? buildMixSubtitle(safeFeatured, 'with')
+            : card.kind === 'daily-mix'
+            ? buildMixSubtitle(safeFeatured, 'artists')
+            : card.subtitle,
+      };
+    };
+    return {
+      madeFor: built.madeFor.map(overlayCached),
+      stations: built.stations.map(overlayCached),
+      topMixes: built.topMixes.map(overlayCached),
+    };
+    // curatedCacheVersion triggers refresh after quick-playing a newly expanded mix
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    tracks,
+    playlists,
+    likedTrackIds,
+    recentIds,
+    followedArtists,
+    playCounts,
+    blockedTrackIds,
+    blockedArtistKeys,
+    tasteProfile,
+    personalizedArtists,
+    stationRelatedMap,
+    curatedCacheVersion,
+  ]);
+
+  // Enrich Recommended Stations in throttled batches of 3 with real related artists + portraits
   useEffect(() => {
     const controller = new AbortController();
-    const activeMixFetches = new Set<string>();
-    const activeEnsurePortraits = new Set<string>();
+    const pendingArtists = curatedShelves.stations
+      .map((s) => s.seedArtists[0] ?? s.title)
+      .filter((name) => {
+        const key = normalizeText(name);
+        if (!key || relatedAttemptedRef.current.has(key)) return false;
+        const cached = getCachedStationRelated(name);
+        if (cached) {
+          relatedAttemptedRef.current.add(key);
+          setStationRelatedMap((prev) => (prev[key] ? prev : { ...prev, [key]: cached.relatedArtists }));
+          if (Object.keys(cached.portraitUpdates).length > 0) {
+            setArtistImages((prev) => ({ ...cached.portraitUpdates, ...prev }));
+          }
+          return false;
+        }
+        return true;
+      });
 
-    const ensurePortrait = (artistName: string) => {
-      if (!artistName || artistImagesRef.current[artistName] || portraitAttemptedRef.current.has(artistName)) return;
+    if (pendingArtists.length === 0) return () => controller.abort();
+
+    const run = async () => {
+      const BATCH_SIZE = 3;
+      for (let i = 0; i < pendingArtists.length; i += BATCH_SIZE) {
+        if (controller.signal.aborted) break;
+        const batch = pendingArtists.slice(i, i + BATCH_SIZE);
+        batch.forEach((n) => relatedAttemptedRef.current.add(normalizeText(n)));
+        const results = await Promise.allSettled(
+          batch.map((artist) => fetchRelatedArtistsPreview(artist, controller.signal))
+        );
+        if (controller.signal.aborted) break;
+        const relatedUpdates: Record<string, string[]> = {};
+        const portraitUpdates: Record<string, string> = {};
+        results.forEach((res, idx) => {
+          if (res.status !== 'fulfilled') return;
+          const artistKey = normalizeText(batch[idx]);
+          if (res.value.relatedArtists.length > 0) {
+            relatedUpdates[artistKey] = res.value.relatedArtists;
+          }
+          Object.assign(portraitUpdates, res.value.portraitUpdates);
+        });
+        if (Object.keys(relatedUpdates).length > 0) {
+          setStationRelatedMap((prev) => ({ ...prev, ...relatedUpdates }));
+        }
+        if (Object.keys(portraitUpdates).length > 0) {
+          setArtistImages((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const [k, v] of Object.entries(portraitUpdates)) {
+              if (!next[k] && v) {
+                next[k] = v;
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+      }
+    };
+    void run();
+
+    return () => {
+      controller.abort();
+    };
+  }, [curatedShelves.stations.length]);
+
+  // Prefetch artist portraits for all curated shelf cards (Made For, Recommended Stations, Top Mixes)
+  useEffect(() => {
+    const controller = new AbortController();
+    const activePortraits = new Set<string>();
+    const names = new Set<string>();
+    const allCards = [
+      ...curatedShelves.madeFor,
+      ...curatedShelves.stations,
+      ...curatedShelves.topMixes,
+    ];
+    for (const card of allCards) {
+      card.seedArtists.slice(0, 3).forEach((n) => names.add(n));
+      card.featuredArtists.slice(0, 3).forEach((n) => names.add(n));
+    }
+
+    names.forEach((artistName) => {
+      if (
+        !artistName ||
+        artistImagesRef.current[artistName] ||
+        failedArtistImagesRef.current[artistName] ||
+        portraitAttemptedRef.current.has(artistName)
+      ) {
+        return;
+      }
       portraitAttemptedRef.current.add(artistName);
-      activeEnsurePortraits.add(artistName);
+      activePortraits.add(artistName);
       fetchArtistPortrait(artistName)
         .then((url) => {
           if (controller.signal.aborted) {
@@ -380,7 +472,7 @@ export function HomeView({
             return;
           }
           if (url) {
-            activeEnsurePortraits.delete(artistName);
+            activePortraits.delete(artistName);
             setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: url }));
             return;
           }
@@ -389,7 +481,7 @@ export function HomeView({
               portraitAttemptedRef.current.delete(artistName);
               return;
             }
-            activeEnsurePortraits.delete(artistName);
+            activePortraits.delete(artistName);
             const adbUrl = artist?.thumbUrl || artist?.fanartUrl;
             if (adbUrl) {
               setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: adbUrl }));
@@ -397,328 +489,101 @@ export function HomeView({
           });
         })
         .catch(() => {
-          activeEnsurePortraits.delete(artistName);
+          activePortraits.delete(artistName);
           portraitAttemptedRef.current.delete(artistName);
         });
-    };
-
-    const mergeRelatedNames = (seedArtist: string, fromTracks: string[], fromRelated: string[]): string[] => {
-      const seen = new Set<string>([normalizeText(seedArtist)]);
-      const out: string[] = [];
-      for (const rawName of [...fromTracks, ...fromRelated]) {
-        const clean = rawName.trim();
-        const key = normalizeText(clean);
-        if (!clean || !key || seen.has(key) || matchesArtistName(clean, seedArtist)) continue;
-        seen.add(key);
-        out.push(clean);
-        if (out.length >= 3) break;
-      }
-      return out;
-    };
-
-    // Seed immediately from playlists & catalog co-occurrence so subtitles start populated where local matches exist
-    const immediateSeeds: Record<string, MixCardData> = {};
-    personalizedArtists.forEach((artist) => {
-      if (mixDataRef.current[artist]?.relatedArtists?.length) return;
-      const localSeed = buildLocalArtistMixSeed(
-        artist,
-        tracks,
-        playlists,
-        blockedTrackIds,
-        blockedArtistKeys,
-        12
-      );
-      if (localSeed.tracks.length > 0 || localSeed.relatedArtists.length > 0) {
-        immediateSeeds[artist] = {
-          relatedArtists: localSeed.relatedArtists,
-          tracks: localSeed.tracks,
-        };
-        localSeed.relatedArtists.slice(0, 2).forEach(ensurePortrait);
-      }
     });
-    if (Object.keys(immediateSeeds).length > 0) {
-      setMixData((prev) => ({ ...immediateSeeds, ...prev }));
-    }
 
-    const toFetch = personalizedArtists.filter((name) => !mixFetchedRef.current.has(name));
-    if (toFetch.length === 0) {
-      return () => {
-        controller.abort();
-        activeEnsurePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
-      };
-    }
-
-    const run = async () => {
-      // Process 3 artists at a time so Mixes For You populates quickly without flooding the proxy
-      for (let i = 0; i < toFetch.length; i += 3) {
-        if (controller.signal.aborted) return;
-        const batch = toFetch.slice(i, i + 3);
-        batch.forEach((name) => {
-          mixFetchedRef.current.add(name);
-          activeMixFetches.add(name);
-        });
-        await Promise.all(
-          batch.map(async (artist) => {
-            try {
-              const [res, dzRel] = await Promise.all([
-                youtubeService
-                  .fetchSimilarTracks({ artist, limit: 12 }, controller.signal)
-                  .catch(() => ({ tracks: [] as Track[] })),
-                deezerService
-                  .fetchRelatedMix(artist, 5, controller.signal)
-                  .catch(() => ({ relatedArtists: [], tracks: [] as Track[], online: false })),
-              ]);
-              if (controller.signal.aborted) {
-                mixFetchedRef.current.delete(artist);
-                return;
-              }
-              activeMixFetches.delete(artist);
-
-              let merged = filterMixPool(
-                res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive)
-              );
-
-              let relatedFromTracks = extractRelatedArtistNames(artist, merged, 3);
-              const relatedFromDeezer = dzRel.relatedArtists.map((r) => r.name);
-
-              if (dzRel.relatedArtists.length > 0) {
-                const portraitUpdates: Record<string, string> = {};
-                dzRel.relatedArtists.forEach((rel) => {
-                  if (rel.name && rel.pictureUrl && !artistImagesRef.current[rel.name]) {
-                    portraitUpdates[rel.name] = rel.pictureUrl;
-                  }
-                });
-                if (Object.keys(portraitUpdates).length > 0) {
-                  setArtistImages((prev) => ({ ...portraitUpdates, ...prev }));
-                }
-              }
-
-              if (dzRel.tracks.length > 0 && (relatedFromTracks.length < 3 || merged.length < 6)) {
-                const seenIds = new Set(merged.map((t) => t.id));
-                const extra = filterMixPool(dzRel.tracks).filter((t) => !seenIds.has(t.id));
-                merged = [...merged, ...extra].slice(0, 14);
-                relatedFromTracks = extractRelatedArtistNames(artist, merged, 3);
-              }
-
-              if (relatedFromTracks.length < 2) {
-                const localSeed = buildLocalArtistMixSeed(
-                  artist,
-                  tracks,
-                  playlists,
-                  blockedTrackIds,
-                  blockedArtistKeys,
-                  12
-                );
-                const seenIds = new Set(merged.map((t) => t.id));
-                merged = [...merged, ...localSeed.tracks.filter((t) => !seenIds.has(t.id))].slice(0, 14);
-                relatedFromTracks = extractRelatedArtistNames(artist, merged, 3);
-              }
-
-              const relatedArtists = mergeRelatedNames(artist, relatedFromTracks, relatedFromDeezer);
-
-              if (merged.length > 0 || relatedArtists.length > 0) {
-                setMixData((prev) => ({
-                  ...prev,
-                  [artist]: { relatedArtists, tracks: merged },
-                }));
-                relatedArtists.slice(0, 2).forEach(ensurePortrait);
-              }
-            } catch {
-              activeMixFetches.delete(artist);
-              mixFetchedRef.current.delete(artist);
-            }
-          })
-        );
-      }
-    };
-
-    void run();
     return () => {
       controller.abort();
-      activeMixFetches.forEach((n) => mixFetchedRef.current.delete(n));
-      activeEnsurePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
+      activePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
     };
-  }, [personalizedArtists, tracks, playlists, blockedTrackIds, blockedArtistKeys, filterMixPool]);
+  }, [curatedShelves]);
 
-  const loadArtistMixTracks = useCallback(
-    async (artist: string): Promise<{ relatedArtists: string[]; mixTracks: Track[] }> => {
-      const existing = filterMixPool(mixData[artist]?.tracks ?? []);
-      if (existing.length >= 4 && (mixData[artist]?.relatedArtists.length ?? 0) > 0) {
-        return {
-          relatedArtists: mixData[artist]?.relatedArtists ?? extractRelatedArtistNames(artist, existing, 3),
-          mixTracks: existing,
-        };
+  const handleOpenCuratedCard = useCallback(
+    (mix: CuratedMixCard) => {
+      if (onOpenCuratedMix) {
+        onOpenCuratedMix(mix, mix.tracks);
+        return;
       }
-
-      const [res, dzRel] = await Promise.all([
-        youtubeService.fetchSimilarTracks({ artist, limit: 16 }).catch(() => ({ tracks: [] as Track[] })),
-        deezerService.fetchRelatedMix(artist, 5).catch(() => ({ relatedArtists: [], tracks: [] as Track[], online: false })),
-      ]);
-      let mixTracks = filterMixPool(
-        res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive)
-      );
-      if (dzRel.tracks.length > 0) {
-        const seen = new Set(mixTracks.map((t) => t.id));
-        mixTracks = [...mixTracks, ...filterMixPool(dzRel.tracks).filter((t) => !seen.has(t.id))].slice(0, 16);
-      }
-      if (mixTracks.length === 0) {
-        const fallback = await onlineStreamingService.searchWithFallback(artist, 12).catch(() => ({ tracks: [] as Track[] }));
-        mixTracks = filterMixPool(
-          fallback.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive)
-        );
-      }
-      const localSeed = buildLocalArtistMixSeed(
-        artist,
-        tracks,
-        playlists,
-        blockedTrackIds,
-        blockedArtistKeys,
-        14
-      );
-      if (mixTracks.length < 4 || extractRelatedArtistNames(artist, mixTracks, 3).length < 2) {
-        const seenIds = new Set(mixTracks.map((t) => t.id));
-        mixTracks = [...mixTracks, ...localSeed.tracks.filter((t) => !seenIds.has(t.id))].slice(0, 16);
-      }
-      const fromTracks = extractRelatedArtistNames(artist, mixTracks, 3);
-      const seenRel = new Set<string>([normalizeText(artist)]);
-      const relatedArtists: string[] = [];
-      for (const candidate of [...fromTracks, ...dzRel.relatedArtists.map((r) => r.name)]) {
-        const key = normalizeText(candidate);
-        if (!key || seenRel.has(key) || matchesArtistName(candidate, artist)) continue;
-        seenRel.add(key);
-        relatedArtists.push(candidate);
-        if (relatedArtists.length >= 3) break;
-      }
-      if (mixTracks.length > 0 || relatedArtists.length > 0) {
-        setMixData((prev) => ({
-          ...prev,
-          [artist]: { relatedArtists, tracks: mixTracks },
-        }));
-      }
-      return { relatedArtists, mixTracks };
+      const cover =
+        mix.coverUrl ??
+        (mix.seedArtists[0] ? getResolvedArtistImage(mix.seedArtists[0]) : undefined) ??
+        mix.artwork.imageUrl;
+      const mixPlaylist: Playlist = {
+        id: mix.id,
+        name: mix.kind === 'radio-station' ? `${mix.title} Radio` : mix.title,
+        description: mix.description,
+        trackIds: mix.tracks.map((t) => t.id),
+        createdAt: new Date().toISOString().slice(0, 10),
+        updatedAt: mix.updatedLabel,
+        origin: 'curated',
+        artwork: cover ? { ...mix.artwork, imageUrl: cover } : mix.artwork,
+      };
+      onNavigate({ view: 'mix', playlist: mixPlaylist, tracks: mix.tracks });
     },
-    [mixData, filterMixPool, tracks, playlists, blockedTrackIds, blockedArtistKeys]
+    [onOpenCuratedMix, getResolvedArtistImage, onNavigate]
   );
 
-  const handlePlayArtistMix = useCallback(
-    async (artist: string) => {
-      const existing = filterMixPool(mixData[artist]?.tracks ?? []);
+  const handlePlayCuratedCard = useCallback(
+    async (mix: CuratedMixCard) => {
+      const displayName = mix.kind === 'radio-station' ? `${mix.title} Radio` : mix.title;
+      const existing = mix.tracks.filter(
+        (t) =>
+          t.playable &&
+          !blockedTrackIds?.has(t.id) &&
+          !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
+      );
       if (existing.length > 0 && currentTrackId && existing.some((t) => t.id === currentTrackId) && isPlaying) {
         onTogglePlay();
         return;
       }
-
       if (existing.length > 0) {
         onAddOnlineTracks?.(existing);
-        onPlayTrack(existing[0], existing, `${artist} Mix`);
+        onPlayTrack(existing[0], existing, displayName);
         return;
       }
-
-      setLoadingMixArtist(artist);
+      setLoadingLocalMixId(mix.id);
       try {
-        const { mixTracks } = await loadArtistMixTracks(artist);
-        if (mixTracks.length > 0) {
-          onAddOnlineTracks?.(mixTracks);
-          onPlayTrack(mixTracks[0], mixTracks, `${artist} Mix`);
+        const result = await expandMixToTarget(mix, tracks, {
+          targetCount: mix.targetCount,
+          excludeIds: mix.excludePlayed ? new Set([...likedTrackIds, ...recentIds.slice(0, 20)]) : undefined,
+          blockedTrackIds,
+          blockedArtistKeys,
+        });
+        if (result.tracks.length > 0) {
+          setCuratedCacheVersion((v) => v + 1);
+          onAddOnlineTracks?.(result.tracks);
+          onPlayTrack(result.tracks[0], result.tracks, displayName);
         }
       } finally {
-        setLoadingMixArtist((prev) => (prev === artist ? null : prev));
+        setLoadingLocalMixId((prev) => (prev === mix.id ? null : prev));
       }
     },
-    [mixData, filterMixPool, currentTrackId, isPlaying, onTogglePlay, onAddOnlineTracks, onPlayTrack, loadArtistMixTracks]
+    [
+      tracks,
+      likedTrackIds,
+      recentIds,
+      blockedTrackIds,
+      blockedArtistKeys,
+      currentTrackId,
+      isPlaying,
+      onTogglePlay,
+      onAddOnlineTracks,
+      onPlayTrack,
+    ]
   );
 
-  const handleOpenArtistMix = useCallback(
-    async (artist: string) => {
-      setLoadingMixArtist(artist);
-      try {
-        const { relatedArtists, mixTracks } = await loadArtistMixTracks(artist);
-        if (mixTracks.length > 0) {
-          onAddOnlineTracks?.(mixTracks);
-        }
-        const cover =
-          getResolvedArtistImage(artist) ??
-          mixTracks.find((t) => t.artwork?.imageUrl && !isVideoThumbnailUrl(t.artwork.imageUrl))?.artwork.imageUrl ??
-          mixTracks[0]?.artwork.imageUrl;
-        const slug = normalizeText(artist).replace(/\s+/g, '-') || 'artist';
-        const mixPlaylist: Playlist = {
-          id: `mix-${slug}`,
-          name: `${artist} Mix`,
-          description:
-            relatedArtists.length > 0
-              ? `With ${relatedArtists.slice(0, 3).join(', ')} and similar artists`
-              : `Non-stop tracks inspired by ${artist}`,
-          trackIds: mixTracks.map((t) => t.id),
-          createdAt: new Date().toISOString().slice(0, 10),
-          updatedAt: 'Mix',
-          origin: 'curated',
-          artwork: {
-            imageUrl: cover,
-            palette: ['#180a10', '#380e1d', '#F06078'],
-            motif: 'waves',
-            monogram: getArtistInitials(artist),
-          },
-        };
-        onNavigate({ view: 'mix', playlist: mixPlaylist, tracks: mixTracks });
-      } finally {
-        setLoadingMixArtist((prev) => (prev === artist ? null : prev));
-      }
-    },
-    [loadArtistMixTracks, onAddOnlineTracks, getResolvedArtistImage, onNavigate]
+  const getArtistImageForShelf = useCallback(
+    (name: string) => getResolvedArtistImage(name) ?? null,
+    [getResolvedArtistImage]
   );
+  const handleArtistImageError = useCallback((name: string) => {
+    setFailedArtistImages((prev) => (prev[name] ? prev : { ...prev, [name]: true }));
+  }, []);
 
-  const fetchTasteDiscoveries = useCallback(
-    async (force = false) => {
-      if (!tasteProfile.hasSignal) return;
-      if (!force && fetchedSignatureRef.current === tasteProfile.signature) return;
-      fetchedSignatureRef.current = tasteProfile.signature;
-      setTasteLoading(true);
-      try {
-        const queries = buildTasteDiscoveryQueries(tasteProfile, 2);
-        const gathered: Track[] = [];
-        const tasks = queries.map((q) =>
-          onlineStreamingService
-            .searchWithFallback(q, 8)
-            .then((res) => res.tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive))
-            .catch(() => [])
-        );
-
-        const settled = await Promise.all(tasks);
-        for (const list of settled) {
-          gathered.push(...list);
-        }
-
-        const deduped: Track[] = [];
-        const seen = new Set<string>();
-        for (const t of gathered) {
-          if (seen.has(t.id)) continue;
-          seen.add(t.id);
-          deduped.push(t);
-        }
-
-        if (deduped.length > 0) {
-          setTasteOnlineTracks(deduped);
-          onAddOnlineTracks?.(deduped);
-        }
-      } finally {
-        setTasteLoading(false);
-      }
-    },
-    [tasteProfile, recentIds, onAddOnlineTracks]
-  );
-
-  useEffect(() => {
-    if (!tasteProfile.hasSignal) return;
-    void fetchTasteDiscoveries(false);
-  }, [tasteProfile.hasSignal, tasteProfile.signature, fetchTasteDiscoveries]);
-
-  // Unified candidate pool merging persisted catalog + freshly discovered taste tracks
-  const mergedTracks = useMemo(() => {
-    if (tasteOnlineTracks.length === 0) return tracks;
-    const seen = new Set(tracks.map((t) => t.id));
-    const additions = tasteOnlineTracks.filter((t) => !seen.has(t.id));
-    return additions.length > 0 ? [...tracks, ...additions] : tracks;
-  }, [tracks, tasteOnlineTracks]);
+  // Candidate pool uses the persisted catalog directly
+  const mergedTracks = tracks;
 
   // Hide fictional demo tracks once the user has real music so Home feels authentic
   const useRealOnly = useMemo(
@@ -803,33 +668,10 @@ export function HomeView({
     [recentIds, trackById, useRealOnly]
   );
 
-  // Personalized discovery shelf matching what the user listens to (excluding hero & last 3 played)
-  const forYourTasteTracks = useMemo(
-    () =>
-      getTasteRecommendations(
-        mergedTracks,
-        tasteProfile,
-        likedTrackIds,
-        recentIds,
-        [...(heroTrack ? [heroTrack.id] : []), ...recentIds.slice(0, 3)],
-        8,
-        playCounts
-      ),
-    [mergedTracks, tasteProfile, likedTrackIds, recentIds, heroTrack, playCounts]
-  );
-
-  const dailyMixes = useMemo(
-    () => buildDailyMixes(mergedTracks, likedTrackIds, tasteProfile, recentIds, playCounts),
-    [mergedTracks, likedTrackIds, tasteProfile, recentIds, playCounts]
-  );
-
   // Unified "Trending Now" shelf blending top taste-aligned full tracks & global releases
   const trendingTracks = useMemo(() => {
-    const exclude = new Set<string>([
-      ...(heroTrack ? [heroTrack.id] : []),
-      ...forYourTasteTracks.map((t) => t.id),
-    ]);
-    const excludeCores = new Set<string>(forYourTasteTracks.map(getCoreTrackKey));
+    const exclude = new Set<string>(heroTrack ? [heroTrack.id] : []);
+    const excludeCores = new Set<string>();
     const out: Track[] = [];
     for (const t of playableCatalog) {
       if (exclude.has(t.id)) continue;
@@ -841,7 +683,7 @@ export function HomeView({
       if (out.length >= 8) break;
     }
     return out;
-  }, [playableCatalog, heroTrack, forYourTasteTracks]);
+  }, [playableCatalog, heroTrack]);
 
   const moodTracks = useMemo(() => {
     const pool = cleanTracks.length > 0 ? cleanTracks : mergedTracks;
@@ -1393,392 +1235,50 @@ export function HomeView({
         </section>
       )}
 
-      {/* 3. Picked For You (Single clean row of borderless editorial covers) */}
-      {forYourTasteTracks.length > 0 && (
-        <section aria-labelledby="heading-for-your-taste">
-          <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
-            <div className="min-w-0">
-              <h2 id="heading-for-your-taste" className="font-display text-[20px] font-bold tracking-tight text-[#FCFCFC]">
-                Picked For You
-              </h2>
-              <p className="mt-0.5 truncate text-[12.5px] text-[#7c7c88]">
-                {tasteProfile.topArtists.length > 0 ? (
-                  <>
-                    <span>Based on </span>
-                    {tasteProfile.topArtists.slice(0, 3).map((artist, aIdx, arr) => (
-                      <span key={`taste-seed-${artist}`}>
-                        <button
-                          type="button"
-                          onClick={() => openArtist(artist)}
-                          className="transition-colors hover:text-[#F06078] hover:underline"
-                        >
-                          {artist}
-                        </button>
-                        {aIdx < arr.length - 2 && <span>, </span>}
-                        {aIdx === arr.length - 2 && <span> &amp; </span>}
-                      </span>
-                    ))}
-                  </>
-                ) : (
-                  tasteProfile.summaryLabel
-                )}
-              </p>
-            </div>
-            <div className="flex items-center gap-3.5">
-              {tasteProfile.hasSignal && (
-                <button
-                  type="button"
-                  disabled={tasteLoading}
-                  onClick={() => void fetchTasteDiscoveries(true)}
-                  className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#8a8a96] transition-colors hover:text-[#FCFCFC] disabled:opacity-50 whitespace-nowrap"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${tasteLoading ? 'animate-spin text-[#F06078]' : ''}`} aria-hidden="true" />
-                  <span>{tasteLoading ? 'Tuning…' : 'Refresh'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onNavigate({ view: 'explore' })}
-                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#8a8a96] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-              >
-                <span>See all</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
+      {/* 3. Curated Discovery Shelves (Made For, Recommended Stations, Your top mixes) */}
+      <MadeForShelf
+        id="heading-made-for"
+        eyebrow="Made For"
+        title={userName || 'You'}
+        mixes={curatedShelves.madeFor}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
+        loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
+        getArtistImage={getArtistImageForShelf}
+        onArtistImageError={handleArtistImageError}
+        onOpenMix={handleOpenCuratedCard}
+        onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
+        onOpenArtist={openArtist}
+      />
 
-          <div className="grid grid-cols-2 gap-5 lg:grid-cols-4">
-            {forYourTasteTracks.slice(0, 4).map((track) => {
-              const isCurrent = currentTrackId === track.id;
-              const active = isCurrent && isPlaying;
-              const displayTitle = formatDisplayTitle(track.title, track.artist);
-              const displayArtist = formatDisplayArtist(track.artist);
-              return (
-                <div key={track.id} className="vesper-card-lift group flex min-w-0 flex-col">
-                  <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#111116] ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        isCurrent ? onTogglePlay() : onPlayTrack(track, forYourTasteTracks, 'Picked For You')
-                      }
-                      aria-label={active ? `Pause ${displayTitle}` : `Play ${displayTitle}`}
-                      className="block h-full w-full cursor-pointer transition-transform duration-300 group-hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
-                    >
-                      <Artwork
-                        artwork={track.artwork}
-                        alt={displayTitle}
-                        sizeClass="w-full h-full"
-                        roundedClass="rounded-xl"
-                      />
-                    </button>
-                    {onMoreLikeThis && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onMoreLikeThis(track);
-                        }}
-                        title="More like this vibe"
-                        aria-label={`Play and show more songs like ${displayTitle}`}
-                        className="absolute top-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/65 text-[#FCFCFC] opacity-0 backdrop-blur-sm transition-all duration-150 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#F06078]/60 hover:bg-[#D01840]"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (isCurrent) onTogglePlay();
-                        else onPlayTrack(track, forYourTasteTracks, 'Picked For You');
-                      }}
-                      aria-label={active ? `Pause ${displayTitle}` : `Play ${displayTitle}`}
-                      className={`vesper-crimson-glow absolute right-3 bottom-3 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
-                        active
-                          ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
-                          : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
-                      }`}
-                    >
-                      {active ? (
-                        <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      isCurrent ? onTogglePlay() : onPlayTrack(track, forYourTasteTracks, 'Picked For You')
-                    }
-                    className={`mt-2.5 truncate text-left font-display text-[14px] font-semibold transition-colors hover:text-[#F06078] ${
-                      isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
-                    }`}
-                  >
-                    {displayTitle}
-                  </button>
-                  <div className="mt-0.5 truncate text-left text-[12.5px] text-[#7e7e8a]">
-                    <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      <RecommendedStationsShelf
+        id="heading-recommended-stations"
+        eyebrow="Non-stop music based on your favorite songs and artists."
+        title="Recommended Stations"
+        mixes={curatedShelves.stations}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
+        loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
+        getArtistImage={getArtistImageForShelf}
+        onArtistImageError={handleArtistImageError}
+        onOpenMix={handleOpenCuratedCard}
+        onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
+        onOpenArtist={openArtist}
+      />
 
-      {/* 4. Mixes For You (Clean duotone horizontal artist mix rail) */}
-      {personalizedArtists.length > 0 && (
-        <section aria-labelledby="heading-mixes-for-you">
-          <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
-            <div className="min-w-0">
-              <h2
-                id="heading-mixes-for-you"
-                className="font-display text-[20px] font-bold tracking-tight text-[#FCFCFC]"
-              >
-                Mixes For You
-              </h2>
-              <p className="mt-0.5 text-[12.5px] text-[#7c7c88]">
-                {tasteProfile.hasSignal
-                  ? 'Non-stop music tuned to your favorite songs and artists'
-                  : 'Curated artist mixes to start listening'}
-              </p>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <div className="hidden items-center gap-1 sm:flex">
-                <button
-                  type="button"
-                  onClick={() => scrollMixRail(-1)}
-                  aria-label="Scroll mixes left"
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a96] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
-                >
-                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => scrollMixRail(1)}
-                  aria-label="Scroll mixes right"
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a96] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
-                >
-                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate({ view: 'explore' })}
-                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#8a8a96] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-              >
-                <span>See all</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          <div ref={mixRailRef} className="no-scrollbar flex gap-4 overflow-x-auto pb-1">
-            {personalizedArtists.slice(0, 6).map((artist, idx) => {
-              const palette = MIX_CARD_PALETTES[idx % MIX_CARD_PALETTES.length];
-              const entry = mixData[artist];
-              const related = entry?.relatedArtists ?? [];
-              const mixTracks = entry?.tracks ?? [];
-              const isMixLoading = loadingMixArtist === artist;
-              const isMixPlaying =
-                mixTracks.length > 0 &&
-                Boolean(currentTrackId) &&
-                mixTracks.some((t) => t.id === currentTrackId) &&
-                isPlaying;
-
-              const leftArtist = related[0] ?? personalizedArtists[(idx + 1) % personalizedArtists.length];
-              const rightArtist = related[1] ?? personalizedArtists[(idx + 2) % personalizedArtists.length];
-
-              const centerImg = getResolvedArtistImage(artist);
-              const leftImg = getResolvedArtistImage(leftArtist);
-              const rightImg = getResolvedArtistImage(rightArtist);
-
-              const subtitle =
-                buildArtistMixSubtitle(artist, related) ||
-                (tasteProfile.topGenres[idx % Math.max(1, tasteProfile.topGenres.length)]
-                  ? `${tasteProfile.topGenres[idx % tasteProfile.topGenres.length]} & similar`
-                  : 'Similar tracks & vibes');
-
-              return (
-                <div key={`mix-${artist}`} className="group flex w-[176px] shrink-0 flex-col sm:w-[186px]">
-                  <div
-                    className="vesper-card-lift relative flex aspect-square w-full flex-col justify-between overflow-hidden rounded-xl ring-1 ring-white/[0.08] p-3 text-left text-[#FCFCFC] select-none transition-all hover:ring-[#F06078]/40"
-                    style={{ background: palette.gradient }}
-                  >
-                    <button
-                      type="button"
-                      aria-label={`Open ${artist} Mix`}
-                      onClick={() => void handleOpenArtistMix(artist)}
-                      className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
-                    />
-
-                    <span className="pointer-events-none relative z-10 flex w-full items-center justify-between">
-                      <VesperMixMark color={palette.mark} />
-                      <span className="text-[10px] font-bold tracking-[0.16em] text-[#FCFCFC]/75 uppercase">
-                        MIX
-                      </span>
-                    </span>
-
-                    <div className="pointer-events-none relative z-10 flex w-full flex-1 items-center justify-center py-1">
-                      <span
-                        className="pointer-events-none absolute h-20 w-20 rounded-full opacity-25 blur-xl"
-                        style={{ backgroundColor: palette.mark }}
-                        aria-hidden="true"
-                      />
-
-                      {leftArtist ? (
-                        <button
-                          type="button"
-                          onClick={() => openArtist(leftArtist)}
-                          aria-label={`Open artist ${leftArtist}`}
-                          title={leftArtist}
-                          className="pointer-events-auto relative z-20 -mr-4 h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:-translate-x-1 hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#F06078]"
-                          style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
-                        >
-                          {leftImg ? (
-                            <img
-                              src={leftImg}
-                              alt={leftArtist}
-                              loading="lazy"
-                              onError={() =>
-                                setFailedArtistImages((prev) => ({ ...prev, [leftArtist]: true }))
-                              }
-                              className="h-full w-full object-cover object-top"
-                            />
-                          ) : (
-                            <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
-                              {getArtistInitials(leftArtist)}
-                            </span>
-                          )}
-                        </button>
-                      ) : null}
-
-                      <span
-                        className="relative z-10 h-[82px] w-[82px] shrink-0 overflow-hidden rounded-full bg-[#14141a] transition-transform duration-300 group-hover:scale-105"
-                        style={{ boxShadow: `0 0 0 2.5px ${palette.ring}, 0 12px 26px rgba(0,0,0,0.55)` }}
-                      >
-                        {centerImg ? (
-                          <img
-                            src={centerImg}
-                            alt={artist}
-                            loading="lazy"
-                            onError={() =>
-                              setFailedArtistImages((prev) => ({ ...prev, [artist]: true }))
-                            }
-                            className="h-full w-full object-cover object-top"
-                          />
-                        ) : (
-                          <span className="flex h-full w-full items-center justify-center bg-[#14141a] font-display text-[18px] font-bold text-[#FCFCFC]">
-                            {getArtistInitials(artist)}
-                          </span>
-                        )}
-                      </span>
-
-                      {rightArtist ? (
-                        <button
-                          type="button"
-                          onClick={() => openArtist(rightArtist)}
-                          aria-label={`Open artist ${rightArtist}`}
-                          title={rightArtist}
-                          className="pointer-events-auto relative z-20 -ml-4 h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-full bg-[#16161d] shadow-md transition-transform duration-300 group-hover:translate-x-1 hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#F06078]"
-                          style={{ boxShadow: `0 0 0 2px ${palette.ring}` }}
-                        >
-                          {rightImg ? (
-                            <img
-                              src={rightImg}
-                              alt={rightArtist}
-                              loading="lazy"
-                              onError={() =>
-                                setFailedArtistImages((prev) => ({ ...prev, [rightArtist]: true }))
-                              }
-                              className="h-full w-full object-cover object-top"
-                            />
-                          ) : (
-                            <span className="flex h-full w-full items-center justify-center bg-[#181820] text-[10.5px] font-bold text-[#FCFCFC]/85">
-                              {getArtistInitials(rightArtist)}
-                            </span>
-                          )}
-                        </button>
-                      ) : null}
-                    </div>
-
-                    <div className="pointer-events-none relative z-20 flex w-full items-end justify-between gap-2 pr-10">
-                      <button
-                        type="button"
-                        onClick={() => openArtist(artist)}
-                        title={`Open artist ${artist}`}
-                        className="pointer-events-auto max-w-full cursor-pointer truncate text-left font-display text-[18px] leading-[1.1] font-bold tracking-tight text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
-                      >
-                        {artist}
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => void handlePlayArtistMix(artist)}
-                      aria-label={isMixPlaying ? `Pause ${artist} Mix` : `Play ${artist} Mix`}
-                      className={`vesper-crimson-glow absolute right-2.5 bottom-2.5 z-20 flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 ${
-                        isMixPlaying || isMixLoading
-                          ? 'translate-y-0 bg-[#D01840] text-[#FCFCFC] opacity-100'
-                          : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
-                      }`}
-                    >
-                      {isMixLoading ? (
-                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      ) : isMixPlaying ? (
-                        <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-
-                  <div className="mt-2 line-clamp-2 text-left text-[12px] leading-snug text-[#8c8c96]">
-                    {related.length > 0 ? (
-                      <>
-                        <span>With </span>
-                        {related.slice(0, 3).map((relName, relIdx) => (
-                          <span key={`${artist}-${relName}`}>
-                            <button
-                              type="button"
-                              onClick={() => openArtist(relName)}
-                              className="cursor-pointer transition-colors hover:text-[#F06078] hover:underline"
-                            >
-                              {relName}
-                            </button>
-                            {relIdx < Math.min(related.length, 3) - 1 && <span>, </span>}
-                          </span>
-                        ))}
-                        {related.length >= 3 && (
-                          <>
-                            <span> </span>
-                            <button
-                              type="button"
-                              onClick={() => void handleOpenArtistMix(artist)}
-                              className="cursor-pointer transition-colors hover:text-[#D8D8E0] hover:underline"
-                            >
-                              and more
-                            </button>
-                          </>
-                        )}
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenArtistMix(artist)}
-                        className="cursor-pointer text-left transition-colors hover:text-[#D8D8E0] hover:underline"
-                      >
-                        {subtitle}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      <TopMixesShelf
+        id="heading-top-mixes"
+        title="Your top mixes"
+        mixes={curatedShelves.topMixes}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
+        loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
+        getArtistImage={getArtistImageForShelf}
+        onArtistImageError={handleArtistImageError}
+        onOpenMix={handleOpenCuratedCard}
+        onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
+        onOpenArtist={openArtist}
+      />
 
       {/* 5. Trending Now (Clean 2-column compact numbered rows to break card-grid fatigue) */}
       {trendingTracks.length > 0 && (
@@ -1856,167 +1356,6 @@ export function HomeView({
                   <span className="shrink-0 font-mono text-[11.5px] text-[#6e6e7a] tabular-nums">
                     {track.isPreview ? '0:30' : formatTime(track.durationSec)}
                   </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* 6. Made For You (Borderless Daily Mix sleeves) */}
-      {dailyMixes.length > 0 && (
-        <section aria-labelledby="heading-made-for-you">
-          <div className="mb-4 flex items-baseline justify-between">
-            <h2 id="heading-made-for-you" className="font-display text-[20px] font-bold tracking-tight text-[#FCFCFC]">
-              Made For You
-            </h2>
-            {playlists.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onNavigate({ view: 'playlist', playlistId: playlists[0].id })}
-                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#8a8a96] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
-              >
-                <span className="max-w-[180px] truncate">{playlists[0].name}</span>
-                <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-5 lg:grid-cols-4">
-            {dailyMixes.slice(0, 4).map((mix) => {
-              const isMixCurrent = mix.tracks.some((t) => t.id === currentTrackId);
-              const active = isMixCurrent && isPlaying;
-              const collage = mix.collageUrls ?? [];
-              const openDailyMix = () => {
-                const dailyPlaylist: Playlist = {
-                  id: `mix-daily-${mix.id}`,
-                  name: mix.title,
-                  description: mix.subtitle,
-                  trackIds: mix.tracks.map((t) => t.id),
-                  createdAt: new Date().toISOString().slice(0, 10),
-                  updatedAt: 'For You',
-                  origin: 'curated',
-                  artwork: collage[0]
-                    ? { ...mix.artwork, imageUrl: collage[0] }
-                    : mix.artwork,
-                };
-                onNavigate({ view: 'mix', playlist: dailyPlaylist, tracks: mix.tracks });
-              };
-              return (
-                <div key={mix.id} className="vesper-card-lift group flex min-w-0 flex-col">
-                  <div
-                    className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#111116] ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={openDailyMix}
-                      aria-label={`Open ${mix.title}`}
-                      className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
-                    />
-                    <div className="pointer-events-none relative z-10 h-full w-full">
-                      {collage.length >= 4 ? (
-                        <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-px bg-[#070709] transition-transform duration-300 group-hover:scale-[1.03]">
-                          {collage.slice(0, 4).map((url, tileIdx) => (
-                            <Artwork
-                              key={`${mix.id}-tile-${tileIdx}`}
-                              artwork={{
-                                imageUrl: url,
-                                palette: mix.artwork.palette,
-                                motif: mix.artwork.motif,
-                                monogram: mix.artwork.monogram,
-                              }}
-                              alt={`${mix.title} cover ${tileIdx + 1}`}
-                              sizeClass="w-full h-full"
-                              roundedClass="rounded-none"
-                              targetPx={300}
-                            />
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]">
-                          <Artwork
-                            artwork={mix.artwork}
-                            alt={mix.title}
-                            sizeClass="w-full h-full"
-                            roundedClass="rounded-xl"
-                          />
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (active) onTogglePlay();
-                        else onPlayTrack(mix.tracks[0], mix.tracks, mix.title);
-                      }}
-                      aria-label={active ? `Pause ${mix.title}` : `Play ${mix.title}`}
-                      className={`vesper-crimson-glow absolute right-3 bottom-3 z-20 flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 ${
-                        active
-                          ? 'bg-[#D01840] text-[#FCFCFC] opacity-100'
-                          : 'translate-y-1 bg-[#D01840] text-[#FCFCFC] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F06078] hover:text-[#070709]'
-                      }`}
-                    >
-                      {active ? (
-                        <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={openDailyMix}
-                    className="mt-2.5 truncate text-left font-display text-[14.5px] font-semibold text-[#FCFCFC] hover:text-[#F06078]"
-                  >
-                    {mix.title}
-                  </button>
-                  <div className="mt-0.5 line-clamp-1 text-left text-[12px] leading-snug text-[#7e7e8a]">
-                    {(() => {
-                      const chunks = mix.subtitle
-                        .split(/\s*,\s*/)
-                        .map((s) => s.trim())
-                        .filter(Boolean);
-                      const hasArtistChunk = chunks.some((part) =>
-                        mix.tracks.some((t) => matchesArtistName(t.artist, part))
-                      );
-                      if (!hasArtistChunk) {
-                        return (
-                          <button
-                            type="button"
-                            onClick={openDailyMix}
-                            className="cursor-pointer truncate text-left transition-colors hover:text-[#D8D8E0] hover:underline"
-                          >
-                            {mix.subtitle}
-                          </button>
-                        );
-                      }
-                      return chunks.map((part, pIdx) => {
-                        const isArtistPart = mix.tracks.some((t) => matchesArtistName(t.artist, part));
-                        return (
-                          <span key={`${mix.id}-sub-${pIdx}`}>
-                            {isArtistPart ? (
-                              <button
-                                type="button"
-                                onClick={() => openArtist(part)}
-                                className="cursor-pointer transition-colors hover:text-[#F06078] hover:underline"
-                              >
-                                {part}
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={openDailyMix}
-                                className="cursor-pointer transition-colors hover:text-[#D8D8E0] hover:underline"
-                              >
-                                {part}
-                              </button>
-                            )}
-                            {pIdx < chunks.length - 1 && <span>, </span>}
-                          </span>
-                        );
-                      });
-                    })()}
-                  </div>
                 </div>
               );
             })}

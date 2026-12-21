@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check,
   ChevronDown,
   Disc3,
+  Download,
   FileUp,
   FolderPlus,
+  Heart,
   Link2,
   Loader2,
   Play,
+  Plus,
   Search,
   Shuffle,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -25,7 +26,12 @@ import type {
   Track,
 } from '../types/music';
 import { formatTotalDuration, normalizeText } from '../utils/formatters';
-import { formatBytes } from '../utils/offline';
+import {
+  isSecondaryLibraryFilter,
+  normalizeLibraryTab,
+  type LibraryPrimaryTab,
+} from '../utils/libraryManage';
+import { formatBytes, isTrackAvailableOffline } from '../utils/offline';
 import { buildLibraryAlbums } from '../services/musicService';
 import { musicBrainzService } from '../services/musicBrainzService';
 import { ArtistLinks } from './ArtistLinks';
@@ -58,38 +64,27 @@ interface LibraryViewProps {
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onClearOfflineTracks?: () => void;
+  onRemoveRecentTrack?: (trackId: string) => void;
+  onClearRecentTracks?: () => void;
+  onClearFavorites?: () => void;
+  onRemoveUnmatchedTrack?: (trackId: string) => void;
+  onClearUnmatchedTracks?: () => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
   onOpenArtist?: (artistName: string) => void;
   onOpenAlbumForTrack?: (track: Track) => void;
 }
 
-type ProviderFilterId = Exclude<LibrarySourceFilter, 'recent' | 'albums' | 'liked' | 'unmatched' | 'imported' | 'offline'>;
-
-const PROVIDER_OPTIONS: Array<{ id: ProviderFilterId; label: string }> = [
-  { id: 'all', label: 'All sources' },
-  { id: 'youtube', label: 'YouTube Music' },
-  { id: 'audius', label: 'Audius' },
-  { id: 'jamendo', label: 'Jamendo' },
-  { id: 'openverse', label: 'Openverse' },
-  { id: 'ccmixter', label: 'ccMixter' },
-  { id: 'archive', label: 'Internet Archive' },
-  { id: 'deezer', label: 'Deezer' },
-  { id: 'preview', label: '30s Previews' },
-  { id: 'local', label: 'Local Files' },
-];
-
-const PROVIDER_SHORT_LABELS: Record<string, string> = {
-  all: 'All sources',
-  youtube: 'YouTube',
+const SECONDARY_FILTER_LABELS: Record<string, string> = {
+  youtube: 'YouTube Music',
   audius: 'Audius',
   jamendo: 'Jamendo',
   openverse: 'Openverse',
   ccmixter: 'ccMixter',
-  archive: 'Archive',
+  archive: 'Internet Archive',
   deezer: 'Deezer',
-  preview: 'Previews',
-  local: 'Local',
+  preview: '30s Previews',
+  local: 'Local Files',
   imported: 'Imported',
 };
 
@@ -119,6 +114,11 @@ export function LibraryView({
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onClearOfflineTracks,
+  onRemoveRecentTrack,
+  onClearRecentTracks,
+  onClearFavorites,
+  onRemoveUnmatchedTrack,
+  onClearUnmatchedTracks,
   onDownloadTrackFile,
   downloadingTrackId = null,
   onOpenArtist,
@@ -127,24 +127,24 @@ export function LibraryView({
   const [localFilter, setLocalFilter] = useState('');
   const [sortField, setSortField] = useState<SortField>('source');
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
-  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
-  const sourceMenuRef = useRef<HTMLDivElement>(null);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const importMenuRef = useRef<HTMLDivElement>(null);
 
-  // Online MusicBrainz album search state
+  // Online MusicBrainz album search state (used when opening Albums from Sidebar)
   const [mbQuery, setMbQuery] = useState('');
   const [mbResults, setMbResults] = useState<AlbumSummary[]>([]);
   const [mbLoading, setMbLoading] = useState(false);
   const [mbSearched, setMbSearched] = useState(false);
 
   useEffect(() => {
-    if (!sourceMenuOpen) return;
+    if (!importMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (sourceMenuRef.current && !sourceMenuRef.current.contains(e.target as Node)) {
-        setSourceMenuOpen(false);
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setImportMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSourceMenuOpen(false);
+      if (e.key === 'Escape') setImportMenuOpen(false);
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -152,7 +152,7 @@ export function LibraryView({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [sourceMenuOpen]);
+  }, [importMenuOpen]);
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -163,9 +163,14 @@ export function LibraryView({
     }
   };
 
-  const localAlbums = useMemo(() => buildLibraryAlbums(tracks), [tracks]);
+  const isAlbumsView = sourceFilter === 'albums';
+  const isSecondaryFilter = isSecondaryLibraryFilter(sourceFilter);
+  const normalizedTab = normalizeLibraryTab(sourceFilter);
+  const activeTab: LibraryPrimaryTab = normalizedTab === 'albums' ? 'recent' : normalizedTab;
 
+  const localAlbums = useMemo(() => buildLibraryAlbums(tracks), [tracks]);
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
+
   const recentOrdered = useMemo(
     () =>
       recentIds
@@ -174,74 +179,64 @@ export function LibraryView({
     [recentIds, trackById]
   );
 
-  const counts = useMemo(
-    () => ({
-      all: tracks.length,
-      recent: recentOrdered.length,
-      albums: localAlbums.length + mbResults.length,
-      youtube: tracks.filter((t) => t.source === 'youtube').length,
-      audius: tracks.filter((t) => t.source === 'audius').length,
-      jamendo: tracks.filter((t) => t.source === 'jamendo').length,
-      openverse: tracks.filter((t) => t.source === 'openverse').length,
-      ccmixter: tracks.filter((t) => t.source === 'ccmixter').length,
-      archive: tracks.filter((t) => t.source === 'archive').length,
-      deezer: tracks.filter((t) => t.source === 'deezer').length,
-      local: tracks.filter((t) => t.source === 'local').length,
-      preview: tracks.filter((t) => t.source === 'preview').length,
-      liked: tracks.filter((t) => likedTrackIds.has(t.id)).length,
-      offline: tracks.filter((t) => t.offlineCached || t.blobUrl || t.source === 'local').length,
-      imported: tracks.filter((t) => t.source === 'imported').length,
-      unmatched: tracks.filter((t) => !t.playable && t.source === 'imported').length,
-    }),
-    [tracks, recentOrdered.length, likedTrackIds, localAlbums.length, mbResults.length]
+  const favoriteTracks = useMemo(
+    () => tracks.filter((t) => likedTrackIds.has(t.id)),
+    [tracks, likedTrackIds]
   );
 
-  const isProviderFiltered =
-    sourceFilter !== 'all' &&
-    sourceFilter !== 'recent' &&
-    sourceFilter !== 'albums' &&
-    sourceFilter !== 'liked' &&
-    sourceFilter !== 'offline' &&
-    sourceFilter !== 'unmatched';
+  const offlineTracks = useMemo(
+    () => tracks.filter((t) => isTrackAvailableOffline(t)),
+    [tracks]
+  );
 
-  const activePrimaryTab: 'tracks' | 'recent' | 'albums' | 'liked' | 'offline' | 'unmatched' =
-    sourceFilter === 'recent'
-      ? 'recent'
-      : sourceFilter === 'albums'
-      ? 'albums'
-      : sourceFilter === 'liked'
-      ? 'liked'
-      : sourceFilter === 'offline'
-      ? 'offline'
-      : sourceFilter === 'unmatched'
-      ? 'unmatched'
-      : 'tracks';
+  const savedOfflineTracks = useMemo(
+    () => tracks.filter((t) => Boolean(t.offlineCached)),
+    [tracks]
+  );
+
+  const savedOfflineBytes = useMemo(
+    () => savedOfflineTracks.reduce((sum, t) => sum + (t.offlineSizeBytes ?? 0), 0),
+    [savedOfflineTracks]
+  );
+
+  const unmatchedTracks = useMemo(
+    () => tracks.filter((t) => !t.playable && t.source === 'imported'),
+    [tracks]
+  );
 
   const filteredTracks = useMemo(() => {
     const q = normalizeText(localFilter);
-    if (sourceFilter === 'recent') {
-      if (!q) return recentOrdered;
-      return recentOrdered.filter((t) =>
-        normalizeText(`${t.title} ${t.artist} ${t.album} ${t.genre}`).includes(q)
-      );
+    const matchesQuery = (t: Track) =>
+      !q || normalizeText(`${t.title} ${t.artist} ${t.album} ${t.genre}`).includes(q);
+
+    if (isSecondaryFilter) {
+      return tracks.filter((t) => {
+        if (sourceFilter === 'youtube' && t.source !== 'youtube') return false;
+        if (sourceFilter === 'local' && t.source !== 'local') return false;
+        if (sourceFilter === 'audius' && t.source !== 'audius') return false;
+        if (sourceFilter === 'jamendo' && t.source !== 'jamendo') return false;
+        if (sourceFilter === 'openverse' && t.source !== 'openverse') return false;
+        if (sourceFilter === 'ccmixter' && t.source !== 'ccmixter') return false;
+        if (sourceFilter === 'archive' && t.source !== 'archive') return false;
+        if (sourceFilter === 'deezer' && t.source !== 'deezer') return false;
+        if (sourceFilter === 'preview' && t.source !== 'preview') return false;
+        if (sourceFilter === 'imported' && t.source !== 'imported') return false;
+        return matchesQuery(t);
+      });
     }
-    const list = tracks.filter((t) => {
-      if (sourceFilter === 'youtube' && t.source !== 'youtube') return false;
-      if (sourceFilter === 'local' && t.source !== 'local') return false;
-      if (sourceFilter === 'audius' && t.source !== 'audius') return false;
-      if (sourceFilter === 'jamendo' && t.source !== 'jamendo') return false;
-      if (sourceFilter === 'openverse' && t.source !== 'openverse') return false;
-      if (sourceFilter === 'ccmixter' && t.source !== 'ccmixter') return false;
-      if (sourceFilter === 'archive' && t.source !== 'archive') return false;
-      if (sourceFilter === 'deezer' && t.source !== 'deezer') return false;
-      if (sourceFilter === 'preview' && t.source !== 'preview') return false;
-      if (sourceFilter === 'imported' && t.source !== 'imported') return false;
-      if (sourceFilter === 'unmatched' && (t.playable || t.source !== 'imported')) return false;
-      if (sourceFilter === 'liked' && !likedTrackIds.has(t.id)) return false;
-      if (sourceFilter === 'offline' && !(t.offlineCached || t.blobUrl || t.source === 'local')) return false;
-      if (!q) return true;
-      return normalizeText(`${t.title} ${t.artist} ${t.album} ${t.genre}`).includes(q);
-    });
+
+    if (activeTab === 'recent') {
+      return recentOrdered.filter(matchesQuery);
+    }
+
+    const baseList =
+      activeTab === 'liked'
+        ? favoriteTracks
+        : activeTab === 'offline'
+        ? offlineTracks
+        : unmatchedTracks;
+
+    const list = baseList.filter(matchesQuery);
 
     const sourceRank: Record<Track['source'], number> = {
       youtube: 0,
@@ -275,7 +270,19 @@ export function LibraryView({
           return (a.plays - b.plays) * mult;
       }
     });
-  }, [tracks, recentOrdered, sourceFilter, localFilter, sortField, sortDir, likedTrackIds]);
+  }, [
+    tracks,
+    recentOrdered,
+    favoriteTracks,
+    offlineTracks,
+    unmatchedTracks,
+    activeTab,
+    isSecondaryFilter,
+    sourceFilter,
+    localFilter,
+    sortField,
+    sortDir,
+  ]);
 
   const handleMbSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -288,56 +295,48 @@ export function LibraryView({
     setMbLoading(false);
   };
 
-  const playableFiltered = filteredTracks.filter((t) => t.playable);
-  const savedOfflineTracks = useMemo(() => tracks.filter((t) => Boolean(t.offlineCached)), [tracks]);
-  const savedOfflineBytes = useMemo(
-    () => savedOfflineTracks.reduce((sum, t) => sum + (t.offlineSizeBytes ?? 0), 0),
-    [savedOfflineTracks]
+  const playableFiltered = useMemo(
+    () => filteredTracks.filter((t) => t.playable),
+    [filteredTracks]
   );
 
   const filteredLocalAlbums = useMemo(() => {
     const q = normalizeText(localFilter);
     if (!q) return localAlbums;
-    return localAlbums.filter((a) => normalizeText(`${a.title} ${a.artist} ${a.genre ?? ''}`).includes(q));
+    return localAlbums.filter((a) =>
+      normalizeText(`${a.title} ${a.artist} ${a.genre ?? ''}`).includes(q)
+    );
   }, [localAlbums, localFilter]);
 
-  const primaryTabs: Array<{
-    id: 'tracks' | 'recent' | 'albums' | 'liked' | 'offline' | 'unmatched';
-    label: string;
-    count: number;
-    targetFilter: LibrarySourceFilter;
-    accent?: boolean;
-  }> = [
-    { id: 'tracks', label: 'Tracks', count: counts.all, targetFilter: 'all' },
-    { id: 'recent', label: 'Recent', count: counts.recent, targetFilter: 'recent' },
-    { id: 'albums', label: 'Albums', count: counts.albums, targetFilter: 'albums' },
-    { id: 'liked', label: 'Favorites', count: counts.liked, targetFilter: 'liked' },
-    { id: 'offline', label: 'Offline', count: counts.offline, targetFilter: 'offline' },
-    ...(counts.unmatched > 0 || sourceFilter === 'unmatched'
-      ? [
-          {
-            id: 'unmatched' as const,
-            label: 'Unmatched',
-            count: counts.unmatched,
-            targetFilter: 'unmatched' as LibrarySourceFilter,
-            accent: true,
-          },
-        ]
-      : []),
-  ];
+  const pageEyebrow = isAlbumsView
+    ? 'Collection'
+    : isSecondaryFilter
+    ? 'Source'
+    : activeTab === 'recent'
+    ? 'History'
+    : activeTab === 'liked'
+    ? 'Collection'
+    : activeTab === 'offline'
+    ? 'Downloads'
+    : 'Needs Match';
 
-  const pageTitle =
-    sourceFilter === 'recent'
-      ? 'Recently Played'
-      : sourceFilter === 'liked'
-      ? 'Favorites'
-      : sourceFilter === 'offline'
-      ? 'Saved Offline'
-      : sourceFilter === 'albums'
-      ? 'Albums'
-      : sourceFilter === 'unmatched'
-      ? 'Unmatched'
-      : 'Library';
+  const pageTitle = isAlbumsView
+    ? 'Albums'
+    : isSecondaryFilter
+    ? SECONDARY_FILTER_LABELS[sourceFilter] ?? 'Library'
+    : activeTab === 'recent'
+    ? 'Recently Played'
+    : activeTab === 'liked'
+    ? 'Liked Songs'
+    : activeTab === 'offline'
+    ? 'Offline'
+    : 'Unmatched';
+
+  const ambientRgb = isAlbumsView
+    ? '74, 222, 128'
+    : !isSecondaryFilter && activeTab === 'offline'
+    ? '45, 212, 191'
+    : '208, 24, 64';
 
   const matchingBusy = Boolean(autoMatchProgress?.running);
 
@@ -346,8 +345,76 @@ export function LibraryView({
     return firstCover ?? localAlbums.find((a) => a.coverUrl)?.coverUrl ?? null;
   }, [filteredTracks, localAlbums]);
 
+  const directRemoveConfig = useMemo(() => {
+    if (isAlbumsView || isSecondaryFilter) {
+      return { handler: undefined, label: '' };
+    }
+    if (activeTab === 'recent' && onRemoveRecentTrack) {
+      return { handler: onRemoveRecentTrack, label: 'Remove from Recent' };
+    }
+    if (activeTab === 'liked') {
+      return { handler: onToggleLike, label: 'Remove from Liked Songs' };
+    }
+    if (activeTab === 'unmatched' && onRemoveUnmatchedTrack) {
+      return { handler: onRemoveUnmatchedTrack, label: 'Remove from library' };
+    }
+    return { handler: undefined, label: '' };
+  }, [
+    isAlbumsView,
+    isSecondaryFilter,
+    activeTab,
+    onRemoveRecentTrack,
+    onToggleLike,
+    onRemoveUnmatchedTrack,
+  ]);
+
+  const clearAllConfig = useMemo(() => {
+    if (isAlbumsView || isSecondaryFilter) return null;
+    if (activeTab === 'recent' && onClearRecentTracks && recentOrdered.length > 0) {
+      return {
+        label: `Remove All (${recentOrdered.length})`,
+        ariaLabel: `Remove all ${recentOrdered.length} recent tracks`,
+        onClick: onClearRecentTracks,
+      };
+    }
+    if (activeTab === 'liked' && onClearFavorites && favoriteTracks.length > 0) {
+      return {
+        label: `Remove All (${favoriteTracks.length})`,
+        ariaLabel: `Remove all ${favoriteTracks.length} liked songs`,
+        onClick: onClearFavorites,
+      };
+    }
+    if (activeTab === 'offline' && onClearOfflineTracks && savedOfflineTracks.length > 0) {
+      return {
+        label: `Remove All (${savedOfflineTracks.length})`,
+        ariaLabel: `Remove all ${savedOfflineTracks.length} offline tracks`,
+        onClick: onClearOfflineTracks,
+      };
+    }
+    if (activeTab === 'unmatched' && onClearUnmatchedTracks && unmatchedTracks.length > 0) {
+      return {
+        label: `Remove All (${unmatchedTracks.length})`,
+        ariaLabel: `Remove all ${unmatchedTracks.length} unmatched tracks`,
+        onClick: onClearUnmatchedTracks,
+      };
+    }
+    return null;
+  }, [
+    isAlbumsView,
+    isSecondaryFilter,
+    activeTab,
+    onClearRecentTracks,
+    recentOrdered.length,
+    onClearFavorites,
+    favoriteTracks.length,
+    onClearOfflineTracks,
+    savedOfflineTracks.length,
+    onClearUnmatchedTracks,
+    unmatchedTracks.length,
+  ]);
+
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-5 px-5 pb-12 xl:px-6">
+    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-6 px-5 pb-14 xl:px-6">
       {/* Edge-to-Edge Atmospheric Stage Header */}
       <header className="relative -mx-5 overflow-hidden px-5 pt-7 pb-6 xl:-mx-6 xl:px-6">
         {headerBackdropUrl && (
@@ -362,8 +429,7 @@ export function LibraryView({
         <div
           className="pointer-events-none absolute inset-0"
           style={{
-            background:
-              'radial-gradient(ellipse 68% 95% at 15% 15%, rgba(var(--vesper-ambient-rgb, 208, 24, 64), 0.16) 0%, transparent 65%), linear-gradient(180deg, rgba(16,10,16,0.35) 0%, rgba(7,7,9,0.72) 68%, #070709 100%)',
+            background: `radial-gradient(ellipse 68% 95% at 15% 15%, rgba(${ambientRgb}, 0.16) 0%, transparent 65%), linear-gradient(180deg, rgba(16,10,16,0.35) 0%, rgba(7,7,9,0.72) 68%, #070709 100%)`,
           }}
           aria-hidden="true"
         />
@@ -373,15 +439,46 @@ export function LibraryView({
         />
 
         <div className="relative z-10 flex flex-wrap items-end justify-between gap-4">
-          <div className="min-w-0">
-            <p className="mb-1.5 text-[11.5px] font-semibold tracking-[0.14em] text-[#F06078] uppercase">
-              Collection
-            </p>
-            <h1 className="font-display text-[clamp(1.7rem,2.7vw,2.25rem)] leading-[1.06] font-bold tracking-[-0.03em] text-[#FCFCFC]">
-              {pageTitle}
-            </h1>
-            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#9696a4] tabular-nums">
-              {sourceFilter === 'albums' ? (
+          <div className="flex min-w-0 items-center gap-4">
+            {isAlbumsView ? (
+              <span
+                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#0e4f42] to-[#0a2420] ring-1 ring-white/[0.08] shadow-lg sm:flex"
+                aria-hidden="true"
+              >
+                <Disc3 className="h-7 w-7 text-[#4ade80]" />
+              </span>
+            ) : !isSecondaryFilter && activeTab === 'liked' ? (
+              <span
+                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#D01840] via-[#8E2468] to-[#4636B8] ring-1 ring-white/[0.08] shadow-lg sm:flex"
+                aria-hidden="true"
+              >
+                <Heart className="h-7 w-7 fill-[#FCFCFC] text-[#FCFCFC]" />
+              </span>
+            ) : !isSecondaryFilter && activeTab === 'offline' ? (
+              <span
+                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#0f5b66] via-[#0b3e4f] to-[#082230] ring-1 ring-white/[0.08] shadow-lg sm:flex"
+                aria-hidden="true"
+              >
+                <Download className="h-7 w-7 text-[#5eead4]" />
+              </span>
+            ) : null}
+            <div className="min-w-0">
+              <p
+                className={`mb-1 text-[11.5px] font-semibold tracking-[0.14em] uppercase ${
+                  isAlbumsView
+                    ? 'text-[#4ade80]'
+                    : !isSecondaryFilter && activeTab === 'offline'
+                    ? 'text-[#5eead4]'
+                    : 'text-[#F06078]'
+                }`}
+              >
+                {pageEyebrow}
+              </p>
+              <h1 className="font-display text-[clamp(1.7rem,2.7vw,2.25rem)] leading-[1.06] font-bold tracking-[-0.03em] text-[#FCFCFC]">
+                {pageTitle}
+              </h1>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13.5px] text-[#9696a4] tabular-nums">
+              {isAlbumsView ? (
                 <>
                   <span className="whitespace-nowrap">{localAlbums.length} library albums</span>
                   {mbResults.length > 0 && (
@@ -391,16 +488,24 @@ export function LibraryView({
                     </>
                   )}
                 </>
+              ) : activeTab === 'unmatched' && !isSecondaryFilter ? (
+                <>
+                  <span className="whitespace-nowrap">
+                    {filteredTracks.length} {filteredTracks.length === 1 ? 'track' : 'tracks'} waiting for a playable match
+                  </span>
+                </>
               ) : (
                 <>
                   <span className="whitespace-nowrap">
                     {filteredTracks.length} {filteredTracks.length === 1 ? 'track' : 'tracks'}
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="whitespace-nowrap">{playableFiltered.length} playable</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="whitespace-nowrap">{formatTotalDuration(filteredTracks)}</span>
-                  {sourceFilter === 'offline' && savedOfflineBytes > 0 && (
+                  {filteredTracks.length > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="whitespace-nowrap">{formatTotalDuration(filteredTracks)}</span>
+                    </>
+                  )}
+                  {activeTab === 'offline' && !isSecondaryFilter && savedOfflineBytes > 0 && (
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="whitespace-nowrap text-[#70d69c]">
@@ -408,64 +513,81 @@ export function LibraryView({
                       </span>
                     </>
                   )}
-                  {isProviderFiltered && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="whitespace-nowrap text-[#F06078]">
-                        {PROVIDER_SHORT_LABELS[sourceFilter] ?? sourceFilter}
-                      </span>
-                    </>
-                  )}
                 </>
               )}
             </p>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onOpenAddLocal}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#d4d4de] backdrop-blur-md transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Add Files</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenPasteSpotifyLink}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#d4d4de] backdrop-blur-md transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <Link2 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-              <span>Paste Link</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenImportCsv}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#d4d4de] backdrop-blur-md transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
-            >
-              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Import CSV</span>
-            </button>
-
-            {sourceFilter === 'offline' && onClearOfflineTracks && savedOfflineTracks.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Compact Add / Import Menu */}
+            <div className="relative" ref={importMenuRef}>
               <button
                 type="button"
-                onClick={onClearOfflineTracks}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840]/15 px-3.5 text-[12.5px] font-medium text-[#ff7b89] transition-colors hover:bg-[#D01840]/30 hover:text-[#FCFCFC] whitespace-nowrap"
+                onClick={() => setImportMenuOpen((o) => !o)}
+                aria-haspopup="menu"
+                aria-expanded={importMenuOpen}
+                className="inline-flex h-9.5 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#E0E0E8] backdrop-blur-md transition-colors hover:bg-white/[0.13] hover:text-[#FCFCFC] whitespace-nowrap"
               >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Remove All ({savedOfflineTracks.length})</span>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add Music</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-[#8a8a98] transition-transform ${importMenuOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
-            )}
 
-            {sourceFilter !== 'albums' && (
+              {importMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Add or import music"
+                  className="absolute top-11 right-0 z-30 w-[212px] rounded-xl border border-white/[0.08] bg-[#121218] p-1.5 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85)]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setImportMenuOpen(false);
+                      onOpenAddLocal();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#E0E0E8] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                  >
+                    <FolderPlus className="h-4 w-4 text-[#9a9aa8]" aria-hidden="true" />
+                    <span>Add Local Files</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setImportMenuOpen(false);
+                      onOpenPasteSpotifyLink();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#E0E0E8] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                  >
+                    <Link2 className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+                    <span>Paste Spotify Link</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setImportMenuOpen(false);
+                      onOpenImportCsv();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#E0E0E8] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                  >
+                    <FileUp className="h-4 w-4 text-[#9a9aa8]" aria-hidden="true" />
+                    <span>Import Exportify CSV</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!isAlbumsView && playableFiltered.length > 0 && (
               <button
                 type="button"
                 onClick={() => playableFiltered[0] && onPlayTrack(playableFiltered[0], playableFiltered)}
-                disabled={playableFiltered.length === 0}
-                className="vesper-crimson-glow ml-1 inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-all hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 disabled:shadow-none whitespace-nowrap"
+                className="vesper-crimson-glow inline-flex h-9.5 shrink-0 items-center gap-2 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-all hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
               >
                 <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                 <span>Play All</span>
@@ -475,179 +597,102 @@ export function LibraryView({
         </div>
       </header>
 
-      {/* Clean Single-Row Underline Tabs */}
-      <div className="border-b border-white/[0.07]">
-        <div
-          className="no-scrollbar flex items-center gap-6 overflow-x-auto"
-          role="tablist"
-          aria-label="Library sections"
-        >
-          {primaryTabs.map((tab) => {
-            const active = activePrimaryTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onSourceFilterChange(tab.targetFilter)}
-                className={`group relative flex shrink-0 items-center gap-2 pb-3 text-[13.5px] font-medium transition-colors whitespace-nowrap ${
-                  active ? 'text-[#FCFCFC]' : 'text-[#8e8e98] hover:text-[#FCFCFC]'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span
-                  className={`font-mono text-[11.5px] tabular-nums ${
-                    active
-                      ? tab.accent
-                        ? 'text-[#F85038]'
-                        : 'text-[#F06078]'
-                      : tab.accent
-                      ? 'text-[#F85038]/80'
-                      : 'text-[#666670] group-hover:text-[#9898a2]'
-                  }`}
-                >
-                  {tab.count}
-                </span>
-                {active && (
-                  <span
-                    className={`absolute right-0 bottom-[-1px] left-0 h-[2px] rounded-full ${
-                      tab.accent ? 'bg-[#F85038]' : 'bg-[#D01840]'
-                    }`}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      {/* Unified Search + Action Row */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="relative w-full sm:max-w-[340px]">
+            <label htmlFor="library-filter-input" className="sr-only">
+              Filter library
+            </label>
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3.5 h-3.5 w-3.5 -translate-y-1/2 text-[#707070]"
+              aria-hidden="true"
+            />
+            <input
+              id="library-filter-input"
+              type="search"
+              value={localFilter}
+              onChange={(e) => setLocalFilter(e.target.value)}
+              placeholder={
+                isAlbumsView
+                  ? 'Filter your albums...'
+                  : activeTab === 'recent'
+                  ? 'Filter recent history...'
+                  : activeTab === 'liked'
+                  ? 'Filter liked songs...'
+                  : activeTab === 'offline'
+                  ? 'Filter offline music...'
+                  : 'Filter unmatched tracks...'
+              }
+              className="h-9 w-full rounded-full border border-white/[0.07] bg-white/[0.045] pr-3 pl-9 text-[12.5px] text-[#FCFCFC] placeholder-[#707078] transition-colors focus:border-[#D01840]/60 focus:bg-white/[0.07] focus:outline-none"
+            />
+          </div>
 
-      {/* Unified Filter & Control Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="relative min-w-[200px] max-w-[360px] flex-1">
-          <label htmlFor="library-filter-input" className="sr-only">
-            Filter library
-          </label>
-          <Search
-            className="pointer-events-none absolute top-1/2 left-3.5 h-3.5 w-3.5 -translate-y-1/2 text-[#707070]"
-            aria-hidden="true"
-          />
-          <input
-            id="library-filter-input"
-            type="search"
-            value={localFilter}
-            onChange={(e) => setLocalFilter(e.target.value)}
-            placeholder={sourceFilter === 'albums' ? 'Filter your albums...' : 'Filter tracks, artists, albums...'}
-            className="h-9 w-full rounded-full border border-white/[0.07] bg-white/[0.045] pr-3 pl-9 text-[12.5px] text-[#FCFCFC] placeholder-[#707078] transition-colors focus:border-[#D01840]/60 focus:bg-white/[0.07] focus:outline-none"
-          />
-        </div>
-
-        {sourceFilter !== 'albums' && (
-          <div className="flex items-center gap-2">
-            {/* Compact Source Dropdown (replaces 10-pill clutter) */}
-            {activePrimaryTab === 'tracks' && (
-              <div className="relative flex items-center gap-1" ref={sourceMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setSourceMenuOpen((o) => !o)}
-                  aria-haspopup="listbox"
-                  aria-expanded={sourceMenuOpen}
-                  className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
-                    isProviderFiltered
-                      ? 'border-[#D01840]/50 bg-[#24161b] text-[#FCFCFC]'
-                      : 'border-white/[0.07] bg-white/[0.045] text-[#C8C8D2] hover:border-white/[0.14] hover:bg-white/[0.08] hover:text-[#FCFCFC]'
-                  }`}
-                >
-                  <SlidersHorizontal
-                    className={`h-3.5 w-3.5 ${isProviderFiltered ? 'text-[#F06078]' : 'text-[#808088]'}`}
-                    aria-hidden="true"
-                  />
-                  <span>{PROVIDER_SHORT_LABELS[sourceFilter] ?? 'All sources'}</span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 text-[#707070] transition-transform ${sourceMenuOpen ? 'rotate-180' : ''}`}
-                    aria-hidden="true"
-                  />
-                </button>
-
-                {isProviderFiltered && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSourceFilterChange('all');
-                      setSourceMenuOpen(false);
-                    }}
-                    title="Clear source filter"
-                    aria-label="Clear source filter"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/[0.07] bg-white/[0.045] text-[#9e9ea8] transition-colors hover:border-white/[0.14] hover:bg-white/[0.09] hover:text-[#FCFCFC]"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-
-                {sourceMenuOpen && (
-                  <div
-                    role="listbox"
-                    aria-label="Filter by source"
-                    className="absolute top-11 right-0 z-30 w-[210px] rounded-xl border border-white/[0.08] bg-[#111116] p-1.5 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85)]"
-                  >
-                    {PROVIDER_OPTIONS.map((opt) => {
-                      const selected = sourceFilter === opt.id;
-                      const count = counts[opt.id];
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          onClick={() => {
-                            onSourceFilterChange(opt.id);
-                            setSourceMenuOpen(false);
-                          }}
-                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors ${
-                            selected
-                              ? 'bg-[#24161b] font-medium text-[#FCFCFC]'
-                              : 'text-[#B8B8C0] hover:bg-[#1c1c23] hover:text-[#FCFCFC]'
-                          }`}
-                        >
-                          <span className="w-3.5 shrink-0">
-                            {selected && <Check className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />}
-                          </span>
-                          <span className="truncate">{opt.label}</span>
-                          <span
-                            className={`ml-auto font-mono text-[11px] tabular-nums ${
-                              selected ? 'text-[#F06078]' : 'text-[#666670]'
-                            }`}
-                          >
-                            {count}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
+          {isSecondaryFilter && (
             <button
               type="button"
-              onClick={() => onSmartShufflePlay(playableFiltered)}
-              disabled={playableFiltered.length < 2}
-              aria-label="Smart shuffle filtered tracks"
-              title="Smart Shuffle"
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.07] bg-white/[0.045] px-3.5 text-[12.5px] font-medium text-[#C8C8D2] transition-colors hover:border-white/[0.14] hover:bg-white/[0.09] hover:text-[#F06078] disabled:opacity-35 whitespace-nowrap"
+              onClick={() => onSourceFilterChange('offline')}
+              className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.06] px-3 text-[12px] font-medium text-[#E0E0E8] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Shuffle</span>
+              <span>{SECONDARY_FILTER_LABELS[sourceFilter] ?? sourceFilter}</span>
+              <X className="h-3 w-3 text-[#9a9aa8]" aria-hidden="true" />
             </button>
+          )}
+        </div>
+
+        {!isAlbumsView && (
+          <div className="flex flex-wrap items-center gap-2">
+            {activeTab === 'unmatched' && !isSecondaryFilter && unmatchedTracks.length > 0 && onAutoMatchAll && (
+              <button
+                type="button"
+                disabled={matchingBusy}
+                onClick={onAutoMatchAll}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-3.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-60 whitespace-nowrap"
+              >
+                {matchingBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {matchingBusy
+                    ? `Matching ${autoMatchProgress?.done ?? 0}/${autoMatchProgress?.total ?? unmatchedTracks.length}…`
+                    : 'Auto-Match All'}
+                </span>
+              </button>
+            )}
+
+            {playableFiltered.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => onSmartShufflePlay(playableFiltered)}
+                aria-label="Smart shuffle tracks"
+                title="Smart Shuffle"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.07] bg-white/[0.045] px-3.5 text-[12.5px] font-medium text-[#C8C8D2] transition-colors hover:border-white/[0.14] hover:bg-white/[0.09] hover:text-[#F06078] whitespace-nowrap"
+              >
+                <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Shuffle</span>
+              </button>
+            )}
+
+            {clearAllConfig && (
+              <button
+                type="button"
+                onClick={clearAllConfig.onClick}
+                aria-label={clearAllConfig.ariaLabel}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840]/12 px-3.5 text-[12.5px] font-medium text-[#ff7b89] transition-colors hover:bg-[#D01840]/26 hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{clearAllConfig.label}</span>
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Albums View (Library + Online MusicBrainz / Cover Art Archive) */}
-      {sourceFilter === 'albums' ? (
+      {/* Albums View (reachable directly from Sidebar's Albums shortcut) */}
+      {isAlbumsView ? (
         <div className="space-y-8">
-          {/* MusicBrainz Online Album Search (unboxed canvas strip) */}
           <section className="border-b border-white/[0.06] pb-7">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
@@ -688,11 +733,11 @@ export function LibraryView({
               <div className="mt-5">
                 {mbLoading ? (
                   <p className="py-6 text-center text-[13px] text-[#707070]">
-                    Querying MusicBrainz (rate-limited at ~1 req/sec)...
+                    Querying MusicBrainz...
                   </p>
                 ) : mbResults.length === 0 ? (
                   <p className="py-6 text-center text-[13px] text-[#707070]">
-                    No online albums returned. You may be offline or try a different search term.
+                    No online albums returned. Try a different search term.
                   </p>
                 ) : (
                   <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
@@ -747,7 +792,6 @@ export function LibraryView({
             )}
           </section>
 
-          {/* Local / Library Albums Grid */}
           <section>
             <h2 className="mb-4 font-display text-[19px] font-semibold text-[#FCFCFC]">
               In Your Library
@@ -810,89 +854,43 @@ export function LibraryView({
           </section>
         </div>
       ) : (
-        <>
-          {/* Unmatched Action Bar with One-Click Auto-Match All */}
-          {sourceFilter === 'unmatched' && filteredTracks.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-4 text-[12.5px] text-[#B8B8C0]">
-              <span>
-                Automatically find playable matches for all unmatched tracks, or link/open them individually below.
-              </span>
-              <div className="flex items-center gap-3">
-                <span className="shrink-0 font-mono text-[11.5px] text-[#F85038] tabular-nums">
-                  {filteredTracks.length} pending
-                </span>
-                {onAutoMatchAll && (
-                  <button
-                    type="button"
-                    disabled={matchingBusy}
-                    onClick={onAutoMatchAll}
-                    className="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-60 whitespace-nowrap"
-                  >
-                    {matchingBusy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    <span>
-                      {matchingBusy
-                        ? `Matching ${autoMatchProgress?.done ?? 0}/${autoMatchProgress?.total ?? filteredTracks.length}…`
-                        : 'Auto-Match All'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Track Table */}
-          <TrackTable
-            tracks={filteredTracks}
-            currentTrackId={currentTrackId}
-            isPlaying={isPlaying}
-            likedTrackIds={likedTrackIds}
-            playlists={playlists}
-            sortField={sourceFilter === 'recent' ? undefined : sortField}
-            sortDir={sortDir}
-            onSort={sourceFilter === 'recent' ? undefined : handleSort}
-            onPlayTrack={onPlayTrack}
-            onTogglePlay={onTogglePlay}
-            onToggleLike={onToggleLike}
-            onPlayNext={onPlayNext}
-            onAddToPlaylist={onAddToPlaylist}
-            onOpenSpotify={onOpenSpotify}
-            onLinkTrack={onLinkTrack}
-            onSaveTrackOffline={onSaveTrackOffline}
-            onRemoveOfflineTrack={onRemoveOfflineTrack}
-            onDownloadTrackFile={onDownloadTrackFile}
-            downloadingTrackId={downloadingTrackId}
-            onOpenArtist={onOpenArtist}
-            onOpenAlbum={onOpenAlbumForTrack}
-            directOfflineRemove={sourceFilter === 'offline'}
-            emptyMessage={
-              sourceFilter === 'recent'
-                ? 'Nothing played yet. Play any track to build your listening history.'
-                : sourceFilter === 'offline'
-                ? 'No saved offline songs yet. Click the download icon on any Audius, Jamendo, Archive, ccMixter, or local track to save it for offline playback.'
-                : sourceFilter === 'unmatched'
-                ? 'No unmatched imported tracks. Everything is playable inside Vesper.'
-                : sourceFilter === 'youtube'
-                ? 'No YouTube tracks loaded yet. Search mainstream songs in the top bar or Explore to play full songs live.'
-                : sourceFilter === 'deezer'
-                ? 'No Deezer previews loaded yet. Search any artist or album to discover covers and 30s previews.'
-                : sourceFilter === 'jamendo'
-                ? 'No Jamendo tracks loaded yet. Search Jamendo in Explore to stream Creative Commons releases.'
-                : sourceFilter === 'openverse'
-                ? 'No Openverse tracks loaded yet. Search any mood or genre in Search to discover Creative Commons music.'
-                : sourceFilter === 'ccmixter'
-                ? 'No ccMixter tracks loaded yet. Search any genre like electronic, jazz, or lofi to stream full CC MP3s.'
-                : sourceFilter === 'archive'
-                ? 'No Internet Archive tracks loaded yet. Search live recordings in Explore or import a Spotify link.'
-                : sourceFilter === 'liked'
-                ? 'No favorite tracks yet. Click the heart on any track to save it here.'
-                : 'No tracks match your current filter.'
-            }
-          />
-        </>
+        <TrackTable
+          tracks={filteredTracks}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
+          likedTrackIds={likedTrackIds}
+          playlists={playlists}
+          sortField={activeTab === 'recent' && !isSecondaryFilter ? undefined : sortField}
+          sortDir={sortDir}
+          onSort={activeTab === 'recent' && !isSecondaryFilter ? undefined : handleSort}
+          onPlayTrack={onPlayTrack}
+          onTogglePlay={onTogglePlay}
+          onToggleLike={onToggleLike}
+          onPlayNext={onPlayNext}
+          onAddToPlaylist={onAddToPlaylist}
+          onOpenSpotify={onOpenSpotify}
+          onLinkTrack={onLinkTrack}
+          onSaveTrackOffline={onSaveTrackOffline}
+          onRemoveOfflineTrack={onRemoveOfflineTrack}
+          onDownloadTrackFile={onDownloadTrackFile}
+          downloadingTrackId={downloadingTrackId}
+          onOpenArtist={onOpenArtist}
+          onOpenAlbum={onOpenAlbumForTrack}
+          directOfflineRemove={activeTab === 'offline' && !isSecondaryFilter}
+          onDirectRemoveTrack={directRemoveConfig.handler}
+          directRemoveLabel={directRemoveConfig.label}
+          emptyMessage={
+            isSecondaryFilter
+              ? 'No tracks match your current filter.'
+              : activeTab === 'recent'
+              ? 'No recently played songs yet. Play any track to start your listening history.'
+              : activeTab === 'liked'
+              ? 'No liked songs yet. Tap the heart on any song to save it here.'
+              : activeTab === 'offline'
+              ? 'No offline songs saved yet. Save tracks or download a playlist for offline listening.'
+              : 'All caught up — no unmatched tracks right now.'
+          }
+        />
       )}
     </div>
   );

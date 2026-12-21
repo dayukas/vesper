@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Disc3,
+  Download,
   FileUp,
   Heart,
-  Home,
-  Library,
   Link2,
   Maximize2,
   Minimize2,
@@ -17,7 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import type { NavRoute, Playlist, Track } from '../types/music';
-import { getPlaylistOfflineSummary, type PlaylistDownloadProgress } from '../utils/offline';
+import { buildLibraryAlbums } from '../services/musicService';
+import {
+  formatBytes,
+  getPlaylistOfflineSummary,
+  isTrackAvailableOffline,
+  type PlaylistDownloadProgress,
+} from '../utils/offline';
 import { Artwork } from './Artwork';
 
 const SIDEBAR_STORAGE_KEY = 'vesper_sidebar_state_v1';
@@ -151,25 +156,28 @@ export function Sidebar({
     });
   };
 
-  const trackById = new Map(tracks.map((t) => [t.id, t]));
+  const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
+  const offlineCount = useMemo(
+    () => tracks.filter((t) => isTrackAvailableOffline(t)).length,
+    [tracks]
+  );
+  const offlineBytes = useMemo(
+    () => tracks.reduce((sum, t) => sum + (t.offlineCached ? t.offlineSizeBytes ?? 0 : 0), 0),
+    [tracks]
+  );
+  const albumCount = useMemo(() => buildLibraryAlbums(tracks).length, [tracks]);
+
   const isFavoritesActive = route.view === 'library' && route.sourceFilter === 'liked';
+  const isOfflineActive = route.view === 'library' && route.sourceFilter === 'offline';
   const isAlbumsActive = route.view === 'library' && route.sourceFilter === 'albums';
-  const isLibraryActive = route.view === 'library' && !isFavoritesActive && !isAlbumsActive;
 
   const navItems: Array<{
     key: string;
     label: string;
-    icon: typeof Home;
+    icon: typeof Compass;
     active: boolean;
     onClick: () => void;
   }> = [
-    {
-      key: 'home',
-      label: 'Home',
-      icon: Home,
-      active: route.view === 'home',
-      onClick: () => onNavigate({ view: 'home' }),
-    },
     {
       key: 'explore',
       label: 'Explore',
@@ -177,15 +185,9 @@ export function Sidebar({
       active: route.view === 'explore',
       onClick: () => onNavigate({ view: 'explore' }),
     },
-    {
-      key: 'library',
-      label: 'Library',
-      icon: Library,
-      active: isLibraryActive,
-      onClick: () => onNavigate({ view: 'library', sourceFilter: 'all' }),
-    },
   ];
 
+  const showPinnedCollections = libraryChip === 'all' || libraryChip === 'playlists';
   const showAlbums = libraryChip === 'all' || libraryChip === 'albums';
   const showPlaylists = libraryChip === 'all' || libraryChip === 'playlists';
 
@@ -271,8 +273,8 @@ export function Sidebar({
                   collapsed ? 'justify-center px-0' : 'gap-3 px-3'
                 } ${
                   item.active
-                    ? 'bg-white/[0.065] text-[#FCFCFC]'
-                    : 'text-[#9A9AA6] hover:bg-white/[0.035] hover:text-[#FCFCFC]'
+                    ? 'bg-white/[0.07] text-[#FCFCFC]'
+                    : 'text-[#9A9AA6] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
                 }`}
               >
                 {item.active && (
@@ -293,7 +295,7 @@ export function Sidebar({
           })}
         </nav>
 
-        <div className="mx-2 my-3 border-t border-white/[0.055]" aria-hidden="true" />
+        <div className="mx-2 my-3 border-t border-white/[0.06]" aria-hidden="true" />
       </div>
 
       {/* Your Library Section (Spotify-style collapsible/expandable rail) */}
@@ -354,7 +356,7 @@ export function Sidebar({
                   onClick={toggleWide}
                   title={isWide ? 'Shrink Library' : 'Expand Library'}
                   aria-label={isWide ? 'Shrink Library width' : 'Expand Library width'}
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                  className="hidden h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC] md:flex"
                 >
                   {isWide ? (
                     <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -409,46 +411,92 @@ export function Sidebar({
           }`}
           aria-label="Playlists"
         >
-          {/* Pinned Favorites Tile */}
-          <button
-            type="button"
-            onClick={() => onNavigate({ view: 'library', sourceFilter: 'liked' })}
-            aria-current={isFavoritesActive ? 'page' : undefined}
-            title={`Favorites · ${likedCount} songs`}
-            aria-label={`Favorites ${likedCount}`}
-            className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
-              collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
-            } ${
-              isFavoritesActive
-                ? 'bg-white/[0.08] text-[#FCFCFC]'
-                : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
-            }`}
-          >
-            {isFavoritesActive && !collapsed && (
-              <span
-                aria-hidden="true"
-                className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
-              />
-            )}
-            <span
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#D01840] via-[#8E2468] to-[#4636B8] shadow-inner ${
-                isFavoritesActive ? 'ring-2 ring-[#F06078]/60' : 'ring-1 ring-white/[0.06]'
+          {/* Pinned Liked Songs Tile */}
+          {showPinnedCollections && (
+            <button
+              type="button"
+              onClick={() => onNavigate({ view: 'library', sourceFilter: 'liked' })}
+              aria-current={isFavoritesActive ? 'page' : undefined}
+              title={`Liked Songs · ${likedCount} ${likedCount === 1 ? 'song' : 'songs'}`}
+              aria-label={`Liked Songs ${likedCount}`}
+              className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
+                collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
+              } ${
+                isFavoritesActive
+                  ? 'bg-white/[0.08] text-[#FCFCFC]'
+                  : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
               }`}
-              aria-hidden="true"
             >
-              <Heart className="h-5 w-5 fill-[#FCFCFC] text-[#FCFCFC]" />
-            </span>
-            {!collapsed && (
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
-                  Liked Songs
-                </p>
-                <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#80808c] tabular-nums">
-                  Playlist · {likedCount} {likedCount === 1 ? 'song' : 'songs'}
-                </p>
-              </div>
-            )}
-          </button>
+              {isFavoritesActive && !collapsed && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+                />
+              )}
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#D01840] via-[#8E1B42] to-[#2e0917] shadow-inner ${
+                  isFavoritesActive ? 'ring-2 ring-[#F06078]/65' : 'ring-1 ring-white/[0.06]'
+                }`}
+                aria-hidden="true"
+              >
+                <Heart className="h-[19px] w-[19px] fill-[#FCFCFC] text-[#FCFCFC]" />
+              </span>
+              {!collapsed && (
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
+                    Liked Songs
+                  </p>
+                  <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
+                    {likedCount} {likedCount === 1 ? 'song' : 'songs'}
+                  </p>
+                </div>
+              )}
+            </button>
+          )}
+
+          {/* Pinned Offline Tile */}
+          {showPinnedCollections && (
+            <button
+              type="button"
+              onClick={() => onNavigate({ view: 'library', sourceFilter: 'offline' })}
+              aria-current={isOfflineActive ? 'page' : undefined}
+              title={`Offline · ${offlineCount} ${offlineCount === 1 ? 'song' : 'songs'}`}
+              aria-label={`Offline ${offlineCount}`}
+              className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
+                collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
+              } ${
+                isOfflineActive
+                  ? 'bg-white/[0.08] text-[#FCFCFC]'
+                  : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
+              }`}
+            >
+              {isOfflineActive && !collapsed && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#2dd4bf]"
+                />
+              )}
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0f5b66] via-[#0b3e4f] to-[#082230] shadow-inner ${
+                  isOfflineActive ? 'ring-2 ring-[#5eead4]/65' : 'ring-1 ring-white/[0.06]'
+                }`}
+                aria-hidden="true"
+              >
+                <Download className="h-[19px] w-[19px] text-[#5eead4]" />
+              </span>
+              {!collapsed && (
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
+                    Offline
+                  </p>
+                  <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
+                    {offlineCount} {offlineCount === 1 ? 'song' : 'songs'}
+                    {offlineBytes > 0 ? ` · ${formatBytes(offlineBytes)}` : ''}
+                  </p>
+                </div>
+              )}
+            </button>
+          )}
 
           {/* Pinned Albums Tile */}
           {showAlbums && (
@@ -456,7 +504,7 @@ export function Sidebar({
               type="button"
               onClick={() => onNavigate({ view: 'library', sourceFilter: 'albums' })}
               aria-current={isAlbumsActive ? 'page' : undefined}
-              title="Albums"
+              title={`Albums · ${albumCount} ${albumCount === 1 ? 'album' : 'albums'}`}
               aria-label="Albums"
               className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
                 collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
@@ -469,24 +517,24 @@ export function Sidebar({
               {isAlbumsActive && !collapsed && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+                  className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#4ade80]"
                 />
               )}
               <span
                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0e4f42] to-[#0a2420] ${
-                  isAlbumsActive ? 'ring-2 ring-[#F06078]/60' : 'ring-1 ring-white/[0.06]'
+                  isAlbumsActive ? 'ring-2 ring-[#4ade80]/60' : 'ring-1 ring-white/[0.06]'
                 }`}
                 aria-hidden="true"
               >
-                <Disc3 className="h-5 w-5 text-[#4ade80]" />
+                <Disc3 className="h-[19px] w-[19px] text-[#4ade80]" />
               </span>
               {!collapsed && (
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
                     Albums
                   </p>
-                  <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#80808c]">
-                    Saved collection
+                  <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
+                    {albumCount} {albumCount === 1 ? 'album' : 'albums'}
                   </p>
                 </div>
               )}
@@ -651,7 +699,7 @@ export function Sidebar({
       </div>
 
       {/* Bottom Anchored Actions */}
-      <div className={`shrink-0 space-y-2 border-t border-white/[0.055] ${collapsed ? 'p-2' : 'p-2.5'}`}>
+      <div className={`shrink-0 space-y-1.5 border-t border-white/[0.06] ${collapsed ? 'p-2' : 'p-2.5'}`}>
         <button
           type="button"
           onClick={() => onNavigate({ view: 'settings' })}
@@ -659,11 +707,11 @@ export function Sidebar({
           title="Settings"
           aria-label="Settings"
           className={`relative flex w-full items-center rounded-lg py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
-            collapsed ? 'justify-center px-0' : 'gap-2.5 px-3'
+            collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
           } ${
             route.view === 'settings'
-              ? 'bg-white/[0.065] text-[#FCFCFC]'
-              : 'text-[#9A9AA6] hover:bg-white/[0.035] hover:text-[#FCFCFC]'
+              ? 'bg-white/[0.07] text-[#FCFCFC]'
+              : 'text-[#8e8e9a] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
           }`}
         >
           {route.view === 'settings' && !collapsed && (
@@ -685,7 +733,7 @@ export function Sidebar({
             onClick={onOpenPasteSpotifyLink}
             title="Paste a public Spotify link"
             aria-label="Paste Spotify link"
-            className="flex h-9 w-full items-center justify-center rounded-lg bg-white/[0.05] text-[#F06078] transition-colors hover:bg-white/[0.1]"
+            className="flex h-8.5 w-full items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.03] text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
           >
             <Link2 className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -695,9 +743,9 @@ export function Sidebar({
               type="button"
               onClick={onOpenPasteSpotifyLink}
               title="Paste a public Spotify link"
-              className="flex h-8 items-center justify-center gap-1.5 rounded-lg bg-white/[0.05] px-2 text-[11.5px] font-medium text-[#E0E0E8] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] whitespace-nowrap"
+              className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.025] px-2 text-[11.5px] font-medium text-[#a4a4b2] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <Link2 className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+              <Link2 className="h-3.5 w-3.5 shrink-0 text-[#7c7c88]" aria-hidden="true" />
               <span>Paste Link</span>
             </button>
 
@@ -705,9 +753,9 @@ export function Sidebar({
               type="button"
               onClick={onOpenImportCsv}
               title="Import Exportify CSV"
-              className="flex h-8 items-center justify-center gap-1.5 rounded-lg bg-white/[0.04] px-2 text-[11.5px] font-medium text-[#B8B8C4] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap"
+              className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.025] px-2 text-[11.5px] font-medium text-[#a4a4b2] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-[#FCFCFC] whitespace-nowrap"
             >
-              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#9c9ca8]" aria-hidden="true" />
+              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#7c7c88]" aria-hidden="true" />
               <span>Import CSV</span>
             </button>
           </div>

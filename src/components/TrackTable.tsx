@@ -51,6 +51,8 @@ interface TrackTableProps {
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
   directOfflineRemove?: boolean;
+  onDirectRemoveTrack?: (trackId: string) => void;
+  directRemoveLabel?: string;
   emptyMessage?: string;
 }
 
@@ -81,6 +83,8 @@ export function TrackTable({
   onDownloadTrackFile,
   downloadingTrackId = null,
   directOfflineRemove = false,
+  onDirectRemoveTrack,
+  directRemoveLabel = 'Remove',
   emptyMessage = 'No tracks match your current filter.',
 }: TrackTableProps) {
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
@@ -124,7 +128,7 @@ export function TrackTable({
   };
 
   const gridColsClass =
-    'grid-cols-[28px_minmax(0,1fr)_44px_82px] @xl:grid-cols-[28px_minmax(0,1fr)_96px_48px_136px] @4xl:grid-cols-[32px_minmax(0,2.2fr)_minmax(0,1fr)_104px_52px_156px]';
+    'grid-cols-[28px_minmax(0,1fr)_40px_96px] @xl:grid-cols-[28px_minmax(0,1fr)_116px_46px_144px] @4xl:grid-cols-[32px_minmax(0,2.2fr)_minmax(0,1fr)_116px_50px_174px]';
 
   return (
     <div className="@container w-full" role="table" aria-label="Track list">
@@ -403,13 +407,24 @@ export function TrackTable({
                       <button
                         type="button"
                         onClick={() => onOpenSpotify(track)}
-                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] @4xl:px-2.5 whitespace-nowrap"
+                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[#28282C] bg-[#18181d] px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/60 hover:bg-[#242428] @4xl:px-2 whitespace-nowrap"
                         aria-label={`Open ${track.title} in Spotify`}
                         title="Open in Spotify"
                       >
                         <ExternalLink className="h-3 w-3 shrink-0 text-[#F85038]" aria-hidden="true" />
                         <span className="hidden @4xl:inline">Spotify</span>
                       </button>
+                      {onDirectRemoveTrack && (
+                        <button
+                          type="button"
+                          onClick={() => onDirectRemoveTrack(track.id)}
+                          title={directRemoveLabel}
+                          aria-label={`${directRemoveLabel}: ${track.title}`}
+                          className="rounded-full p-1.5 text-[#858592] transition-colors hover:bg-[#F85038]/15 hover:text-[#F85038]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                     </>
                   ) : (
                     <>
@@ -466,7 +481,7 @@ export function TrackTable({
                         </>
                       ) : (
                         hasDownloadHandlers && (
-                          <div className="relative">
+                          <div className={`relative ${onDirectRemoveTrack ? 'hidden @xl:block' : ''}`}>
                             <button
                               type="button"
                               onClick={() => {
@@ -629,6 +644,17 @@ export function TrackTable({
                           </div>
                         )}
                       </div>
+                      {onDirectRemoveTrack && !(directOfflineRemove && track.offlineCached && onRemoveOfflineTrack) && (
+                        <button
+                          type="button"
+                          onClick={() => onDirectRemoveTrack(track.id)}
+                          title={directRemoveLabel}
+                          aria-label={`${directRemoveLabel}: ${track.title}`}
+                          className="rounded-full p-1.5 text-[#858592] opacity-85 transition-colors @xl:opacity-60 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#F85038]/15 hover:text-[#F85038]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                     </>
                   )}
                 </div>

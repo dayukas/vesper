@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Flame,
+  Heart,
+  ListPlus,
   Loader2,
   Pause,
   Play,
@@ -27,15 +29,12 @@ import { TrackTable } from './TrackTable';
 
 type ExploreTab = 'for-you' | 'charts' | 'moods' | 'releases';
 
-const MOOD_CARD_GRADIENTS = [
-  'from-[#6e1233] to-[#1a0d16]',
-  'from-[#233247] to-[#0f131b]',
-  'from-[#5a1a4e] to-[#150d1a]',
-  'from-[#4f1d28] to-[#150f14]',
-  'from-[#1a3c3c] to-[#0d1416]',
-  'from-[#4b2d18] to-[#14100d]',
-  'from-[#3d212e] to-[#140e12]',
-  'from-[#6b2020] to-[#170f10]',
+const MOOD_CARD_STYLES: Array<{ gradient: string; glow: string }> = [
+  { gradient: 'from-[#6e1233] via-[#3d0d22] to-[#160b12]', glow: 'rgba(240, 96, 120, 0.28)' },
+  { gradient: 'from-[#1f3a54] via-[#132234] to-[#0b1017]', glow: 'rgba(110, 175, 255, 0.22)' },
+  { gradient: 'from-[#531a52] via-[#2e1032] to-[#120b15]', glow: 'rgba(205, 118, 255, 0.22)' },
+  { gradient: 'from-[#5a241b] via-[#321411] to-[#140d0c]', glow: 'rgba(255, 138, 86, 0.24)' },
+  { gradient: 'from-[#14443f] via-[#0e2826] to-[#0a1313]', glow: 'rgba(112, 214, 156, 0.22)' },
 ];
 
 interface ExploreViewProps {
@@ -255,6 +254,20 @@ export function ExploreView({
     return ranked.slice(0, 24);
   }, [tracks, selectedMood, tasteProfile, likedTrackIds, recentIds, playCounts]);
 
+  const moodCounts = useMemo(() => {
+    const map: Record<MoodId, number> = {
+      all: 0,
+      focus: 0,
+      'late-night': 0,
+      energy: 0,
+      chill: 0,
+    };
+    for (const m of MOOD_TABS) {
+      map[m.id] = filterTracksByMood(tracks, m.id).length;
+    }
+    return map;
+  }, [tracks]);
+
   const tabs: Array<{ id: ExploreTab; label: string }> = [
     { id: 'for-you', label: 'For You' },
     { id: 'charts', label: 'Charts' },
@@ -400,7 +413,7 @@ export function ExploreView({
       {/* Single Underline Tab Bar */}
       <nav
         aria-label="Explore sections"
-        className="flex items-center gap-7 overflow-x-auto border-b border-white/[0.06]"
+        className="no-scrollbar flex items-center gap-7 overflow-x-auto border-b border-white/[0.06]"
       >
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
@@ -491,7 +504,7 @@ export function ExploreView({
                         ? onTogglePlay()
                         : onPlayTrack(topForYou, forYouTracks, 'Matched To Your Taste')
                     }
-                    className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                    className="vesper-crimson-glow inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
                   >
                     {currentTrackId === topForYou.id && isPlaying ? (
                       <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -500,7 +513,27 @@ export function ExploreView({
                     )}
                     <span>{currentTrackId === topForYou.id && isPlaying ? 'Pause' : 'Play Now'}</span>
                   </button>
-                  <span className="font-mono text-[11.5px] text-[#70707c] tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(topForYou.id)}
+                    aria-label={likedTrackIds.has(topForYou.id) ? `Unlike ${topForYou.title}` : `Like ${topForYou.title}`}
+                    aria-pressed={likedTrackIds.has(topForYou.id)}
+                    className={`flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.07] transition-colors hover:bg-white/[0.14] ${
+                      likedTrackIds.has(topForYou.id) ? 'text-[#F06078]' : 'text-[#C8C8D4] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    <Heart className={`h-4 w-4 ${likedTrackIds.has(topForYou.id) ? 'fill-current' : ''}`} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPlayNext(topForYou.id)}
+                    aria-label={`Play ${topForYou.title} next`}
+                    title="Play next"
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.07] text-[#C8C8D4] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC]"
+                  >
+                    <ListPlus className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <span className="ml-1 font-mono text-[12px] text-[#70707c] tabular-nums">
                     {topForYou.isPreview ? '0:30' : formatTime(topForYou.durationSec)}
                   </span>
                 </div>
@@ -508,15 +541,10 @@ export function ExploreView({
             </div>
           )}
 
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 id="for-you-heading" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
-                Matched To Your Taste
-              </h2>
-              <p className="mt-0.5 text-[13px] text-[#858590]">
-                {tasteProfile.summaryLabel}
-              </p>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="for-you-heading" className="font-display text-[20px] font-semibold text-[#FCFCFC]">
+              Matched To Your Taste
+            </h2>
             {tasteLoading && (
               <span className="inline-flex items-center gap-1.5 text-[12px] text-[#9b9ba6]">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
@@ -530,16 +558,20 @@ export function ExploreView({
               Play, like, or import a few songs and Vesper will tailor this feed to your taste.
             </p>
           ) : forYouTracks.length === 1 ? null : (
-            <div className="space-y-0.5">
+            <div className="divide-y divide-white/[0.035]">
               {forYouTracks.slice(1).map((track, idx) => {
                 const rank = idx + 2;
                 const isCurrent = track.id === currentTrackId;
                 const liked = likedTrackIds.has(track.id);
-                const reason = tasteProfile.hasSignal ? getTasteMatchReason(track, tasteProfile) : '';
+                const displayTitle = formatDisplayTitle(track.title, track.artist);
+                const displayArtist = formatDisplayArtist(track.artist);
+                const rawReason = tasteProfile.hasSignal ? getTasteMatchReason(track, tasteProfile) : '';
+                const reason =
+                  rawReason && normalizeText(rawReason) !== normalizeText(displayArtist) ? rawReason : '';
                 return (
                   <div
                     key={track.id}
-                    className={`group relative flex items-center gap-3.5 rounded-lg px-3 py-2 transition-colors ${
+                    className={`group relative flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors sm:gap-3.5 sm:px-3 ${
                       isCurrent ? 'bg-[#1d1217]' : 'hover:bg-white/[0.04]'
                     }`}
                   >
@@ -550,9 +582,7 @@ export function ExploreView({
                         else onPlayTrack(track, forYouTracks, 'Matched To Your Taste');
                       }}
                       aria-label={
-                        isCurrent && isPlaying
-                          ? `Pause ${formatDisplayTitle(track.title, track.artist)}`
-                          : `Play ${formatDisplayTitle(track.title, track.artist)}`
+                        isCurrent && isPlaying ? `Pause ${displayTitle}` : `Play ${displayTitle}`
                       }
                       className="absolute inset-0 z-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
                     />
@@ -562,7 +592,7 @@ export function ExploreView({
                     <div className="pointer-events-none relative z-10 h-11 w-11 shrink-0 overflow-hidden rounded-md">
                       <Artwork
                         artwork={track.artwork}
-                        alt={track.title}
+                        alt={displayTitle}
                         sizeClass="w-11 h-11"
                         roundedClass="rounded-md"
                       />
@@ -584,26 +614,47 @@ export function ExploreView({
                           isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                         }`}
                       >
-                        {track.title}
+                        {displayTitle}
                       </p>
                       <div className="flex items-center gap-1.5 truncate text-[12px] text-[#858590]">
                         <span className="pointer-events-auto relative z-20 truncate">
                           <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
                         </span>
-                        {reason && reason !== track.artist && (
+                        {reason && (
                           <>
-                            <span aria-hidden="true" className="text-[#565660]">·</span>
+                            <span aria-hidden="true" className="hidden text-[#565660] sm:inline">·</span>
                             <span className="hidden truncate text-[#6a6a76] sm:inline">{reason}</span>
                           </>
                         )}
                       </div>
                     </div>
-                    <span className="pointer-events-none relative z-10 w-11 text-right font-mono text-[12px] text-[#808088] tabular-nums">
+                    <div className="relative z-20 flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onToggleLike(track.id)}
+                        aria-label={liked ? `Unlike ${displayTitle}` : `Like ${displayTitle}`}
+                        aria-pressed={liked}
+                        className={`rounded-full p-1.5 transition-colors ${
+                          liked
+                            ? 'text-[#F06078]'
+                            : 'text-[#70707c] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#FCFCFC]'
+                        }`}
+                      >
+                        <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onPlayNext(track.id)}
+                        title="Play next"
+                        aria-label={`Play ${displayTitle} next`}
+                        className="hidden rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#FCFCFC] sm:inline-flex"
+                      >
+                        <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <span className="pointer-events-none relative z-10 w-10 text-right font-mono text-[12px] text-[#808088] tabular-nums">
                       {track.isPreview ? '0:30' : formatTime(track.durationSec)}
                     </span>
-                    {liked && (
-                      <span className="pointer-events-none relative z-10 h-1.5 w-1.5 shrink-0 rounded-full bg-[#F06078]" title="Liked" />
-                    )}
                   </div>
                 );
               })}
@@ -679,7 +730,7 @@ export function ExploreView({
                         ? onTogglePlay()
                         : onPlayTrack(topChart, rankedCharts, 'Top Charts')
                     }
-                    className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                    className="vesper-crimson-glow inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
                   >
                     {currentTrackId === topChart.id && isPlaying ? (
                       <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -687,6 +738,26 @@ export function ExploreView({
                       <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                     )}
                     <span>{currentTrackId === topChart.id && isPlaying ? 'Pause' : 'Play #1'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(topChart.id)}
+                    aria-label={likedTrackIds.has(topChart.id) ? `Unlike ${topChart.title}` : `Like ${topChart.title}`}
+                    aria-pressed={likedTrackIds.has(topChart.id)}
+                    className={`flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.07] transition-colors hover:bg-white/[0.14] ${
+                      likedTrackIds.has(topChart.id) ? 'text-[#F06078]' : 'text-[#C8C8D4] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    <Heart className={`h-4 w-4 ${likedTrackIds.has(topChart.id) ? 'fill-current' : ''}`} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPlayNext(topChart.id)}
+                    aria-label={`Play ${topChart.title} next`}
+                    title="Play next"
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.07] text-[#C8C8D4] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC]"
+                  >
+                    <ListPlus className="h-4 w-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -711,15 +782,16 @@ export function ExploreView({
                 No chart tracks available yet. Try Refresh or play from your library.
               </p>
             ) : rankedCharts.length <= 1 ? null : (
-              <div className="space-y-0.5">
+              <div className="divide-y divide-white/[0.035]">
                 {rankedCharts.slice(1).map((track, idx) => {
                   const rank = idx + 2;
                   const isCurrent = track.id === currentTrackId;
                   const liked = likedTrackIds.has(track.id);
+                  const displayTitle = formatDisplayTitle(track.title, track.artist);
                   return (
                     <div
                       key={track.id}
-                      className={`group relative flex items-center gap-3.5 rounded-lg px-3 py-2 transition-colors ${
+                      className={`group relative flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors sm:gap-3.5 sm:px-3 ${
                         isCurrent ? 'bg-[#1d1217]' : 'hover:bg-white/[0.04]'
                       }`}
                     >
@@ -730,14 +802,12 @@ export function ExploreView({
                           else onPlayTrack(track, rankedCharts, 'Top Charts');
                         }}
                         aria-label={
-                          isCurrent && isPlaying
-                            ? `Pause ${formatDisplayTitle(track.title, track.artist)}`
-                            : `Play ${formatDisplayTitle(track.title, track.artist)}`
+                          isCurrent && isPlaying ? `Pause ${displayTitle}` : `Play ${displayTitle}`
                         }
                         className="absolute inset-0 z-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
                       />
                       <span
-                        className={`pointer-events-none relative z-10 w-7 shrink-0 text-center font-mono text-[13px] font-semibold tabular-nums ${
+                        className={`pointer-events-none relative z-10 w-6 shrink-0 text-center font-mono text-[13px] font-semibold tabular-nums ${
                           rank <= 3 ? 'text-[#F06078]' : 'text-[#707078]'
                         }`}
                       >
@@ -747,7 +817,7 @@ export function ExploreView({
                       <div className="pointer-events-none relative z-10 h-11 w-11 shrink-0 overflow-hidden rounded-md">
                         <Artwork
                           artwork={track.artwork}
-                          alt={track.title}
+                          alt={displayTitle}
                           sizeClass="w-11 h-11"
                           roundedClass="rounded-md"
                         />
@@ -770,28 +840,49 @@ export function ExploreView({
                             isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                           }`}
                         >
-                          {track.title}
+                          {displayTitle}
                         </p>
                         <div className="pointer-events-auto relative z-20 truncate text-[12px] text-[#858590]">
                           <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
                         </div>
                       </div>
 
-                      <div className="pointer-events-none relative z-10 hidden items-center opacity-0 transition-opacity group-hover:opacity-100 sm:flex">
-                        <SourceTag source={track.source} playable={track.playable} className="mr-3 text-[11px]" />
+                      <div className="pointer-events-none relative z-10 hidden items-center opacity-0 transition-opacity group-hover:opacity-100 lg:flex">
+                        <SourceTag source={track.source} playable={track.playable} className="mr-2 text-[11px]" />
                       </div>
 
-                      <span className="pointer-events-none relative z-10 hidden w-16 text-right font-mono text-[11.5px] text-[#707078] tabular-nums md:inline">
+                      <div className="relative z-20 flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onToggleLike(track.id)}
+                          aria-label={liked ? `Unlike ${displayTitle}` : `Like ${displayTitle}`}
+                          aria-pressed={liked}
+                          className={`rounded-full p-1.5 transition-colors ${
+                            liked
+                              ? 'text-[#F06078]'
+                              : 'text-[#70707c] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#FCFCFC]'
+                          }`}
+                        >
+                          <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onPlayNext(track.id)}
+                          title="Play next"
+                          aria-label={`Play ${displayTitle} next`}
+                          className="hidden rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#FCFCFC] sm:inline-flex"
+                        >
+                          <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      <span className="pointer-events-none relative z-10 hidden w-14 text-right font-mono text-[11.5px] text-[#707078] tabular-nums md:inline">
                         {track.plays > 0 ? formatCount(track.plays) : ''}
                       </span>
 
-                      <span className="pointer-events-none relative z-10 w-11 text-right font-mono text-[12px] text-[#808088] tabular-nums">
+                      <span className="pointer-events-none relative z-10 w-10 text-right font-mono text-[12px] text-[#808088] tabular-nums">
                         {track.isPreview ? '0:30' : formatTime(track.durationSec)}
                       </span>
-
-                      {liked && (
-                        <span className="pointer-events-none relative z-10 h-1.5 w-1.5 shrink-0 rounded-full bg-[#F06078]" title="Liked" />
-                      )}
                     </div>
                   );
                 })}
@@ -804,7 +895,7 @@ export function ExploreView({
               <h2 id="charts-playlists-heading" className="mb-4 font-display text-[20px] font-semibold text-[#FCFCFC]">
                 Trending Playlists
               </h2>
-              <div className="grid grid-cols-2 gap-5 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
                 {chartPlaylists.slice(0, 4).map((pl) => {
                   const plTracks = pl.trackIds
                     .map((id) => tracks.find((t) => t.id === id))
@@ -866,21 +957,45 @@ export function ExploreView({
       {/* 2. MOODS TAB */}
       {activeTab === 'moods' && (
         <div className="space-y-7">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {MOOD_TABS.map((mood, idx) => {
               const active = selectedMood === mood.id;
+              const style = MOOD_CARD_STYLES[idx % MOOD_CARD_STYLES.length];
+              const count = moodCounts[mood.id] ?? 0;
               return (
                 <button
                   key={mood.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setSelectedMood(mood.id)}
-                  className={`relative flex h-[78px] items-end rounded-xl bg-gradient-to-br ${
-                    MOOD_CARD_GRADIENTS[idx % MOOD_CARD_GRADIENTS.length]
-                  } p-4 text-left transition-transform duration-150 hover:scale-[1.015] ${
-                    active ? 'ring-2 ring-[#F06078]/80' : ''
+                  className={`group relative flex h-[92px] flex-col justify-between overflow-hidden rounded-xl bg-gradient-to-br ${
+                    style.gradient
+                  } p-4 text-left ring-1 transition-all duration-150 hover:scale-[1.018] ${
+                    active
+                      ? 'ring-2 ring-[#F06078]/85 shadow-[0_14px_28px_-14px_rgba(208,24,64,0.55)]'
+                      : 'ring-white/[0.06] hover:ring-white/[0.16]'
                   }`}
                 >
-                  <span className="font-display text-[16px] font-bold tracking-tight text-[#FCFCFC]">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-6 -right-6 h-24 w-24 rounded-full blur-2xl transition-opacity duration-200 group-hover:opacity-100"
+                    style={{
+                      background: style.glow,
+                      opacity: active ? 1 : 0.65,
+                    }}
+                  />
+                  <span className="relative z-10 flex items-center justify-between">
+                    <span className="font-mono text-[11px] text-white/65 tabular-nums">
+                      {formatCount(count)} {count === 1 ? 'track' : 'tracks'}
+                    </span>
+                    {active && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-[#F06078]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                  <span className="relative z-10 font-display text-[17px] font-bold tracking-tight text-[#FCFCFC]">
                     {mood.label}
                   </span>
                 </button>
@@ -932,9 +1047,19 @@ export function ExploreView({
               <span>Loading new releases...</span>
             </div>
           ) : freshReleases.length === 0 ? (
-            <p className="py-14 text-center text-[13.5px] text-[#808088]">
-              No fresh releases loaded right now.
-            </p>
+            <div className="flex flex-col items-center gap-3 py-14 text-center">
+              <p className="text-[13.5px] text-[#808088]">
+                No fresh releases loaded right now.
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadFreshReleases()}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#E0E0E8] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Try Again</span>
+              </button>
+            </div>
           ) : (
             <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
               {freshReleases.map((alb) => (

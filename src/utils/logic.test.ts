@@ -40,6 +40,15 @@ import { parseLrcLyrics, pickBestLrcMatch } from '../services/lyricsService';
 import { getCacheShardBucket, formatCacheSize } from './cacheSharding';
 import { buildDailyMixes, filterTracksByMood } from './mixGenerator';
 import {
+  buildCuratedHomeShelves,
+  createSeededRandom,
+  enforceDiversityOrder,
+  getDailySeedKey,
+  getWeeklySeedKey,
+  mergeAndDiversifyMixTracks,
+  TARGET_MIX_TRACK_COUNT,
+} from './discoveryEngine';
+import {
   buildArtistMixSubtitle,
   buildLocalArtistMixSeed,
   buildTasteDiscoveryQueries,
@@ -156,6 +165,14 @@ import {
   shouldPlayOfflineBlob,
   usesExternalYouTubePlayer,
 } from './offline';
+import {
+  isSecondaryLibraryFilter,
+  LIBRARY_PRIMARY_TABS,
+  normalizeLibraryTab,
+  removeIdsFromTracksAndPlaylists,
+  removeTrackIdFromList,
+  restoreRemovedTracksAndPlaylists,
+} from './libraryManage';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -3133,6 +3150,239 @@ test('buildLocalArtistMixSeed builds mix tracks and related artists from playlis
   assert.ok(seed.relatedArtists.includes('Wham!'));
   assert.ok(seed.relatedArtists.includes('Ricky Rich'));
   assert.match(buildArtistMixSubtitle('Marwa Loud', seed.relatedArtists), /^With /);
+});
+
+test('libraryManage normalizes removed Tracks tab to Recent while keeping Albums and primary tabs', () => {
+  assert.deepEqual([...LIBRARY_PRIMARY_TABS], ['recent', 'liked', 'offline', 'unmatched']);
+  assert.equal(normalizeLibraryTab(undefined), 'recent');
+  assert.equal(normalizeLibraryTab('all'), 'recent');
+  assert.equal(normalizeLibraryTab('recent'), 'recent');
+  assert.equal(normalizeLibraryTab('liked'), 'liked');
+  assert.equal(normalizeLibraryTab('offline'), 'offline');
+  assert.equal(normalizeLibraryTab('unmatched'), 'unmatched');
+  assert.equal(normalizeLibraryTab('albums'), 'albums');
+  assert.equal(isSecondaryLibraryFilter('local'), true);
+  assert.equal(isSecondaryLibraryFilter('youtube'), true);
+  assert.equal(isSecondaryLibraryFilter('all'), false);
+  assert.equal(isSecondaryLibraryFilter('recent'), false);
+  assert.equal(isSecondaryLibraryFilter('albums'), false);
+});
+
+test('libraryManage removes single ID and cleanly strips & restores unmatched tracks across playlists', () => {
+  assert.deepEqual(removeTrackIdFromList(['a', 'b', 'c'], 'b'), ['a', 'c']);
+  const tracks: Track[] = [
+    makeTrack({ id: 'ok1', title: 'Playable', playable: true, source: 'youtube' }),
+    makeTrack({ id: 'um1', title: 'Missing A', playable: false, source: 'imported' }),
+    makeTrack({ id: 'um2', title: 'Missing B', playable: false, source: 'imported' }),
+  ];
+  const playlists = [
+    {
+      id: 'pl1',
+      name: 'Mix',
+      description: '',
+      trackIds: ['ok1', 'um1', 'um2'],
+      createdAt: '2026-12-20',
+      updatedAt: 'Today',
+      origin: 'spotify_link' as const,
+      artwork: { palette: ['#070709', '#242428', '#D01840'] as [string, string, string], motif: 'rings' as const },
+    },
+  ];
+  const removed = removeIdsFromTracksAndPlaylists(tracks, playlists, new Set(['um1', 'um2']));
+  assert.deepEqual(removed.tracks.map((t) => t.id), ['ok1']);
+  assert.deepEqual(removed.playlists[0].trackIds, ['ok1']);
+  assert.equal(removed.removedTracks.length, 2);
+
+  const restored = restoreRemovedTracksAndPlaylists(
+    removed.tracks,
+    removed.playlists,
+    removed.removedTracks,
+    removed.removedFromPlaylists
+  );
+  assert.equal(restored.tracks.length, 3);
+  assert.deepEqual(restored.playlists[0].trackIds, ['ok1', 'um1', 'um2']);
+});
+
+test('discoveryEngine produces deterministic daily and weekly seed keys and PRNG', () => {
+  const dayA = new Date(2026, 11, 21);
+  const dayB = new Date(2026, 11, 22);
+  assert.equal(getDailySeedKey(dayA), '2026-12-21');
+  assert.notEqual(getDailySeedKey(dayA), getDailySeedKey(dayB));
+  assert.match(getWeeklySeedKey(dayA), /^\d{4}-W\d{2}$/);
+  assert.equal(getWeeklySeedKey(new Date(2026, 11, 21)), getWeeklySeedKey(new Date(2026, 11, 23)));
+
+  const rng1 = createSeededRandom('seed-abc');
+  const rng2 = createSeededRandom('seed-abc');
+  assert.equal(rng1(), rng2());
+  assert.equal(rng1(), rng2());
+});
+
+test('enforceDiversityOrder deduplicates tracks and spaces same-artist tracks apart', () => {
+  const pool: Track[] = [
+    makeTrack({ id: 'a1', title: 'Track 1', artist: 'Alpha', playable: true, source: 'youtube', youtubeVideoId: 'yt1' }),
+    makeTrack({ id: 'a1-dup', title: 'Track 1', artist: 'Alpha', playable: true, source: 'youtube', youtubeVideoId: 'yt1d' }),
+    makeTrack({ id: 'a2', title: 'Track 2', artist: 'Alpha', playable: true, source: 'youtube', youtubeVideoId: 'yt2' }),
+    makeTrack({ id: 'a3', title: 'Track 3', artist: 'Alpha', playable: true, source: 'youtube', youtubeVideoId: 'yt3' }),
+    makeTrack({ id: 'b1', title: 'Track B', artist: 'Beta', playable: true, source: 'youtube', youtubeVideoId: 'yt4' }),
+    makeTrack({ id: 'c1', title: 'Track C', artist: 'Gamma', playable: true, source: 'youtube', youtubeVideoId: 'yt5' }),
+    makeTrack({ id: 'd1', title: 'Track D', artist: 'Delta', playable: true, source: 'youtube', youtubeVideoId: 'yt6' }),
+  ];
+
+  const ordered = enforceDiversityOrder(pool, { targetCount: 10, windowSize: 3, maxPerArtist: 1, seedKey: 'gap-test' });
+  assert.equal(ordered.filter((t) => t.title === 'Track 1').length, 1);
+  // Check adjacent tracks do not share the same primary artist when alternatives exist
+  for (let i = 1; i < Math.min(ordered.length, 4); i++) {
+    assert.notEqual(ordered[i].artist, ordered[i - 1].artist);
+  }
+});
+
+test('buildCuratedHomeShelves builds 8 Made For cards (Discover Weekly, Daily Mix 01..06, Release Radar), up to 18 Radio Stations with playlist co-occurrence peers, and 6 Top Mixes', () => {
+  const artists = [
+    'Stormy',
+    'The Weeknd',
+    'SZA',
+    'Tame Impala',
+    'Daft Punk',
+    'Frank Ocean',
+    'Billie Eilish',
+    'Drake',
+    'Shaw',
+    'ElGrandeToto',
+    'LXNGVX',
+    'Eternxlkz',
+    'Central Cee',
+    'Rosalía',
+  ];
+  const tracks: Track[] = [];
+  for (let i = 0; i < 84; i++) {
+    const artist = artists[i % artists.length];
+    tracks.push(
+      makeTrack({
+        id: `disc-${i}`,
+        title: `Song ${i}`,
+        artist,
+        genre: i % 2 === 0 ? 'Hip-Hop' : 'Synthwave',
+        energy: (i % 10) / 10,
+        year: i >= 70 ? 2026 : 2021 + (i % 4),
+        playable: true,
+        source: 'youtube',
+        youtubeVideoId: `vid-${i}`,
+        durationSec: 190 + (i % 40),
+      })
+    );
+  }
+  const playlists = [
+    {
+      id: 'pl-casa',
+      name: 'Casa Nights',
+      description: '',
+      trackIds: ['disc-0', 'disc-8', 'disc-9'], // Stormy, Shaw, ElGrandeToto
+      createdAt: '2026-12-20',
+      updatedAt: 'Today',
+      origin: 'user' as const,
+      artwork: { palette: ['#070709', '#242428', '#D01840'] as [string, string, string], motif: 'rings' as const },
+    },
+    {
+      id: 'pl-phonk',
+      name: 'Phonk Drive',
+      description: '',
+      trackIds: ['disc-10', 'disc-11'], // LXNGVX, Eternxlkz
+      createdAt: '2026-12-20',
+      updatedAt: 'Today',
+      origin: 'user' as const,
+      artwork: { palette: ['#070709', '#242428', '#D01840'] as [string, string, string], motif: 'rings' as const },
+    },
+  ];
+  const likedIds = new Set(['disc-0', 'disc-1', 'disc-2']);
+  const recentIds = ['disc-3', 'disc-4'];
+  const playCounts: Record<string, number> = { 'disc-5': 8 };
+
+  const shelves = buildCuratedHomeShelves({
+    tracks,
+    playlists,
+    likedTrackIds: likedIds,
+    recentIds,
+    followedArtists: ['Stormy', 'The Weeknd'],
+    playCounts,
+    personalizedArtists: artists.slice(0, 6),
+    dateKey: '2026-12-21',
+    weekKey: '2026-W52',
+  });
+
+  // 8 Made For cards: Discover Weekly + Daily Mix 01..06 + Release Radar
+  assert.equal(shelves.madeFor.length, 8);
+  assert.equal(shelves.madeFor[0].kind, 'discover-weekly');
+  assert.equal(shelves.madeFor[0].title, 'Discover Weekly');
+  assert.deepEqual(
+    shelves.madeFor.slice(1, 7).map((m) => m.shortNumber),
+    ['01', '02', '03', '04', '05', '06']
+  );
+  const releaseRadar = shelves.madeFor[7];
+  assert.equal(releaseRadar.kind, 'release-radar');
+  assert.equal(releaseRadar.title, 'Release Radar');
+  assert.match(releaseRadar.subtitle, /latest music/i);
+  assert.ok(releaseRadar.tracks.length > 0);
+  // Release Radar should include 2026 releases
+  assert.ok(releaseRadar.tracks.some((t) => t.year === 2026));
+
+  // Up to 18 vibrant pastel Radio Stations
+  assert.ok(shelves.stations.length >= 12 && shelves.stations.length <= 18);
+  assert.ok(shelves.stations.every((s) => s.kind === 'radio-station'));
+
+  // Co-occurrence peers should appear on Stormy & LXNGVX stations (and exclude the lead artist itself)
+  const stormyStation = shelves.stations.find((s) => s.title === 'Stormy');
+  assert.ok(stormyStation);
+  assert.ok(stormyStation.featuredArtists.includes('Shaw') || stormyStation.featuredArtists.includes('ElGrandeToto'));
+  assert.equal(stormyStation.featuredArtists.includes('Stormy'), false);
+
+  const lxngvxStation = shelves.stations.find((s) => s.title === 'LXNGVX');
+  assert.ok(lxngvxStation);
+  assert.ok(lxngvxStation.featuredArtists.includes('Eternxlkz'));
+  assert.equal(lxngvxStation.featuredArtists.includes('LXNGVX'), false);
+
+  // Station caption triples must not all be identical
+  const distinctTriples = new Set(shelves.stations.map((s) => s.featuredArtists.join('|')));
+  assert.ok(distinctTriples.size >= 4);
+
+  assert.equal(shelves.topMixes.length, 6);
+  assert.ok(shelves.topMixes.every((m) => m.kind === 'top-mix'));
+
+  // Discover Weekly should exclude liked/recent/heavily played tracks when plenty of unseen tracks exist
+  const dwIds = new Set(shelves.madeFor[0].tracks.map((t) => t.id));
+  assert.equal(dwIds.has('disc-0'), false);
+  assert.equal(dwIds.has('disc-3'), false);
+  assert.equal(dwIds.has('disc-5'), false);
+  assert.ok(shelves.madeFor[0].tracks.length <= TARGET_MIX_TRACK_COUNT);
+
+  // Curated playlist themes should align with Vesper's crimson/rose/obsidian palette (no Spotify neon lime/cyan/indigo)
+  const offBrandColors = new Set(['#45e6dc', '#d9ff54', '#d7f763', '#84f0dc', '#8ec5ff', '#82f2a7', '#5046ff']);
+  for (const card of [...shelves.madeFor, ...shelves.stations, ...shelves.topMixes]) {
+    assert.equal(offBrandColors.has(card.accentColor.toLowerCase()), false);
+    assert.equal(offBrandColors.has(card.surfaceColor.toLowerCase()), false);
+  }
+});
+
+test('mergeAndDiversifyMixTracks caps at 50 and excludes blocked or excluded tracks', () => {
+  const incoming: Track[] = Array.from({ length: 70 }, (_, i) =>
+    makeTrack({
+      id: `m-${i}`,
+      title: `Unique Song ${i}`,
+      artist: i === 1 ? 'BlockedArtist' : `Artist ${i % 15}`,
+      playable: true,
+      source: 'youtube',
+      youtubeVideoId: `ytm-${i}`,
+    })
+  );
+  const merged = mergeAndDiversifyMixTracks(incoming.slice(0, 10), incoming.slice(10), {
+    targetCount: TARGET_MIX_TRACK_COUNT,
+    excludeIds: new Set(['m-0']),
+    blockedTrackIds: new Set(['m-2']),
+    blockedArtistKeys: new Set(['blockedartist']),
+    seedKey: 'merge-50',
+  });
+  assert.equal(merged.length, TARGET_MIX_TRACK_COUNT);
+  assert.equal(merged.some((t) => t.id === 'm-0'), false);
+  assert.equal(merged.some((t) => t.id === 'm-1'), false);
+  assert.equal(merged.some((t) => t.id === 'm-2'), false);
 });
 
 
