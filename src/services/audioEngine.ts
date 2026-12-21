@@ -1,5 +1,5 @@
 import type { EQSettings, LoudnessMode, Track } from '../types/music';
-import { sweepValueToFilter } from '../utils/labsMixer';
+import { resolveWebAudioStreamUrl, sweepValueToFilter } from '../utils/labsMixer';
 
 export const LOUDNESS_GAIN_MULTIPLIER: Record<LoudnessMode, number> = {
   off: 1.0,
@@ -8,22 +8,33 @@ export const LOUDNESS_GAIN_MULTIPLIER: Record<LoudnessMode, number> = {
   loud: 1.0, // -11 LUFS with limiter engaged
 };
 
+interface AudioSlot {
+  audio: HTMLAudioElement;
+  source: MediaElementAudioSourceNode | null;
+  gain: GainNode | null;
+  url: string | null;
+}
+
 /**
- * Decoupled audio engine abstraction.
- * Routes real HTMLAudioElement streams (local blobs, Audius 320kbps MP3, Jamendo,
- * Radio Browser, iTunes 30s previews) through a real-time 3-band Web Audio EQ chain.
- * Never silently replaces a real stream URL with fake synth beeps on error — it retries
- * without CORS first (for radio servers omitting CORS headers) and notifies the UI if unreachable.
+ * Dual-slot Web Audio engine with genuine gapless prefetching & overlapping crossfades.
+ * Two Web Audio-connected HTMLAudioElements (Slot A / Slot B) alternate so the next
+ * queued song pre-buffers straight into the idle deck and crossfades with sample-accurate
+ * linear/equal-power gain ramps — zero silent gaps or click pops between tracks.
  */
 class VesperAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private htmlGain: GainNode | null = null;
   private bassFilter: BiquadFilterNode | null = null;
   private midFilter: BiquadFilterNode | null = null;
   private trebleFilter: BiquadFilterNode | null = null;
   private lowPassFilter: BiquadFilterNode | null = null;
   private sweepFilter: BiquadFilterNode | null = null;
+  private widthSplitter: ChannelSplitterNode | null = null;
+  private widthMerger: ChannelMergerNode | null = null;
+  private widthMidL: GainNode | null = null;
+  private widthMidR: GainNode | null = null;
+  private widthSideGainL: GainNode | null = null;
+  private widthSideGainR: GainNode | null = null;
   private tapeDrive: WaveShaperNode | null = null;
   private delayNode: DelayNode | null = null;
   private delayFeedbackGain: GainNode | null = null;
@@ -33,9 +44,13 @@ class VesperAudioEngine {
   private wetGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private loudnessLimiter: DynamicsCompressorNode | null = null;
-  private mediaElementSource: MediaElementAudioSourceNode | null = null;
-  private htmlAudio: HTMLAudioElement | null = null;
+
+  private slots: [AudioSlot | null, AudioSlot | null] = [null, null];
+  private activeSlotIdx: 0 | 1 = 0;
+  private slotPauseTimer: number | null = null;
   private fallbackAudio: HTMLAudioElement | null = null;
+  private fallbackFadeRaf: number | null = null;
+
   private activeOscs: OscillatorNode[] = [];
   private chordTimer: number | null = null;
   private volume = 0.72;
@@ -56,11 +71,10 @@ class VesperAudioEngine {
   private delayTimeMs = 320;
   private delayFeedback = 0.36;
   private warmth = 0;
+  private stereoWidth = 1;
   private activeSourceUrl: string | null = null;
-  private prefetchAudio: HTMLAudioElement | null = null;
   private prefetchedUrl: string | null = null;
   private usingCorsBypass = false;
-  private fadeTimer: number | null = null;
   private errorHandler: ((message: string) => void) | null = null;
   private endedHandler: (() => void) | null = null;
 
@@ -106,6 +120,43 @@ class VesperAudioEngine {
       this.sweepFilter.frequency.value = 20000;
       this.sweepFilter.Q.value = 0.7;
 
+      // Mid-Side stereo width matrix (unity at stereoWidth = 1)
+      this.widthSplitter = this.ctx.createChannelSplitter(2);
+      this.widthMerger = this.ctx.createChannelMerger(2);
+      this.widthMidL = this.ctx.createGain();
+      this.widthMidR = this.ctx.createGain();
+      const invertRForSide = this.ctx.createGain();
+      invertRForSide.gain.value = -1;
+      const sideBus = this.ctx.createGain();
+      sideBus.gain.value = 0.5;
+      this.widthSideGainL = this.ctx.createGain();
+      this.widthSideGainR = this.ctx.createGain();
+      const midBus = this.ctx.createGain();
+      midBus.gain.value = 0.5;
+
+      this.widthMidL.gain.value = 1;
+      this.widthMidR.gain.value = 1;
+      this.widthSideGainL.gain.value = this.stereoWidth;
+      this.widthSideGainR.gain.value = -this.stereoWidth;
+
+      this.sweepFilter.connect(this.widthSplitter);
+      // Mid = 0.5 * (L + R)
+      this.widthSplitter.connect(this.widthMidL, 0);
+      this.widthSplitter.connect(this.widthMidR, 1);
+      this.widthMidL.connect(midBus);
+      this.widthMidR.connect(midBus);
+      midBus.connect(this.widthMerger, 0, 0);
+      midBus.connect(this.widthMerger, 0, 1);
+
+      // Side = 0.5 * width * (L - R)
+      this.widthSplitter.connect(sideBus, 0);
+      this.widthSplitter.connect(invertRForSide, 1);
+      invertRForSide.connect(sideBus);
+      sideBus.connect(this.widthSideGainL);
+      sideBus.connect(this.widthSideGainR);
+      this.widthSideGainL.connect(this.widthMerger, 0, 0);
+      this.widthSideGainR.connect(this.widthMerger, 0, 1);
+
       // Analog tape soft-saturation WaveShaper
       this.tapeDrive = this.ctx.createWaveShaper();
       this.tapeDrive.oversample = '2x';
@@ -142,9 +193,6 @@ class VesperAudioEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.getEffectiveGain() * 0.08;
 
-      this.htmlGain = this.ctx.createGain();
-      this.htmlGain.gain.value = this.muted ? 0 : this.getEffectiveGain();
-
       this.bassFilter.connect(this.midFilter);
       this.midFilter.connect(this.trebleFilter);
       this.trebleFilter.connect(this.tapeDrive);
@@ -152,12 +200,12 @@ class VesperAudioEngine {
       this.lowPassFilter.connect(this.sweepFilter);
 
       // Parallel dry + wet reverb + delay send feeding into loudness limiter -> analyser -> destination
-      this.sweepFilter.connect(this.dryGain);
+      this.widthMerger.connect(this.dryGain);
       this.dryGain.connect(this.loudnessLimiter);
-      this.sweepFilter.connect(this.convolver);
+      this.widthMerger.connect(this.convolver);
       this.convolver.connect(this.wetGain);
       this.wetGain.connect(this.loudnessLimiter);
-      this.sweepFilter.connect(this.delayNode);
+      this.widthMerger.connect(this.delayNode);
       this.delayWetGain.connect(this.loudnessLimiter);
 
       this.loudnessLimiter.connect(this.analyser);
@@ -173,33 +221,34 @@ class VesperAudioEngine {
     }
   }
 
-  private ensureCorsAudioConnected(): HTMLAudioElement | null {
+  private ensureSlot(idx: 0 | 1): AudioSlot | null {
     if (typeof window === 'undefined') return null;
     const ctx = this.ensureContext();
-    if (!this.htmlAudio) {
-      this.htmlAudio = new Audio();
-      this.htmlAudio.preload = 'auto';
-      this.htmlAudio.crossOrigin = 'anonymous';
-      this.htmlAudio.addEventListener('ended', () => {
-        if (!this.usingCorsBypass && !this.currentTrack?.isLive) {
+    let slot = this.slots[idx];
+    if (!slot) {
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.crossOrigin = 'anonymous';
+      audio.addEventListener('ended', () => {
+        if (this.activeSlotIdx === idx && !this.usingCorsBypass && !this.currentTrack?.isLive) {
           this.endedHandler?.();
         }
       });
+      slot = { audio, source: null, gain: null, url: null };
+      this.slots[idx] = slot;
     }
-    if (ctx && this.bassFilter && !this.mediaElementSource) {
+    if (ctx && this.bassFilter && !slot.source) {
       try {
-        this.mediaElementSource = ctx.createMediaElementSource(this.htmlAudio);
-        if (this.htmlGain) {
-          this.mediaElementSource.connect(this.htmlGain);
-          this.htmlGain.connect(this.bassFilter);
-        } else {
-          this.mediaElementSource.connect(this.bassFilter);
-        }
+        slot.gain = ctx.createGain();
+        slot.gain.gain.value = idx === this.activeSlotIdx && !this.muted ? this.getEffectiveGain() : 0;
+        slot.source = ctx.createMediaElementSource(slot.audio);
+        slot.source.connect(slot.gain);
+        slot.gain.connect(this.bassFilter);
       } catch {
         // Element may already be attached
       }
     }
-    return this.htmlAudio;
+    return slot;
   }
 
   private applyEq() {
@@ -227,11 +276,9 @@ class VesperAudioEngine {
       const channelData = impulse.getChannelData(ch);
       let seed = ch === 0 ? 1234567 : 7654321;
       for (let i = 0; i < length; i++) {
-        // Deterministic PRNG so reverb sounds identical and lush every session
         seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
         const white = (seed / 0xffffffff) * 2 - 1;
         const env = Math.pow(1 - i / length, decay);
-        // Gentle early fade-in prevents harsh initial transient
         const attack = Math.min(1, i / Math.max(1, rate * 0.018));
         channelData[i] = white * env * attack * 0.72;
       }
@@ -269,6 +316,11 @@ class VesperAudioEngine {
       this.sweepFilter.frequency.setTargetAtTime(f.frequency, now, 0.02);
       this.sweepFilter.Q.value = Math.abs(this.filterSweep) > 0.08 ? 1.5 : 0.7;
     }
+    if (this.widthSideGainL && this.widthSideGainR) {
+      const w = Math.max(0, Math.min(1.5, this.stereoWidth));
+      this.widthSideGainL.gain.setTargetAtTime(w, now, 0.02);
+      this.widthSideGainR.gain.setTargetAtTime(-w, now, 0.02);
+    }
     if (this.tapeDrive) {
       this.tapeDrive.curve = this.createWarmthCurve(this.warmth);
     }
@@ -282,7 +334,7 @@ class VesperAudioEngine {
       this.dryGain.gain.setTargetAtTime(1 - wet * 0.35, now, 0.02);
       this.wetGain.gain.setTargetAtTime(wet * 0.88, now, 0.02);
     }
-    const applyPitchFlag = (el: HTMLAudioElement | null) => {
+    const applyPitchFlag = (el: HTMLAudioElement | null | undefined) => {
       if (!el) return;
       const extended = el as HTMLAudioElement & {
         preservesPitch?: boolean;
@@ -297,7 +349,8 @@ class VesperAudioEngine {
         // Ignore unsupported browser flags
       }
     };
-    applyPitchFlag(this.htmlAudio);
+    applyPitchFlag(this.slots[0]?.audio);
+    applyPitchFlag(this.slots[1]?.audio);
     applyPitchFlag(this.fallbackAudio);
   }
 
@@ -308,11 +361,9 @@ class VesperAudioEngine {
   private applyLoudnessLimiter() {
     if (!this.loudnessLimiter) return;
     if (this.loudnessMode === 'loud') {
-      // Matches ITU-R BS.1770 Loud target limiter (-1 dB ceiling, 5ms attack, 100ms release)
       this.loudnessLimiter.threshold.value = -1;
       this.loudnessLimiter.ratio.value = 20;
     } else {
-      // Effectively bypassed when not in Loud mode
       this.loudnessLimiter.threshold.value = 0;
       this.loudnessLimiter.ratio.value = 1;
     }
@@ -382,53 +433,65 @@ class VesperAudioEngine {
     this.chordTimer = window.setInterval(playChord, 4200);
   }
 
-  private clearFadeTimer() {
-    if (this.fadeTimer !== null) {
-      window.clearInterval(this.fadeTimer);
-      this.fadeTimer = null;
+  private clearPendingSlotCleanup() {
+    if (this.slotPauseTimer !== null) {
+      window.clearTimeout(this.slotPauseTimer);
+      this.slotPauseTimer = null;
+    }
+    if (this.fallbackFadeRaf !== null) {
+      window.cancelAnimationFrame(this.fallbackFadeRaf);
+      this.fallbackFadeRaf = null;
     }
   }
 
-  private rampVolume(
-    targetEl: HTMLAudioElement | null,
-    targetVol: number,
-    durationSec: number,
-    isWebAudioRouted: boolean
-  ) {
-    this.clearFadeTimer();
-    const clampedTarget = this.muted ? 0 : Math.max(0, Math.min(1, targetVol));
-    const apply = (val: number) => {
-      if (isWebAudioRouted && this.htmlGain) {
-        this.htmlGain.gain.value = val;
-        if (targetEl) targetEl.volume = 1;
-      } else if (targetEl) {
-        targetEl.volume = val;
+  private rampGainNode(gainNode: GainNode | null, from: number, to: number, fadeSec: number) {
+    if (!gainNode || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    try {
+      gainNode.gain.cancelScheduledValues(now);
+      if (fadeSec <= 0.03) {
+        gainNode.gain.setValueAtTime(to, now);
+      } else {
+        gainNode.gain.setValueAtTime(from, now);
+        gainNode.gain.linearRampToValueAtTime(to, now + fadeSec);
       }
-    };
+    } catch {
+      gainNode.gain.value = to;
+    }
+  }
 
-    if (durationSec <= 0.1 || clampedTarget === 0) {
-      apply(clampedTarget);
+  private rampFallbackElement(el: HTMLAudioElement, targetVol: number, fadeSec: number) {
+    if (this.fallbackFadeRaf !== null) {
+      window.cancelAnimationFrame(this.fallbackFadeRaf);
+      this.fallbackFadeRaf = null;
+    }
+    const clampedTarget = this.muted ? 0 : Math.max(0, Math.min(1, targetVol));
+    if (fadeSec <= 0.05 || clampedTarget === 0) {
+      el.volume = clampedTarget;
       return;
     }
-
-    const steps = 10;
-    const stepMs = Math.max(30, Math.round((Math.min(durationSec, 2) * 1000) / steps));
-    let step = 0;
-    apply(0.04);
-    this.fadeTimer = window.setInterval(() => {
-      step++;
-      const nextVol = (step / steps) * clampedTarget;
-      apply(this.muted ? 0 : Math.min(clampedTarget, nextVol));
-      if (step >= steps) this.clearFadeTimer();
-    }, stepMs);
+    const durationMs = Math.min(fadeSec, 3) * 1000;
+    const start = performance.now();
+    el.volume = 0.01;
+    const step = (now: number) => {
+      const p = Math.min(1, (now - start) / durationMs);
+      el.volume = this.muted ? 0 : clampedTarget * p;
+      if (p < 1) {
+        this.fallbackFadeRaf = window.requestAnimationFrame(step);
+      } else {
+        this.fallbackFadeRaf = null;
+      }
+    };
+    this.fallbackFadeRaf = window.requestAnimationFrame(step);
   }
 
   private playWithoutCorsFallback(track: Track, mediaUrl: string, startSec: number) {
     if (!this.isPlaying || this.currentTrack?.id !== track.id) return;
     this.usingCorsBypass = true;
-    if (this.htmlAudio) {
-      this.htmlAudio.pause();
-    }
+    this.clearPendingSlotCleanup();
+    this.slots[0]?.audio.pause();
+    this.slots[1]?.audio.pause();
+
     if (!this.fallbackAudio) {
       this.fallbackAudio = new Audio();
       this.fallbackAudio.preload = 'auto';
@@ -450,7 +513,11 @@ class VesperAudioEngine {
         // Ignore until metadata arrives
       }
     }
-    this.rampVolume(this.fallbackAudio, this.getEffectiveGain(), track.isLive ? 0 : this.crossfadeSec, false);
+    this.rampFallbackElement(
+      this.fallbackAudio,
+      this.getEffectiveGain(),
+      track.isLive ? 0 : Math.min(this.crossfadeSec, 1.5)
+    );
     this.fallbackAudio.onerror = () => {
       if (this.isPlaying && this.currentTrack?.id === track.id) {
         this.errorHandler?.(`Couldn't stream "${track.title}". Skipping or try another source.`);
@@ -467,10 +534,17 @@ class VesperAudioEngine {
     });
   }
 
-  public play(track: Track, startSec = 0) {
+  public play(
+    track: Track,
+    startSec = 0,
+    options?: { crossfade?: boolean; crossfadeDurationSec?: number }
+  ) {
+    const prevTrack = this.currentTrack;
+    const wasPlaying = this.isPlaying;
     this.currentTrack = track;
     this.isPlaying = true;
-    const mediaUrl = track.blobUrl || track.streamUrl || null;
+    const rawMediaUrl = track.blobUrl || track.streamUrl || null;
+    const mediaUrl = rawMediaUrl ? resolveWebAudioStreamUrl(rawMediaUrl) : null;
 
     if (mediaUrl) {
       this.stopSynth();
@@ -484,37 +558,136 @@ class VesperAudioEngine {
         ctx.resume().catch(() => {});
       }
 
-      const audio = this.ensureCorsAudioConnected();
-      if (!audio) {
+      const curSlot = this.ensureSlot(this.activeSlotIdx);
+      const idleIdx: 0 | 1 = this.activeSlotIdx === 0 ? 1 : 0;
+
+      // Fast resume on same URL if already loaded in current slot
+      if (
+        curSlot &&
+        curSlot.url === mediaUrl &&
+        prevTrack?.id === track.id &&
+        startSec === 0
+      ) {
+        const effective = this.muted ? 0 : this.getEffectiveGain();
+        this.rampGainNode(curSlot.gain, effective, effective, 0.04);
+        curSlot.audio.playbackRate = this.playbackRate;
+        this.applyLabNodes();
+        curSlot.audio.play().catch(() => {});
+        return;
+      }
+
+      // Same URL seek / replay
+      if (curSlot && curSlot.url === mediaUrl && prevTrack?.id === track.id) {
+        curSlot.audio.playbackRate = this.playbackRate;
+        this.applyLabNodes();
+        if (!track.isLive && Number.isFinite(startSec) && startSec >= 0) {
+          try {
+            curSlot.audio.currentTime = startSec;
+          } catch {
+            // Ignore until metadata loads
+          }
+        }
+        const effective = this.muted ? 0 : this.getEffectiveGain();
+        this.rampGainNode(curSlot.gain, effective, effective, 0.05);
+        curSlot.audio.play().catch(() => {});
+        return;
+      }
+
+      // Alternate into the idle deck so prefetched tracks play with 0ms re-fetch and allow true overlapping crossfades
+      const nextSlot = this.ensureSlot(idleIdx);
+      if (!nextSlot || !curSlot) {
         this.playWithoutCorsFallback(track, mediaUrl, startSec);
         return;
       }
 
-      if (this.activeSourceUrl !== mediaUrl) {
-        this.activeSourceUrl = mediaUrl;
-        audio.src = mediaUrl;
+      this.clearPendingSlotCleanup();
+
+      const oldActiveIdx = this.activeSlotIdx;
+      const oldSlot = this.slots[oldActiveIdx];
+      this.activeSlotIdx = idleIdx;
+      this.activeSourceUrl = mediaUrl;
+      if (this.prefetchedUrl === mediaUrl) {
+        this.prefetchedUrl = null;
       }
-      audio.playbackRate = this.playbackRate;
+
+      if (nextSlot.url !== mediaUrl) {
+        nextSlot.url = mediaUrl;
+        nextSlot.audio.src = mediaUrl;
+      } else if (nextSlot.audio.currentTime > 0 && startSec === 0) {
+        try {
+          nextSlot.audio.currentTime = 0;
+        } catch {
+          // Ignore seek before metadata
+        }
+      }
+
+      nextSlot.audio.muted = false;
+      nextSlot.audio.volume = 1;
+      nextSlot.audio.playbackRate = this.playbackRate;
       this.applyLabNodes();
       if (!track.isLive && Number.isFinite(startSec) && startSec > 0) {
         try {
-          audio.currentTime = startSec;
+          nextSlot.audio.currentTime = startSec;
         } catch {
           // Will seek once metadata loads
         }
       }
 
-      const isRouted = Boolean(this.mediaElementSource && this.htmlGain);
-      this.rampVolume(audio, this.getEffectiveGain(), track.isLive ? 0 : this.crossfadeSec, isRouted);
+      const oldWasAudible = Boolean(
+        wasPlaying && oldSlot && !oldSlot.audio.paused && oldSlot.url && !track.isLive
+      );
+      const requestedFade =
+        typeof options?.crossfadeDurationSec === 'number'
+          ? options.crossfadeDurationSec
+          : this.crossfadeSec;
+      const fadeSec =
+        track.isLive
+          ? 0
+          : options?.crossfade && oldWasAudible
+          ? Math.max(0.5, Math.min(12, requestedFade))
+          : oldWasAudible
+          ? Math.min(0.25, Math.max(0.08, requestedFade * 0.25))
+          : 0.04;
 
-      audio.onerror = () => {
-        if (this.isPlaying && this.currentTrack?.id === track.id && !this.usingCorsBypass) {
+      const targetGain = this.muted ? 0 : this.getEffectiveGain();
+
+      if (oldWasAudible && oldSlot) {
+        const startOldGain = oldSlot.gain?.gain.value ?? targetGain;
+        this.rampGainNode(oldSlot.gain, startOldGain, 0, fadeSec);
+        this.slotPauseTimer = window.setTimeout(() => {
+          oldSlot.audio.pause();
+          this.slotPauseTimer = null;
+        }, Math.round((fadeSec + 0.08) * 1000));
+      } else if (oldSlot) {
+        oldSlot.audio.pause();
+        this.rampGainNode(oldSlot.gain, 0, 0, 0);
+      }
+
+      this.rampGainNode(
+        nextSlot.gain,
+        fadeSec > 0.1 ? 0.001 : targetGain,
+        targetGain,
+        fadeSec
+      );
+
+      nextSlot.audio.onerror = () => {
+        if (
+          this.isPlaying &&
+          this.currentTrack?.id === track.id &&
+          this.activeSlotIdx === idleIdx &&
+          !this.usingCorsBypass
+        ) {
           this.playWithoutCorsFallback(track, mediaUrl, startSec);
         }
       };
 
-      audio.play().catch((err) => {
-        if (this.isPlaying && this.currentTrack?.id === track.id && !this.usingCorsBypass) {
+      nextSlot.audio.play().catch((err) => {
+        if (
+          this.isPlaying &&
+          this.currentTrack?.id === track.id &&
+          this.activeSlotIdx === idleIdx &&
+          !this.usingCorsBypass
+        ) {
           if (err instanceof Error && err.name === 'NotAllowedError') {
             this.errorHandler?.('Browser blocked autoplay — press Play again.');
           } else {
@@ -528,17 +701,19 @@ class VesperAudioEngine {
     // Only local sample tracks with no audio file/stream fall back to the ambient synth preview
     this.activeSourceUrl = null;
     this.usingCorsBypass = false;
-    this.clearFadeTimer();
-    if (this.htmlAudio) this.htmlAudio.pause();
+    this.clearPendingSlotCleanup();
+    this.slots[0]?.audio.pause();
+    this.slots[1]?.audio.pause();
     if (this.fallbackAudio) this.fallbackAudio.pause();
     this.startSynthForTrack(track);
   }
 
   public pause() {
     this.isPlaying = false;
-    this.clearFadeTimer();
+    this.clearPendingSlotCleanup();
     this.stopSynth();
-    if (this.htmlAudio) this.htmlAudio.pause();
+    this.slots[0]?.audio.pause();
+    this.slots[1]?.audio.pause();
     if (this.fallbackAudio) this.fallbackAudio.pause();
   }
 
@@ -551,7 +726,9 @@ class VesperAudioEngine {
 
   public seek(sec: number) {
     if (!this.activeSourceUrl || this.currentTrack?.isLive) return;
-    const targetEl = this.usingCorsBypass ? this.fallbackAudio : this.htmlAudio;
+    const targetEl = this.usingCorsBypass
+      ? this.fallbackAudio
+      : this.slots[this.activeSlotIdx]?.audio;
     if (targetEl) {
       try {
         targetEl.currentTime = Math.max(0, sec);
@@ -564,7 +741,9 @@ class VesperAudioEngine {
   /** Returns the real HTMLAudioElement playback position when streaming a real track URL. */
   public getCurrentTime(): number | null {
     if (!this.activeSourceUrl || this.currentTrack?.isLive) return null;
-    const el = this.usingCorsBypass ? this.fallbackAudio : this.htmlAudio;
+    const el = this.usingCorsBypass
+      ? this.fallbackAudio
+      : this.slots[this.activeSlotIdx]?.audio;
     if (!el || !Number.isFinite(el.currentTime)) return null;
     return el.currentTime;
   }
@@ -573,23 +752,34 @@ class VesperAudioEngine {
     return Boolean(this.activeSourceUrl);
   }
 
+  public canSeamlessCrossfade(): boolean {
+    return Boolean(
+      this.activeSourceUrl &&
+        !this.usingCorsBypass &&
+        !this.currentTrack?.isLive &&
+        this.slots[this.activeSlotIdx]?.gain
+    );
+  }
+
   /**
-   * Warm the next queued track's HTTP stream ~15–20s before the current track finishes
-   * so advancing feels instant (mirrors the planned Rust byte-range prefetcher).
+   * Warm the next queued track directly inside the inactive audio slot (~20s before end)
+   * so advancing triggers zero HTTP/decode stall.
    */
   public prefetch(track: Track | null) {
     if (typeof window === 'undefined' || !track || track.isLive || !track.playable) return;
-    const mediaUrl = track.blobUrl || track.streamUrl || null;
+    const rawMediaUrl = track.blobUrl || track.streamUrl || null;
+    const mediaUrl = rawMediaUrl ? resolveWebAudioStreamUrl(rawMediaUrl) : null;
     if (!mediaUrl || mediaUrl === this.activeSourceUrl || mediaUrl === this.prefetchedUrl) return;
     try {
-      if (!this.prefetchAudio) {
-        this.prefetchAudio = new Audio();
-        this.prefetchAudio.preload = 'auto';
-        this.prefetchAudio.muted = true;
-      }
+      const idleIdx: 0 | 1 = this.activeSlotIdx === 0 ? 1 : 0;
+      const idleSlot = this.ensureSlot(idleIdx);
+      if (!idleSlot) return;
+      // Don't interrupt an active outgoing crossfade tail on the idle slot
+      if (!idleSlot.audio.paused && this.slotPauseTimer !== null) return;
       this.prefetchedUrl = mediaUrl;
-      this.prefetchAudio.src = mediaUrl;
-      this.prefetchAudio.load();
+      idleSlot.url = mediaUrl;
+      idleSlot.audio.src = mediaUrl;
+      idleSlot.audio.load();
     } catch {
       // Ignore prefetch errors silently
     }
@@ -605,12 +795,11 @@ class VesperAudioEngine {
     if (this.masterGain) {
       this.masterGain.gain.value = effective * 0.08;
     }
-    if (this.htmlGain) {
-      this.clearFadeTimer();
-      this.htmlGain.gain.value = effective;
+    const activeSlot = this.slots[this.activeSlotIdx];
+    if (activeSlot?.gain) {
+      this.rampGainNode(activeSlot.gain, activeSlot.gain.gain.value, effective, 0.02);
     }
     if (this.fallbackAudio) {
-      this.clearFadeTimer();
       this.fallbackAudio.volume = effective;
     }
   }
@@ -639,23 +828,24 @@ class VesperAudioEngine {
     this.crossfadeSec = Math.max(0, Math.min(12, sec));
   }
 
+  public getCrossfadeSec(): number {
+    return this.crossfadeSec;
+  }
+
   public setPlaybackRate(rate: number) {
     const clamped = Number.isFinite(rate) ? Math.max(0.5, Math.min(2, rate)) : 1;
     this.playbackRate = clamped;
-    if (this.htmlAudio) {
+    const apply = (el?: HTMLAudioElement | null) => {
+      if (!el) return;
       try {
-        this.htmlAudio.playbackRate = clamped;
+        el.playbackRate = clamped;
       } catch {
-        // Ignore if element rejects rate before metadata loads
+        // Ignore before metadata loads
       }
-    }
-    if (this.fallbackAudio) {
-      try {
-        this.fallbackAudio.playbackRate = clamped;
-      } catch {
-        // Ignore if element rejects rate before metadata loads
-      }
-    }
+    };
+    apply(this.slots[0]?.audio);
+    apply(this.slots[1]?.audio);
+    apply(this.fallbackAudio);
   }
 
   public getPlaybackRate(): number {
@@ -670,6 +860,7 @@ class VesperAudioEngine {
     delayTimeMs?: number;
     delayFeedback?: number;
     warmth?: number;
+    stereoWidth?: number;
     preservesPitch?: boolean;
   }) {
     if (typeof params.reverbMix === 'number' && Number.isFinite(params.reverbMix)) {
@@ -692,6 +883,9 @@ class VesperAudioEngine {
     }
     if (typeof params.warmth === 'number' && Number.isFinite(params.warmth)) {
       this.warmth = Math.max(0, Math.min(1, params.warmth));
+    }
+    if (typeof params.stereoWidth === 'number' && Number.isFinite(params.stereoWidth)) {
+      this.stereoWidth = Math.max(0, Math.min(1.5, params.stereoWidth));
     }
     if (typeof params.preservesPitch === 'boolean') {
       this.preservesPitch = params.preservesPitch;

@@ -91,7 +91,6 @@ interface HomeViewProps {
   onSmartShufflePlay: (contextTracks: Track[]) => void;
   onNavigate: (route: NavRoute) => void;
   onOpenSpotify: (track: Track) => void;
-  onOpenAlbumForTrack?: (track: Track) => void;
   effectiveOffline?: boolean;
   onNotifyOffline?: () => void;
   recentCollections?: RecentCollectionEntry[];
@@ -135,7 +134,6 @@ export function HomeView({
   onTogglePlay,
   onSmartShufflePlay,
   onNavigate,
-  onOpenAlbumForTrack,
   effectiveOffline = false,
   onNotifyOffline,
   recentCollections = [],
@@ -1225,22 +1223,6 @@ export function HomeView({
               </h1>
               <p className="mt-2 truncate text-[14.5px] text-[#B8B8C0]">
                 <ArtistLinks artist={heroTrack.artist} onOpenArtist={openArtist} />
-                {heroTrack.album && !/^youtube music$/i.test(heroTrack.album) ? (
-                  <>
-                    <span className="text-[#787884]"> · </span>
-                    {onOpenAlbumForTrack ? (
-                      <button
-                        type="button"
-                        onClick={() => onOpenAlbumForTrack(heroTrack)}
-                        className="text-[#9898a6] transition-colors hover:text-[#FCFCFC] hover:underline"
-                      >
-                        {heroTrack.album}
-                      </button>
-                    ) : (
-                      <span className="text-[#787884]">{heroTrack.album}</span>
-                    )}
-                  </>
-                ) : null}
               </p>
 
               <div className="mt-3.5 flex flex-wrap items-center gap-2">

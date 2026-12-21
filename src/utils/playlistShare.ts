@@ -398,3 +398,139 @@ export function materializeSharedPlaylist(
 
   return { playlist, newTracks };
 }
+
+export const SHARED_TRACK_QUERY_PARAM = 'sharedTrack';
+
+export interface SharedTrackPayload {
+  id: string;
+  createdAt: string;
+  sharedBy?: string;
+  track: SharedPlaylistTrack;
+}
+
+export function buildSharedTrackUrl(baseUrl: string, shareId: string): string {
+  const cleanId = shareId.trim();
+  try {
+    const parsed = new URL(baseUrl);
+    parsed.searchParams.set(SHARED_TRACK_QUERY_PARAM, cleanId);
+    parsed.searchParams.delete('party');
+    parsed.searchParams.delete(SHARED_PLAYLIST_QUERY_PARAM);
+    return parsed.toString();
+  } catch {
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${sep}${SHARED_TRACK_QUERY_PARAM}=${encodeURIComponent(cleanId)}`;
+  }
+}
+
+export function extractSharedTrackIdFromSearch(search: string): string | null {
+  try {
+    const params = new URLSearchParams(search);
+    const raw = params.get(SHARED_TRACK_QUERY_PARAM);
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    return SHARE_ID_REGEX.test(trimmed) ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractSharedTrackIdFromInput(rawInput: string): string | null {
+  if (typeof rawInput !== 'string') return null;
+  const trimmed = rawInput.trim();
+  if (!trimmed || trimmed.length > 600) return null;
+
+  if (trimmed.startsWith('?')) {
+    return extractSharedTrackIdFromSearch(trimmed);
+  }
+
+  try {
+    const candidate = trimmed.startsWith('/') ? `https://vesper.local${trimmed}` : trimmed;
+    const parsed = new URL(candidate);
+    const fromQuery = extractSharedTrackIdFromSearch(parsed.search);
+    if (fromQuery) return fromQuery;
+  } catch {
+    if (/^vt_[a-zA-Z0-9_-]{6,28}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+
+  return null;
+}
+
+export function sanitizeSharedTrackInput(
+  raw: unknown
+): Omit<SharedTrackPayload, 'id' | 'createdAt'> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const track = sanitizeSharedPlaylistTrack(obj.track);
+  if (!track) return null;
+  return {
+    sharedBy: sanitizeText(obj.sharedBy, 40) || undefined,
+    track,
+  };
+}
+
+export function sanitizeSharedTrackPayload(raw: unknown): SharedTrackPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  if (!SHARE_ID_REGEX.test(id)) return null;
+  const body = sanitizeSharedTrackInput(raw);
+  if (!body) return null;
+  const createdAt =
+    typeof obj.createdAt === 'string' && obj.createdAt.trim()
+      ? obj.createdAt.trim().slice(0, 40)
+      : new Date().toISOString();
+  return {
+    id,
+    createdAt,
+    ...body,
+  };
+}
+
+export function trackToShareRequest(
+  track: Track,
+  sharedBy?: string
+): Omit<SharedTrackPayload, 'id' | 'createdAt'> | null {
+  const sanitizedTrack = sanitizeSharedPlaylistTrack({
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    durationSec: track.durationSec,
+    source: track.source,
+    playable: track.playable,
+    youtubeVideoId: track.youtubeVideoId,
+    spotifyUri: track.spotifyUri,
+    isrc: track.isrc,
+    streamUrl: track.streamUrl,
+    isPreview: track.isPreview,
+    fullDurationSec: track.fullDurationSec,
+    formatLabel: track.formatLabel,
+    genre: track.genre,
+    year: track.year,
+    artworkUrl: track.artwork?.imageUrl,
+    palette: track.artwork?.palette,
+    motif: track.artwork?.motif,
+  });
+  if (!sanitizedTrack) return null;
+  return {
+    sharedBy: sanitizeText(sharedBy, 40) || undefined,
+    track: sanitizedTrack,
+  };
+}
+
+export function materializeSharedTrack(
+  shared: SharedTrackPayload,
+  existingTracks: Track[]
+): { track: Track; isNew: boolean } {
+  const existing = existingTracks.find((t) => t.id === shared.track.id);
+  if (existing && (existing.playable || !shared.track.playable)) {
+    return { track: existing, isNew: false };
+  }
+  return {
+    track: sharedTrackToTrack(shared.track),
+    isNew: !existing,
+  };
+}
+

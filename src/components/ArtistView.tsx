@@ -7,9 +7,10 @@ import {
   Pause,
   Play,
   Plus,
+  Share2,
   Shuffle,
 } from 'lucide-react';
-import type { AlbumSummary, ArtistProfile, Playlist, Track } from '../types/music';
+import type { ArtistProfile, Playlist, Track } from '../types/music';
 import { catalogSearchService } from '../services/catalogSearchService';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import { youtubeService } from '../services/youtubeService';
@@ -19,7 +20,6 @@ import { theAudioDbService } from '../services/theAudioDbService';
 import { formatTime, normalizeText } from '../utils/formatters';
 import {
   dedupeAndRankArtistTracks,
-  filterAndDedupeArtistAlbums,
   isAudioDbArtistMatch,
   matchesArtistName,
 } from '../utils/artistMatch';
@@ -28,16 +28,6 @@ import { ArtistLinks } from './ArtistLinks';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
 
 const FOLLOWED_ARTISTS_KEY = 'vesper_followed_artists_v1';
-
-type DiscographyFilter = 'popular' | 'albums' | 'singles';
-
-function classifyRelease(album: AlbumSummary): 'Album' | 'EP' | 'Single' {
-  const count = album.trackCount ?? 0;
-  if (count >= 7) return 'Album';
-  if (count >= 4) return 'EP';
-  if (count > 0) return 'Single';
-  return 'Album';
-}
 
 function readFollowedArtists(): Set<string> {
   try {
@@ -66,7 +56,6 @@ interface ArtistViewProps {
   currentTrackId: string | null;
   isPlaying: boolean;
   onBack: () => void;
-  onOpenAlbum: (album: AlbumSummary) => void;
   onOpenArtist?: (artistName: string) => void;
   onPlayTrack: (track: Track, contextTracks: Track[], contextLabel?: string) => void;
   onTogglePlay: () => void;
@@ -77,6 +66,7 @@ interface ArtistViewProps {
   onAddOnlineTracks: (newTracks: Track[]) => void;
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
+  onShareTrack?: (track: Track) => void;
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
@@ -90,7 +80,6 @@ export function ArtistView({
   currentTrackId,
   isPlaying,
   onBack,
-  onOpenAlbum,
   onOpenArtist,
   onPlayTrack,
   onTogglePlay,
@@ -100,18 +89,16 @@ export function ArtistView({
   onAddToPlaylist,
   onAddOnlineTracks,
   onOpenSpotify,
+  onShareTrack,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onDownloadTrackFile,
 }: ArtistViewProps) {
   const [artistTracks, setArtistTracks] = useState<Track[]>([]);
-  const [artistAlbums, setArtistAlbums] = useState<AlbumSummary[]>([]);
   const [artistProfile, setArtistProfile] = useState<ArtistProfile | null>(null);
   const [deezerPortrait, setDeezerPortrait] = useState<string | null>(null);
   const [bioExpanded, setBioExpanded] = useState(false);
   const [showAllTracks, setShowAllTracks] = useState(false);
-  const [showAllDiscography, setShowAllDiscography] = useState(false);
-  const [discographyFilter, setDiscographyFilter] = useState<DiscographyFilter>('popular');
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
   const [followedSet, setFollowedSet] = useState<Set<string>>(() => readFollowedArtists());
   const [loading, setLoading] = useState(true);
@@ -141,11 +128,8 @@ export function ArtistView({
     setArtistProfile(null);
     setDeezerPortrait(null);
     setArtistTracks(localMatches);
-    setArtistAlbums([]);
     setBioExpanded(false);
     setShowAllTracks(false);
-    setShowAllDiscography(false);
-    setDiscographyFilter('popular');
     setMenuTrackId(null);
 
     fetchArtistPortrait(artistName)
@@ -185,13 +169,7 @@ export function ArtistView({
         ];
 
         const strictTracks = dedupeAndRankArtistTracks(rawCombined, artistName);
-        const uniqueAlbums = filterAndDedupeArtistAlbums(
-          [...deezerRes.albums, ...itunesRes.albums],
-          artistName
-        );
-
         setArtistTracks(strictTracks);
-        setArtistAlbums(uniqueAlbums);
 
         const onlineNew = strictTracks.filter(
           (t) => t.source !== 'local' && t.source !== 'imported'
@@ -230,27 +208,9 @@ export function ArtistView({
     [artistTracks, likedTrackIds]
   );
 
-  const filteredDiscography = useMemo(() => {
-    if (discographyFilter === 'albums') {
-      return artistAlbums.filter((a) => classifyRelease(a) === 'Album');
-    }
-    if (discographyFilter === 'singles') {
-      return artistAlbums.filter((a) => {
-        const kind = classifyRelease(a);
-        return kind === 'Single' || kind === 'EP';
-      });
-    }
-    return artistAlbums;
-  }, [artistAlbums, discographyFilter]);
-
-  const visibleDiscography = showAllDiscography
-    ? filteredDiscography
-    : filteredDiscography.slice(0, 6);
-
   const heroArt =
     artistProfile?.thumbUrl ||
     deezerPortrait ||
-    artistAlbums[0]?.coverUrl ||
     artistTracks.find((t) => t.artwork.imageUrl)?.artwork.imageUrl;
   const heroBanner = artistProfile?.bannerUrl || artistProfile?.fanartUrl || heroArt;
   const heroActive = playableTracks.some((t) => t.id === currentTrackId) && isPlaying;
@@ -531,6 +491,18 @@ export function ArtistView({
 
                           {/* Hover Actions + Duration */}
                           <div className="relative flex items-center justify-end gap-2">
+                            {onShareTrack && (
+                              <button
+                                type="button"
+                                onClick={() => onShareTrack(track)}
+                                aria-label={`Share ${track.title}`}
+                                title="Share track"
+                                className="p-1 text-[#80808a] opacity-0 transition-opacity hover:text-[#F06078] group-hover:opacity-100 focus-visible:opacity-100"
+                              >
+                                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => onToggleLike(track.id)}
@@ -574,6 +546,19 @@ export function ArtistView({
                                   >
                                     Play next
                                   </button>
+                                  {onShareTrack && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onShareTrack(track);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#F06078] hover:bg-[#22222a]"
+                                    >
+                                      Share song
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     role="menuitem"
@@ -699,103 +684,7 @@ export function ArtistView({
               </section>
             )}
 
-            {/* Discography (Matching Spotify layout with filter tabs) */}
-            {artistAlbums.length > 0 && (
-              <section aria-labelledby="artist-discography">
-                <div className="mb-3.5 flex items-end justify-between">
-                  <h2 id="artist-discography" className="font-display text-[22px] font-bold tracking-tight text-[#FCFCFC]">
-                    Discography
-                  </h2>
-                  {filteredDiscography.length > 6 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllDiscography((prev) => !prev)}
-                      className="text-[12.5px] font-semibold text-[#9898a2] transition-colors hover:text-[#FCFCFC]"
-                    >
-                      {showAllDiscography ? 'Show less' : 'Show all'}
-                    </button>
-                  )}
-                </div>
-
-                <div className="mb-4 flex items-center gap-2" role="tablist" aria-label="Filter discography">
-                  {(
-                    [
-                      { id: 'popular', label: 'Popular releases' },
-                      { id: 'albums', label: 'Albums' },
-                      { id: 'singles', label: 'Singles and EPs' },
-                    ] as const
-                  ).map((tab) => {
-                    const active = discographyFilter === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => {
-                          setDiscographyFilter(tab.id);
-                          setShowAllDiscography(false);
-                        }}
-                        className={`rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
-                          active
-                            ? 'bg-[#FCFCFC] text-[#070709]'
-                            : 'bg-[#191920] text-[#D8D8E0] hover:bg-[#24242d]'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {visibleDiscography.length === 0 ? (
-                  <p className="py-6 text-[13px] text-[#7e7e88]">
-                    No releases in this category yet.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                    {visibleDiscography.map((alb) => (
-                      <button
-                        key={alb.id}
-                        type="button"
-                        onClick={() => onOpenAlbum(alb)}
-                        className="group flex flex-col rounded-xl p-2.5 text-left transition-colors hover:bg-[#14141b]"
-                      >
-                        <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[#16161c]">
-                          <div className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]">
-                            <Artwork
-                              artwork={{
-                                imageUrl: alb.coverUrl,
-                                palette: alb.palette,
-                                motif: alb.motif,
-                                monogram: alb.monogram,
-                              }}
-                              alt={alb.title}
-                              sizeClass="w-full h-full"
-                              roundedClass="rounded-lg"
-                            />
-                          </div>
-                          <span
-                            className="vesper-crimson-glow absolute right-2 bottom-2 flex h-10 w-10 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100"
-                            aria-hidden="true"
-                          >
-                            <Play className="ml-0.5 h-4 w-4 fill-current" />
-                          </span>
-                        </div>
-                        <span className="mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
-                          {alb.title}
-                        </span>
-                        <span className="mt-0.5 truncate text-[12px] text-[#80808a] tabular-nums">
-                          {[alb.year, classifyRelease(alb)].filter(Boolean).join(' · ')}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-            )}
-
-            {/* About (placed cleanly below music like Spotify) */}
+            {/* About (placed cleanly below music) */}
             {artistProfile?.bio && (
               <section className="max-w-3xl border-t border-white/[0.06] pt-6">
                 <h2 className="font-display text-[20px] font-bold tracking-tight text-[#FCFCFC]">

@@ -242,7 +242,7 @@ export function LabsView({
   const [customPresets, setCustomPresets] = useState<LabPreset[]>(() => loadCustomLabPresets());
   const [newPresetName, setNewPresetName] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
-  const [deckPairToLoad, setDeckPairToLoad] = useState<[Track | null, Track | null] | null>(null);
+  const [autoMixQueueToLoad, setAutoMixQueueToLoad] = useState<{ tracks: Track[]; label: string } | null>(null);
   const [fxBypassed, setFxBypassed] = useState(false);
   const savedFxRef = useRef<LabEffectState | null>(null);
 
@@ -329,6 +329,7 @@ export function LabsView({
   );
 
   const isYouTubeActive = currentTrack?.source === 'youtube';
+  const stereoWidth = labEffects.stereoWidth ?? 1;
   const hasActiveEffect =
     Math.abs(labEffects.speed - 1) > 0.01 ||
     labEffects.reverbMix > 0.01 ||
@@ -339,6 +340,7 @@ export function LabsView({
     Math.abs(labEffects.bassDb) > 0.1 ||
     Math.abs(labEffects.midDb) > 0.1 ||
     Math.abs(labEffects.trebleDb) > 0.1 ||
+    Math.abs(stereoWidth - 1) > 0.02 ||
     !labEffects.preservesPitch;
 
   const allPresets = useMemo(() => [...LAB_PRESETS, ...customPresets], [customPresets]);
@@ -396,6 +398,7 @@ export function LabsView({
         bassDb: labEffects.bassDb,
         midDb: labEffects.midDb,
         trebleDb: labEffects.trebleDb,
+        stereoWidth: labEffects.stereoWidth ?? 1,
       },
     };
     const next = [preset, ...customPresets].slice(0, 12);
@@ -415,11 +418,13 @@ export function LabsView({
     }
   };
 
-  const handleLoadMixToDecks = () => {
+  const handleAutoMixInDecks = () => {
     const directInMix = mixResult.tracks.filter((t) => isDirectAudioTrack(t));
-    const pairA = directInMix[0] ?? directStreamTracks[0] ?? null;
-    const pairB = directInMix[1] ?? directStreamTracks.find((t) => t.id !== pairA?.id) ?? directStreamTracks[0] ?? null;
-    setDeckPairToLoad([pairA, pairB]);
+    const queue = directInMix.length > 0 ? directInMix : directStreamTracks;
+    setAutoMixQueueToLoad({
+      tracks: queue,
+      label: mixName.trim() || defaultMixName,
+    });
     setActiveTab('decks');
   };
 
@@ -438,7 +443,7 @@ export function LabsView({
             DJ Mixer &amp; Sound Lab
           </h1>
           <p className="mt-0.5 text-[12.5px] text-[#8d8d9b]">
-            Blend two songs live with real crossfading, shape audio with studio FX, or smart-sequence playlists.
+            Blend songs live with continuous Auto-Mix, shape audio with studio FX, or smart-sequence playlists.
           </p>
         </div>
 
@@ -460,7 +465,7 @@ export function LabsView({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative flex items-center gap-1.5 pb-1.5 text-[13px] font-semibold transition-colors whitespace-nowrap ${
+                className={`relative flex items-center gap-1.5 pb-1.5 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   active ? 'text-[#FCFCFC]' : 'text-[#848494] hover:text-[#FCFCFC]'
                 }`}
               >
@@ -478,14 +483,17 @@ export function LabsView({
         </div>
       </header>
 
-      {activeTab === 'decks' && (
+      <div className={activeTab === 'decks' ? 'block' : 'hidden'}>
         <LiveDecksPanel
           deckReadyTracks={directStreamTracks}
-          initialPair={deckPairToLoad}
-          onConsumeInitialPair={() => setDeckPairToLoad(null)}
+          playlists={playlists}
+          likedTrackIds={likedTrackIds}
+          allTracks={tracks}
+          initialAutoMixQueue={autoMixQueueToLoad}
+          onConsumeAutoMixQueue={() => setAutoMixQueueToLoad(null)}
           onPauseMainPlayer={onPauseMainPlayer}
         />
-      )}
+      </div>
 
       {activeTab === 'sound' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -771,6 +779,23 @@ export function LabsView({
                   />
                 </div>
 
+                <LabSlider
+                  id="lab-stereo-width"
+                  label="Stereo Width"
+                  value={Math.round(stereoWidth * 100)}
+                  min={0}
+                  max={150}
+                  step={5}
+                  displayValue={
+                    Math.round(stereoWidth * 100) === 0
+                      ? 'Mono'
+                      : Math.round(stereoWidth * 100) === 100
+                      ? '100% Natural'
+                      : `${Math.round(stereoWidth * 100)}%`
+                  }
+                  onChange={(v) => updateEffect('stereoWidth', v / 100)}
+                />
+
                 <div className="pt-1">
                   {savingPreset ? (
                     <form
@@ -1041,11 +1066,11 @@ export function LabsView({
             {directStreamTracks.length > 0 && (
               <button
                 type="button"
-                onClick={handleLoadMixToDecks}
-                className="flex h-8.5 w-full items-center justify-center gap-1.5 rounded-lg bg-white/[0.055] text-[12px] font-medium text-[#d4d4de] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+                onClick={handleAutoMixInDecks}
+                className="flex h-8.5 w-full items-center justify-center gap-1.5 rounded-lg bg-white/[0.055] text-[12px] font-medium text-[#d4d4de] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] whitespace-nowrap"
               >
                 <Disc3 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                <span>Load top 2 into Live Decks</span>
+                <span>Auto-Mix Live in Decks</span>
               </button>
             )}
           </section>

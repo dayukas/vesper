@@ -7,13 +7,13 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Share2,
   Shuffle,
   Sparkles,
 } from 'lucide-react';
-import type { AlbumSummary, NavRoute, Playlist, Track } from '../types/music';
+import type { NavRoute, Playlist, Track } from '../types/music';
 import { formatCount, formatDisplayArtist, formatDisplayTitle, formatTime, normalizeText } from '../utils/formatters';
 import { onlineStreamingService } from '../services/onlineStreamingService';
-import { listenBrainzService } from '../services/listenBrainzService';
 import { filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
 import {
   buildTasteDiscoveryQueries,
@@ -27,7 +27,7 @@ import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
 
-type ExploreTab = 'for-you' | 'charts' | 'moods' | 'releases';
+type ExploreTab = 'for-you' | 'charts' | 'moods';
 
 const MOOD_CARD_STYLES: Array<{ gradient: string; glow: string }> = [
   { gradient: 'from-[#6e1233] via-[#3d0d22] to-[#160b12]', glow: 'rgba(240, 96, 120, 0.28)' },
@@ -56,8 +56,7 @@ interface ExploreViewProps {
   onAddOnlineTracks?: (newTracks: Track[]) => void;
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
-  onOpenAlbum?: (album: AlbumSummary) => void;
-  onOpenAlbumForTrack?: (track: Track) => void;
+  onShareTrack?: (track: Track) => void;
   onNavigate: (route: NavRoute) => void;
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
@@ -84,8 +83,7 @@ export function ExploreView({
   onAddOnlineTracks,
   onOpenSpotify,
   onLinkTrack,
-  onOpenAlbum,
-  onOpenAlbumForTrack,
+  onShareTrack,
   onNavigate,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
@@ -105,11 +103,6 @@ export function ExploreView({
   // Moods state
   const [selectedMood, setSelectedMood] = useState<MoodId>('all');
 
-  // Fresh Releases state
-  const [freshReleases, setFreshReleases] = useState<AlbumSummary[]>([]);
-  const [releasesLoading, setReleasesLoading] = useState(false);
-  const [releasesLoaded, setReleasesLoaded] = useState(false);
-
   const loadCharts = async () => {
     setChartLoading(true);
     const query = initialOnlineQuery.trim();
@@ -127,27 +120,10 @@ export function ExploreView({
     }
   };
 
-  const loadFreshReleases = async () => {
-    setReleasesLoading(true);
-    const res = await listenBrainzService.fetchFreshReleases(20);
-    setReleasesLoading(false);
-    setReleasesLoaded(true);
-    if (res.albums.length > 0) {
-      setFreshReleases(res.albums);
-    }
-  };
-
   useEffect(() => {
     void loadCharts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOnlineQuery]);
-
-  useEffect(() => {
-    if (activeTab === 'releases' && !releasesLoaded && !releasesLoading) {
-      void loadFreshReleases();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
 
   // Unified ranked chart list deduplicated by (title, artist), keeping full streams on overlap
   const rankedCharts = useMemo(() => {
@@ -272,13 +248,8 @@ export function ExploreView({
     { id: 'for-you', label: 'For You' },
     { id: 'charts', label: 'Charts' },
     { id: 'moods', label: 'Moods' },
-    { id: 'releases', label: 'Fresh Releases' },
   ];
 
-  const handleOpenAlbum = (album: AlbumSummary) => {
-    if (onOpenAlbum) onOpenAlbum(album);
-    else onNavigate({ view: 'album', album });
-  };
   const openArtist = (artistName: string) => onNavigate({ view: 'artist', artistName });
 
   const topForYou = forYouTracks[0];
@@ -288,8 +259,6 @@ export function ExploreView({
       ? topChart?.artwork?.imageUrl
       : activeTab === 'for-you'
       ? topForYou?.artwork?.imageUrl
-      : activeTab === 'releases'
-      ? freshReleases[0]?.coverUrl
       : moodTracks[0]?.artwork?.imageUrl;
 
   return (
@@ -331,9 +300,7 @@ export function ExploreView({
                 ? tasteProfile.summaryLabel
                 : activeTab === 'charts'
                 ? 'Global top tracks and trending playlists right now.'
-                : activeTab === 'moods'
-                ? 'Curated atmospheres tuned to your listening history.'
-                : 'Recent albums and singles curated via ListenBrainz.'}
+                : 'Curated atmospheres tuned to your listening history.'}
             </p>
           </div>
 
@@ -400,18 +367,6 @@ export function ExploreView({
               >
                 <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Shuffle Mood</span>
-              </button>
-            )}
-
-            {activeTab === 'releases' && (
-              <button
-                type="button"
-                disabled={releasesLoading}
-                onClick={() => void loadFreshReleases()}
-                className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#E0E0E8] backdrop-blur-md transition-colors hover:bg-white/[0.13] hover:text-[#FCFCFC] disabled:opacity-45 whitespace-nowrap"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${releasesLoading ? 'animate-spin text-[#F06078]' : ''}`} aria-hidden="true" />
-                <span>Refresh</span>
               </button>
             )}
           </div>
@@ -541,6 +496,17 @@ export function ExploreView({
                   >
                     <ListPlus className="h-4 w-4" aria-hidden="true" />
                   </button>
+                  {onShareTrack && (
+                    <button
+                      type="button"
+                      onClick={() => onShareTrack(topForYou)}
+                      aria-label={`Share ${topForYou.title}`}
+                      title="Share track"
+                      className="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.07] text-[#C8C8D4] transition-colors hover:bg-white/[0.14] hover:text-[#F06078]"
+                    >
+                      <Share2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
                   <span className="ml-1 font-mono text-[12px] text-[#70707c] tabular-nums">
                     {topForYou.isPreview ? '0:30' : formatTime(topForYou.durationSec)}
                   </span>
@@ -637,6 +603,17 @@ export function ExploreView({
                       </div>
                     </div>
                     <div className="relative z-20 flex shrink-0 items-center gap-0.5">
+                      {onShareTrack && (
+                        <button
+                          type="button"
+                          onClick={() => onShareTrack(track)}
+                          title="Share track"
+                          aria-label={`Share ${displayTitle}`}
+                          className="rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#F06078]"
+                        >
+                          <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onToggleLike(track.id)}
@@ -767,6 +744,17 @@ export function ExploreView({
                   >
                     <ListPlus className="h-4 w-4" aria-hidden="true" />
                   </button>
+                  {onShareTrack && (
+                    <button
+                      type="button"
+                      onClick={() => onShareTrack(topChart)}
+                      aria-label={`Share ${topChart.title}`}
+                      title="Share track"
+                      className="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.07] text-[#C8C8D4] transition-colors hover:bg-white/[0.14] hover:text-[#F06078]"
+                    >
+                      <Share2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -860,6 +848,17 @@ export function ExploreView({
                       </div>
 
                       <div className="relative z-20 flex shrink-0 items-center gap-0.5">
+                        {onShareTrack && (
+                          <button
+                            type="button"
+                            onClick={() => onShareTrack(track)}
+                            title="Share track"
+                            aria-label={`Share ${displayTitle}`}
+                            className="rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#F06078]"
+                          >
+                            <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onToggleLike(track.id)}
@@ -1035,82 +1034,15 @@ export function ExploreView({
               onAddToPlaylist={onAddToPlaylist}
               onOpenSpotify={onOpenSpotify}
               onLinkTrack={onLinkTrack}
+              onShareTrack={onShareTrack}
               onSaveTrackOffline={onSaveTrackOffline}
               onRemoveOfflineTrack={onRemoveOfflineTrack}
               onDownloadTrackFile={onDownloadTrackFile}
               downloadingTrackId={downloadingTrackId}
               onOpenArtist={openArtist}
-              onOpenAlbum={onOpenAlbumForTrack}
             />
           </section>
         </div>
-      )}
-
-      {/* 4. FRESH RELEASES TAB */}
-      {activeTab === 'releases' && (
-        <section aria-label="Fresh releases">
-          {releasesLoading ? (
-            <div className="flex items-center justify-center gap-2 py-16 text-[13.5px] text-[#9b9ba6]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#F06078]" aria-hidden="true" />
-              <span>Loading new releases...</span>
-            </div>
-          ) : freshReleases.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 py-14 text-center">
-              <p className="text-[13.5px] text-[#808088]">
-                No fresh releases loaded right now.
-              </p>
-              <button
-                type="button"
-                onClick={() => void loadFreshReleases()}
-                className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#E0E0E8] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC]"
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Try Again</span>
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
-              {freshReleases.map((alb) => (
-                <div
-                  key={alb.id}
-                  className="vesper-card-lift group relative flex flex-col text-left"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleOpenAlbum(alb)}
-                    aria-label={`Open release ${alb.title}`}
-                    className="absolute inset-0 z-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
-                  />
-                  <div className="pointer-events-none relative z-10 aspect-square w-full overflow-hidden rounded-xl ring-1 ring-white/[0.06] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.85)]">
-                    <Artwork
-                      artwork={{
-                        imageUrl: alb.coverUrl,
-                        palette: alb.palette,
-                        motif: alb.motif,
-                        monogram: alb.monogram,
-                      }}
-                      alt={alb.title}
-                      sizeClass="w-full h-full"
-                      roundedClass="rounded-xl"
-                    />
-                    <span className="absolute right-2.5 bottom-2.5 flex h-9 w-9 translate-y-1.5 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 shadow-lg transition-all duration-150 group-hover:translate-y-0 group-hover:opacity-100">
-                      <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                    </span>
-                  </div>
-                  <span className="pointer-events-none relative z-10 mt-2.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
-                    {alb.title}
-                  </span>
-                  <span className="pointer-events-none relative z-10 mt-0.5 truncate text-[12px] text-[#808088]">
-                    <span className="pointer-events-auto relative z-20">
-                      <ArtistLinks artist={alb.artist} onOpenArtist={openArtist} />
-                    </span>
-                    {alb.year ? ` · ${alb.year}` : ''}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
       )}
     </div>
   );

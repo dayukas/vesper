@@ -1,5 +1,7 @@
 import {
+  buildProxiedStreamUrl,
   computeCrossfaderGains,
+  resolveWebAudioStreamUrl,
   sweepValueToFilter,
   type CrossfaderCurve,
 } from '../utils/labsMixer';
@@ -43,6 +45,8 @@ interface InternalDeck {
   reverbAmount: number;
   eq: DeckEqState;
   url: string | null;
+  rawUrl: string | null;
+  triedProxyFallback: boolean;
   isObjectUrl: boolean;
   error: string | null;
   loopStartSec: number | null;
@@ -95,6 +99,8 @@ function makeDefaultDeck(): InternalDeck {
       killHigh: false,
     },
     url: null,
+    rawUrl: null,
+    triedProxyFallback: false,
     isObjectUrl: false,
     error: null,
     loopStartSec: null,
@@ -121,10 +127,15 @@ class DualDeckAudioEngine {
   private crossfaderPos = 0.5;
   private crossfaderCurve: CrossfaderCurve = 'equal-power';
   private masterVolume = 0.85;
+  private endedHandler: ((id: DeckId) => void) | null = null;
   private decks: Record<DeckId, InternalDeck> = {
     A: makeDefaultDeck(),
     B: makeDefaultDeck(),
   };
+
+  public setDeckEndedHandler(handler: ((id: DeckId) => void) | null) {
+    this.endedHandler = handler;
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -189,9 +200,27 @@ class DualDeckAudioEngine {
       audio.preload = 'auto';
       audio.crossOrigin = 'anonymous';
       audio.addEventListener('error', () => {
-        if (deck.url) {
-          deck.error = 'Audio stream blocked or unavailable for live mixing — try a local MP3/WAV.';
+        if (!deck.url) return;
+        const proxied =
+          !deck.isObjectUrl && !deck.triedProxyFallback && deck.rawUrl
+            ? buildProxiedStreamUrl(deck.rawUrl)
+            : '';
+        if (proxied && proxied !== deck.url) {
+          const shouldResume = !audio.paused;
+          deck.triedProxyFallback = true;
+          deck.error = null;
+          deck.url = proxied;
+          audio.src = proxied;
+          audio.load();
+          if (shouldResume) {
+            void audio.play().catch(() => {});
+          }
+          return;
         }
+        deck.error = 'Audio stream blocked or unavailable for live mixing — try a local MP3/WAV.';
+      });
+      audio.addEventListener('ended', () => {
+        this.endedHandler?.(id);
       });
       audio.addEventListener('timeupdate', () => {
         if (
@@ -339,12 +368,16 @@ class DualDeckAudioEngine {
         // Ignore revoke failure
       }
     }
+    const isObj = Boolean(options?.isObjectUrl);
+    const resolvedUrl = isObj ? url : resolveWebAudioStreamUrl(url);
     deck.error = null;
     deck.loopStartSec = null;
     deck.loopEndSec = null;
-    deck.url = url;
-    deck.isObjectUrl = Boolean(options?.isObjectUrl);
-    deck.audio.src = url;
+    deck.rawUrl = url;
+    deck.url = resolvedUrl;
+    deck.triedProxyFallback = resolvedUrl !== url;
+    deck.isObjectUrl = isObj;
+    deck.audio.src = resolvedUrl;
     deck.audio.load();
     this.applyDeckParams(id);
     return true;
@@ -360,7 +393,23 @@ class DualDeckAudioEngine {
     try {
       await deck.audio.play();
       return true;
-    } catch {
+    } catch (err) {
+      const proxied =
+        !deck.isObjectUrl && !deck.triedProxyFallback && deck.rawUrl
+          ? buildProxiedStreamUrl(deck.rawUrl)
+          : '';
+      if (proxied && proxied !== deck.url && !(err instanceof Error && err.name === 'NotAllowedError')) {
+        deck.triedProxyFallback = true;
+        deck.url = proxied;
+        deck.audio.src = proxied;
+        deck.audio.load();
+        try {
+          await deck.audio.play();
+          return true;
+        } catch {
+          // Fall through to error message
+        }
+      }
       deck.error = 'Playback blocked — try clicking Play again or pick a local MP3/WAV.';
       return false;
     }

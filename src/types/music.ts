@@ -65,7 +65,6 @@ export type NavRoute =
   | { view: 'library'; sourceFilter?: LibrarySourceFilter }
   | { view: 'playlist'; playlistId: string }
   | { view: 'mix'; playlist: Playlist; tracks: Track[] }
-  | { view: 'album'; album: AlbumSummary }
   | { view: 'artist'; artistName: string }
   | { view: 'labs' }
   | { view: 'search'; query: string }
@@ -117,7 +116,6 @@ export type LibrarySourceFilter =
   | 'ccmixter'
   | 'archive'
   | 'deezer'
-  | 'albums'
   | 'preview'
   | 'local'
   | 'imported'
@@ -125,7 +123,7 @@ export type LibrarySourceFilter =
   | 'liked'
   | 'offline';
 
-export type SortField = 'title' | 'artist' | 'album' | 'duration' | 'source' | 'plays';
+export type SortField = 'title' | 'artist' | 'duration' | 'source' | 'plays';
 
 export type SortDirection = 'asc' | 'desc';
 

@@ -13,6 +13,7 @@ import {
   Play,
   Repeat,
   Repeat1,
+  Share2,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -67,7 +68,7 @@ interface PlayerBarProps {
   onEqChange: (eq: EQSettings) => void;
   onOpenFullscreenLyrics?: () => void;
   onOpenArtist?: (artistName: string) => void;
-  onOpenAlbum?: (track: Track) => void;
+  onShareTrack?: (track: Track) => void;
   videoMiniPlayerOpen?: boolean;
   onToggleVideoMiniPlayer?: () => void;
   sleepMode?: SleepTimerMode;
@@ -120,7 +121,7 @@ export function PlayerBar({
   onEqChange,
   onOpenFullscreenLyrics,
   onOpenArtist,
-  onOpenAlbum,
+  onShareTrack,
   videoMiniPlayerOpen = false,
   onToggleVideoMiniPlayer,
   sleepMode = 'off',
@@ -272,20 +273,9 @@ export function PlayerBar({
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                {onOpenAlbum && !currentTrack.isLive ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenAlbum(currentTrack)}
-                    title={currentTrack.album ? `Open album: ${currentTrack.album}` : 'Open details'}
-                    className="block max-w-full truncate text-left font-display text-[14px] font-semibold text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
-                  >
-                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
-                  </button>
-                ) : (
-                  <p className="truncate font-display text-[14px] font-semibold text-[#FCFCFC]">
-                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
-                  </p>
-                )}
+                <p className="truncate font-display text-[14px] font-semibold text-[#FCFCFC]">
+                  {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
+                </p>
               </div>
               <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-[#B8B8C0]">
                 {onOpenArtist && !currentTrack.isLive ? (
@@ -294,19 +284,6 @@ export function PlayerBar({
                   </div>
                 ) : (
                   <span className="truncate">{formatDisplayArtist(currentTrack.artist)}</span>
-                )}
-                {!currentTrack.isLive && currentTrack.album && onOpenAlbum && (
-                  <>
-                    <span className="hidden text-[#5c5c66] xl:inline" aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={() => onOpenAlbum(currentTrack)}
-                      title={`Open album: ${currentTrack.album}`}
-                      className="hidden truncate text-[#8a8a94] transition-colors hover:text-[#FCFCFC] hover:underline xl:inline"
-                    >
-                      {currentTrack.album}
-                    </button>
-                  </>
                 )}
               </div>
               <div className="mt-0.5 hidden min-w-0 items-center gap-1.5 text-[11px] text-[#707070] sm:flex">
@@ -338,6 +315,17 @@ export function PlayerBar({
             >
               <Heart className={`h-4 w-4 ${isLiked ? 'fill-current' : ''}`} aria-hidden="true" />
             </button>
+            {onShareTrack && (
+              <button
+                type="button"
+                onClick={() => onShareTrack(currentTrack)}
+                title="Share song link"
+                aria-label={`Share ${currentTrack.title}`}
+                className="hidden shrink-0 rounded-full p-1.5 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#F06078] sm:inline-flex md:p-2"
+              >
+                <Share2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
           </>
         ) : (
           <p className="text-[13px] text-[#707070]">Select a track to start listening.</p>

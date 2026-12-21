@@ -154,7 +154,7 @@ export function loadRecentCollections(): RecentCollectionEntry[] {
         !item ||
         typeof item.id !== 'string' ||
         typeof item.title !== 'string' ||
-        (item.kind !== 'playlist' && item.kind !== 'mix' && item.kind !== 'album')
+        (item.kind !== 'playlist' && item.kind !== 'mix')
       ) {
         continue;
       }
@@ -248,6 +248,7 @@ export function buildHomeRecentShortcuts(
 
   for (const item of stored) {
     if (out.length >= maxItems) break;
+    if (item.kind === 'album') continue;
     if (item.kind === 'playlist') {
       const livePl = playlistById.get(item.id);
       if (!livePl) continue; // Playlist was deleted

@@ -26,6 +26,8 @@ export interface LabEffectState {
   bassDb: number;
   midDb: number;
   trebleDb: number;
+  /** Stereo stage width (0 = mono, 1 = natural, 1.5 = wide studio) */
+  stereoWidth?: number;
   /** Active preset id if unmodified from a preset, or null when manually tweaked */
   presetId: string | null;
 }
@@ -51,6 +53,7 @@ export const DEFAULT_LAB_STATE: LabEffectState = {
   bassDb: 0,
   midDb: 0,
   trebleDb: 0,
+  stereoWidth: 1,
   presetId: 'original',
 };
 
@@ -287,6 +290,7 @@ export function sanitizeLabState(raw: Partial<LabEffectState>): LabEffectState {
     bassDb: Math.round(clampLabValue(raw.bassDb ?? 0, -6, 6, 0) * 2) / 2,
     midDb: Math.round(clampLabValue(raw.midDb ?? 0, -6, 6, 0) * 2) / 2,
     trebleDb: Math.round(clampLabValue(raw.trebleDb ?? 0, -6, 6, 0) * 2) / 2,
+    stereoWidth: Math.round(clampLabValue(raw.stereoWidth ?? 1, 0, 1.5, 1) * 100) / 100,
     presetId: typeof raw.presetId === 'string' ? raw.presetId : null,
   };
 }
@@ -327,6 +331,7 @@ export function loadCustomLabPresets(): LabPreset[] {
           delayTimeMs: sanitized.delayTimeMs,
           delayFeedback: sanitized.delayFeedback,
           warmth: sanitized.warmth,
+          stereoWidth: sanitized.stereoWidth,
           bassDb: sanitized.bassDb,
           midDb: sanitized.midDb,
           trebleDb: sanitized.trebleDb,
@@ -812,3 +817,239 @@ export function buildLabMix(
     totalDurationSec,
   };
 }
+
+export type AutoMixTransitionStyle = 'smooth-blend' | 'bass-swap' | 'filter-fade' | 'echo-out';
+
+const DIRECT_DECK_SOURCES = new Set<Track['source']>([
+  'local',
+  'jamendo',
+  'audius',
+  'openverse',
+  'ccmixter',
+  'archive',
+  'deezer',
+]);
+
+export function isDirectDeckTrack(track: Track | null | undefined): track is Track {
+  if (!track || !track.playable) return false;
+  if (!track.blobUrl && !track.streamUrl) return false;
+  return DIRECT_DECK_SOURCES.has(track.source) || track.offlineCached === true;
+}
+
+/**
+ * Builds an ordered Auto-Mix deck queue from playable direct-stream tracks,
+ * optionally smart-ordering by BPM/energy transition score and spacing artists.
+ */
+export function buildAutoMixQueue(
+  tracks: Track[],
+  options: { smartOrder?: boolean; startTrackId?: string } = {}
+): Track[] {
+  const unique: Track[] = [];
+  const seenIds = new Set<string>();
+  const seenCores = new Set<string>();
+
+  for (const t of tracks) {
+    if (!isDirectDeckTrack(t) || seenIds.has(t.id)) continue;
+    const ck = getCoreTrackKey(t);
+    if (ck && ck !== '::' && seenCores.has(ck)) continue;
+    seenIds.add(t.id);
+    if (ck && ck !== '::') seenCores.add(ck);
+    unique.push(t);
+  }
+
+  if (unique.length <= 1 || options.smartOrder === false) {
+    if (!options.startTrackId) return unique;
+    const idx = unique.findIndex((t) => t.id === options.startTrackId);
+    if (idx <= 0) return unique;
+    return [unique[idx], ...unique.slice(0, idx), ...unique.slice(idx + 1)];
+  }
+
+  const remaining = [...unique];
+  const ordered: Track[] = [];
+  const startIdx = options.startTrackId
+    ? Math.max(0, remaining.findIndex((t) => t.id === options.startTrackId))
+    : 0;
+  ordered.push(remaining.splice(startIdx, 1)[0]);
+
+  while (remaining.length > 0) {
+    const prev = ordered[ordered.length - 1];
+    const prevArtist = getPrimaryArtistKey(prev.artist);
+    let bestIdx = 0;
+    let bestScore = -Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const cand = remaining[i];
+      let score = computeTransitionQuality(prev, cand).score;
+      if (prevArtist && getPrimaryArtistKey(cand.artist) === prevArtist) {
+        score -= 28;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    ordered.push(remaining.splice(bestIdx, 1)[0]);
+  }
+
+  return ordered;
+}
+
+/**
+ * Computes gentle Auto-Mix tempo-lock playback rate capped inside [0.92, 1.08]
+ * so tracks lock tempo without noticeable pitch/timbre artifacts.
+ */
+export function computeAutoMixRate(
+  incomingTrack: Track | null | undefined,
+  outgoingTrack: Track | null | undefined,
+  outgoingRate = 1
+): number {
+  const inBpm = incomingTrack?.bpm;
+  const outBpm = outgoingTrack?.bpm;
+  if (
+    typeof inBpm !== 'number' ||
+    typeof outBpm !== 'number' ||
+    inBpm <= 35 ||
+    outBpm <= 35
+  ) {
+    return 1;
+  }
+  const effectiveOut = outBpm * clampLabValue(outgoingRate, 0.75, 1.35, 1);
+  const rawSync = computeBpmSyncRate(inBpm, effectiveOut);
+  return Math.round(clampLabValue(rawSync, 0.92, 1.08, 1) * 100) / 100;
+}
+
+export function getEffectiveAutoMixFadeSec(durationSec: number, fadeSec: number): number {
+  const targetFade = clampLabValue(fadeSec, 4, 24, 10);
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return targetFade;
+  return Math.min(targetFade, Math.max(4, durationSec * 0.35));
+}
+
+export function shouldTriggerAutoMix(
+  elapsedSec: number,
+  durationSec: number,
+  fadeSec: number,
+  alreadyTriggered = false
+): boolean {
+  if (alreadyTriggered) return false;
+  if (!Number.isFinite(elapsedSec) || !Number.isFinite(durationSec) || !Number.isFinite(fadeSec)) {
+    return false;
+  }
+  if (durationSec <= Math.max(8, fadeSec + 4)) return false;
+  const remaining = durationSec - elapsedSec;
+  return remaining <= fadeSec && remaining > 0.25;
+}
+
+export interface AutoMixFrame {
+  crossfaderPos: number;
+  outgoingLowDb: number;
+  incomingLowDb: number;
+  outgoingSweep: number;
+  incomingSweep: number;
+  outgoingEcho: number;
+  outgoingReverb: number;
+}
+
+/**
+ * Computes per-frame crossfader, EQ, filter sweep, and echo values for smooth DJ auto-transitions.
+ */
+export function computeAutoMixFrame(
+  rawProgress: number,
+  style: AutoMixTransitionStyle,
+  fromDeck: 'A' | 'B'
+): AutoMixFrame {
+  const t = clampLabValue(rawProgress, 0, 1, 0);
+  const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  const crossfaderPos = fromDeck === 'A' ? eased : 1 - eased;
+
+  if (style === 'bass-swap') {
+    const bassT = clampLabValue((t - 0.35) / 0.35, 0, 1, 0);
+    return {
+      crossfaderPos,
+      outgoingLowDb: Math.round(-12 * bassT * 10) / 10,
+      incomingLowDb: Math.round(-12 * (1 - bassT) * 10) / 10,
+      outgoingSweep: 0,
+      incomingSweep: 0,
+      outgoingEcho: 0,
+      outgoingReverb: 0,
+    };
+  }
+
+  if (style === 'filter-fade') {
+    return {
+      crossfaderPos,
+      outgoingLowDb: 0,
+      incomingLowDb: 0,
+      outgoingSweep: Math.round(-0.72 * eased * 100) / 100,
+      incomingSweep: Math.round(0.45 * (1 - eased) * 100) / 100,
+      outgoingEcho: 0,
+      outgoingReverb: 0,
+    };
+  }
+
+  if (style === 'echo-out') {
+    const tail = clampLabValue(t * 1.35, 0, 1, 0);
+    return {
+      crossfaderPos,
+      outgoingLowDb: Math.round(-6 * eased * 10) / 10,
+      incomingLowDb: 0,
+      outgoingSweep: 0,
+      incomingSweep: 0,
+      outgoingEcho: Math.round(0.68 * tail * 100) / 100,
+      outgoingReverb: Math.round(0.48 * tail * 100) / 100,
+    };
+  }
+
+  return {
+    crossfaderPos,
+    outgoingLowDb: 0,
+    incomingLowDb: 0,
+    outgoingSweep: 0,
+    incomingSweep: 0,
+    outgoingEcho: 0,
+    outgoingReverb: 0,
+  };
+}
+
+const CORS_RESTRICTED_AUDIO_HOST_SUFFIXES = [
+  'jamendo.com',
+  'openverse.org',
+  'archive.org',
+  'dzcdn.net',
+];
+
+/**
+ * Wraps an external HTTPS audio URL through Vesper's Range-capable `/api/audio/stream` proxy
+ * so Web Audio (`crossOrigin="anonymous"`) can process EQ, Stereo Width, and Live Decks without CORS blocks.
+ */
+export function buildProxiedStreamUrl(url: string): string {
+  const clean = String(url || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('/api/') || clean.startsWith('blob:') || clean.startsWith('data:')) {
+    return clean;
+  }
+  return `/api/audio/stream?url=${encodeURIComponent(clean)}`;
+}
+
+/**
+ * Returns a same-origin proxy URL upfront for hosts known to omit CORS headers,
+ * while leaving CORS-enabled CDNs, `blob:`, and `/api/...` routes untouched.
+ */
+export function resolveWebAudioStreamUrl(url: string): string {
+  const clean = String(url || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('/api/') || clean.startsWith('blob:') || clean.startsWith('data:')) {
+    return clean;
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:') return clean;
+    const host = parsed.hostname.toLowerCase();
+    const needsProxy = CORS_RESTRICTED_AUDIO_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    );
+    return needsProxy ? `/api/audio/stream?url=${encodeURIComponent(clean)}` : clean;
+  } catch {
+    return clean;
+  }
+}
+
+

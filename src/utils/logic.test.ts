@@ -19,7 +19,11 @@ import {
   rerankWithMMRAndDiversity,
 } from './vibeQueue';
 import {
+  buildAutoMixQueue,
   buildLabMix,
+  buildProxiedStreamUrl,
+  computeAutoMixFrame,
+  computeAutoMixRate,
   computeBpmSyncRate,
   computeCrossfaderGains,
   computeDeckCompatibility,
@@ -28,9 +32,15 @@ import {
   computeTransitionQuality,
   formatCutoffHz,
   formatSweepLabel,
+  getEffectiveAutoMixFadeSec,
+  isDirectDeckTrack,
   LAB_PRESETS,
   labStateToEq,
+  loadCustomLabPresets,
+  resolveWebAudioStreamUrl,
   sanitizeLabState,
+  saveCustomLabPresets,
+  shouldTriggerAutoMix,
   sweepValueToFilter,
 } from './labsMixer';
 import { formatTime, formatTotalDuration, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl, normalizeText } from './formatters';
@@ -158,11 +168,18 @@ import {
 } from './partySync';
 import {
   buildSharedPlaylistUrl,
+  buildSharedTrackUrl,
   extractSharedPlaylistIdFromInput,
   extractSharedPlaylistIdFromSearch,
+  extractSharedTrackIdFromInput,
+  extractSharedTrackIdFromSearch,
   materializeSharedPlaylist,
+  materializeSharedTrack,
   playlistToShareRequest,
   sanitizeSharedPlaylistInput,
+  sanitizeSharedTrackInput,
+  sanitizeSharedTrackPayload,
+  trackToShareRequest,
 } from './playlistShare';
 import {
   diffImportedPlaylistRows,
@@ -3192,7 +3209,7 @@ test('buildLocalArtistMixSeed builds mix tracks and related artists from playlis
   assert.match(buildArtistMixSubtitle('Marwa Loud', seed.relatedArtists), /^With /);
 });
 
-test('libraryManage normalizes removed Tracks tab to Recent while keeping Albums and primary tabs', () => {
+test('libraryManage normalizes removed Tracks and Albums tabs to Recent while keeping primary tabs', () => {
   assert.deepEqual([...LIBRARY_PRIMARY_TABS], ['recent', 'liked', 'offline', 'unmatched']);
   assert.equal(normalizeLibraryTab(undefined), 'recent');
   assert.equal(normalizeLibraryTab('all'), 'recent');
@@ -3200,7 +3217,7 @@ test('libraryManage normalizes removed Tracks tab to Recent while keeping Albums
   assert.equal(normalizeLibraryTab('liked'), 'liked');
   assert.equal(normalizeLibraryTab('offline'), 'offline');
   assert.equal(normalizeLibraryTab('unmatched'), 'unmatched');
-  assert.equal(normalizeLibraryTab('albums'), 'albums');
+  assert.equal(normalizeLibraryTab('albums'), 'recent');
   assert.equal(isSecondaryLibraryFilter('local'), true);
   assert.equal(isSecondaryLibraryFilter('youtube'), true);
   assert.equal(isSecondaryLibraryFilter('all'), false);
@@ -4029,8 +4046,211 @@ test('computeLoopBounds and computeDeckCompatibility keep Live Decks safe and ac
   assert.equal(computeDeckCompatibility(null, 1, 128, 1).status, 'unknown');
 });
 
+test('labsMixer stereoWidth clamping and Auto-Mix queue, tempo sync, trigger, and fade curves', () => {
+  assert.equal(sanitizeLabState({ stereoWidth: 3.5 }).stereoWidth, 1.5);
+  assert.equal(sanitizeLabState({ stereoWidth: -1 }).stereoWidth, 0);
+  assert.equal(sanitizeLabState({ stereoWidth: 1.24 }).stereoWidth, 1.24);
 
+  const directStream = makeTrack({
+    id: 'dm1',
+    title: 'Club Pulse',
+    artist: 'DJ Nova',
+    playable: true,
+    source: 'audius',
+    streamUrl: 'https://cdn.example.com/1.mp3',
+    bpm: 122,
+    durationSec: 210,
+  });
+  const ytOnly = makeTrack({
+    id: 'yt-only',
+    title: 'Video Track',
+    artist: 'Vid',
+    playable: true,
+    source: 'youtube',
+    youtubeVideoId: 'abc123',
+    streamUrl: undefined,
+    blobUrl: undefined,
+  });
+  const nextCompatible = makeTrack({
+    id: 'dm2',
+    title: 'Afterglow',
+    artist: 'Luna',
+    playable: true,
+    source: 'audius',
+    streamUrl: 'https://cdn.example.com/2.mp3',
+    bpm: 124,
+    durationSec: 200,
+  });
+  const thirdTrack = makeTrack({
+    id: 'dm3',
+    title: 'Far Jump',
+    artist: 'Orbit',
+    playable: true,
+    source: 'local',
+    blobUrl: 'blob:http://localhost:3000/dm3',
+    bpm: 88,
+    durationSec: 180,
+  });
 
+  assert.equal(isDirectDeckTrack(directStream), true);
+  assert.equal(isDirectDeckTrack(ytOnly), false);
 
+  const smartQueue = buildAutoMixQueue([directStream, ytOnly, thirdTrack, nextCompatible], {
+    smartOrder: true,
+    startTrackId: directStream.id,
+  });
+  assert.equal(smartQueue.length, 3);
+  assert.equal(smartQueue[0].id, 'dm1');
+  assert.equal(smartQueue[1].id, 'dm2');
+
+  // Auto-Mix tempo sync clamps safely within [0.92, 1.08]
+  assert.equal(computeAutoMixRate(directStream, nextCompatible, 1), 1.02);
+  assert.equal(computeAutoMixRate(directStream, thirdTrack, 1), 0.92);
+
+  assert.equal(shouldTriggerAutoMix(200, 210, 12, false), true);
+  assert.equal(shouldTriggerAutoMix(180, 210, 12, false), false);
+  assert.equal(shouldTriggerAutoMix(200, 210, 12, true), false);
+
+  // Smooth fade curve at start, midpoint, and end from Deck A -> Deck B
+  const startFrame = computeAutoMixFrame(0, 'smooth-blend', 'A');
+  assert.equal(startFrame.crossfaderPos, 0);
+  assert.equal(startFrame.outgoingSweep, 0);
+
+  const midBass = computeAutoMixFrame(0.55, 'bass-swap', 'A');
+  assert.ok(midBass.crossfaderPos > 0.5);
+  assert.ok(midBass.outgoingLowDb < 0);
+
+  const endEcho = computeAutoMixFrame(1, 'echo-out', 'A');
+  assert.equal(endEcho.crossfaderPos, 1);
+  assert.ok(endEcho.outgoingEcho > 0);
+  assert.ok(endEcho.outgoingReverb > 0);
+});
+
+test('single-track sharing builds clean URLs, strips private local audio, and materializes safely', () => {
+  const url = buildSharedTrackUrl('https://vesper.app/library?party=ABCD12', 'vt_abcDEF12');
+  assert.equal(url, 'https://vesper.app/library?sharedTrack=vt_abcDEF12');
+  assert.equal(extractSharedTrackIdFromSearch('?sharedTrack=vt_abcDEF12'), 'vt_abcDEF12');
+  assert.equal(extractSharedTrackIdFromInput(url), 'vt_abcDEF12');
+  assert.equal(extractSharedTrackIdFromInput('vt_abcDEF12'), 'vt_abcDEF12');
+  assert.equal(extractSharedTrackIdFromInput('bad-id'), null);
+
+  const localTrack = makeTrack({
+    id: 'loc-private',
+    title: 'Voice Demo',
+    artist: 'Studio Me',
+    source: 'local',
+    playable: true,
+    blobUrl: 'blob:http://localhost:3000/secret',
+    streamUrl: 'https://private.local/demo.mp3',
+    durationSec: 165,
+  });
+  const localReq = trackToShareRequest(localTrack, 'Alex');
+  assert.ok(localReq);
+  assert.equal(localReq.sharedBy, 'Alex');
+  // Local files must downgrade to metadata-only (never leak private blob/stream URLs)
+  assert.equal(localReq.track.playable, false);
+  assert.equal(localReq.track.source, 'imported');
+  assert.equal(localReq.track.streamUrl, undefined);
+
+  const streamTrack = makeTrack({
+    id: 'aud-99',
+    title: 'Neon Horizon',
+    artist: 'Synth Club',
+    source: 'audius',
+    playable: true,
+    streamUrl: 'https://discovery.audius.co/stream/99',
+    durationSec: 214,
+  });
+  const streamReq = trackToShareRequest(streamTrack, 'Sam');
+  assert.ok(streamReq);
+  assert.ok(sanitizeSharedTrackInput(streamReq));
+
+  const payload = sanitizeSharedTrackPayload({
+    id: 'vt_trackXYZ9',
+    createdAt: '2026-12-21T10:00:00.000Z',
+    ...streamReq,
+  });
+  assert.ok(payload);
+
+  const firstMat = materializeSharedTrack(payload, []);
+  assert.equal(firstMat.isNew, true);
+  assert.equal(firstMat.track.id, 'aud-99');
+  assert.equal(firstMat.track.playable, true);
+
+  const secondMat = materializeSharedTrack(payload, [firstMat.track]);
+  assert.equal(secondMat.isNew, false);
+  assert.equal(secondMat.track.id, 'aud-99');
+});
+
+test('resolveWebAudioStreamUrl proxies CORS-restricted CDNs and keeps local/blob/API URLs direct', () => {
+  assert.equal(
+    resolveWebAudioStreamUrl('blob:http://localhost:3000/abc-123'),
+    'blob:http://localhost:3000/abc-123'
+  );
+  assert.equal(
+    resolveWebAudioStreamUrl('/api/jamendo/stream/1932670'),
+    '/api/jamendo/stream/1932670'
+  );
+  assert.equal(
+    resolveWebAudioStreamUrl('https://prod-1.storage.jamendo.com/?trackid=1932670&format=mp32'),
+    '/api/audio/stream?url=https%3A%2F%2Fprod-1.storage.jamendo.com%2F%3Ftrackid%3D1932670%26format%3Dmp32'
+  );
+  assert.equal(
+    resolveWebAudioStreamUrl('https://audius-nodes.com/v1/tracks/1/stream'),
+    'https://audius-nodes.com/v1/tracks/1/stream'
+  );
+  assert.equal(
+    buildProxiedStreamUrl('https://audius-nodes.com/v1/tracks/1/stream'),
+    '/api/audio/stream?url=https%3A%2F%2Faudius-nodes.com%2Fv1%2Ftracks%2F1%2Fstream'
+  );
+});
+
+test('getEffectiveAutoMixFadeSec scales safely on short previews and preserves stereoWidth in custom presets', () => {
+  assert.equal(getEffectiveAutoMixFadeSec(210, 12), 12);
+  assert.equal(getEffectiveAutoMixFadeSec(30, 16), 10.5);
+  assert.equal(getEffectiveAutoMixFadeSec(10, 12), 4);
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const store = new Map<string, string>();
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+    },
+  };
+
+  try {
+    saveCustomLabPresets([
+      {
+        id: 'custom-wide',
+        name: 'Wide Hall',
+        description: 'Custom test preset',
+        isCustom: true,
+        state: {
+          speed: 1.0,
+          preservesPitch: true,
+          reverbMix: 0.4,
+          filterCutoffHz: 20000,
+          filterSweep: 0,
+          delayMix: 0.1,
+          delayTimeMs: 280,
+          delayFeedback: 0.35,
+          warmth: 0.2,
+          stereoWidth: 1.35,
+          bassDb: 2,
+          midDb: 0,
+          trebleDb: 1,
+        },
+      },
+    ]);
+    const loaded = loadCustomLabPresets();
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].state.stereoWidth, 1.35);
+  } finally {
+    (globalThis as { window?: unknown }).window = origWindow;
+  }
+});
 
 

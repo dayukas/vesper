@@ -7,7 +7,6 @@ import {
   Check,
   Download,
   ExternalLink,
-  GripVertical,
   HardDriveDownload,
   Heart,
   Link2,
@@ -16,6 +15,7 @@ import {
   Pause,
   Play,
   Plus,
+  Share2,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -43,8 +43,8 @@ interface TrackTableProps {
   onMoreLikeThis?: (track: Track) => void;
   onOpenSpotify: (track: Track) => void;
   onLinkTrack?: (track: Track) => void;
+  onShareTrack?: (track: Track) => void;
   onOpenArtist?: (artistName: string) => void;
-  onOpenAlbum?: (track: Track) => void;
   showPlaylistOrderControls?: boolean;
   onMoveTrack?: (index: number, direction: 'up' | 'down') => void;
   onReorderTrack?: (fromIndex: number, toIndex: number) => void;
@@ -77,8 +77,8 @@ export function TrackTable({
   onMoreLikeThis,
   onOpenSpotify,
   onLinkTrack,
+  onShareTrack,
   onOpenArtist,
-  onOpenAlbum,
   showPlaylistOrderControls = false,
   onMoveTrack,
   onReorderTrack,
@@ -135,7 +135,7 @@ export function TrackTable({
   };
 
   const gridColsClass =
-    'grid-cols-[28px_minmax(0,1fr)_40px_96px] @xl:grid-cols-[28px_minmax(0,1fr)_116px_46px_144px] @4xl:grid-cols-[32px_minmax(0,2.2fr)_minmax(0,1fr)_116px_50px_174px]';
+    'grid-cols-[28px_minmax(0,1fr)_40px_104px] @xl:grid-cols-[28px_minmax(0,1fr)_116px_46px_156px] @4xl:grid-cols-[32px_minmax(0,2.6fr)_116px_50px_196px]';
 
   return (
     <div className="@container w-full" role="table" aria-label="Track list">
@@ -146,7 +146,6 @@ export function TrackTable({
       >
         <div role="columnheader" className="text-center">#</div>
         <div role="columnheader" className="min-w-0 overflow-hidden">{renderSortButton('Title', 'title')}</div>
-        <div role="columnheader" className="hidden min-w-0 overflow-hidden @4xl:block">{renderSortButton('Album', 'album')}</div>
         <div role="columnheader" className="hidden min-w-0 overflow-hidden @xl:block">{renderSortButton('Source', 'source')}</div>
         <div role="columnheader" className="min-w-0 text-right">{renderSortButton('Time', 'duration', true)}</div>
         <div role="columnheader" className="min-w-0 pr-1 text-right">Actions</div>
@@ -159,6 +158,7 @@ export function TrackTable({
           const isActivePlaying = isCurrent && isPlaying;
           const liked = likedTrackIds.has(track.id);
           const isUnmatched = !track.playable;
+          const hasPlaylistOrderBar = Boolean(showPlaylistOrderControls && onMoveTrack && onRemoveTrack);
 
           const isDragging = draggedIdx === index;
           const isDropTarget = dropTargetIdx === index && draggedIdx !== index;
@@ -218,16 +218,8 @@ export function TrackTable({
                 isDropTarget ? 'border-t-2 border-t-[#F06078]' : 'border-t-2 border-t-transparent'
               }`}
             >
-              {/* Index / Drag handle / Play control */}
+              {/* Index / Play control */}
               <div role="cell" className="flex min-w-0 items-center justify-center">
-                {canDragReorder && !isActivePlaying && (
-                  <span
-                    className="hidden cursor-grab text-[#707070] group-hover:hidden"
-                    aria-hidden="true"
-                  >
-                    <GripVertical className="h-3.5 w-3.5" />
-                  </span>
-                )}
                 {isUnmatched ? (
                   <span className={`font-mono text-[12px] text-[#707070] tabular-nums ${canDragReorder ? 'cursor-grab' : ''}`}>
                     {index + 1}
@@ -338,31 +330,6 @@ export function TrackTable({
                 </div>
               </div>
 
-              {/* Album */}
-              <div role="cell" className="hidden min-w-0 truncate text-[13px] text-[#B8B8C0] @4xl:block">
-                {track.album &&
-                track.album !== 'YouTube Music' &&
-                track.album !== 'Spotify Playlist' &&
-                track.album !== 'Spotify Import' &&
-                track.album !== 'Offline Archive' &&
-                track.album !== 'Local Import' ? (
-                  onOpenAlbum && !track.isLive ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAlbum(track)}
-                      title={`Open album: ${track.album}`}
-                      className="block max-w-full cursor-pointer truncate text-left transition-colors hover:text-[#FCFCFC] hover:underline"
-                    >
-                      {track.album}
-                    </button>
-                  ) : (
-                    track.album
-                  )
-                ) : (
-                  <span className="text-[#52525c]">—</span>
-                )}
-              </div>
-
               {/* Source (understated at rest, full contrast on hover) */}
               <div
                 role="cell"
@@ -386,15 +353,51 @@ export function TrackTable({
               </div>
 
               {/* Actions */}
-              <div role="cell" className="relative flex min-w-0 items-center justify-end gap-0.5">
-                {/* Resting compact actions (always visible for unmatched, subtle for playable) */}
+              <div role="cell" className="relative flex h-8 min-w-0 items-center justify-end gap-0.5">
                 <div
-                  className={`flex shrink-0 items-center gap-1 ${
-                    showPlaylistOrderControls && onMoveTrack && onRemoveTrack
-                      ? 'group-hover:opacity-0 group-focus-within:opacity-0'
-                      : ''
-                  }`}
+                  className={
+                    hasPlaylistOrderBar
+                      ? `absolute right-0 top-1/2 z-10 flex -translate-y-1/2 items-center gap-1 rounded-full border border-transparent transition-colors duration-150 group-hover:z-20 group-hover:border-white/[0.08] group-hover:px-1.5 group-hover:py-0.5 group-hover:shadow-xl group-focus-within:z-20 group-focus-within:border-white/[0.08] group-focus-within:px-1.5 group-focus-within:py-0.5 group-focus-within:shadow-xl ${
+                          isCurrent
+                            ? 'group-hover:bg-[#23151b] group-focus-within:bg-[#23151b]'
+                            : 'group-hover:bg-[#17171e] group-focus-within:bg-[#17171e]'
+                        }`
+                      : 'flex shrink-0 items-center gap-1'
+                  }
                 >
+                  {hasPlaylistOrderBar && onMoveTrack && onRemoveTrack && (
+                    <div className="mr-0.5 hidden items-center gap-0.5 border-r border-white/[0.1] pr-1 group-hover:flex group-focus-within:flex">
+                      <button
+                        type="button"
+                        disabled={index === 0}
+                        onClick={() => onMoveTrack(index, 'up')}
+                        title="Move up"
+                        aria-label={`Move ${track.title} up`}
+                        className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] disabled:opacity-25"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={index === tracks.length - 1}
+                        onClick={() => onMoveTrack(index, 'down')}
+                        title="Move down"
+                        aria-label={`Move ${track.title} down`}
+                        className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] disabled:opacity-25"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveTrack(track.id)}
+                        title="Remove from playlist"
+                        aria-label={`Remove ${track.title} from playlist`}
+                        className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#F85038]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
                   {isUnmatched ? (
                     <>
                       {onLinkTrack && (
@@ -456,6 +459,18 @@ export function TrackTable({
                       >
                         <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
+
+                      {onShareTrack && (
+                        <button
+                          type="button"
+                          onClick={() => onShareTrack(track)}
+                          title="Share song link"
+                          aria-label={`Share ${track.title}`}
+                          className="hidden rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#F06078] @xl:inline-flex"
+                        >
+                          <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
 
                       {directOfflineRemove && track.offlineCached && onRemoveOfflineTrack ? (
                         <>
@@ -595,7 +610,7 @@ export function TrackTable({
                         >
                           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
-                        {!showPlaylistOrderControls && menuTrackId === track.id && (
+                        {menuTrackId === track.id && (
                           <div
                             className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
                             role="menu"
@@ -612,6 +627,20 @@ export function TrackTable({
                               >
                                 <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                                 <span>More like this vibe</span>
+                              </button>
+                            )}
+                            {onShareTrack && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  onShareTrack(track);
+                                  setMenuTrackId(null);
+                                }}
+                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#242428] @xl:hidden"
+                              >
+                                <Share2 className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+                                <span>Share song link</span>
                               </button>
                             )}
                             <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
@@ -631,35 +660,37 @@ export function TrackTable({
                                 {pl.name}
                               </button>
                             ))}
-                            {hasDownloadHandlers && (
-                              <div className="mt-1 border-t border-white/[0.06] pt-1">
-                                {track.offlineCached && onRemoveOfflineTrack ? (
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      onRemoveOfflineTrack(track.id);
-                                      setMenuTrackId(null);
-                                    }}
-                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
-                                  >
-                                    <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                    <span>Remove offline copy</span>
-                                  </button>
-                                ) : onSaveTrackOffline ? (
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      onSaveTrackOffline(track);
-                                      setMenuTrackId(null);
-                                    }}
-                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
-                                  >
-                                    <HardDriveDownload className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
-                                    <span>Save Offline in App</span>
-                                  </button>
-                                ) : null}
+                            {hasDownloadHandlers && (onDirectRemoveTrack || (directOfflineRemove && track.offlineCached && onRemoveOfflineTrack)) && (
+                              <div className="mt-1 border-t border-white/[0.06] pt-1 @xl:hidden">
+                                {!(directOfflineRemove && track.offlineCached && onRemoveOfflineTrack) && (
+                                  track.offlineCached && onRemoveOfflineTrack ? (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onRemoveOfflineTrack(track.id);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
+                                    >
+                                      <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                      <span>Remove offline copy</span>
+                                    </button>
+                                  ) : onSaveTrackOffline ? (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onSaveTrackOffline(track);
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                                    >
+                                      <HardDriveDownload className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
+                                      <span>Save Offline in App</span>
+                                    </button>
+                                  ) : null
+                                )}
                                 {onDownloadTrackFile && (
                                   <button
                                     type="button"
@@ -693,205 +724,6 @@ export function TrackTable({
                     </>
                   )}
                 </div>
-
-                {/* Hover-expanded playlist action tray (keeps ALL buttons accessible without crushing Titles at rest) */}
-                {showPlaylistOrderControls && onMoveTrack && onRemoveTrack && (
-                  <div
-                    className={`pointer-events-none absolute right-0 top-1/2 z-20 flex -translate-y-1/2 items-center gap-0.5 rounded-full border border-white/[0.08] px-1.5 py-0.5 opacity-0 shadow-xl transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 ${
-                      isCurrent ? 'bg-[#23151b]' : 'bg-[#17171e]'
-                    }`}
-                  >
-                    {isUnmatched ? (
-                      <>
-                        {onLinkTrack && (
-                          <button
-                            type="button"
-                            onClick={() => onLinkTrack(track)}
-                            title="Link Local File / Match Online"
-                            aria-label={`Link local file or match ${track.title} on Audius`}
-                            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.1] whitespace-nowrap"
-                          >
-                            <Link2 className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
-                            <span className="hidden @4xl:inline">Link</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenSpotify(track)}
-                          title="Open in Spotify"
-                          aria-label={`Open ${track.title} in Spotify`}
-                          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.1] whitespace-nowrap"
-                        >
-                          <ExternalLink className="h-3 w-3 shrink-0 text-[#F85038]" aria-hidden="true" />
-                          <span className="hidden @4xl:inline">Spotify</span>
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onToggleLike(track.id)}
-                          aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
-                          aria-pressed={liked}
-                          className={`rounded-full p-1 transition-colors hover:bg-white/[0.1] ${
-                            liked ? 'text-[#F06078]' : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
-                          }`}
-                        >
-                          <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onPlayNext(track.id)}
-                          title="Play next"
-                          aria-label={`Play ${track.title} next`}
-                          className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
-                        >
-                          <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        {hasDownloadHandlers && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (track.offlineCached && onRemoveOfflineTrack) {
-                                onRemoveOfflineTrack(track.id);
-                              } else if (onSaveTrackOffline) {
-                                onSaveTrackOffline(track);
-                              }
-                            }}
-                            title={track.offlineCached ? 'Remove offline copy' : 'Save offline in app'}
-                            aria-label={
-                              track.offlineCached
-                                ? `Remove offline copy of ${track.title}`
-                                : `Save ${track.title} offline`
-                            }
-                            className={`rounded-full p-1 transition-colors hover:bg-white/[0.1] ${
-                              track.offlineCached ? 'text-[#70d69c] hover:text-[#F85038]' : 'text-[#B8B8C0] hover:text-[#FCFCFC]'
-                            }`}
-                          >
-                            {isTrackDownloading(track.id) ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
-                            ) : track.offlineCached ? (
-                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                            ) : (
-                              <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                          </button>
-                        )}
-                        <div className="relative">
-                          <button
-                            type="button"
-                            onClick={() => setMenuTrackId(menuTrackId === track.id ? null : track.id)}
-                            title="Add to playlist"
-                            aria-label={`Add ${track.title} to playlist`}
-                            aria-expanded={menuTrackId === track.id}
-                            className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
-                          >
-                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                          {menuTrackId === track.id && (
-                            <div
-                              className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
-                              role="menu"
-                            >
-                              <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
-                                Add to playlist
-                              </p>
-                              {playlists.map((pl) => (
-                                <button
-                                  key={pl.id}
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    onAddToPlaylist(track.id, pl.id);
-                                    setMenuTrackId(null);
-                                  }}
-                                  className="flex w-full items-center truncate rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
-                                >
-                                  {pl.name}
-                                </button>
-                              ))}
-                              {hasDownloadHandlers && (
-                                <div className="mt-1 border-t border-white/[0.06] pt-1">
-                                  {track.offlineCached && onRemoveOfflineTrack ? (
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      onClick={() => {
-                                        onRemoveOfflineTrack(track.id);
-                                        setMenuTrackId(null);
-                                      }}
-                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
-                                    >
-                                      <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                      <span>Remove offline copy</span>
-                                    </button>
-                                  ) : onSaveTrackOffline ? (
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      onClick={() => {
-                                        onSaveTrackOffline(track);
-                                        setMenuTrackId(null);
-                                      }}
-                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
-                                    >
-                                      <HardDriveDownload className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
-                                      <span>Save Offline in App</span>
-                                    </button>
-                                  ) : null}
-                                  {onDownloadTrackFile && (
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      onClick={() => {
-                                        onDownloadTrackFile(track);
-                                        setMenuTrackId(null);
-                                      }}
-                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
-                                    >
-                                      <Download className="h-3 w-3 shrink-0 text-[#70d69c]" aria-hidden="true" />
-                                      <span>Download File</span>
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </>
-                    )}
-                    <span className="mx-0.5 h-3.5 w-px bg-white/[0.1]" aria-hidden="true" />
-                    <button
-                      type="button"
-                      disabled={index === 0}
-                      onClick={() => onMoveTrack(index, 'up')}
-                      title="Move up"
-                      aria-label={`Move ${track.title} up`}
-                      className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] disabled:opacity-25"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={index === tracks.length - 1}
-                      onClick={() => onMoveTrack(index, 'down')}
-                      title="Move down"
-                      aria-label={`Move ${track.title} down`}
-                      className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] disabled:opacity-25"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveTrack(track.id)}
-                      title="Remove from playlist"
-                      aria-label={`Remove ${track.title} from playlist`}
-                      className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#F85038]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
           );

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
-  Disc3,
   Download,
   FileUp,
   FlaskConical,
@@ -17,7 +16,6 @@ import {
   X,
 } from 'lucide-react';
 import type { NavRoute, Playlist, Track } from '../types/music';
-import { buildLibraryAlbums } from '../services/musicService';
 import {
   formatBytes,
   getPlaylistOfflineSummary,
@@ -33,8 +31,6 @@ const WIDE_WIDTH = 380;
 const MIN_EXPANDED_WIDTH = 224;
 const MAX_EXPANDED_WIDTH = 440;
 const SNAP_COLLAPSE_THRESHOLD = 152;
-
-type LibraryChip = 'all' | 'playlists' | 'albums';
 
 interface SavedSidebarState {
   collapsed: boolean;
@@ -88,7 +84,6 @@ export function Sidebar({
 }: SidebarProps) {
   const [sidebarState, setSidebarState] = useState<SavedSidebarState>(() => loadSidebarState());
   const [dragging, setDragging] = useState(false);
-  const [libraryChip, setLibraryChip] = useState<LibraryChip>('all');
   const [playlistsScrolled, setPlaylistsScrolled] = useState(false);
   const lastExpandedWidthRef = useRef<number>(
     sidebarState.width >= MIN_EXPANDED_WIDTH ? sidebarState.width : DEFAULT_WIDTH
@@ -166,11 +161,9 @@ export function Sidebar({
     () => tracks.reduce((sum, t) => sum + (t.offlineCached ? t.offlineSizeBytes ?? 0 : 0), 0),
     [tracks]
   );
-  const albumCount = useMemo(() => buildLibraryAlbums(tracks).length, [tracks]);
 
   const isFavoritesActive = route.view === 'library' && route.sourceFilter === 'liked';
   const isOfflineActive = route.view === 'library' && route.sourceFilter === 'offline';
-  const isAlbumsActive = route.view === 'library' && route.sourceFilter === 'albums';
 
   const navItems: Array<{
     key: string;
@@ -194,10 +187,6 @@ export function Sidebar({
       onClick: () => onNavigate({ view: 'labs' }),
     },
   ];
-
-  const showPinnedCollections = libraryChip === 'all' || libraryChip === 'playlists';
-  const showAlbums = libraryChip === 'all' || libraryChip === 'albums';
-  const showPlaylists = libraryChip === 'all' || libraryChip === 'playlists';
 
   const appliedWidth = collapsed ? COLLAPSED_WIDTH : width;
 
@@ -374,33 +363,6 @@ export function Sidebar({
                 </button>
               </div>
             </div>
-
-            {/* Quiet segmented filter tabs */}
-            <div className="flex items-center gap-1.5 px-1" role="group" aria-label="Filter library sidebar">
-              {(
-                [
-                  { id: 'playlists', label: 'Playlists' },
-                  { id: 'albums', label: 'Albums' },
-                ] as const
-              ).map((chip) => {
-                const active = libraryChip === chip.id;
-                return (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setLibraryChip(active ? 'all' : chip.id)}
-                    className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-white/[0.16] text-[#FCFCFC]'
-                        : 'bg-white/[0.05] text-[#9c9ca8] hover:bg-white/[0.09] hover:text-[#FCFCFC]'
-                    }`}
-                  >
-                    {chip.label}
-                  </button>
-                );
-              })}
-            </div>
           </div>
         )}
 
@@ -420,8 +382,7 @@ export function Sidebar({
           aria-label="Playlists"
         >
           {/* Pinned Liked Songs Tile */}
-          {showPinnedCollections && (
-            <button
+          <button
               type="button"
               onClick={() => onNavigate({ view: 'library', sourceFilter: 'liked' })}
               aria-current={isFavoritesActive ? 'page' : undefined}
@@ -460,11 +421,9 @@ export function Sidebar({
                 </div>
               )}
             </button>
-          )}
 
           {/* Pinned Offline Tile */}
-          {showPinnedCollections && (
-            <button
+          <button
               type="button"
               onClick={() => onNavigate({ view: 'library', sourceFilter: 'offline' })}
               aria-current={isOfflineActive ? 'page' : undefined}
@@ -504,54 +463,9 @@ export function Sidebar({
                 </div>
               )}
             </button>
-          )}
-
-          {/* Pinned Albums Tile */}
-          {showAlbums && (
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'albums' })}
-              aria-current={isAlbumsActive ? 'page' : undefined}
-              title={`Albums · ${albumCount} ${albumCount === 1 ? 'album' : 'albums'}`}
-              aria-label="Albums"
-              className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
-                collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
-              } ${
-                isAlbumsActive
-                  ? 'bg-white/[0.08] text-[#FCFCFC]'
-                  : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
-              }`}
-            >
-              {isAlbumsActive && !collapsed && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#4ade80]"
-                />
-              )}
-              <span
-                className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0e463b] to-[#0a1f1b] ${
-                  isAlbumsActive ? 'ring-1 ring-[#4ade80]/55' : ''
-                }`}
-                aria-hidden="true"
-              >
-                <Disc3 className="h-[17px] w-[17px] text-[#4ade80]" />
-              </span>
-              {!collapsed && (
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
-                    Albums
-                  </p>
-                  <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
-                    {albumCount} {albumCount === 1 ? 'album' : 'albums'}
-                  </p>
-                </div>
-              )}
-            </button>
-          )}
 
           {/* Playlist Rows */}
-          {showPlaylists &&
-            (playlists.length === 0 ? (
+          {playlists.length === 0 ? (
               !collapsed && (
                 <p className="px-3 py-3 text-[12px] text-[#6e6e7a]">
                   No playlists yet.
@@ -695,7 +609,7 @@ export function Sidebar({
                   </div>
                 );
               })
-            ))}
+            )}
         </div>
       </div>
 

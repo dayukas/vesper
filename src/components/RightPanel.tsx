@@ -10,6 +10,7 @@ import {
   PanelRight,
   Play,
   Plus,
+  Share2,
   Shuffle,
   Sparkles,
   Trash2,
@@ -99,7 +100,7 @@ interface RightPanelProps {
   continuationStartIndex?: number | null;
   continuationLabel?: string | null;
   onOpenArtist?: (artistName: string) => void;
-  onOpenAlbum?: (track: Track) => void;
+  onShareTrack?: (track: Track) => void;
   onTabChange: (tab: RightPanelTab) => void;
   onClose: () => void;
   onSeek: (sec: number) => void;
@@ -132,7 +133,7 @@ export function RightPanel({
   continuationStartIndex = null,
   continuationLabel = null,
   onOpenArtist,
-  onOpenAlbum,
+  onShareTrack,
   onTabChange,
   onClose,
   onSeek,
@@ -612,19 +613,9 @@ export function RightPanel({
               {/* Track Title, Artist & Favorite Toggle */}
               <div className="flex items-start justify-between gap-3 pt-0.5">
                 <div className="min-w-0 flex-1">
-                  {onOpenAlbum && !currentTrack.isLive ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAlbum(currentTrack)}
-                      className="line-clamp-2 cursor-pointer text-left font-display text-[20px] leading-[1.15] font-bold tracking-tight text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
-                    >
-                      {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
-                    </button>
-                  ) : (
-                    <h2 className="line-clamp-2 font-display text-[20px] leading-[1.15] font-bold tracking-tight text-[#FCFCFC]">
-                      {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
-                    </h2>
-                  )}
+                  <h2 className="line-clamp-2 font-display text-[20px] leading-[1.15] font-bold tracking-tight text-[#FCFCFC]">
+                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
+                  </h2>
                   <div className="mt-1 truncate text-[13.5px] font-medium text-[#A8A8B2]">
                     {onOpenArtist && !currentTrack.isLive ? (
                       <ArtistLinks artist={currentTrack.artist} onOpenArtist={onOpenArtist} />
@@ -635,6 +626,17 @@ export function RightPanel({
                 </div>
 
                 <div className="mt-1 flex shrink-0 items-center gap-1.5">
+                  {onShareTrack && (
+                    <button
+                      type="button"
+                      onClick={() => onShareTrack(currentTrack)}
+                      aria-label={`Share ${currentTrack.title}`}
+                      title="Share song link"
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.06] text-[#B8B8C0] transition-colors hover:bg-[#D01840]/20 hover:text-[#F06078]"
+                    >
+                      <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
                   {onMoreLikeThis && (
                     <button
                       type="button"
@@ -1029,7 +1031,7 @@ export function RightPanel({
 
           {upNext.length === 0 ? (
             <p className="px-1.5 py-10 text-center text-[13px] text-[#7e7e88]">
-              Queue is empty. Play an album, artist, or playlist to fill it up.
+              Queue is empty. Play a song, artist, or playlist to fill it up.
             </p>
           ) : (
             <div className="space-y-0.5">

@@ -3,7 +3,6 @@ import {
   AlertCircle,
   ArrowUpCircle,
   Check,
-  Disc3,
   Download,
   HardDriveDownload,
   ListMusic,
@@ -38,7 +37,7 @@ export interface FailedDownloadItem {
   timestamp: number;
 }
 
-type OfflineSubTab = 'songs' | 'playlists' | 'artists' | 'albums';
+type OfflineSubTab = 'songs' | 'playlists' | 'artists';
 
 interface OfflineLibrarySectionProps {
   tracks: Track[];
@@ -58,8 +57,8 @@ interface OfflineLibrarySectionProps {
   onAddToPlaylist: (trackId: string, playlistId: string) => void;
   onOpenSpotify: (track: Track) => void;
   onLinkTrack: (track: Track) => void;
+  onShareTrack?: (track: Track) => void;
   onOpenArtist?: (artistName: string) => void;
-  onOpenAlbumForTrack?: (track: Track) => void;
   onOpenPlaylist?: (playlistId: string) => void;
   onSaveTrackOffline?: (track: Track, options?: { forceUpgrade?: boolean }) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
@@ -101,8 +100,8 @@ export function OfflineLibrarySection({
   onAddToPlaylist,
   onOpenSpotify,
   onLinkTrack,
+  onShareTrack,
   onOpenArtist,
-  onOpenAlbumForTrack,
   onOpenPlaylist,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
@@ -116,7 +115,7 @@ export function OfflineLibrarySection({
   const [subTab, setSubTab] = useState<OfflineSubTab>('songs');
   const [songsFilter, setSongsFilter] = useState<OfflineSongsFilter>('all');
   const [sortBy, setSortBy] = useState<OfflineSortBy>('recent');
-  const [drillFilter, setDrillFilter] = useState<{ kind: 'artist' | 'album'; label: string; key: string } | null>(null);
+  const [drillFilter, setDrillFilter] = useState<{ kind: 'artist'; label: string; key: string } | null>(null);
 
   // Inline "Find & Download" multi-provider search state
   const [finderOpen, setFinderOpen] = useState(false);
@@ -156,17 +155,11 @@ export function OfflineLibrarySection({
       query,
     });
     if (!drillFilter) return base;
-    if (drillFilter.kind === 'artist') {
-      const target = groups.artists.find((a) => a.name.toLowerCase() === drillFilter.key);
-      if (!target) return base;
-      const ids = new Set(target.tracks.map((t) => t.id));
-      return base.filter((t) => ids.has(t.id));
-    }
-    const target = groups.albums.find((a) => a.key === drillFilter.key);
+    const target = groups.artists.find((a) => a.name.toLowerCase() === drillFilter.key);
     if (!target) return base;
     const ids = new Set(target.tracks.map((t) => t.id));
     return base.filter((t) => ids.has(t.id));
-  }, [tracks, songsFilter, sortBy, query, drillFilter, groups.artists, groups.albums]);
+  }, [tracks, songsFilter, sortBy, query, drillFilter, groups.artists]);
 
   const runFinderSearch = async (e?: React.FormEvent, presetQuery?: string) => {
     e?.preventDefault();
@@ -209,7 +202,6 @@ export function OfflineLibrarySection({
     { id: 'songs', label: 'Songs', count: stats.totalCount },
     { id: 'playlists', label: 'Playlists', count: groups.playlists.length },
     { id: 'artists', label: 'Artists', count: groups.artists.length },
-    { id: 'albums', label: 'Albums', count: groups.albums.length },
   ];
 
   const previewTracks = useMemo(
@@ -332,13 +324,24 @@ export function OfflineLibrarySection({
               />
               <input
                 ref={finderInputRef}
-                type="search"
+                type="text"
+                role="searchbox"
                 value={finderQuery}
                 onChange={(e) => setFinderQuery(e.target.value)}
                 placeholder="Search song, artist, classical piece, live set, lofi..."
                 aria-label="Search downloadable tracks"
-                className="h-10 w-full rounded-full border border-white/[0.1] bg-[#070709] pr-4 pl-10 text-[13px] text-[#FCFCFC] placeholder-[#707078] transition-colors focus:border-white/30 focus:outline-none"
+                className="h-10 w-full rounded-full border border-white/[0.1] bg-[#070709] pr-9 pl-10 text-[13px] text-[#FCFCFC] placeholder-[#707078] transition-colors focus:border-white/30 focus:outline-none"
               />
+              {finderQuery && (
+                <button
+                  type="button"
+                  onClick={() => setFinderQuery('')}
+                  aria-label="Clear download search"
+                  className="absolute top-1/2 right-3 -translate-y-1/2 rounded-full p-0.5 text-[#787886] hover:text-[#FCFCFC]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
             <button
               type="submit"
@@ -685,12 +688,12 @@ export function OfflineLibrarySection({
             onAddToPlaylist={onAddToPlaylist}
             onOpenSpotify={onOpenSpotify}
             onLinkTrack={onLinkTrack}
+            onShareTrack={onShareTrack}
             onSaveTrackOffline={onSaveTrackOffline}
             onRemoveOfflineTrack={onRemoveOfflineTrack}
             onDownloadTrackFile={onDownloadTrackFile}
             activeDownloadIds={activeDownloadIds}
             onOpenArtist={onOpenArtist}
-            onOpenAlbum={onOpenAlbumForTrack}
             directOfflineRemove
             emptyMessage={
               stats.totalCount === 0
@@ -795,54 +798,6 @@ export function OfflineLibrarySection({
                 <span className="mt-0.5 text-[12px] text-[#8e8e98] tabular-nums">
                   {artist.trackCount} {artist.trackCount === 1 ? 'track' : 'tracks'}
                   {artist.totalBytes > 0 ? ` · ${formatBytes(artist.totalBytes)}` : ''}
-                </span>
-              </button>
-            ))}
-          </div>
-        )
-      )}
-
-      {subTab === 'albums' && (
-        groups.albums.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.02] px-6 py-14 text-center">
-            <Disc3 className="mb-2.5 h-6 w-6 text-[#666670]" aria-hidden="true" />
-            <p className="text-[13.5px] text-[#B8B8C0]">No offline albums yet.</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-            {groups.albums.map((album) => (
-              <button
-                key={album.key}
-                type="button"
-                onClick={() => {
-                  setDrillFilter({ kind: 'album', label: `${album.title} · ${album.artist}`, key: album.key });
-                  setSubTab('songs');
-                }}
-                className="group flex flex-col items-start rounded-xl bg-[#111116] p-3 text-left transition-colors hover:bg-[#17171f]"
-              >
-                <div className="w-full overflow-hidden rounded-lg">
-                  <Artwork
-                    artwork={
-                      album.artwork ?? {
-                        palette: ['#14141c', '#302242', '#F06078'],
-                        motif: 'horizon',
-                        monogram: album.title.slice(0, 2).toUpperCase(),
-                      }
-                    }
-                    alt={album.title}
-                    sizeClass="w-full aspect-square"
-                    roundedClass="rounded-lg"
-                  />
-                </div>
-                <span className="mt-2.5 w-full truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
-                  {album.title}
-                </span>
-                <span className="w-full truncate text-[12px] text-[#b4b4c0]">
-                  {album.artist}
-                </span>
-                <span className="mt-0.5 text-[11.5px] text-[#7c7c88] tabular-nums">
-                  {album.trackCount} {album.trackCount === 1 ? 'track' : 'tracks'}
-                  {album.totalBytes > 0 ? ` · ${formatBytes(album.totalBytes)}` : ''}
                 </span>
               </button>
             ))}

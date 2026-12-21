@@ -777,7 +777,7 @@ export function SettingsView({
                   Fewer Repeats (Smart Shuffle)
                 </p>
                 <p className="mt-0.5 text-[12px] text-[#707070]">
-                  Widens artist and album spacing across shuffled queues for fresher sessions.
+                  Widens artist and track spacing across shuffled queues for fresher sessions.
                 </p>
               </div>
             </div>
@@ -1103,14 +1103,14 @@ export function SettingsView({
             {
               name: 'iTunes Search',
               role: 'Fallback 4 (30s)',
-              desc: 'Fast album cover lookup and 30s official track previews',
+              desc: 'Fast studio artwork lookup and 30s official track previews',
               active: providerStatus.itunes !== false,
               badge: 'Ready',
             },
             {
               name: 'MusicBrainz & Cover Art',
-              role: 'Albums & Covers',
-              desc: 'Canonical discographies (≤1 req/s with User-Agent) & high-res Cover Art Archive',
+              role: 'Catalog & Covers',
+              desc: 'Canonical release metadata (≤1 req/s with User-Agent) & high-res Cover Art Archive',
               active: providerStatus.musicBrainz !== false && providerStatus.coverArtArchive !== false,
               badge: 'Ready',
             },
@@ -1138,7 +1138,7 @@ export function SettingsView({
             {
               name: 'ListenBrainz',
               role: 'Fresh Releases',
-              desc: 'Keyless discovery feed of new albums, EPs, and singles paired with Cover Art Archive',
+              desc: 'Keyless discovery feed of fresh releases and singles paired with Cover Art Archive',
               active: providerStatus.listenBrainz !== false,
               badge: 'Ready',
             },

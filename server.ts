@@ -13,7 +13,10 @@ import {
   SHARE_ID_REGEX,
   sanitizeSharedPlaylistInput,
   sanitizeSharedPlaylistPayload,
+  sanitizeSharedTrackInput,
+  sanitizeSharedTrackPayload,
   type SharedPlaylistPayload,
+  type SharedTrackPayload,
 } from './src/utils/playlistShare.ts';
 import {
   matchesArtistName,
@@ -3621,6 +3624,115 @@ async function createApp() {
     }
   });
 
+  // Same-origin Range-capable audio proxy so CORS-restricted remote audio CDNs work cleanly with Web Audio EQ & Live Decks
+  app.get('/api/audio/stream', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl || rawUrl.length > 1500) {
+      res.status(400).end();
+      return;
+    }
+
+    const rangeHeader =
+      typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/i.test(req.headers.range)
+        ? req.headers.range
+        : null;
+
+    const clientAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) clientAbort.abort();
+    };
+    req.on('close', onClose);
+
+    const fetchWithRedirects = async (startUrl: string): Promise<{ upstream: globalThis.Response; finalUrl: URL }> => {
+      let currentUrl = await assertSafePublicHttpsUrl(startUrl);
+      for (let hop = 0; hop < 6; hop++) {
+        const timeoutSignal = AbortSignal.timeout(20000);
+        const signal =
+          typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([clientAbort.signal, timeoutSignal])
+            : timeoutSignal;
+        const headers: Record<string, string> = {
+          'User-Agent': VESPER_USER_AGENT,
+          Accept: 'audio/*,*/*;q=0.8',
+        };
+        if (rangeHeader) headers.Range = rangeHeader;
+
+        const resp = await fetch(currentUrl.toString(), {
+          redirect: 'manual',
+          headers,
+          signal,
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) throw new Error('Redirect missing location.');
+          const next = new URL(loc, currentUrl);
+          currentUrl = await assertSafePublicHttpsUrl(next.toString());
+          continue;
+        }
+        return { upstream: resp, finalUrl: currentUrl };
+      }
+      throw new Error('Too many redirects from audio source.');
+    };
+
+    try {
+      const { upstream, finalUrl } = await fetchWithRedirects(rawUrl);
+      if (!upstream || (!upstream.ok && upstream.status !== 206)) {
+        if (!res.headersSent) {
+          res.status(upstream?.status === 404 ? 404 : 502).end();
+        }
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const pathname = finalUrl.pathname.toLowerCase();
+      const isRejectedMime = REJECTED_DOWNLOAD_MIMES.some((m) => contentType.includes(m));
+      const looksAudioMime =
+        ALLOWED_DOWNLOAD_MIMES.some((m) => contentType.startsWith(m)) ||
+        /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i.test(pathname);
+      if (isRejectedMime || !looksAudioMime) {
+        res.status(415).end();
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', contentType || 'audio/mpeg');
+      res.setHeader('Accept-Ranges', 'bytes');
+      const cl = upstream.headers.get('content-length');
+      const cr = upstream.headers.get('content-range');
+      if (cl) res.setHeader('Content-Length', cl);
+      if (cr) res.setHeader('Content-Range', cr);
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          if (clientAbort.signal.aborted) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) res.write(value);
+        }
+        if (!res.writableEnded) res.end();
+      } catch {
+        await reader.cancel().catch(() => {});
+        if (!res.writableEnded) res.end();
+      }
+    } catch (err) {
+      if (clientAbort.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : '';
+      const status = msg.includes('Blocked') || msg.includes('HTTPS') ? 403 : 502;
+      if (!res.headersSent) res.status(status).end();
+      else res.end();
+    } finally {
+      req.off('close', onClose);
+    }
+  });
+
   // ── 17. Shareable Vesper Playlist Store (POST /api/playlists/share, GET /api/playlists/share/:id) ─
   const SHARED_PLAYLISTS_FILE = path.resolve(__dirname, '.vesper-shared-playlists.json');
   const MAX_SHARED_PLAYLISTS = 500;
@@ -3689,6 +3801,76 @@ async function createApp() {
       return;
     }
     res.json({ playlist: found });
+  });
+
+  // ── 18. Shareable Single Track Store (POST /api/tracks/share, GET /api/tracks/share/:id) ───────
+  const SHARED_TRACKS_FILE = path.resolve(__dirname, '.vesper-shared-tracks.json');
+  const MAX_SHARED_TRACKS = 500;
+  const sharedTracksStore = new Map<string, SharedTrackPayload>();
+
+  try {
+    if (fs.existsSync(SHARED_TRACKS_FILE)) {
+      const rawDisk = JSON.parse(fs.readFileSync(SHARED_TRACKS_FILE, 'utf8'));
+      if (Array.isArray(rawDisk)) {
+        for (const item of rawDisk) {
+          const valid = sanitizeSharedTrackPayload(item);
+          if (valid) sharedTracksStore.set(valid.id, valid);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: start empty if unreadable
+  }
+
+  const persistSharedTracksToDisk = (): void => {
+    try {
+      const serialized = JSON.stringify(Array.from(sharedTracksStore.values()).slice(-MAX_SHARED_TRACKS));
+      fs.writeFile(SHARED_TRACKS_FILE, serialized, 'utf8', () => {});
+    } catch {
+      // Ignore disk write errors
+    }
+  };
+
+  app.post('/api/tracks/share', express.json({ limit: '64kb' }), (req: Request, res: Response) => {
+    const cleanInput = sanitizeSharedTrackInput(req.body);
+    if (!cleanInput) {
+      res.status(400).json({ error: 'Valid track metadata is required to create a share link.' });
+      return;
+    }
+
+    let shareId = `vt_${crypto.randomBytes(6).toString('base64url')}`;
+    while (sharedTracksStore.has(shareId)) {
+      shareId = `vt_${crypto.randomBytes(6).toString('base64url')}`;
+    }
+
+    const payload: SharedTrackPayload = {
+      id: shareId,
+      createdAt: new Date().toISOString(),
+      ...cleanInput,
+    };
+
+    if (sharedTracksStore.size >= MAX_SHARED_TRACKS) {
+      const oldestKey = sharedTracksStore.keys().next().value;
+      if (oldestKey !== undefined) sharedTracksStore.delete(oldestKey);
+    }
+    sharedTracksStore.set(shareId, payload);
+    persistSharedTracksToDisk();
+
+    res.status(201).json({ shareId, sharedTrack: payload });
+  });
+
+  app.get('/api/tracks/share/:id', (req: Request, res: Response) => {
+    const shareId = String(req.params.id || '').trim();
+    if (!SHARE_ID_REGEX.test(shareId)) {
+      res.status(400).json({ error: 'Invalid shared track ID.' });
+      return;
+    }
+    const found = sharedTracksStore.get(shareId);
+    if (!found) {
+      res.status(404).json({ error: 'Shared track link not found or expired.' });
+      return;
+    }
+    res.json({ sharedTrack: found });
   });
 
   app.get('/api/party/exists/:code', (req: Request, res: Response) => {

@@ -11,11 +11,9 @@ export const LIBRARY_PRIMARY_TABS: readonly LibraryPrimaryTab[] = [
 
 /**
  * Normalizes a library source filter into the active Library tab.
- * Legacy `'all'` or omitted filters land on `'recent'` now that Tracks
- * and Albums are no longer top-level Library tabs.
+ * Legacy `'all'`, `'albums'`, or omitted filters land on `'recent'`.
  */
-export function normalizeLibraryTab(filter?: LibrarySourceFilter): LibraryPrimaryTab | 'albums' {
-  if (filter === 'albums') return 'albums';
+export function normalizeLibraryTab(filter?: LibrarySourceFilter | string): LibraryPrimaryTab {
   if (filter === 'liked') return 'liked';
   if (filter === 'offline') return 'offline';
   if (filter === 'unmatched') return 'unmatched';
@@ -25,9 +23,9 @@ export function normalizeLibraryTab(filter?: LibrarySourceFilter): LibraryPrimar
 /**
  * Returns whether the incoming filter represents a specific provider/origin
  * filter (for example after adding local files) rather than one of the four
- * primary Library tabs or the Albums view.
+ * primary Library tabs.
  */
-export function isSecondaryLibraryFilter(filter?: LibrarySourceFilter): boolean {
+export function isSecondaryLibraryFilter(filter?: LibrarySourceFilter | string): boolean {
   if (!filter || filter === 'all') return false;
   return (
     filter !== 'recent' &&

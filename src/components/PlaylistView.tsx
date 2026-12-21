@@ -1,14 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
   Download,
   HardDriveDownload,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  Search,
   Share2,
   Shuffle,
   Sparkles,
@@ -16,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
-import { formatTotalDuration } from '../utils/formatters';
+import { formatTotalDuration, normalizeText } from '../utils/formatters';
 import {
   formatBytes,
   getPlaylistOfflineSummary,
@@ -67,11 +69,11 @@ interface PlaylistViewProps {
   onRefreshMix?: () => void;
   onSaveMixToLibrary?: (playlist: Playlist, tracks: Track[]) => void;
   onSharePlaylist?: (playlist: Playlist, orderedTracks: Track[]) => void;
+  onShareTrack?: (track: Track) => void;
   onCheckPlaylistUpdates?: (playlistId: string) => void;
   onTogglePlaylistAutoSync?: (playlistId: string, enabled: boolean) => void;
   syncingPlaylistId?: string | null;
   onOpenArtist?: (artistName: string) => void;
-  onOpenAlbumForTrack?: (track: Track) => void;
 }
 
 export function PlaylistView({
@@ -113,21 +115,50 @@ export function PlaylistView({
   onRefreshMix,
   onSaveMixToLibrary,
   onSharePlaylist,
+  onShareTrack,
   onCheckPlaylistUpdates,
   onTogglePlaylistAutoSync,
   syncingPlaylistId = null,
   onOpenArtist,
-  onOpenAlbumForTrack,
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
+  const [trackFilterQuery, setTrackFilterQuery] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [draftName, setDraftName] = useState(playlist.name);
   const [draftDesc, setDraftDesc] = useState(playlist.description);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setFilterMode('all');
+    setTrackFilterQuery('');
+    setIsEditing(false);
+    setMoreMenuOpen(false);
+  }, [playlist.id]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   const openEditor = () => {
     setDraftName(playlist.name);
     setDraftDesc(playlist.description);
     setIsEditing(true);
+    setMoreMenuOpen(false);
   };
 
   const handleSaveDetails = (e: React.FormEvent) => {
@@ -159,8 +190,23 @@ export function PlaylistView({
     [playlist.trackIds, trackById]
   );
 
-  const playableTracks = orderedTracks.filter((t) => t.playable);
-  const unmatchedTracks = orderedTracks.filter((t) => !t.playable);
+  const collageUrls = useMemo(() => {
+    if (playlist.artwork.imageUrl) return [];
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    for (const t of orderedTracks) {
+      const img = t.artwork?.imageUrl;
+      if (img && !seen.has(img)) {
+        seen.add(img);
+        urls.push(img);
+        if (urls.length >= 4) break;
+      }
+    }
+    return urls.length >= 2 ? urls : [];
+  }, [playlist.artwork.imageUrl, orderedTracks]);
+
+  const playableTracks = useMemo(() => orderedTracks.filter((t) => t.playable), [orderedTracks]);
+  const unmatchedTracks = useMemo(() => orderedTracks.filter((t) => !t.playable), [orderedTracks]);
   const duplicateCount = useMemo(
     () => findDuplicateTrackIndices(orderedTracks).length,
     [orderedTracks]
@@ -174,19 +220,35 @@ export function PlaylistView({
   );
   const remainingOfflineCount = Math.max(0, offlineSummary.totalCount - offlineSummary.availableOfflineCount);
 
-  const visibleTracks =
-    filterMode === 'playable'
-      ? playableTracks
-      : filterMode === 'unmatched'
-      ? unmatchedTracks
-      : orderedTracks;
+  const isFiltering = filterMode !== 'all' || trackFilterQuery.trim() !== '';
+
+  const visibleTracks = useMemo(() => {
+    const base =
+      filterMode === 'playable'
+        ? playableTracks
+        : filterMode === 'unmatched'
+        ? unmatchedTracks
+        : orderedTracks;
+    const q = normalizeText(trackFilterQuery);
+    if (!q) return base;
+    return base.filter(
+      (t) =>
+        normalizeText(t.title).includes(q) ||
+        normalizeText(t.artist).includes(q)
+    );
+  }, [filterMode, playableTracks, unmatchedTracks, orderedTracks, trackFilterQuery]);
+
+  const isSpotifySyncedPlaylist =
+    !isEphemeralMix &&
+    playlist.origin === 'spotify_link' &&
+    Boolean(playlist.sourceUrl?.includes('/playlist/'));
 
   return (
-    <div className="mx-auto max-w-[1220px] space-y-6 px-6 pb-12">
+    <div className="mx-auto max-w-[1220px] space-y-5 px-6 pb-12">
       {/* Canvas-integrated Editorial Header */}
-      <div className="relative -mx-6 overflow-hidden px-6 pt-7 pb-6">
+      <div className="relative -mx-6 overflow-visible px-6 pt-7 pb-5">
         <div
-          className="pointer-events-none absolute inset-0"
+          className="pointer-events-none absolute inset-0 overflow-hidden"
           style={{
             background:
               'radial-gradient(ellipse 65% 80% at 15% 20%, rgba(var(--vesper-ambient-rgb, 208, 24, 64), 0.16) 0%, transparent 65%), linear-gradient(180deg, rgba(255,255,255,0.02) 0%, #070709 100%)',
@@ -194,15 +256,34 @@ export function PlaylistView({
           aria-hidden="true"
         />
         <div className="relative z-10 flex flex-wrap items-end gap-6">
-          <Artwork
-            artwork={playlist.artwork}
-            alt={playlist.name}
-            sizeClass="w-[144px] h-[144px] sm:w-[164px] sm:h-[164px] shrink-0"
-            roundedClass="rounded-xl"
-            priority
-            targetPx={544}
-            className="ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)]"
-          />
+          {/* Cover Artwork or 2x2 Mosaic Collage */}
+          {collageUrls.length >= 2 ? (
+            <div className="grid h-[144px] w-[144px] shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-xl bg-[#121218] ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)] sm:h-[164px] sm:w-[164px]">
+              {[0, 1, 2, 3].map((slot) => {
+                const url = collageUrls[slot % collageUrls.length];
+                return (
+                  <img
+                    key={`collage-${slot}`}
+                    src={url}
+                    alt=""
+                    loading="eager"
+                    className="h-full w-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                );
+              })}
+            </div>
+          ) : (
+            <Artwork
+              artwork={playlist.artwork}
+              alt={playlist.name}
+              sizeClass="w-[144px] h-[144px] sm:w-[164px] sm:h-[164px] shrink-0"
+              roundedClass="rounded-xl"
+              priority
+              targetPx={544}
+              className="ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)]"
+            />
+          )}
 
           <div className="min-w-0 flex-1 pb-0.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-[#B8B8C0]">
@@ -242,17 +323,15 @@ export function PlaylistView({
                   </span>
                 </>
               )}
-              {!isEphemeralMix &&
-                playlist.origin === 'spotify_link' &&
-                Boolean(playlist.sourceUrl?.includes('/playlist/')) && (
-                  <>
-                    <span className="text-[#565660]" aria-hidden="true">·</span>
-                    <span className="text-[#9898a6]">
-                      {playlist.autoSync !== false ? 'Auto-sync on' : 'Auto-sync paused'} ·{' '}
-                      {formatLastSyncedLabel(playlist.lastSyncedAt)}
-                    </span>
-                  </>
-                )}
+              {isSpotifySyncedPlaylist && (
+                <>
+                  <span className="text-[#565660]" aria-hidden="true">·</span>
+                  <span className="text-[#9898a6]">
+                    {playlist.autoSync !== false ? 'Auto-sync on' : 'Auto-sync paused'} ·{' '}
+                    {formatLastSyncedLabel(playlist.lastSyncedAt)}
+                  </span>
+                </>
+              )}
             </div>
 
             {isEditing ? (
@@ -313,7 +392,7 @@ export function PlaylistView({
             )}
 
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12.5px] text-[#7c7c88] tabular-nums">
-              <span>{orderedTracks.length} tracks</span>
+              <span>{orderedTracks.length} {orderedTracks.length === 1 ? 'track' : 'tracks'}</span>
               <span aria-hidden="true">·</span>
               <span>{playableTracks.length} playable</span>
               {unmatchedTracks.length > 0 && (
@@ -328,6 +407,7 @@ export function PlaylistView({
               <span>{formatTotalDuration(orderedTracks)}</span>
             </div>
 
+            {/* Streamlined Action Bar */}
             <div className="mt-5 flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -352,7 +432,26 @@ export function PlaylistView({
                 <span>Shuffle</span>
               </button>
 
-              {onSavePlaylistOffline && orderedTracks.length > 0 && (
+              {unmatchedTracks.length > 0 && onAutoMatchTracks ? (
+                <button
+                  type="button"
+                  disabled={Boolean(autoMatchProgress?.running)}
+                  onClick={() => onAutoMatchTracks(unmatchedTracks)}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-55 whitespace-nowrap"
+                >
+                  {autoMatchProgress?.running ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
+                      <span>Matching {autoMatchProgress.done}/{autoMatchProgress.total}…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                      <span>Auto-Match ({unmatchedTracks.length})</span>
+                    </>
+                  )}
+                </button>
+              ) : onSavePlaylistOffline && orderedTracks.length > 0 ? (
                 isDownloadingThisPlaylist ? (
                   <button
                     type="button"
@@ -384,27 +483,16 @@ export function PlaylistView({
                     </span>
                   </button>
                 )
-              )}
+              ) : null}
 
-              {onRemovePlaylistOffline && offlineSummary.cachedCount > 0 && !isDownloadingThisPlaylist && (
+              {onSharePlaylist && orderedTracks.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => onRemovePlaylistOffline(playlist)}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.05] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-[#F85038]/15 hover:text-[#F85038] whitespace-nowrap"
+                  onClick={() => onSharePlaylist(playlist, orderedTracks)}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
                 >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Remove Offline ({offlineSummary.cachedCount})</span>
-                </button>
-              )}
-
-              {onRemoveDuplicates && duplicateCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onRemoveDuplicates(playlist.id)}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#201218] px-3.5 text-[12.5px] font-medium text-[#F06078] transition-colors hover:bg-[#2c151e] hover:text-[#FCFCFC] whitespace-nowrap"
-                >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Remove dupes ({duplicateCount})</span>
+                  <Share2 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  <span>Share</span>
                 </button>
               )}
 
@@ -443,89 +531,156 @@ export function PlaylistView({
                 </button>
               )}
 
-              {onSharePlaylist && orderedTracks.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onSharePlaylist(playlist, orderedTracks)}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
-                >
-                  <Share2 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                  <span>Share</span>
-                </button>
-              )}
-
-              {!isEphemeralMix &&
-                playlist.origin === 'spotify_link' &&
-                Boolean(playlist.sourceUrl?.includes('/playlist/')) &&
-                onCheckPlaylistUpdates && (
-                  <button
-                    type="button"
-                    disabled={syncingPlaylistId === playlist.id}
-                    onClick={() => onCheckPlaylistUpdates(playlist.id)}
-                    className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] disabled:opacity-55 whitespace-nowrap"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 text-[#F06078] ${
-                        syncingPlaylistId === playlist.id ? 'animate-spin' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span>{syncingPlaylistId === playlist.id ? 'Checking…' : 'Check updates'}</span>
-                  </button>
-                )}
-
-              {!isEphemeralMix &&
-                playlist.origin === 'spotify_link' &&
-                Boolean(playlist.sourceUrl?.includes('/playlist/')) &&
-                onTogglePlaylistAutoSync && (
-                  <button
-                    type="button"
-                    aria-pressed={playlist.autoSync !== false}
-                    onClick={() => onTogglePlaylistAutoSync(playlist.id, playlist.autoSync === false)}
-                    className={`inline-flex h-9.5 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                      playlist.autoSync !== false
-                        ? 'bg-[#221218] text-[#F06078] hover:bg-[#2d161f]'
-                        : 'bg-white/[0.05] text-[#8e8e9a] hover:bg-white/[0.1] hover:text-[#FCFCFC]'
-                    }`}
-                  >
-                    <span>{playlist.autoSync !== false ? 'Auto-sync: On' : 'Auto-sync: Off'}</span>
-                  </button>
-                )}
-
-              {/* Quiet utility icon controls (only for saved library playlists) */}
+              {/* Overflow Menu for Secondary Actions */}
               {!isEphemeralMix && (
-                <div className="flex items-center gap-0.5 pl-1">
-                  {onUpdatePlaylist && !isEditing && (
-                    <button
-                      type="button"
-                      onClick={openEditor}
-                      title="Edit playlist details"
-                      aria-label="Edit details"
-                      className="flex h-9 w-9 items-center justify-center rounded-full text-[#8e8e9a] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                <div className="relative" ref={moreMenuRef}>
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={moreMenuOpen}
+                    aria-label="More playlist actions"
+                    title="More actions"
+                    onClick={() => setMoreMenuOpen((v) => !v)}
+                    className="flex h-9.5 w-9.5 items-center justify-center rounded-full bg-white/[0.06] text-[#B8B8C0] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC]"
+                  >
+                    <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  {moreMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Playlist options"
+                      className="absolute left-0 top-11 z-40 w-56 rounded-xl border border-white/[0.1] bg-[#131319] p-1.5 shadow-2xl sm:right-0 sm:left-auto"
                     >
-                      <Pencil className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                      {onUpdatePlaylist && !isEditing && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={openEditor}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-[#9898a6]" aria-hidden="true" />
+                          <span>Edit details</span>
+                        </button>
+                      )}
+
+                      {onSavePlaylistOffline && unmatchedTracks.length > 0 && orderedTracks.length > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={Boolean(playlistDownloadProgress?.running) || offlineSummary.status === 'full'}
+                          onClick={() => {
+                            onSavePlaylistOffline(orderedTracks, playlist);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08] disabled:opacity-45"
+                        >
+                          <HardDriveDownload className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                          <span>
+                            {offlineSummary.status === 'full'
+                              ? 'Saved Offline'
+                              : offlineSummary.status === 'partial'
+                              ? `Save Remaining (${remainingOfflineCount})`
+                              : `Save Offline (${orderedTracks.length})`}
+                          </span>
+                        </button>
+                      )}
+
+                      {onRemovePlaylistOffline && offlineSummary.cachedCount > 0 && !isDownloadingThisPlaylist && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onRemovePlaylistOffline(playlist);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-[#9898a6]" aria-hidden="true" />
+                          <span>Remove offline ({offlineSummary.cachedCount})</span>
+                        </button>
+                      )}
+
+                      {onRemoveDuplicates && duplicateCount > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onRemoveDuplicates(playlist.id);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#F06078] transition-colors hover:bg-[#D01840]/15"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Remove duplicates ({duplicateCount})</span>
+                        </button>
+                      )}
+
+                      {isSpotifySyncedPlaylist && onCheckPlaylistUpdates && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={syncingPlaylistId === playlist.id}
+                          onClick={() => {
+                            onCheckPlaylistUpdates(playlist.id);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08] disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 text-[#F06078] ${syncingPlaylistId === playlist.id ? 'animate-spin' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span>{syncingPlaylistId === playlist.id ? 'Checking updates…' : 'Check updates'}</span>
+                        </button>
+                      )}
+
+                      {isSpotifySyncedPlaylist && onTogglePlaylistAutoSync && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onTogglePlaylistAutoSync(playlist.id, playlist.autoSync === false);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                        >
+                          <span>Auto-sync</span>
+                          <span className={`font-mono text-[11px] font-semibold ${playlist.autoSync !== false ? 'text-[#70d69c]' : 'text-[#848494]'}`}>
+                            {playlist.autoSync !== false ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onExportCsv(playlist);
+                          setMoreMenuOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                      >
+                        <Download className="h-3.5 w-3.5 text-[#9898a6]" aria-hidden="true" />
+                        <span>Export CSV</span>
+                      </button>
+
+                      <div className="my-1 border-t border-white/[0.06]" />
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onDeletePlaylist(playlist.id);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] font-medium text-[#F85038] transition-colors hover:bg-[#F85038]/12"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Delete playlist</span>
+                      </button>
+                    </div>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => onExportCsv(playlist)}
-                    title="Export playlist as CSV"
-                    aria-label="Export CSV"
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-[#8e8e9a] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
-                  >
-                    <Download className="h-4 w-4" aria-hidden="true" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onDeletePlaylist(playlist.id)}
-                    title={`Delete ${playlist.name}`}
-                    aria-label={`Delete playlist ${playlist.name}`}
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-[#8e8e9a] transition-colors hover:bg-[#F85038]/15 hover:text-[#F85038]"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
                 </div>
               )}
             </div>
@@ -533,59 +688,70 @@ export function PlaylistView({
         </div>
       </div>
 
-      {/* Match Filter Toggle (especially useful for Exportify playlists) */}
-      {unmatchedTracks.length > 0 && (
+      {/* Persistent Track Filter & Match Bar */}
+      {orderedTracks.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
-          <div className="flex items-center gap-1" role="group" aria-label="Filter playlist tracks">
-            {(
-              [
-                { id: 'all', label: `All (${orderedTracks.length})` },
-                { id: 'playable', label: `Matched (${playableTracks.length})` },
-                { id: 'unmatched', label: `Unmatched (${unmatchedTracks.length})` },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setFilterMode(opt.id)}
-                aria-pressed={filterMode === opt.id}
-                className={`rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                  filterMode === opt.id
-                    ? 'bg-white/[0.09] text-[#FCFCFC]'
-                    : 'text-[#8b8b96] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="hidden text-[12px] text-[#707070] sm:block">
-              Link locally, auto-match online, or open in Spotify.
-            </p>
-            {onAutoMatchTracks && (
-              <button
-                type="button"
-                disabled={Boolean(autoMatchProgress?.running)}
-                onClick={() => onAutoMatchTracks(unmatchedTracks)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#D01840]/15 px-3 text-[12px] font-semibold text-[#F06078] transition-colors hover:bg-[#D01840] hover:text-[#FCFCFC] disabled:opacity-55 whitespace-nowrap"
-              >
-                {autoMatchProgress?.running ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    <span>
-                      Matching {autoMatchProgress.done}/{autoMatchProgress.total}…
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Auto-Match ({unmatchedTracks.length})</span>
-                  </>
-                )}
-              </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex items-center">
+              <Search
+                className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#70707c]"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                role="searchbox"
+                value={trackFilterQuery}
+                onChange={(e) => setTrackFilterQuery(e.target.value)}
+                placeholder="Filter tracks, artists…"
+                aria-label="Filter songs in playlist"
+                className="h-8.5 w-[210px] rounded-lg bg-white/[0.04] pr-8 pl-8.5 text-[12.5px] text-[#FCFCFC] placeholder-[#70707c] ring-1 ring-white/[0.07] transition-all focus:w-[260px] focus:ring-[#F06078]/60 focus:outline-none sm:w-[240px]"
+              />
+              {trackFilterQuery && (
+                <button
+                  type="button"
+                  onClick={() => setTrackFilterQuery('')}
+                  aria-label="Clear playlist filter"
+                  className="absolute right-2 rounded p-0.5 text-[#787886] hover:text-[#FCFCFC]"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {unmatchedTracks.length > 0 && (
+              <div className="flex items-center gap-1" role="group" aria-label="Filter playlist tracks">
+                {(
+                  [
+                    { id: 'all', label: `All (${orderedTracks.length})` },
+                    { id: 'playable', label: `Matched (${playableTracks.length})` },
+                    { id: 'unmatched', label: `Unmatched (${unmatchedTracks.length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setFilterMode(opt.id)}
+                    aria-pressed={filterMode === opt.id}
+                    className={`rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      filterMode === opt.id
+                        ? 'bg-white/[0.09] text-[#FCFCFC]'
+                        : 'text-[#8b8b96] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
+
+          <p className="text-[12px] text-[#7c7c88] tabular-nums">
+            {trackFilterQuery.trim()
+              ? `Showing ${visibleTracks.length} of ${orderedTracks.length}`
+              : !isEphemeralMix
+              ? 'Drag rows to reorder'
+              : null}
+          </p>
         </div>
       )}
 
@@ -602,12 +768,13 @@ export function PlaylistView({
         onPlayNext={onPlayNext}
         onAddToPlaylist={onAddToPlaylist}
         onMoreLikeThis={onMoreLikeThis}
+        onShareTrack={onShareTrack}
         onOpenSpotify={onOpenSpotify}
         onLinkTrack={onLinkTrack}
-        showPlaylistOrderControls={!isEphemeralMix && filterMode === 'all'}
+        showPlaylistOrderControls={!isEphemeralMix && !isFiltering}
         onMoveTrack={isEphemeralMix ? undefined : (idx, dir) => onMoveTrack(playlist.id, idx, dir)}
         onReorderTrack={
-          !isEphemeralMix && onReorderTrack
+          !isEphemeralMix && !isFiltering && onReorderTrack
             ? (fromIdx, toIdx) => onReorderTrack(playlist.id, fromIdx, toIdx)
             : undefined
         }
@@ -617,8 +784,11 @@ export function PlaylistView({
         onDownloadTrackFile={onDownloadTrackFile}
         downloadingTrackId={downloadingTrackId}
         onOpenArtist={onOpenArtist}
-        onOpenAlbum={onOpenAlbumForTrack}
-        emptyMessage="This playlist is empty. Add tracks from your Library or import an Exportify CSV."
+        emptyMessage={
+          trackFilterQuery.trim()
+            ? 'No tracks in this playlist match your search.'
+            : 'This playlist is empty. Add tracks from your Library or import an Exportify CSV.'
+        }
       />
     </div>
   );

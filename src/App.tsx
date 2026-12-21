@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  AlbumSummary,
   AppSettings,
   CacheStats,
   EQSettings,
@@ -27,7 +26,6 @@ import { fetchProviderStatus } from './services/providerConfigService';
 import { youtubePlayerController } from './services/youtubePlayerService';
 import { autoMatchUnmatchedTracks } from './services/autoMatchService';
 import { pickBestFullTrackMatch, resolveFullTrack } from './services/fullTrackResolverService';
-import { listenBrainzService } from './services/listenBrainzService';
 import {
   clearRecentSearches,
   loadRecentSearches,
@@ -37,6 +35,7 @@ import {
   type UnifiedSearchSnapshot,
 } from './services/unifiedSearchService';
 import { audioEngine } from './services/audioEngine';
+import { dualDeckEngine } from './services/dualDeckEngine';
 import { computeSmartShuffleOrder } from './utils/smartShuffle';
 import { formatCacheSize } from './utils/cacheSharding';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from './utils/accentColor';
@@ -114,7 +113,6 @@ import {
 import { ExploreView } from './components/ExploreView';
 import { LabsView } from './components/LabsView';
 import { LibraryView } from './components/LibraryView';
-import { AlbumDetailView } from './components/AlbumDetailView';
 import { ArtistView } from './components/ArtistView';
 import { PlaylistView } from './components/PlaylistView';
 import { SearchView } from './components/SearchView';
@@ -134,7 +132,9 @@ import {
   ImportCsvModal,
   LinkUnmatchedModal,
   SharePlaylistModal,
+  ShareTrackModal,
   SharedPlaylistPreviewModal,
+  SharedTrackPreviewModal,
   SpotifyHandoffModal,
 } from './components/Modals';
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
@@ -181,13 +181,19 @@ import {
 } from './utils/playlistSync';
 import {
   buildSharedPlaylistUrl,
+  buildSharedTrackUrl,
   extractSharedPlaylistIdFromInput,
   extractSharedPlaylistIdFromSearch,
+  extractSharedTrackIdFromSearch,
   materializeSharedPlaylist,
+  materializeSharedTrack,
   playlistToShareRequest,
   SHARED_PLAYLIST_QUERY_PARAM,
+  SHARED_TRACK_QUERY_PARAM,
   sharedTrackToTrack,
+  trackToShareRequest,
   type SharedPlaylistPayload,
+  type SharedTrackPayload,
 } from './utils/playlistShare';
 import {
   buildMergedOfflineTrack,
@@ -348,8 +354,6 @@ export default function App() {
   const [exploreSeedQuery, setExploreSeedQuery] = useState('');
   const [searchSnapshot, setSearchSnapshot] = useState<UnifiedSearchSnapshot | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
-  const [freshReleases, setFreshReleases] = useState<AlbumSummary[]>([]);
-  const [freshReleasesLoading, setFreshReleasesLoading] = useState(false);
   const [ambientRgb, setAmbientRgb] = useState<string>('208, 24, 64');
   const [remoteLyrics, setRemoteLyrics] = useState<Record<string, LyricLine[]>>({});
   const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
@@ -363,6 +367,21 @@ export default function App() {
   const [incomingSharedState, setIncomingSharedState] = useState<{
     open: boolean;
     shared: SharedPlaylistPayload | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    open: false,
+    shared: null,
+    loading: false,
+    error: null,
+  });
+  const [shareTrackTarget, setShareTrackTarget] = useState<Track | null>(null);
+  const [shareTrackUrl, setShareTrackUrl] = useState<string | null>(null);
+  const [shareTrackLoading, setShareTrackLoading] = useState(false);
+  const [shareTrackError, setShareTrackError] = useState<string | null>(null);
+  const [incomingSharedTrackState, setIncomingSharedTrackState] = useState<{
+    open: boolean;
+    shared: SharedTrackPayload | null;
     loading: boolean;
     error: string | null;
   }>({
@@ -698,25 +717,6 @@ export default function App() {
   const playlistsRef = useRef(playlists);
   playlistsRef.current = playlists;
 
-  // Load ListenBrainz Fresh Releases lazily when the user visits Search
-  useEffect(() => {
-    if (currentRoute.view !== 'search' || effectiveOffline) return;
-    if (freshReleases.length > 0) return;
-    const controller = new AbortController();
-    setFreshReleasesLoading(true);
-    listenBrainzService
-      .fetchFreshReleases(10, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted && res.albums.length > 0) {
-          setFreshReleases(res.albums);
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setFreshReleasesLoading(false);
-      });
-    return () => controller.abort();
-  }, [currentRoute.view, freshReleases.length, effectiveOffline]);
-
   // Progressive parallel unified search across ALL legal music providers (or strictly offline saved library when offline)
   const activeSearchQuery = currentRoute.view === 'search' ? currentRoute.query : '';
   useEffect(() => {
@@ -864,22 +864,6 @@ export default function App() {
           trackCount: pl.trackIds.length,
         });
       }
-    } else if (nextRoute.view === 'album') {
-      const alb = nextRoute.album;
-      recordCollection({
-        id: alb.id,
-        kind: 'album',
-        title: alb.title,
-        subtitle: alb.artist,
-        coverUrl: alb.coverUrl,
-        artwork: {
-          palette: alb.palette,
-          motif: alb.motif,
-          monogram: alb.monogram ?? alb.title.slice(0, 2).toUpperCase(),
-          imageUrl: alb.coverUrl,
-        },
-        trackCount: alb.trackCount,
-      });
     }
   }, [historyIndex, recordCollection]);
 
@@ -891,9 +875,19 @@ export default function App() {
     if (historyIndex < history.length - 1) setHistoryIndex((i) => i + 1);
   };
 
+  const crossfadeTriggeredIdRef = useRef<string | null>(null);
+
   // Helper to route playback to either YouTube IFrame Player or internal VesperAudioEngine (preferring cached offline blobs)
   const startEngineForTrack = useCallback(
-    (track: Track, startSec = 0) => {
+    (
+      track: Track,
+      startSec = 0,
+      options?: { crossfade?: boolean; crossfadeDurationSec?: number }
+    ) => {
+      if (!options?.crossfade) {
+        crossfadeTriggeredIdRef.current = null;
+      }
+      dualDeckEngine.pauseAll();
       if (effectiveOffline && !isTrackAvailableOffline(track)) {
         youtubePlayerController.pause();
         audioEngine.pause();
@@ -906,7 +900,7 @@ export default function App() {
         youtubePlayerController.loadAndPlay(track.youtubeVideoId, startSec);
       } else {
         youtubePlayerController.pause();
-        audioEngine.play(track, startSec);
+        audioEngine.play(track, startSec, options);
       }
     },
     [effectiveOffline, showToast]
@@ -1754,7 +1748,7 @@ export default function App() {
     };
   }, [showToast]);
 
-  // Sync playback clock to real YouTube IFrame / HTMLAudioElement position when streaming; enforce A-B section loop
+  // Sync playback clock to real YouTube IFrame / HTMLAudioElement position when streaming; enforce A-B section loop & seamless crossfade
   useEffect(() => {
     if (!isPlaying || !currentTrack || currentTrack.isLive) return;
     const interval = window.setInterval(() => {
@@ -1779,6 +1773,66 @@ export default function App() {
             return;
           }
           setCurrentTimeSec(Math.min(currentTrack.durationSec, realTime));
+
+          const crossfadeSec = settings.crossfadeSec;
+          if (
+            crossfadeSec > 0 &&
+            audioEngine.canSeamlessCrossfade() &&
+            repeatMode !== 'one' &&
+            sleepMode !== 'end_of_track' &&
+            loopA === null &&
+            loopB === null &&
+            currentTrack.durationSec > crossfadeSec + 2 &&
+            crossfadeTriggeredIdRef.current !== currentTrack.id
+          ) {
+            const remaining = currentTrack.durationSec - realTime;
+            if (remaining > 0.25 && remaining <= crossfadeSec) {
+              const nextTrack = pickAdjacentOfflinePlayableTrack(
+                queueTracks,
+                currentTrack.id,
+                'next',
+                repeatMode === 'all',
+                effectiveOffline
+              );
+              if (
+                nextTrack &&
+                nextTrack.id !== currentTrack.id &&
+                !usesExternalYouTubePlayer(nextTrack, effectiveOffline)
+              ) {
+                crossfadeTriggeredIdRef.current = currentTrack.id;
+                setCurrentTrackId(nextTrack.id);
+                setCurrentTimeSec(0);
+                setIsPlaying(true);
+                startEngineForTrack(nextTrack, 0, {
+                  crossfade: true,
+                  crossfadeDurationSec: crossfadeSec,
+                });
+                setRecentIds((prev) =>
+                  [nextTrack.id, ...prev.filter((id) => id !== nextTrack.id)].slice(0, 24)
+                );
+                if (smartShuffle) {
+                  const historyKey = queueContextLabel || 'global';
+                  setShuffleHistory((prev) => ({
+                    ...prev,
+                    [historyKey]: [
+                      ...(prev[historyKey] ?? []).filter((id) => id !== nextTrack.id),
+                      nextTrack.id,
+                    ].slice(-500),
+                  }));
+                }
+                recordTrackPlay(nextTrack.id);
+                if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+                  if (
+                    !partyRoomRef.current.hostOnly ||
+                    partyRoomRef.current.hostId === partySelfIdRef.current
+                  ) {
+                    const pt = trackToPartyTrack(nextTrack);
+                    if (pt) partyClient.sendSetTrack(pt, 0, true);
+                  }
+                }
+              }
+            }
+          }
         }
         return;
       }
@@ -1795,7 +1849,22 @@ export default function App() {
       });
     }, 250);
     return () => window.clearInterval(interval);
-  }, [isPlaying, currentTrack, effectiveOffline, loopA, loopB, playbackRate]);
+  }, [
+    isPlaying,
+    currentTrack,
+    effectiveOffline,
+    loopA,
+    loopB,
+    playbackRate,
+    settings.crossfadeSec,
+    repeatMode,
+    sleepMode,
+    queueTracks,
+    startEngineForTrack,
+    smartShuffle,
+    queueContextLabel,
+    recordTrackPlay,
+  ]);
 
   // Prefetch next queued track ~20s before current track ends for gapless transitions
   useEffect(() => {
@@ -1971,6 +2040,7 @@ export default function App() {
       delayTimeMs: labEffects.delayTimeMs,
       delayFeedback: labEffects.delayFeedback,
       warmth: labEffects.warmth,
+      stereoWidth: labEffects.stereoWidth,
       preservesPitch: labEffects.preservesPitch,
     });
     try {
@@ -1995,6 +2065,7 @@ export default function App() {
       delayTimeMs: next.delayTimeMs,
       delayFeedback: next.delayFeedback,
       warmth: next.warmth,
+      stereoWidth: next.stereoWidth,
       preservesPitch: next.preservesPitch,
     });
     const nextEq = labStateToEq(next);
@@ -2181,6 +2252,18 @@ export default function App() {
     }
   }, []);
 
+  const clearSharedTrackQueryParam = useCallback(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has(SHARED_TRACK_QUERY_PARAM)) {
+        url.searchParams.delete(SHARED_TRACK_QUERY_PARAM);
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore history errors
+    }
+  }, []);
+
   useEffect(() => {
     const inviteCode = extractPartyCodeFromSearch(window.location.search);
     if (inviteCode) {
@@ -2188,9 +2271,9 @@ export default function App() {
       setPartyOpen(true);
     }
 
+    let cancelled = false;
     const shareId = extractSharedPlaylistIdFromSearch(window.location.search);
     if (shareId) {
-      let cancelled = false;
       setIncomingSharedState({ open: true, shared: null, loading: true, error: null });
       fetch(`/api/playlists/share/${encodeURIComponent(shareId)}`, {
         headers: { Accept: 'application/json' },
@@ -2221,10 +2304,45 @@ export default function App() {
             });
           }
         });
-      return () => {
-        cancelled = true;
-      };
     }
+
+    const sharedTrackId = extractSharedTrackIdFromSearch(window.location.search);
+    if (sharedTrackId) {
+      setIncomingSharedTrackState({ open: true, shared: null, loading: true, error: null });
+      fetch(`/api/tracks/share/${encodeURIComponent(sharedTrackId)}`, {
+        headers: { Accept: 'application/json' },
+      })
+        .then(async (resp) => {
+          const body = (await resp.json().catch(() => null)) as
+            | { sharedTrack?: SharedTrackPayload; error?: string }
+            | null;
+          if (!resp.ok || !body?.sharedTrack) {
+            throw new Error(body?.error || 'Shared song link not found or expired.');
+          }
+          if (!cancelled) {
+            setIncomingSharedTrackState({
+              open: true,
+              shared: body.sharedTrack,
+              loading: false,
+              error: null,
+            });
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setIncomingSharedTrackState({
+              open: true,
+              shared: null,
+              loading: false,
+              error: err instanceof Error ? err.message : 'Could not load shared song.',
+            });
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -3270,23 +3388,6 @@ export default function App() {
       }
       if (entry.kind === 'mix' && resolvedMix) {
         handleOpenCuratedMix(resolvedMix, resolvedMix.tracks);
-        return;
-      }
-      if (entry.kind === 'album') {
-        navigate({
-          view: 'album',
-          album: {
-            id: entry.id,
-            title: entry.title,
-            artist: entry.subtitle || 'Artist',
-            coverUrl: entry.coverUrl,
-            trackCount: entry.trackCount,
-            palette: entry.artwork.palette,
-            motif: entry.artwork.motif,
-            monogram: entry.artwork.monogram,
-            source: 'local',
-          },
-        });
       }
     },
     [recordCollection, navigate, handleOpenCuratedMix]
@@ -3328,22 +3429,9 @@ export default function App() {
         } else {
           handleOpenCuratedMix(resolvedMix, resolvedMix.tracks);
         }
-        return;
-      }
-      if (entry.kind === 'album') {
-        const albumMatches = tracks.filter(
-          (t) =>
-            t.playable &&
-            normalizeText(t.album || '') === normalizeText(entry.title)
-        );
-        if (albumMatches.length > 0) {
-          playTrack(albumMatches[0], albumMatches, entry.title);
-        } else {
-          handleOpenRecentCollection(entry, resolvedMix);
-        }
       }
     },
-    [recordCollection, trackById, playTrack, navigate, handleOpenCuratedMix, tracks, handleOpenRecentCollection]
+    [recordCollection, trackById, playTrack, navigate, handleOpenCuratedMix]
   );
 
   const handleRefreshCuratedMix = useCallback(() => {
@@ -3606,6 +3694,134 @@ export default function App() {
       showToast(`Saved shared playlist "${playlist.name}" (${playlist.trackIds.length} tracks).`);
     },
     [clearSharedPlaylistQueryParam, navigate, playTrack, showToast]
+  );
+
+  const createShareLinkForTrack = useCallback(
+    async (track: Track, authorName?: string) => {
+      const requestBody = trackToShareRequest(track, authorName);
+      if (!requestBody) {
+        setShareTrackError('This track cannot be shared.');
+        return;
+      }
+      setShareTrackLoading(true);
+      setShareTrackError(null);
+      try {
+        const resp = await fetch('/api/tracks/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        });
+        const body = (await resp.json().catch(() => null)) as
+          | { shareId?: string; error?: string }
+          | null;
+        if (!resp.ok || !body?.shareId) {
+          throw new Error(body?.error || 'Could not generate track link.');
+        }
+        const url = buildSharedTrackUrl(
+          `${window.location.origin}${window.location.pathname}`,
+          body.shareId
+        );
+        setShareTrackUrl(url);
+      } catch (err) {
+        setShareTrackError(err instanceof Error ? err.message : 'Could not create song link.');
+      } finally {
+        setShareTrackLoading(false);
+      }
+    },
+    []
+  );
+
+  const handleOpenShareTrack = useCallback(
+    (track: Track) => {
+      const defaultAuthor = sharePlaylistAuthor || partyDisplayName || user?.displayName || '';
+      if (defaultAuthor && !sharePlaylistAuthor) setSharePlaylistAuthor(defaultAuthor);
+      setShareTrackTarget(track);
+      setShareTrackUrl(null);
+      setShareTrackError(null);
+      void createShareLinkForTrack(track, defaultAuthor);
+    },
+    [createShareLinkForTrack, partyDisplayName, sharePlaylistAuthor, user?.displayName]
+  );
+
+  const ensureSharedTrackInCatalog = useCallback((shared: SharedTrackPayload): Track => {
+    const { track, isNew } = materializeSharedTrack(shared, tracksRef.current);
+    if (isNew) {
+      setTracks((prev) => (prev.some((t) => t.id === track.id) ? prev : [...prev, track]));
+    }
+    return track;
+  }, []);
+
+  const handlePlaySharedTrack = useCallback(
+    (shared: SharedTrackPayload) => {
+      const track = ensureSharedTrackInCatalog(shared);
+      setIncomingSharedTrackState({ open: false, shared: null, loading: false, error: null });
+      clearSharedTrackQueryParam();
+      playTrack(track, [track], 'Shared Song');
+    },
+    [clearSharedTrackQueryParam, ensureSharedTrackInCatalog, playTrack]
+  );
+
+  const handleQueueSharedTrack = useCallback(
+    (shared: SharedTrackPayload) => {
+      const track = ensureSharedTrackInCatalog(shared);
+      if (!track.playable) {
+        showToast(`Saved "${track.title}" metadata — link a playable source in Library.`);
+        return;
+      }
+      if (!currentTrackIdRef.current) {
+        playTrack(track, [track], 'Shared Song');
+        return;
+      }
+      setQueueIds((prev) => {
+        const filtered = prev.filter((id) => id !== track.id);
+        const curId = currentTrackIdRef.current;
+        const curIdx = curId ? filtered.indexOf(curId) : -1;
+        if (curIdx >= 0) {
+          return [...filtered.slice(0, curIdx + 1), track.id, ...filtered.slice(curIdx + 1)];
+        }
+        return [track.id, ...filtered];
+      });
+      showToast(`Queued "${track.title}" to play next.`);
+    },
+    [ensureSharedTrackInCatalog, playTrack, showToast]
+  );
+
+  const handleToggleLikeSharedTrack = useCallback(
+    (shared: SharedTrackPayload) => {
+      const track = ensureSharedTrackInCatalog(shared);
+      setLikedTrackIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(track.id)) {
+          next.delete(track.id);
+          showToast(`Removed "${track.title}" from Liked Songs.`);
+        } else {
+          next.add(track.id);
+          showToast(`Saved "${track.title}" to Liked Songs.`);
+        }
+        return next;
+      });
+    },
+    [ensureSharedTrackInCatalog, showToast]
+  );
+
+  const handleAddSharedTrackToPlaylist = useCallback(
+    (shared: SharedTrackPayload, playlistId: string) => {
+      const track = ensureSharedTrackInCatalog(shared);
+      const targetName = playlistsRef.current.find((p) => p.id === playlistId)?.name ?? 'playlist';
+      setPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          if (pl.trackIds.includes(track.id)) return pl;
+          return {
+            ...pl,
+            trackIds: [...pl.trackIds, track.id],
+            updatedAt: new Date().toISOString().slice(0, 10),
+          };
+        })
+      );
+      showToast(`Added "${track.title}" to "${targetName}".`);
+    },
+    [ensureSharedTrackInCatalog, showToast]
   );
 
   const handleStartPartyWithPlaylistTarget = useCallback(
@@ -4768,35 +4984,6 @@ export default function App() {
     showToast,
   ]);
 
-  const handleOpenAlbumForTrack = useCallback(
-    (track: Track) => {
-      if (!track.album) {
-        navigate({ view: 'artist', artistName: track.artist });
-        return;
-      }
-      const source: AlbumSummary['source'] =
-        track.source === 'deezer' || track.source === 'audius' || track.source === 'jamendo'
-          ? track.source
-          : 'local';
-      navigate({
-        view: 'album',
-        album: {
-          id: `alb-${track.artist.toLowerCase()}-${track.album.toLowerCase()}`.replace(/[^a-z0-9-]+/g, '-'),
-          title: track.album,
-          artist: track.artist,
-          year: track.year,
-          coverUrl: track.artwork?.imageUrl,
-          palette: track.artwork.palette,
-          motif: track.artwork.motif,
-          monogram: track.artwork.monogram,
-          source,
-          genre: track.genre,
-        },
-      });
-    },
-    [navigate]
-  );
-
   const handleSearchChange = (q: string) => {
     setSearchQuery(q);
     if (currentRoute.view === 'search') {
@@ -4933,7 +5120,6 @@ export default function App() {
                 onSmartShufflePlay={handleSmartShufflePlay}
                 onNavigate={navigate}
                 onOpenSpotify={setSpotifyTrack}
-                onOpenAlbumForTrack={handleOpenAlbumForTrack}
                 onMoreLikeThis={(t) => void handleMoreLikeThis(t)}
                 recentCollections={recentCollections}
                 activeCollectionKey={activeCollectionKey}
@@ -4966,8 +5152,7 @@ export default function App() {
                 onAddOnlineTracks={handleAddOnlineTracks}
                 onOpenSpotify={setSpotifyTrack}
                 onLinkTrack={setLinkTrackTarget}
-                onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
-                onOpenAlbumForTrack={handleOpenAlbumForTrack}
+                onShareTrack={handleOpenShareTrack}
                 onNavigate={navigate}
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
@@ -5012,7 +5197,6 @@ export default function App() {
                 onSourceFilterChange={(filter: LibrarySourceFilter) =>
                   navigate({ view: 'library', sourceFilter: filter })
                 }
-                onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
                 onSmartShufflePlay={handleSmartShufflePlay}
@@ -5021,6 +5205,7 @@ export default function App() {
                 onAddToPlaylist={handleAddToPlaylist}
                 onOpenSpotify={setSpotifyTrack}
                 onLinkTrack={setLinkTrackTarget}
+                onShareTrack={handleOpenShareTrack}
                 onOpenImportCsv={() => setImportModalTab('csv')}
                 onOpenPasteSpotifyLink={() => setImportModalTab('link')}
                 onOpenAddLocal={() => setAddLocalOpen(true)}
@@ -5044,26 +5229,6 @@ export default function App() {
                 onUpgradeAllPreviews={() => void handleUpgradeAllPreviews()}
                 onOpenPlaylist={(playlistId) => navigate({ view: 'playlist', playlistId })}
                 onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
-                onOpenAlbumForTrack={handleOpenAlbumForTrack}
-              />
-            )}
-
-            {currentRoute.view === 'album' && (
-              <AlbumDetailView
-                album={currentRoute.album}
-                catalog={tracks}
-                currentTrackId={currentTrackId}
-                isPlaying={isPlaying}
-                onBack={() => navigate({ view: 'library', sourceFilter: 'albums' })}
-                onPlayTrack={playTrack}
-                onTogglePlay={handleTogglePlay}
-                onSmartShufflePlay={handleSmartShufflePlay}
-                onSearchAudius={(q) => {
-                  setExploreSeedQuery(q);
-                  navigate({ view: 'explore' });
-                }}
-                onAddOnlineTracks={handleAddOnlineTracks}
-                onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
               />
             )}
 
@@ -5076,7 +5241,6 @@ export default function App() {
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
                 onBack={goBack}
-                onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
                 onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
                 onPlayTrack={playTrack}
                 onTogglePlay={handleTogglePlay}
@@ -5087,6 +5251,7 @@ export default function App() {
                 onAddOnlineTracks={handleAddOnlineTracks}
                 onOpenSpotify={setSpotifyTrack}
                 onLinkTrack={setLinkTrackTarget}
+                onShareTrack={handleOpenShareTrack}
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
@@ -5127,6 +5292,7 @@ export default function App() {
                   onAddToPlaylist={handleAddToPlaylist}
                   onOpenSpotify={setSpotifyTrack}
                   onLinkTrack={setLinkTrackTarget}
+                  onShareTrack={handleOpenShareTrack}
                   onMoveTrack={handleMovePlaylistTrack}
                   onReorderTrack={handleReorderPlaylistTrack}
                   onUpdatePlaylist={handleUpdatePlaylist}
@@ -5159,7 +5325,6 @@ export default function App() {
                   onTogglePlaylistAutoSync={handleTogglePlaylistAutoSync}
                   syncingPlaylistId={syncingPlaylistId}
                   onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
-                  onOpenAlbumForTrack={handleOpenAlbumForTrack}
                 />
               );
             })()}
@@ -5173,8 +5338,6 @@ export default function App() {
                   .filter((t) => t.playable && t.source !== 'radio' && (t.source === 'deezer' || t.featuredTag === 'Trending'))
                   .sort((a, b) => (b.plays || 0) - (a.plays || 0))
                   .slice(0, 12)}
-                freshReleases={freshReleases}
-                freshReleasesLoading={freshReleasesLoading}
                 playlists={playlists}
                 likedTrackIds={likedTrackIds}
                 currentTrackId={currentTrackId}
@@ -5189,8 +5352,7 @@ export default function App() {
                 onAddToPlaylist={handleAddToPlaylist}
                 onOpenSpotify={setSpotifyTrack}
                 onLinkTrack={setLinkTrackTarget}
-                onOpenAlbum={(album: AlbumSummary) => navigate({ view: 'album', album })}
-                onOpenAlbumForTrack={handleOpenAlbumForTrack}
+                onShareTrack={handleOpenShareTrack}
                 onNavigate={navigate}
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
@@ -5259,7 +5421,7 @@ export default function App() {
               continuationStartIndex={continuationStartIndex}
               continuationLabel={continuationState.label}
               onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
-              onOpenAlbum={handleOpenAlbumForTrack}
+              onShareTrack={handleOpenShareTrack}
               onTabChange={setRightPanelTab}
               onClose={() => setRightPanelOpen(false)}
               onSeek={handleSeek}
@@ -5311,7 +5473,7 @@ export default function App() {
         onEqChange={handleEqChange}
         onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
         onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
-        onOpenAlbum={handleOpenAlbumForTrack}
+        onShareTrack={handleOpenShareTrack}
         videoMiniPlayerOpen={settings.youtubeMiniPlayerMode !== 'audio'}
         onToggleVideoMiniPlayer={handleToggleVideoMiniPlayer}
         sleepMode={sleepMode}
@@ -5501,6 +5663,37 @@ export default function App() {
           onClose={() => {
             setIncomingSharedState({ open: false, shared: null, loading: false, error: null });
             clearSharedPlaylistQueryParam();
+          }}
+        />
+      )}
+
+      {shareTrackTarget && (
+        <ShareTrackModal
+          track={shareTrackTarget}
+          shareUrl={shareTrackUrl}
+          loading={shareTrackLoading}
+          error={shareTrackError}
+          sharedBy={sharePlaylistAuthor}
+          onSharedByChange={setSharePlaylistAuthor}
+          onCreateLink={() => void createShareLinkForTrack(shareTrackTarget, sharePlaylistAuthor)}
+          onClose={() => setShareTrackTarget(null)}
+        />
+      )}
+
+      {incomingSharedTrackState.open && (
+        <SharedTrackPreviewModal
+          shared={incomingSharedTrackState.shared}
+          loading={incomingSharedTrackState.loading}
+          error={incomingSharedTrackState.error}
+          playlists={playlists}
+          likedTrackIds={likedTrackIds}
+          onPlayNow={handlePlaySharedTrack}
+          onQueueNext={handleQueueSharedTrack}
+          onToggleLike={handleToggleLikeSharedTrack}
+          onAddToPlaylist={handleAddSharedTrackToPlaylist}
+          onClose={() => {
+            setIncomingSharedTrackState({ open: false, shared: null, loading: false, error: null });
+            clearSharedTrackQueryParam();
           }}
         />
       )}

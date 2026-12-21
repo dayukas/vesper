@@ -2,22 +2,34 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
+  CopyPlus,
   FolderOpen,
+  ListMusic,
   Pause,
   Play,
   RotateCcw,
+  SkipForward,
   Sparkles,
+  Square,
   Volume2,
   Waves,
+  X,
 } from 'lucide-react';
-import type { Track } from '../types/music';
+import type { Playlist, Track } from '../types/music';
 import { dualDeckEngine, type DeckEqState, type DeckId } from '../services/dualDeckEngine';
 import {
+  buildAutoMixQueue,
+  computeAutoMixFrame,
+  computeAutoMixRate,
   computeBpmSyncRate,
   computeCrossfaderGains,
   computeDeckCompatibility,
   computeLoopBounds,
   formatSweepLabel,
+  getEffectiveAutoMixFadeSec,
+  isDirectDeckTrack,
+  shouldTriggerAutoMix,
+  type AutoMixTransitionStyle,
   type CrossfaderCurve,
   type LoopBounds,
 } from '../utils/labsMixer';
@@ -32,6 +44,7 @@ interface DeckMeta {
   url: string;
   isLocalFile?: boolean;
   artwork?: Track['artwork'];
+  track?: Track;
 }
 
 interface DeckUiState {
@@ -80,16 +93,27 @@ function makeDeckUiState(initialMeta: DeckMeta | null = null): DeckUiState {
 }
 
 function trackToDeckMeta(track: Track | null): DeckMeta | null {
-  if (!track || !track.streamUrl) return null;
+  const url = track?.blobUrl || track?.streamUrl;
+  if (!track || !url) return null;
   return {
     id: track.id,
     title: formatDisplayTitle(track.title, track.artist),
     artist: formatDisplayArtist(track.artist),
     bpm: typeof track.bpm === 'number' && track.bpm > 40 ? Math.round(track.bpm) : null,
-    url: track.streamUrl,
+    url,
     artwork: track.artwork,
+    track,
   };
 }
+
+const AUTO_MIX_STYLES: Array<{ id: AutoMixTransitionStyle; label: string }> = [
+  { id: 'smooth-blend', label: 'Smooth Blend' },
+  { id: 'bass-swap', label: 'Bass Swap' },
+  { id: 'filter-fade', label: 'Filter Fade' },
+  { id: 'echo-out', label: 'Echo Out' },
+];
+
+const AUTO_MIX_DURATIONS = [6, 10, 14] as const;
 
 function CompactSlider({
   id,
@@ -152,8 +176,8 @@ function CompactSlider({
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 rounded-full bg-[#FCFCFC] shadow-[0_1px_4px_rgba(0,0,0,0.65)] ring-2"
-          style={{ left: `${pct}%`, boxShadow: `0 0 0 2px ${accent}` }}
+          className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 rounded-full bg-[#FCFCFC]"
+          style={{ left: `${pct}%`, boxShadow: `0 1px 4px rgba(0,0,0,0.65), 0 0 0 2px ${accent}` }}
         />
       </div>
     </div>
@@ -223,15 +247,25 @@ function DualSpectrumCanvas() {
 
 interface LiveDecksPanelProps {
   deckReadyTracks: Track[];
+  playlists?: Playlist[];
+  likedTrackIds?: Set<string>;
+  allTracks?: Track[];
   initialPair?: [Track | null, Track | null] | null;
+  initialAutoMixQueue?: { tracks: Track[]; label: string } | null;
   onConsumeInitialPair?: () => void;
+  onConsumeAutoMixQueue?: () => void;
   onPauseMainPlayer?: () => void;
 }
 
 export function LiveDecksPanel({
   deckReadyTracks,
+  playlists = [],
+  likedTrackIds,
+  allTracks = [],
   initialPair = null,
+  initialAutoMixQueue = null,
   onConsumeInitialPair,
+  onConsumeAutoMixQueue,
   onPauseMainPlayer,
 }: LiveDecksPanelProps) {
   const [deckA, setDeckA] = useState<DeckUiState>(() =>
@@ -244,19 +278,94 @@ export function LiveDecksPanel({
   const [curve, setCurve] = useState<CrossfaderCurve>('equal-power');
   const [masterVol, setMasterVol] = useState(0.85);
   const [transitionActive, setTransitionActive] = useState<string | null>(null);
-  const [autoDj, setAutoDj] = useState(false);
   const [dragOverDeck, setDragOverDeck] = useState<DeckId | null>(null);
+
+  // Continuous Auto-Mix State
+  const [autoMixSourceId, setAutoMixSourceId] = useState<string>('all-direct');
+  const [customSourceQueue, setCustomSourceQueue] = useState<{ tracks: Track[]; label: string } | null>(null);
+  const [autoMixStyle, setAutoMixStyle] = useState<AutoMixTransitionStyle>('smooth-blend');
+  const [autoMixDurationSec, setAutoMixDurationSec] = useState<number>(10);
+  const [autoMixBpmSync, setAutoMixBpmSync] = useState<boolean>(true);
+  const [autoMixSmartOrder, setAutoMixSmartOrder] = useState<boolean>(true);
+  const [autoMixActive, setAutoMixActive] = useState<boolean>(false);
+  const [autoMixQueue, setAutoMixQueue] = useState<Track[]>([]);
+  const [autoMixCursor, setAutoMixCursor] = useState<number>(0);
 
   const fileInputARef = useRef<HTMLInputElement | null>(null);
   const fileInputBRef = useRef<HTMLInputElement | null>(null);
   const transitionRafRef = useRef<number | null>(null);
   const loadedUrlsRef = useRef<{ A: string | null; B: string | null }>({ A: null, B: null });
-  const autoDjFiredRef = useRef<string | null>(null);
+  const activeAutoDeckRef = useRef<DeckId>('A');
+  const autoMixTriggeredRef = useRef<string | null>(null);
+
+  // Keep fresh mutable refs for RAF & ended-callback safety
+  const stateRef = useRef({
+    deckA,
+    deckB,
+    crossfader,
+    transitionActive,
+    autoMixActive,
+    autoMixQueue,
+    autoMixCursor,
+    autoMixStyle,
+    autoMixDurationSec,
+    autoMixBpmSync,
+  });
+  stateRef.current = {
+    deckA,
+    deckB,
+    crossfader,
+    transitionActive,
+    autoMixActive,
+    autoMixQueue,
+    autoMixCursor,
+    autoMixStyle,
+    autoMixDurationSec,
+    autoMixBpmSync,
+  };
+
+  const trackPool = allTracks.length > 0 ? allTracks : deckReadyTracks;
+  const trackById = useMemo(() => new Map(trackPool.map((t) => [t.id, t])), [trackPool]);
+
+  const autoMixSources = useMemo(() => {
+    const sources: Array<{ id: string; label: string; tracks: Track[] }> = [];
+    if (customSourceQueue && customSourceQueue.tracks.length > 0) {
+      sources.push({
+        id: 'custom',
+        label: `Mix Builder: ${customSourceQueue.label}`,
+        tracks: customSourceQueue.tracks,
+      });
+    }
+    const directAll = deckReadyTracks.filter((t) => isDirectDeckTrack(t));
+    if (directAll.length > 0) {
+      sources.push({ id: 'all-direct', label: 'All Direct Mixable Tracks', tracks: directAll });
+    }
+    if (likedTrackIds && likedTrackIds.size > 0) {
+      const likedDirect = trackPool.filter((t) => likedTrackIds.has(t.id) && isDirectDeckTrack(t));
+      if (likedDirect.length > 0) {
+        sources.push({ id: 'liked', label: 'Liked Songs (Direct)', tracks: likedDirect });
+      }
+    }
+    for (const pl of playlists) {
+      const plDirect = pl.trackIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is Track => Boolean(t && isDirectDeckTrack(t)));
+      if (plDirect.length > 0) {
+        sources.push({ id: `pl:${pl.id}`, label: pl.name, tracks: plDirect });
+      }
+    }
+    return sources;
+  }, [customSourceQueue, deckReadyTracks, likedTrackIds, trackPool, playlists, trackById]);
+
+  const selectedSourceTracks = useMemo(() => {
+    const match = autoMixSources.find((s) => s.id === autoMixSourceId) ?? autoMixSources[0];
+    return match?.tracks ?? deckReadyTracks;
+  }, [autoMixSources, autoMixSourceId, deckReadyTracks]);
 
   const loadMetaIntoDeck = useCallback((id: DeckId, meta: DeckMeta, isObjectUrl = false) => {
     dualDeckEngine.loadDeck(id, meta.url, { isObjectUrl });
     loadedUrlsRef.current[id] = meta.url;
-    autoDjFiredRef.current = null;
+    autoMixTriggeredRef.current = null;
     const setter = id === 'A' ? setDeckA : setDeckB;
     setter((prev) => ({
       ...prev,
@@ -283,7 +392,7 @@ export function LiveDecksPanel({
     }
   }, [deckReadyTracks, loadMetaIntoDeck]);
 
-  // Accept 1-click "Load into Live Decks" pair from Mix Builder
+  // Accept 1-click pair from Mix Builder
   useEffect(() => {
     if (!initialPair) return;
     const [tA, tB] = initialPair;
@@ -321,19 +430,21 @@ export function LiveDecksPanel({
     return () => {
       window.clearInterval(id);
       if (transitionRafRef.current) window.cancelAnimationFrame(transitionRafRef.current);
+      dualDeckEngine.setDeckEndedHandler(null);
+      dualDeckEngine.pauseAll();
     };
   }, []);
 
-  const stopTransition = () => {
+  const stopTransition = useCallback(() => {
     if (transitionRafRef.current) {
       window.cancelAnimationFrame(transitionRafRef.current);
       transitionRafRef.current = null;
     }
     setTransitionActive(null);
-  };
+  }, []);
 
   const handleSelectTrack = (id: DeckId, trackId: string) => {
-    const t = deckReadyTracks.find((x) => x.id === trackId);
+    const t = deckReadyTracks.find((x) => x.id === trackId) ?? trackById.get(trackId);
     const meta = trackToDeckMeta(t ?? null);
     if (meta) loadMetaIntoDeck(id, meta);
   };
@@ -371,34 +482,34 @@ export function LiveDecksPanel({
     await dualDeckEngine.playDeck(id);
   };
 
-  const updateDeckEq = (id: DeckId, patch: Partial<DeckEqState>) => {
+  const updateDeckEq = useCallback((id: DeckId, patch: Partial<DeckEqState>) => {
     const setter = id === 'A' ? setDeckA : setDeckB;
     setter((prev) => {
       const nextEq = { ...prev.eq, ...patch };
       dualDeckEngine.setDeckEq(id, nextEq);
       return { ...prev, eq: nextEq };
     });
-  };
+  }, []);
 
-  const updateDeckSweep = (id: DeckId, sweep: number) => {
+  const updateDeckSweep = useCallback((id: DeckId, sweep: number) => {
     dualDeckEngine.setDeckFilter(id, sweep);
     (id === 'A' ? setDeckA : setDeckB)((prev) => ({ ...prev, sweep }));
-  };
+  }, []);
 
-  const updateDeckRate = (id: DeckId, rate: number, preservesPitch: boolean) => {
+  const updateDeckRate = useCallback((id: DeckId, rate: number, preservesPitch: boolean) => {
     dualDeckEngine.setDeckRate(id, rate, preservesPitch);
     (id === 'A' ? setDeckA : setDeckB)((prev) => ({ ...prev, rate, preservesPitch }));
-  };
+  }, []);
 
-  const updateDeckEcho = (id: DeckId, echo: number) => {
+  const updateDeckEcho = useCallback((id: DeckId, echo: number) => {
     dualDeckEngine.setDeckEcho(id, echo);
     (id === 'A' ? setDeckA : setDeckB)((prev) => ({ ...prev, echo }));
-  };
+  }, []);
 
-  const updateDeckReverb = (id: DeckId, reverb: number) => {
+  const updateDeckReverb = useCallback((id: DeckId, reverb: number) => {
     dualDeckEngine.setDeckReverb(id, reverb);
     (id === 'A' ? setDeckA : setDeckB)((prev) => ({ ...prev, reverb }));
-  };
+  }, []);
 
   const updateDeckVolume = (id: DeckId, volume: number) => {
     dualDeckEngine.setDeckVolume(id, volume);
@@ -417,18 +528,28 @@ export function LiveDecksPanel({
     }
   };
 
-  const handleCrossfader = (pos: number, nextCurve?: CrossfaderCurve) => {
-    const c = nextCurve ?? curve;
-    setCrossfader(pos);
-    if (nextCurve) setCurve(nextCurve);
-    dualDeckEngine.setCrossfader(pos, c);
+  const handleInstantDouble = (fromId: DeckId) => {
+    const source = fromId === 'A' ? deckA : deckB;
+    if (!source.meta) return;
+    const toId: DeckId = fromId === 'A' ? 'B' : 'A';
+    loadMetaIntoDeck(toId, source.meta, Boolean(source.meta.isLocalFile));
+    updateDeckRate(toId, source.rate, source.preservesPitch);
   };
+
+  const handleCrossfader = useCallback(
+    (pos: number, nextCurve?: CrossfaderCurve) => {
+      const c = nextCurve ?? curve;
+      setCrossfader(pos);
+      if (nextCurve) setCurve(nextCurve);
+      dualDeckEngine.setCrossfader(pos, c);
+    },
+    [curve]
+  );
 
   const handleSwapBass = () => {
     const aKilled = deckA.eq.killLow;
     const bKilled = deckB.eq.killLow;
     if (aKilled === bKilled) {
-      // Drop A's bass so B takes the low end
       updateDeckEq('A', { killLow: true });
       updateDeckEq('B', { killLow: false });
     } else {
@@ -436,6 +557,189 @@ export function LiveDecksPanel({
       updateDeckEq('B', { killLow: !bKilled });
     }
   };
+
+  const resetDeckEffectsNeutral = useCallback(
+    (id: DeckId) => {
+      updateDeckSweep(id, 0);
+      updateDeckEcho(id, 0);
+      updateDeckReverb(id, 0);
+      updateDeckEq(id, { lowDb: 0, killLow: false });
+    },
+    [updateDeckEcho, updateDeckEq, updateDeckReverb, updateDeckSweep]
+  );
+
+  const triggerAutoMixTransition = useCallback(
+    async (fromDeck: DeckId, toDeck: DeckId, isManual = false) => {
+      stopTransition();
+      onPauseMainPlayer?.();
+
+      const snap = stateRef.current;
+      const outState = fromDeck === 'A' ? snap.deckA : snap.deckB;
+      const inState = toDeck === 'A' ? snap.deckA : snap.deckB;
+      if (!inState.meta) return;
+
+      if (snap.autoMixBpmSync && inState.meta.track && outState.meta?.track) {
+        const syncedRate = computeAutoMixRate(inState.meta.track, outState.meta.track, outState.rate);
+        updateDeckRate(toDeck, syncedRate, true);
+      }
+
+      if (loadedUrlsRef.current[toDeck] !== inState.meta.url) {
+        dualDeckEngine.loadDeck(toDeck, inState.meta.url, { isObjectUrl: inState.meta.isLocalFile });
+        loadedUrlsRef.current[toDeck] = inState.meta.url;
+      }
+
+      await dualDeckEngine.playDeck(toDeck);
+      const style = snap.autoMixStyle;
+      const durationMs = (isManual ? Math.min(4.2, snap.autoMixDurationSec) : snap.autoMixDurationSec) * 1000;
+      const startTime = performance.now();
+      setTransitionActive(`automix-${fromDeck}-to-${toDeck}`);
+
+      const tick = (now: number) => {
+        const t = Math.min(1, (now - startTime) / Math.max(800, durationMs));
+        const frame = computeAutoMixFrame(t, style, fromDeck);
+
+        handleCrossfader(frame.crossfaderPos);
+        updateDeckEq(fromDeck, { lowDb: frame.outgoingLowDb });
+        updateDeckEq(toDeck, { lowDb: frame.incomingLowDb });
+        updateDeckSweep(fromDeck, frame.outgoingSweep);
+        updateDeckSweep(toDeck, frame.incomingSweep);
+        updateDeckEcho(fromDeck, frame.outgoingEcho);
+        updateDeckReverb(fromDeck, frame.outgoingReverb);
+
+        if (t < 1) {
+          transitionRafRef.current = window.requestAnimationFrame(tick);
+        } else {
+          transitionRafRef.current = null;
+          setTransitionActive(null);
+          dualDeckEngine.pauseDeck(fromDeck);
+          resetDeckEffectsNeutral(fromDeck);
+          resetDeckEffectsNeutral(toDeck);
+
+          activeAutoDeckRef.current = toDeck;
+          autoMixTriggeredRef.current = null;
+
+          const curSnap = stateRef.current;
+          if (curSnap.autoMixActive && curSnap.autoMixQueue.length > 0) {
+            const nextCursor = (curSnap.autoMixCursor + 1) % curSnap.autoMixQueue.length;
+            setAutoMixCursor(nextCursor);
+            const queuedTrack =
+              curSnap.autoMixQueue.length > 1
+                ? curSnap.autoMixQueue[(nextCursor + 1) % curSnap.autoMixQueue.length]
+                : null;
+            if (queuedTrack) {
+              const queuedMeta = trackToDeckMeta(queuedTrack);
+              if (queuedMeta) {
+                loadMetaIntoDeck(fromDeck, queuedMeta);
+                const incomingTrack = curSnap.autoMixQueue[nextCursor];
+                if (curSnap.autoMixBpmSync && incomingTrack) {
+                  const synced = computeAutoMixRate(
+                    queuedTrack,
+                    incomingTrack,
+                    toDeck === 'A' ? curSnap.deckA.rate : curSnap.deckB.rate
+                  );
+                  updateDeckRate(fromDeck, synced, true);
+                } else {
+                  updateDeckRate(fromDeck, 1, true);
+                }
+              }
+            }
+          }
+        }
+      };
+
+      transitionRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [
+      handleCrossfader,
+      loadMetaIntoDeck,
+      onPauseMainPlayer,
+      resetDeckEffectsNeutral,
+      stopTransition,
+      updateDeckEcho,
+      updateDeckEq,
+      updateDeckRate,
+      updateDeckReverb,
+      updateDeckSweep,
+    ]
+  );
+
+  const startAutoMix = useCallback(
+    async (explicitTracks?: Track[], explicitLabel?: string) => {
+      stopTransition();
+      onPauseMainPlayer?.();
+
+      const sourcePool = explicitTracks && explicitTracks.length > 0 ? explicitTracks : selectedSourceTracks;
+      if (explicitTracks && explicitTracks.length > 0) {
+        setCustomSourceQueue({
+          tracks: explicitTracks,
+          label: explicitLabel || 'Mix Builder',
+        });
+        setAutoMixSourceId('custom');
+      }
+
+      const built = buildAutoMixQueue(sourcePool, {
+        smartOrder: explicitTracks ? false : autoMixSmartOrder,
+      });
+      if (built.length === 0) return;
+
+      const first = built[0];
+      const second = built[1] ?? null;
+      const metaA = trackToDeckMeta(first);
+      if (!metaA) return;
+
+      loadMetaIntoDeck('A', metaA);
+      updateDeckRate('A', 1, true);
+      resetDeckEffectsNeutral('A');
+
+      if (second) {
+        const metaB = trackToDeckMeta(second);
+        if (metaB) {
+          loadMetaIntoDeck('B', metaB);
+          resetDeckEffectsNeutral('B');
+          if (autoMixBpmSync) {
+            updateDeckRate('B', computeAutoMixRate(second, first, 1), true);
+          } else {
+            updateDeckRate('B', 1, true);
+          }
+        }
+      }
+
+      activeAutoDeckRef.current = 'A';
+      autoMixTriggeredRef.current = null;
+      setAutoMixQueue(built);
+      setAutoMixCursor(0);
+      setAutoMixActive(true);
+      handleCrossfader(0);
+
+      await dualDeckEngine.playDeck('A');
+    },
+    [
+      autoMixBpmSync,
+      autoMixSmartOrder,
+      handleCrossfader,
+      loadMetaIntoDeck,
+      onPauseMainPlayer,
+      resetDeckEffectsNeutral,
+      selectedSourceTracks,
+      stopTransition,
+      updateDeckRate,
+    ]
+  );
+
+  const stopAutoMix = useCallback(() => {
+    setAutoMixActive(false);
+    autoMixTriggeredRef.current = null;
+    stopTransition();
+  }, [stopTransition]);
+
+  // Accept full Mix Builder queue handoff and immediately launch Auto-Mix
+  useEffect(() => {
+    if (!initialAutoMixQueue) return;
+    if (initialAutoMixQueue.tracks.length > 0) {
+      void startAutoMix(initialAutoMixQueue.tracks, initialAutoMixQueue.label);
+    }
+    onConsumeAutoMixQueue?.();
+  }, [initialAutoMixQueue, onConsumeAutoMixQueue, startAutoMix]);
 
   const runAutoBlend = async (mode: 'a-to-b' | 'b-to-a' | 'echo-out' | 'filter-swap') => {
     stopTransition();
@@ -539,33 +843,106 @@ export function LiveDecksPanel({
     }
   };
 
-  // Auto-DJ: smoothly crossfade to the opposite deck when the active track approaches its final 10 seconds
+  // Continuous Auto-Mix monitor & safety deck-ended handler
   useEffect(() => {
-    if (!autoDj || transitionActive) return;
+    dualDeckEngine.setDeckEndedHandler((endedDeck) => {
+      const s = stateRef.current;
+      if (!s.autoMixActive || s.transitionActive) return;
+      if (endedDeck !== activeAutoDeckRef.current) return;
+      const toDeck: DeckId = endedDeck === 'A' ? 'B' : 'A';
+      const inMeta = toDeck === 'A' ? s.deckA.meta : s.deckB.meta;
+      if (!inMeta) return;
+      autoMixTriggeredRef.current = `${endedDeck}:${endedDeck === 'A' ? s.deckA.meta?.id : s.deckB.meta?.id}`;
+      void triggerAutoMixTransition(endedDeck, toDeck, true);
+    });
+  }, [triggerAutoMixTransition]);
+
+  useEffect(() => {
+    if (!autoMixActive || transitionActive) return;
+    const activeDeck = activeAutoDeckRef.current;
+    const activeState = activeDeck === 'A' ? deckA : deckB;
+    const targetDeck: DeckId = activeDeck === 'A' ? 'B' : 'A';
+    const targetState = targetDeck === 'A' ? deckA : deckB;
+    if (!activeState.isPlaying || !activeState.meta || !targetState.meta) return;
+
+    const triggerKey = `${activeDeck}:${activeState.meta.id}:${autoMixCursor}`;
+    const effectiveFade = getEffectiveAutoMixFadeSec(activeState.durationSec, autoMixDurationSec);
     if (
-      deckA.isPlaying &&
-      deckA.meta &&
-      deckB.meta &&
-      crossfader < 0.35 &&
-      deckA.durationSec > 20 &&
-      deckA.durationSec - deckA.currentTimeSec <= 10 &&
-      autoDjFiredRef.current !== `A:${deckA.meta.id}`
+      shouldTriggerAutoMix(
+        activeState.currentTimeSec,
+        activeState.durationSec,
+        effectiveFade,
+        autoMixTriggeredRef.current === triggerKey
+      )
     ) {
-      autoDjFiredRef.current = `A:${deckA.meta.id}`;
-      void runAutoBlend('a-to-b');
-    } else if (
-      deckB.isPlaying &&
-      deckB.meta &&
-      deckA.meta &&
-      crossfader > 0.65 &&
-      deckB.durationSec > 20 &&
-      deckB.durationSec - deckB.currentTimeSec <= 10 &&
-      autoDjFiredRef.current !== `B:${deckB.meta.id}`
-    ) {
-      autoDjFiredRef.current = `B:${deckB.meta.id}`;
-      void runAutoBlend('b-to-a');
+      autoMixTriggeredRef.current = triggerKey;
+      void triggerAutoMixTransition(activeDeck, targetDeck, false);
     }
-  });
+  }, [
+    autoMixActive,
+    autoMixCursor,
+    autoMixDurationSec,
+    deckA,
+    deckB,
+    transitionActive,
+    triggerAutoMixTransition,
+  ]);
+
+  const upNextTracks = useMemo(() => {
+    if (autoMixQueue.length <= 1) return [];
+    const list: Array<{ track: Track; queueIndex: number; offset: number }> = [];
+    const maxShow = Math.min(5, autoMixQueue.length - 1);
+    for (let offset = 1; offset <= maxShow; offset++) {
+      const idx = (autoMixCursor + offset) % autoMixQueue.length;
+      list.push({ track: autoMixQueue[idx], queueIndex: idx, offset });
+    }
+    return list;
+  }, [autoMixQueue, autoMixCursor]);
+
+  const promoteUpNextTrack = (queueIndex: number) => {
+    if (autoMixQueue.length <= 1) return;
+    const nextSlotIdx = (autoMixCursor + 1) % autoMixQueue.length;
+    if (queueIndex === nextSlotIdx) return;
+    const updated = [...autoMixQueue];
+    const [picked] = updated.splice(queueIndex, 1);
+    const insertAt = queueIndex < nextSlotIdx ? nextSlotIdx - 1 : nextSlotIdx;
+    updated.splice(insertAt, 0, picked);
+    setAutoMixQueue(updated);
+
+    const standbyDeck: DeckId = activeAutoDeckRef.current === 'A' ? 'B' : 'A';
+    const meta = trackToDeckMeta(picked);
+    if (meta) {
+      loadMetaIntoDeck(standbyDeck, meta);
+      const currentOut = autoMixQueue[autoMixCursor];
+      if (autoMixBpmSync && currentOut) {
+        const outRate = activeAutoDeckRef.current === 'A' ? deckA.rate : deckB.rate;
+        updateDeckRate(standbyDeck, computeAutoMixRate(picked, currentOut, outRate), true);
+      }
+    }
+  };
+
+  const removeUpNextTrack = (queueIndex: number) => {
+    if (autoMixQueue.length <= 2) return;
+    const updated = autoMixQueue.filter((_, i) => i !== queueIndex);
+    let nextCursor = autoMixCursor;
+    if (queueIndex < autoMixCursor) nextCursor = Math.max(0, autoMixCursor - 1);
+    nextCursor = nextCursor % updated.length;
+    setAutoMixQueue(updated);
+    setAutoMixCursor(nextCursor);
+
+    const standbyDeck: DeckId = activeAutoDeckRef.current === 'A' ? 'B' : 'A';
+    const upcoming = updated[(nextCursor + 1) % updated.length];
+    const meta = trackToDeckMeta(upcoming ?? null);
+    if (meta && loadedUrlsRef.current[standbyDeck] !== meta.url) {
+      loadMetaIntoDeck(standbyDeck, meta);
+    }
+  };
+
+  const activeDeckUi = activeAutoDeckRef.current === 'A' ? deckA : deckB;
+  const remainingSec =
+    activeDeckUi.durationSec > 0
+      ? Math.max(0, Math.round(activeDeckUi.durationSec - activeDeckUi.currentTimeSec))
+      : null;
 
   const gains = useMemo(
     () => computeCrossfaderGains(crossfader, curve),
@@ -635,6 +1012,16 @@ export function LiveDecksPanel({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!state.meta}
+              onClick={() => handleInstantDouble(id)}
+              title={`Instant Double onto Deck ${isA ? 'B' : 'A'}`}
+              className="inline-flex items-center gap-1 rounded-md bg-white/[0.07] px-2 py-1 font-mono text-[10.5px] font-medium text-[#d4d4de] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC] disabled:opacity-40 whitespace-nowrap"
+            >
+              <CopyPlus className="h-3 w-3" aria-hidden="true" />
+              <span>{isA ? '→ B' : '← A'}</span>
+            </button>
             <button
               type="button"
               onClick={() => handleSyncBpm(id)}
@@ -999,23 +1386,10 @@ export function LiveDecksPanel({
               type="button"
               onClick={handleSwapDecks}
               title="Swap tracks between Deck A and Deck B"
-              className="inline-flex h-7 items-center gap-1 rounded-md bg-white/[0.06] px-2 text-[11px] font-medium text-[#d4d4de] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC]"
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-white/[0.06] px-2 text-[11px] font-medium text-[#d4d4de] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
             >
               <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
               <span>Swap</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={autoDj}
-              onClick={() => setAutoDj((v) => !v)}
-              title="Automatically blend to the other deck in the last 10 seconds"
-              className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold transition-colors ${
-                autoDj
-                  ? 'bg-[#D01840] text-[#FCFCFC]'
-                  : 'bg-white/[0.06] text-[#b4b4c4] hover:bg-white/[0.12]'
-              }`}
-            >
-              <span>Auto-DJ: {autoDj ? 'On' : 'Off'}</span>
             </button>
             <div className="flex items-center gap-1" role="group" aria-label="Crossfader curve">
               {(
@@ -1029,7 +1403,7 @@ export function LiveDecksPanel({
                   key={c.id}
                   type="button"
                   onClick={() => handleCrossfader(crossfader, c.id)}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     curve === c.id
                       ? 'bg-[#FCFCFC] text-[#070709]'
                       : 'bg-white/[0.06] text-[#b4b4c4] hover:bg-white/[0.12]'
@@ -1099,7 +1473,7 @@ export function LiveDecksPanel({
           <button
             type="button"
             onClick={() => void runAutoBlend('a-to-b')}
-            className="vesper-crimson-glow inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-3.5 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+            className="vesper-crimson-glow inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-3.5 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
           >
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{transitionActive === 'a-to-b' ? 'Blending…' : 'Blend A → B'}</span>
@@ -1107,7 +1481,7 @@ export function LiveDecksPanel({
           <button
             type="button"
             onClick={() => void runAutoBlend('b-to-a')}
-            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#3b82f6]/25 px-3.5 text-[12px] font-semibold text-[#cfe0ff] transition-colors hover:bg-[#3b82f6]/40"
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#3b82f6]/25 px-3.5 text-[12px] font-semibold text-[#cfe0ff] transition-colors hover:bg-[#3b82f6]/40 whitespace-nowrap"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{transitionActive === 'b-to-a' ? 'Blending…' : 'Blend B → A'}</span>
@@ -1115,7 +1489,7 @@ export function LiveDecksPanel({
           <button
             type="button"
             onClick={() => void runAutoBlend('echo-out')}
-            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15]"
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15] whitespace-nowrap"
           >
             <Sparkles className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
             <span>Echo-Out Drop</span>
@@ -1123,7 +1497,7 @@ export function LiveDecksPanel({
           <button
             type="button"
             onClick={() => void runAutoBlend('filter-swap')}
-            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15]"
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15] whitespace-nowrap"
           >
             <Waves className="h-3.5 w-3.5 text-[#8bb8ff]" aria-hidden="true" />
             <span>Filter Swap</span>
@@ -1131,7 +1505,7 @@ export function LiveDecksPanel({
           <button
             type="button"
             onClick={handleSwapBass}
-            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15]"
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15] whitespace-nowrap"
           >
             <span>Swap Bass</span>
           </button>
@@ -1145,7 +1519,7 @@ export function LiveDecksPanel({
               updateDeckEq('A', { lowDb: 0, midDb: 0, highDb: 0, killLow: false, killMid: false, killHigh: false });
               updateDeckEq('B', { lowDb: 0, midDb: 0, highDb: 0, killLow: false, killMid: false, killHigh: false });
             }}
-            className="ml-auto inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.05] px-3 text-[12px] font-medium text-[#b4b4c4] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+            className="ml-auto inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.05] px-3 text-[12px] font-medium text-[#b4b4c4] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Center Reset</span>
@@ -1153,8 +1527,232 @@ export function LiveDecksPanel({
         </div>
 
         <p className="text-[11.5px] text-[#848494]">
-          Equal-power dual-deck Web Audio mixer. Drop any MP3/WAV onto Deck A or B (or click <span className="text-[#c8c8d6]">File</span>), Shift+click a cue pad to clear it, or toggle <span className="text-[#c8c8d6]">Auto-DJ</span> for automatic handoffs.
+          Equal-power dual-deck Web Audio mixer. Drop any MP3/WAV onto Deck A or B (or click <span className="text-[#c8c8d6]">File</span>), Shift+click a cue pad to clear it, or launch continuous <span className="text-[#c8c8d6]">Auto-Mix</span> below.
         </p>
+      </section>
+
+      {/* Continuous Auto-Mix Queue Engine */}
+      <section className="space-y-3.5 rounded-xl bg-white/[0.032] p-4 ring-1 ring-white/[0.07]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <ListMusic className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+            <h2 className="font-display text-[14.5px] font-bold text-[#FCFCFC]">
+              Auto-Mix Console
+            </h2>
+            <span className="font-mono text-[11px] text-[#8e8e9e] tabular-nums">
+              {autoMixActive
+                ? transitionActive?.startsWith('automix-')
+                  ? 'Transitioning to next deck…'
+                  : remainingSec !== null
+                  ? `Playing Deck ${activeAutoDeckRef.current} · Next blend in ~${Math.max(
+                      0,
+                      Math.round(remainingSec - getEffectiveAutoMixFadeSec(activeDeckUi.durationSec, autoMixDurationSec))
+                    )}s`
+                  : `Auto-Mix Active · Deck ${activeAutoDeckRef.current}`
+                : `${selectedSourceTracks.length} direct tracks ready`}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {autoMixActive && (
+              <button
+                type="button"
+                disabled={Boolean(transitionActive) || autoMixQueue.length < 2}
+                onClick={() => {
+                  const from = activeAutoDeckRef.current;
+                  const to: DeckId = from === 'A' ? 'B' : 'A';
+                  void triggerAutoMixTransition(from, to, true);
+                }}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-white/[0.08] px-3 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-white/[0.15] disabled:opacity-40 whitespace-nowrap"
+              >
+                <SkipForward className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                <span>Mix Next Now</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!autoMixActive && selectedSourceTracks.length === 0}
+              onClick={() => {
+                if (autoMixActive) stopAutoMix();
+                else void startAutoMix();
+              }}
+              className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg px-3.5 text-[12px] font-semibold transition-colors disabled:opacity-40 whitespace-nowrap ${
+                autoMixActive
+                  ? 'bg-white/[0.1] text-[#FCFCFC] ring-1 ring-[#F06078]/50 hover:bg-white/[0.16]'
+                  : 'vesper-crimson-glow bg-[#D01840] text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]'
+              }`}
+            >
+              {autoMixActive ? (
+                <>
+                  <Square className="h-3 w-3 fill-current text-[#F06078]" aria-hidden="true" />
+                  <span>Stop Auto-Mix</span>
+                </>
+              ) : (
+                <>
+                  <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  <span>Start Auto-Mix</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Auto-Mix Controls Row */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div className="lg:col-span-4">
+            <label htmlFor="automix-source" className="mb-1 block text-[11px] font-medium text-[#9c9cac]">
+              Music Source
+            </label>
+            <select
+              id="automix-source"
+              value={autoMixSourceId}
+              onChange={(e) => setAutoMixSourceId(e.target.value)}
+              className="h-8.5 w-full rounded-lg bg-[#101016] px-2.5 text-[12.5px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none"
+            >
+              {autoMixSources.length === 0 ? (
+                <option value="all-direct">No direct-stream playlists available</option>
+              ) : (
+                autoMixSources.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.label} ({src.tracks.length})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="lg:col-span-4">
+            <span className="mb-1 block text-[11px] font-medium text-[#9c9cac]">
+              Transition Style
+            </span>
+            <div className="grid grid-cols-2 gap-1 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4">
+              {AUTO_MIX_STYLES.map((st) => {
+                const active = autoMixStyle === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setAutoMixStyle(st.id)}
+                    className={`h-8.5 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#D01840]/25 text-[#FCFCFC] ring-1 ring-[#F06078]/60'
+                        : 'bg-white/[0.05] text-[#b4b4c4] hover:bg-white/[0.1] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-end gap-3 lg:col-span-4">
+            <div>
+              <span className="mb-1 block text-[11px] font-medium text-[#9c9cac]">
+                Fade Duration
+              </span>
+              <div className="flex items-center gap-1">
+                {AUTO_MIX_DURATIONS.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setAutoMixDurationSec(sec)}
+                    className={`h-8.5 rounded-md px-2.5 font-mono text-[11px] font-semibold tabular-nums transition-colors ${
+                      autoMixDurationSec === sec
+                        ? 'bg-[#FCFCFC] text-[#070709]'
+                        : 'bg-white/[0.06] text-[#b4b4c4] hover:bg-white/[0.12]'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 pb-0.5">
+              <button
+                type="button"
+                aria-pressed={autoMixBpmSync}
+                onClick={() => setAutoMixBpmSync((v) => !v)}
+                className={`h-8.5 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  autoMixBpmSync
+                    ? 'bg-[#D01840]/25 text-[#F06078] ring-1 ring-[#F06078]/50'
+                    : 'bg-white/[0.06] text-[#9e9eae] hover:bg-white/[0.12]'
+                }`}
+              >
+                BPM Sync: {autoMixBpmSync ? 'On' : 'Off'}
+              </button>
+              <button
+                type="button"
+                aria-pressed={autoMixSmartOrder}
+                onClick={() => setAutoMixSmartOrder((v) => !v)}
+                className={`h-8.5 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  autoMixSmartOrder
+                    ? 'bg-[#D01840]/25 text-[#F06078] ring-1 ring-[#F06078]/50'
+                    : 'bg-white/[0.06] text-[#9e9eae] hover:bg-white/[0.12]'
+                }`}
+              >
+                Smart Order: {autoMixSmartOrder ? 'On' : 'Off'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Up Next Queue Strip */}
+        {upNextTracks.length > 0 && (
+          <div className="space-y-2 border-t border-white/[0.06] pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold tracking-[0.08em] text-[#848494] uppercase">
+                Up Next in Auto-Mix ({upNextTracks.length} queued)
+              </span>
+              <span className="text-[11px] text-[#7c7c8c]">
+                Click any track to cue it next
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+              {upNextTracks.map(({ track, queueIndex, offset }) => (
+                <div
+                  key={`${track.id}-${queueIndex}`}
+                  className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 ring-1 transition-colors ${
+                    offset === 1
+                      ? 'bg-[#D01840]/12 ring-[#F06078]/35'
+                      : 'bg-white/[0.03] ring-white/[0.06] hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => promoteUpNextTrack(queueIndex)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    title={offset === 1 ? 'Cued on standby deck' : 'Click to cue as next track'}
+                  >
+                    <span className="min-w-[32px] shrink-0 font-mono text-[10.5px] font-bold text-[#F06078] tabular-nums">
+                      {offset === 1 ? 'NEXT' : `+${offset}`}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[12px] font-medium text-[#FCFCFC]">
+                        {formatDisplayTitle(track.title, track.artist)}
+                      </p>
+                      <p className="truncate text-[10.5px] text-[#8d8d9b]">
+                        {formatDisplayArtist(track.artist)}
+                        {typeof track.bpm === 'number' && track.bpm > 40 ? ` · ${Math.round(track.bpm)} BPM` : ''}
+                      </p>
+                    </div>
+                  </button>
+                  {autoMixQueue.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => removeUpNextTrack(queueIndex)}
+                      aria-label={`Remove ${track.title} from Auto-Mix queue`}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#787886] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
