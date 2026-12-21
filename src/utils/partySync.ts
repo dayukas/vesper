@@ -315,10 +315,12 @@ export function partyTrackToTrack(pt: PartyTrack): Track {
   const labelMap: Record<string, string> = {
     youtube: 'YouTube Music',
     audius: 'Audius',
+    hearthis: 'HearThis.at',
     deezer: 'Deezer',
     preview: 'Preview',
     jamendo: 'Jamendo',
     archive: 'Internet Archive',
+    fma: 'FMA',
     openverse: 'Openverse',
     ccmixter: 'ccMixter',
   };

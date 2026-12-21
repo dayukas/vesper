@@ -646,7 +646,13 @@ export function HomeView({
     const fullStreams = pool.filter(
       (t) =>
         t.playable &&
-        (t.source === 'audius' || t.source === 'jamendo' || t.source === 'openverse' || t.source === 'ccmixter' || t.source === 'archive') &&
+        (t.source === 'audius' ||
+          t.source === 'hearthis' ||
+          t.source === 'jamendo' ||
+          t.source === 'openverse' ||
+          t.source === 'ccmixter' ||
+          t.source === 'fma' ||
+          t.source === 'archive') &&
         Boolean(t.streamUrl)
     );
     const localPlayable = pool.filter((t) => t.playable && t.source === 'local');

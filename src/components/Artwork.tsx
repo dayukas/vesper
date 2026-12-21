@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ArtworkVariant } from '../types/music';
-import { upgradeArtworkUrl } from '../utils/formatters';
+import {
+  buildArtworkCandidateChain,
+  VESPER_RELOAD_COVERS_EVENT,
+} from '../utils/artworkCandidates';
 
 interface ArtworkProps {
   artwork: ArtworkVariant;
@@ -14,47 +17,8 @@ interface ArtworkProps {
   targetPx?: number;
   /** Optional secondary image URL if the primary cover fails (e.g. YouTube hqdefault thumbnail). */
   fallbackImageUrl?: string;
-}
-
-function buildArtworkCandidates(
-  rawUrl: string | undefined,
-  targetPx: number,
-  fallbackImageUrl?: string
-): string[] {
-  const candidates: string[] = [];
-  const push = (url?: string) => {
-    const clean = url?.trim();
-    if (clean && !candidates.includes(clean)) candidates.push(clean);
-  };
-
-  if (rawUrl && rawUrl.trim()) {
-    const raw = rawUrl.trim();
-    const upgraded = upgradeArtworkUrl(raw, targetPx);
-    push(upgraded);
-    push(raw);
-
-    // For YouTube Music / Google CDN covers, also try stripping transform suffixes (-l90-rj)
-    if (upgraded && /^https:\/\/(?:yt3|lh3)\.googleusercontent\.com\//i.test(upgraded)) {
-      const stripped = upgraded.replace(/(=w\d+-h\d+)-[a-z0-9-]+$/i, '$1');
-      push(stripped);
-      // And try a smaller reliable size if large resize hiccups
-      const smaller = upgraded.replace(/=w\d+-h\d+/i, '=w240-h240');
-      push(smaller);
-    }
-
-    // For YouTube thumbnails, prefer crisp black-bar-free 16:9 variants before falling back to 4:3 hqdefault
-    const ytMatch = raw.match(/^(https:\/\/i\.ytimg\.com\/vi\/[^/]+)\/(?:maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg/i);
-    if (ytMatch) {
-      candidates.length = 0;
-      push(`${ytMatch[1]}/maxresdefault.jpg`);
-      push(`${ytMatch[1]}/mqdefault.jpg`);
-      push(`${ytMatch[1]}/hqdefault.jpg`);
-      push(raw);
-    }
-  }
-
-  push(fallbackImageUrl);
-  return candidates;
+  /** Optional callback fired when all URL candidates + proxy fallbacks fail so a parent can re-resolve art. */
+  onImageExhausted?: (failedUrl?: string) => void;
 }
 
 function isLetterboxedYouTubeThumb(url?: string): boolean {
@@ -62,11 +26,13 @@ function isLetterboxedYouTubeThumb(url?: string): boolean {
   return /i\.ytimg\.com\/vi\/[^/]+\/(?:hqdefault|sddefault|default)\.jpg/i.test(url);
 }
 
+const RETRY_DELAYS_MS = [1200, 3400];
+
 /**
- * Resilient, fast-loading album cover component.
- * Renders the styled obsidian geometric sleeve instantly underneath, then
- * smoothly crossfades the upgraded HD raster cover once decoded so slots
- * never flash blank or broken.
+ * Resilient, auto-reloading album cover component.
+ * Renders the styled obsidian geometric sleeve instantly underneath, tries direct
+ * and same-origin proxy candidates, automatically retries transient CDN/429 hiccups,
+ * and listens for network recovery and manual cover refresh events.
  */
 export function Artwork({
   artwork,
@@ -77,21 +43,68 @@ export function Artwork({
   priority = false,
   targetPx = 544,
   fallbackImageUrl,
+  onImageExhausted,
 }: ArtworkProps) {
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const candidates = useMemo(
-    () => buildArtworkCandidates(artwork.imageUrl, targetPx, fallbackImageUrl),
-    [artwork.imageUrl, targetPx, fallbackImageUrl]
-  );
-  const candidatesKey = candidates.join('|');
+  const retryTimerRef = useRef<number | null>(null);
+  const exhaustedNotifiedUrlRef = useRef<string | undefined>(undefined);
+
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [autoRetryCount, setAutoRetryCount] = useState(0);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [c1, c2, c3] = artwork.palette;
 
+  const candidates = useMemo(
+    () => buildArtworkCandidateChain(artwork.imageUrl, targetPx, fallbackImageUrl, reloadNonce),
+    [artwork.imageUrl, targetPx, fallbackImageUrl, reloadNonce]
+  );
+  const sourceIdentity = `${artwork.imageUrl ?? ''}|${targetPx}|${fallbackImageUrl ?? ''}`;
+
+  // Reset retry state cleanly whenever the track's cover URL changes
   useEffect(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    exhaustedNotifiedUrlRef.current = undefined;
+    setReloadNonce(0);
+    setAutoRetryCount(0);
     setCandidateIdx(0);
     setLoaded(false);
-  }, [candidatesKey]);
+  }, [sourceIdentity]);
+
+  // Listen for global cover reload requests or online reconnection so failed covers automatically recover
+  useEffect(() => {
+    const handleReload = () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      setAutoRetryCount(0);
+      setCandidateIdx(0);
+      setLoaded(false);
+      setReloadNonce((n) => n + 1);
+    };
+    const handleOnline = () => {
+      if (!loaded) handleReload();
+    };
+    window.addEventListener(VESPER_RELOAD_COVERS_EVENT, handleReload);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener(VESPER_RELOAD_COVERS_EVENT, handleReload);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [loaded]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const activeSrc = candidates[candidateIdx];
 
@@ -102,6 +115,35 @@ export function Artwork({
       setLoaded(true);
     }
   }, [activeSrc]);
+
+  const handleImageError = () => {
+    if (candidateIdx + 1 < candidates.length) {
+      setCandidateIdx((prev) => prev + 1);
+      return;
+    }
+
+    setLoaded(false);
+    setCandidateIdx(candidates.length);
+
+    // Schedule bounded automatic retry with fresh proxy cache-buster for transient CDN/429 glitches
+    if (autoRetryCount < RETRY_DELAYS_MS.length && (artwork.imageUrl || fallbackImageUrl)) {
+      const delay = RETRY_DELAYS_MS[autoRetryCount];
+      if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
+        setAutoRetryCount((c) => c + 1);
+        setCandidateIdx(0);
+        setReloadNonce((n) => n + 1);
+      }, delay);
+    } else if (
+      onImageExhausted &&
+      artwork.imageUrl &&
+      exhaustedNotifiedUrlRef.current !== artwork.imageUrl
+    ) {
+      exhaustedNotifiedUrlRef.current = artwork.imageUrl;
+      onImageExhausted(artwork.imageUrl);
+    }
+  };
 
   const monogram = (artwork.monogram || alt.trim().charAt(0) || 'V').slice(0, 2).toUpperCase();
 
@@ -114,7 +156,7 @@ export function Artwork({
       role={activeSrc ? undefined : 'img'}
       aria-label={activeSrc ? undefined : alt}
     >
-      {/* Minimal obsidian fallback sleeve (quiet, non-distracting when no official image is available) */}
+      {/* Minimal obsidian fallback sleeve (quiet, non-distracting while loading or when art is absent) */}
       <div
         className={`flex h-full w-full items-center justify-center transition-opacity duration-200 ${
           loaded ? 'opacity-0' : 'opacity-100'
@@ -154,14 +196,7 @@ export function Artwork({
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
           onLoad={() => setLoaded(true)}
-          onError={() => {
-            if (candidateIdx + 1 < candidates.length) {
-              setCandidateIdx((prev) => prev + 1);
-            } else {
-              setLoaded(false);
-              setCandidateIdx(candidates.length);
-            }
-          }}
+          onError={handleImageError}
           className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
             isLetterboxedYouTubeThumb(activeSrc) ? 'scale-[1.38]' : ''
           } ${loaded ? 'opacity-100' : 'opacity-0'}`}

@@ -72,6 +72,8 @@ import {
   rankAndDeduplicateTracks,
 } from '../services/unifiedSearchService';
 import { clampAmbientRgb, getAmbientRgbFromArtwork } from './accentColor';
+import { buildArtworkProxyUrl, buildArtworkCandidateChain } from './artworkCandidates';
+import { trackNeedsOfficialCover } from './officialArtwork';
 import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './autoplay';
 import { buildBackupPayload, parseAndValidateBackup } from './backup';
 import { createOnlineStreamingService } from '../services/onlineStreamingService';
@@ -4252,5 +4254,39 @@ test('getEffectiveAutoMixFadeSec scales safely on short previews and preserves s
     (globalThis as { window?: unknown }).window = origWindow;
   }
 });
+
+test('artwork candidate chain and proxy URL builder build resilient URLs', () => {
+  const proxyUrl = buildArtworkProxyUrl('https://archive.org/download/cover.jpg', 0);
+  assert.equal(proxyUrl, '/api/artwork/proxy?url=https%3A%2F%2Farchive.org%2Fdownload%2Fcover.jpg');
+
+  const proxyWithNonce = buildArtworkProxyUrl('https://archive.org/download/cover.jpg', 2);
+  assert.equal(
+    proxyWithNonce,
+    '/api/artwork/proxy?url=https%3A%2F%2Farchive.org%2Fdownload%2Fcover.jpg&_vr=2'
+  );
+
+  const chain = buildArtworkCandidateChain(
+    'https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg',
+    544,
+    'https://coverartarchive.org/release/123/front.jpg',
+    0
+  );
+  assert.ok(chain.length >= 3);
+  assert.ok(chain.some((u) => u.includes('maxresdefault.jpg')));
+  assert.ok(chain.some((u) => u.includes('coverartarchive.org')));
+
+  const trackNeedingCover = makeTrack({
+    id: 't-cover',
+    title: 'Habibi',
+    artist: 'Ricky Rich',
+    source: 'imported',
+    artwork: {
+      palette: ['#000', '#111', '#222'],
+      motif: 'rings',
+    },
+  });
+  assert.equal(trackNeedsOfficialCover(trackNeedingCover), true);
+});
+
 
 

@@ -43,6 +43,7 @@ const LISTENBRAINZ_API_BASE = 'https://api.listenbrainz.org/1';
 const AUDIUS_API_BASE = 'https://api.audius.co/v1';
 const WIKIMEDIA_API_BASE = 'https://commons.wikimedia.org/w/api.php';
 const ITUNES_API_BASE = 'https://itunes.apple.com/search';
+const HEARTHIS_API_BASE = 'https://api-v2.hearthis.at';
 const RADIO_BROWSER_FALLBACK_HOSTS = [
   'de1.api.radio-browser.info',
   'nl1.api.radio-browser.info',
@@ -105,6 +106,8 @@ const audioDbCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 24, 
 const musicBrainzCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 24, 250);
 // 30-minute cache for Internet Archive, Openverse & Radio Browser
 const archiveCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200);
+const fmaCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 150);
+const hearthisCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 25, 180);
 const openverseCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 200);
 const ccmixterCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 20, 150);
 const phishinCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 30, 60);
@@ -115,6 +118,10 @@ const radioCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 15, 100);
 
 let deezerCooldownUntil = 0;
 const DEEZER_COOLDOWN_MS = 1000 * 60 * 5;
+let hearthisCooldownUntil = 0;
+const HEARTHIS_COOLDOWN_MS = 1000 * 60 * 2;
+let openverseCooldownUntil = 0;
+const OPENVERSE_COOLDOWN_MS = 1000 * 60 * 2;
 
 let radioHostsCache: { expiresAt: number; hosts: string[] } = { expiresAt: 0, hosts: [] };
 let mbQueue: Promise<void> = Promise.resolve();
@@ -1147,7 +1154,9 @@ async function createApp() {
       youtube: true,
       jamendo: Boolean(getSecret('JAMENDO_CLIENT_ID')),
       audius: true,
+      hearthis: true,
       internetArchive: true,
+      fma: true,
       deezer: true,
       itunes: true,
       musicBrainz: true,
@@ -1156,6 +1165,8 @@ async function createApp() {
       lrclib: true,
       openverse: true,
       ccmixter: true,
+      wikimedia: true,
+      phishin: true,
       listenBrainz: true,
     });
   });
@@ -2236,7 +2247,61 @@ async function createApp() {
     res.status(502).json({ stations: [], online: false });
   });
 
-  // ── 10. Internet Archive free audio & live concerts (FLAC/OGG/MP3) ───────────
+  // ── 10. Internet Archive free audio & live concerts (MP3/M4A/OGG/OPUS/FLAC/WAV) ──
+  const ARCHIVE_AUDIO_EXT_REGEX = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i;
+  const encodeArchivePath = (identifier: string, fileName: string): string =>
+    `${ARCHIVE_API_BASE}/download/${encodeURIComponent(identifier)}/${fileName
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/')}`;
+
+  const pickBestArchiveAudioFile = (
+    files: Array<{ name?: string; title?: string; length?: string | number; size?: string | number }>,
+    query: string
+  ) => {
+    const qWords = query
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+
+    const extScore = (name: string): number => {
+      const low = name.toLowerCase();
+      if (low.endsWith('.mp3')) return 30;
+      if (low.endsWith('.m4a') || low.endsWith('.aac')) return 26;
+      if (low.endsWith('.ogg') || low.endsWith('.oga') || low.endsWith('.opus')) return 22;
+      if (low.endsWith('.flac')) return 18;
+      if (low.endsWith('.wav')) return 14;
+      return 0;
+    };
+
+    const candidates = files.filter((f) => {
+      if (typeof f.name !== 'string') return false;
+      const low = f.name.toLowerCase();
+      if (!ARCHIVE_AUDIO_EXT_REGEX.test(low)) return false;
+      if (low.includes('_vbr.mp3') && files.some((o) => typeof o.name === 'string' && o.name.toLowerCase().endsWith('.mp3') && !o.name.toLowerCase().includes('_vbr.mp3'))) {
+        // _vbr.mp3 is fine too if no clean mp3 exists; still allow with lower score
+      }
+      const sizeBytes = Number(f.size || 0);
+      if (sizeBytes > 0 && (sizeBytes < 50_000 || sizeBytes > 64 * 1024 * 1024)) return false;
+      return true;
+    });
+
+    if (candidates.length === 0) return null;
+
+    return [...candidates].sort((a, b) => {
+      const hayA = `${a.title || ''} ${a.name || ''}`.toLowerCase();
+      const hayB = `${b.title || ''} ${b.name || ''}`.toLowerCase();
+      const hitsA = qWords.filter((w) => hayA.includes(w)).length * 25;
+      const hitsB = qWords.filter((w) => hayB.includes(w)).length * 25;
+      const scoreA = hitsA + extScore(a.name || '') - (String(a.name || '').includes('_64kb') ? 10 : 0);
+      const scoreB = hitsB + extScore(b.name || '') - (String(b.name || '').includes('_64kb') ? 10 : 0);
+      return scoreB - scoreA;
+    })[0];
+  };
+
   app.get('/api/archive/search', async (req: Request, res: Response) => {
     const q = sanitizeQuery(req.query.q);
     const limit = clampLimit(req.query.limit, 6, 12);
@@ -2259,7 +2324,7 @@ async function createApp() {
     }
 
     try {
-      const lucene = `mediatype:audio AND (title:(${safeToken}) OR creator:(${safeToken}) OR (${safeToken}))`;
+      const lucene = `(mediatype:audio OR mediatype:etree) AND (title:(${safeToken}) OR creator:(${safeToken}) OR (${safeToken}))`;
       const searchUrl =
         `${ARCHIVE_API_BASE}/advancedsearch.php?q=${encodeURIComponent(lucene)}` +
         `&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=year&fl[]=downloads&sort[]=downloads+desc&rows=${Math.min(limit * 2, 16)}&output=json`;
@@ -2278,36 +2343,29 @@ async function createApp() {
           const metaResp = await fetchJsonWithTimeout(`${ARCHIVE_API_BASE}/metadata/${encodeURIComponent(id)}`);
           if (!metaResp.ok) return null;
           const meta = metaResp.data as {
-            files?: Array<{ name?: string; length?: string | number }>;
+            files?: Array<{ name?: string; title?: string; length?: string | number; size?: string | number }>;
             metadata?: { title?: string; creator?: string | string[] };
           };
           const files = Array.isArray(meta?.files) ? meta.files : [];
-          // Prefer MP3 for universal browser playback, then OGG, then FLAC
-          const pick =
-            files.find((f) => typeof f.name === 'string' && f.name.toLowerCase().endsWith('.mp3')) ||
-            files.find((f) => typeof f.name === 'string' && f.name.toLowerCase().endsWith('.ogg')) ||
-            files.find((f) => typeof f.name === 'string' && f.name.toLowerCase().endsWith('.flac'));
+          const pick = pickBestArchiveAudioFile(files, safeToken);
           if (!pick?.name) return null;
-          const encodedFile = pick.name
-            .split('/')
-            .map((seg) => encodeURIComponent(seg))
-            .join('/');
-          const streamUrl = safeHttpsUrl(`${ARCHIVE_API_BASE}/download/${encodeURIComponent(id)}/${encodedFile}`);
+          const streamUrl = safeHttpsUrl(encodeArchivePath(id, pick.name));
           if (!streamUrl) return null;
 
-          const rawTitle = typeof doc.title === 'string' ? doc.title.trim() : String(meta?.metadata?.title || id);
+          const rawTitle = typeof doc.title === 'string' ? doc.title.trim() : String(meta?.metadata?.title || pick.title || id);
           const creatorRaw = Array.isArray(doc.creator) ? doc.creator.join(', ') : doc.creator;
           const artist = typeof creatorRaw === 'string' && creatorRaw.trim() ? creatorRaw.trim() : 'Internet Archive';
-          const lenNum = Number(pick.length);
+          const rawLen = Number(pick.length);
+          const lenNum = Number.isFinite(rawLen) && rawLen > 0 ? Math.round(rawLen) : parseMmSsDuration(String(pick.length || ''));
           const yearNum = Number(doc.year);
-          const ext = pick.name.split('.').pop()?.toUpperCase() || 'MP3';
+          const ext = (pick.name.split('.').pop()?.toUpperCase() || 'MP3').replace('OGA', 'OGG');
 
           return {
             id: `arc-${id}`,
             title: rawTitle.slice(0, 120),
             artist: artist.slice(0, 100),
             album: 'Internet Archive',
-            durationSec: Number.isFinite(lenNum) && lenNum > 0 ? Math.round(lenNum) : 0,
+            durationSec: lenNum > 0 ? lenNum : 0,
             source: 'archive',
             playable: true,
             streamUrl,
@@ -2317,6 +2375,7 @@ async function createApp() {
             plays: Number(doc.downloads || 0),
             addedAt: new Date().toISOString().slice(0, 10),
             artwork: {
+              imageUrl: `https://archive.org/services/img/${encodeURIComponent(id)}`,
               palette: ['#121016', '#2a2232', '#F06078'],
               motif: deterministicMotif(id),
               monogram: rawTitle.slice(0, 2).toUpperCase(),
@@ -2360,21 +2419,13 @@ async function createApp() {
         files?: Array<{ name?: string; length?: string | number; format?: string }>;
       };
       const files = (Array.isArray(raw.files) ? raw.files : [])
-        .filter((f) => {
-          const n = typeof f.name === 'string' ? f.name.toLowerCase() : '';
-          return n.endsWith('.mp3') || n.endsWith('.ogg') || n.endsWith('.flac');
-        })
+        .filter((f) => typeof f.name === 'string' && ARCHIVE_AUDIO_EXT_REGEX.test(f.name))
         .slice(0, 50)
         .map((f) => ({
           name: f.name,
           format: f.format,
           length: f.length,
-          url: safeHttpsUrl(
-            `${ARCHIVE_API_BASE}/download/${encodeURIComponent(id)}/${String(f.name)
-              .split('/')
-              .map((seg) => encodeURIComponent(seg))
-              .join('/')}`
-          ),
+          url: safeHttpsUrl(encodeArchivePath(id, String(f.name))),
         }));
       const payload = {
         identifier: id,
@@ -2490,6 +2541,11 @@ async function createApp() {
       return;
     }
 
+    if (Date.now() < openverseCooldownUntil) {
+      res.json({ results: [], online: true });
+      return;
+    }
+
     try {
       const params = new URLSearchParams({
         q,
@@ -2503,6 +2559,11 @@ async function createApp() {
         },
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
+      if (resp.status === 429) {
+        openverseCooldownUntil = Date.now() + OPENVERSE_COOLDOWN_MS;
+        res.json({ results: [], online: true });
+        return;
+      }
       if (!resp.ok) {
         res.json({ results: [], online: false });
         return;
@@ -3105,26 +3166,231 @@ async function createApp() {
     }
   });
 
-  // ── 15d. Unified multi-provider downloadable audio search (/api/audio/resolve) ──
+  // ── 15d. HearThis.at keyless full-length music & remix provider ──
+  const fetchHearThisTracksServer = async (q: string, limit: number) => {
+    const cacheKey = `ht:${q.toLowerCase()}:${limit}`;
+    const cached = hearthisCache.get(cacheKey);
+    if (cached && Array.isArray(cached.tracks)) return cached.tracks as Array<Record<string, unknown>>;
+    if (Date.now() < hearthisCooldownUntil) return [] as Array<Record<string, unknown>>;
+
+    const resp = await fetchJsonWithTimeout(
+      `${HEARTHIS_API_BASE}/search/?t=${encodeURIComponent(q)}&count=${Math.min(Math.max(limit, 4), 20)}`,
+      6000
+    );
+    if (resp.status === 429) {
+      hearthisCooldownUntil = Date.now() + HEARTHIS_COOLDOWN_MS;
+      return [] as Array<Record<string, unknown>>;
+    }
+    if (!resp.ok || !Array.isArray(resp.data)) {
+      if (resp.data && typeof resp.data === 'object' && (resp.data as { success?: boolean }).success === false) {
+        hearthisCooldownUntil = Date.now() + HEARTHIS_COOLDOWN_MS;
+      }
+      return [] as Array<Record<string, unknown>>;
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const tracks: Array<Record<string, unknown>> = [];
+    for (const raw of resp.data as Array<{
+      id?: string;
+      title?: string;
+      duration?: string | number;
+      genre?: string;
+      bpm?: string | number;
+      stream_url?: string;
+      download_url?: string;
+      downloadable?: string;
+      artwork_url?: string;
+      thumb_hires?: string;
+      thumb?: string;
+      playback_count?: string | number;
+      release_date?: string;
+      user?: { username?: string };
+    }>) {
+      const id = String(raw?.id || '').trim();
+      const rawTitle = String(raw?.title || '').trim();
+      const durationSec = Math.round(Number(raw?.duration || 0));
+      if (!id || !rawTitle || (durationSec > 0 && durationSec < 25)) continue;
+      // Skip ultra-long multi-hour DJ podcasts when resolving single tracks cleanly
+      if (durationSec > 1800) continue;
+
+      const directDownload =
+        raw.downloadable === '1' ? safeHttpsUrl(raw.download_url) : undefined;
+      const streamUrl = directDownload || safeHttpsUrl(raw.stream_url);
+      if (!streamUrl) continue;
+
+      const art =
+        safeHttpsUrl(raw.artwork_url) ||
+        safeHttpsUrl(raw.thumb_hires) ||
+        safeHttpsUrl(raw.thumb);
+      const userArtist = String(raw.user?.username || '').trim();
+      const split = rawTitle.split(/\s+[-–—]\s+/);
+      const artist =
+        split.length >= 2 && split[0].length >= 2 && split[0].length <= 42
+          ? split[0].trim()
+          : userArtist || 'HearThis Artist';
+      const title =
+        split.length >= 2 && split[0].length >= 2 && split[0].length <= 42
+          ? split.slice(1).join(' - ').trim()
+          : rawTitle;
+      const bpmNum = Number(raw.bpm || 0);
+      const yearMatch = String(raw.release_date || '').match(/\d{4}/);
+
+      tracks.push({
+        id: `ht-${id}`,
+        title: title || rawTitle,
+        artist,
+        album: raw.genre ? `${raw.genre} · HearThis` : 'HearThis.at',
+        durationSec: durationSec > 0 ? durationSec : 210,
+        source: 'hearthis',
+        playable: true,
+        streamUrl,
+        formatLabel: directDownload ? 'HearThis · Direct MP3' : 'HearThis · Full Stream',
+        genre: String(raw.genre || 'Electronic').trim() || 'Electronic',
+        bpm: Number.isFinite(bpmNum) && bpmNum > 40 && bpmNum < 240 ? Math.round(bpmNum) : undefined,
+        year: yearMatch ? Number(yearMatch[0]) : undefined,
+        plays: Number(raw.playback_count || 0),
+        addedAt: today,
+        artwork: {
+          imageUrl: art,
+          palette: ['#13101a', '#4a1c36', '#F06078'] as [string, string, string],
+          motif: deterministicMotif(id),
+          monogram: (artist[0] || rawTitle[0] || 'H').toUpperCase(),
+        },
+      });
+      if (tracks.length >= limit) break;
+    }
+
+    if (tracks.length > 0) hearthisCache.set(cacheKey, { tracks, online: true });
+    return tracks;
+  };
+
+  app.get('/api/hearthis/search', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 10, 20);
+    if (!q) {
+      res.json({ tracks: [], online: true });
+      return;
+    }
+    try {
+      const tracks = await fetchHearThisTracksServer(q, limit);
+      res.json({ tracks, online: true });
+    } catch {
+      res.json({ tracks: [], online: false });
+    }
+  });
+
+  // ── 15e. Free Music Archive & Netlabels (Archive.org curated CC collections) ──
+  const fetchFmaArchiveTracksServer = async (q: string, limit: number) => {
+    const cacheKey = `fma:${q.toLowerCase()}:${limit}`;
+    const cached = fmaCache.get(cacheKey);
+    if (cached && Array.isArray(cached.tracks)) return cached.tracks as Array<Record<string, unknown>>;
+
+    const safeToken = q.replace(/["\\():\[\]{}^~*?!&|]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!safeToken) return [] as Array<Record<string, unknown>>;
+
+    const fq = `collection:(freemusicarchive OR netlabels) AND (${safeToken})`;
+    const url =
+      `${ARCHIVE_API_BASE}/advancedsearch.php?q=${encodeURIComponent(fq)}` +
+      `&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=downloads&sort[]=downloads+desc&rows=${Math.min(limit, 8)}&output=json`;
+    const resp = await fetchJsonWithTimeout(url, 6000);
+    if (!resp.ok) return [] as Array<Record<string, unknown>>;
+    const docs = ((resp.data as {
+      response?: { docs?: Array<{ identifier?: string; title?: string; creator?: string | string[]; downloads?: number }> };
+    })?.response?.docs ?? []).slice(0, Math.min(limit, 6));
+
+    const today = new Date().toISOString().slice(0, 10);
+    const metaItems = await Promise.allSettled(
+      docs.map(async (doc) => {
+        if (!doc.identifier) return null;
+        const mResp = await fetchJsonWithTimeout(`${ARCHIVE_API_BASE}/metadata/${encodeURIComponent(doc.identifier)}/files`, 4500);
+        if (!mResp.ok) return null;
+        const files = ((mResp.data as { result?: Array<{ name?: string; title?: string; length?: string; size?: string }> })?.result ?? []);
+        const bestFile = pickBestArchiveAudioFile(files, safeToken);
+        if (!bestFile?.name) return null;
+        const streamUrl = safeHttpsUrl(encodeArchivePath(doc.identifier, bestFile.name));
+        if (!streamUrl) return null;
+        const creator = Array.isArray(doc.creator) ? doc.creator.join(', ') : doc.creator || 'Free Music Archive';
+        const rawLen = Number(bestFile.length || 0);
+        const durSec = Number.isFinite(rawLen) && rawLen > 20 ? Math.round(rawLen) : parseMmSsDuration(String(bestFile.length || '')) || 210;
+        const ext = (bestFile.name.match(ARCHIVE_AUDIO_EXT_REGEX)?.[1] || 'MP3').toUpperCase().replace('OGA', 'OGG');
+        const cleanFileTitle = String(bestFile.title || doc.title || bestFile.name).trim();
+        return {
+          id: `fma-${doc.identifier}-${bestFile.name.replace(/[^a-z0-9]/gi, '').slice(-8)}`,
+          title: cleanFileTitle.slice(0, 120),
+          artist: String(creator).trim().slice(0, 100),
+          album: 'Free Music Archive',
+          durationSec: durSec,
+          source: 'fma',
+          playable: true,
+          streamUrl,
+          formatLabel: `FMA · ${ext}`,
+          genre: 'Creative Commons',
+          plays: Number(doc.downloads || 0),
+          addedAt: today,
+          artwork: {
+            imageUrl: `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`,
+            palette: ['#101818', '#1d3c36', '#70d69c'] as [string, string, string],
+            motif: deterministicMotif(doc.identifier),
+            monogram: String(doc.title || 'FM').slice(0, 2).toUpperCase(),
+          },
+        };
+      })
+    );
+
+    const tracks = metaItems
+      .map((r) => (r.status === 'fulfilled' ? r.value : null))
+      .filter(Boolean) as Array<Record<string, unknown>>;
+    if (tracks.length > 0) fmaCache.set(cacheKey, { tracks, online: true });
+    return tracks;
+  };
+
+  app.get('/api/fma/search', async (req: Request, res: Response) => {
+    const q = sanitizeQuery(req.query.q);
+    const limit = clampLimit(req.query.limit, 8, 15);
+    if (!q) {
+      res.json({ tracks: [], online: true });
+      return;
+    }
+    try {
+      const tracks = await fetchFmaArchiveTracksServer(q, limit);
+      res.json({ tracks, online: true });
+    } catch {
+      res.json({ tracks: [], online: false });
+    }
+  });
+
+  // ── 15f. Unified multi-provider downloadable audio search (/api/audio/resolve) ──
   app.get('/api/audio/resolve', async (req: Request, res: Response) => {
     const q = sanitizeQuery(req.query.q);
-    const limit = clampLimit(req.query.limit, 18, 40);
+    const limit = clampLimit(req.query.limit, 36, 60);
+    const includePreviews = req.query.includePreviews !== 'false' && req.query.previews !== '0';
     if (!q) {
       res.json({ tracks: [], providers: {}, online: true });
       return;
     }
 
-    const perProvider = Math.max(4, Math.min(8, Math.ceil(limit / 3)));
+    const perProvider = Math.max(5, Math.min(8, Math.ceil(limit / 4)));
     const today = new Date().toISOString().slice(0, 10);
 
     const searchOpenverse = async () => {
+      const ovKey = `ov:res:${q.toLowerCase()}:${perProvider}`;
+      const cachedOv = openverseCache.get(ovKey);
+      if (cachedOv && Array.isArray(cachedOv.tracks)) {
+        return cachedOv.tracks as Array<Record<string, unknown>>;
+      }
+      if (Date.now() < openverseCooldownUntil) return [] as Array<Record<string, unknown>>;
+
       const resp = await fetchJsonWithTimeout(
         `${OPENVERSE_API_BASE}/audio/?q=${encodeURIComponent(q)}&category=music&page_size=${perProvider}`,
         6000
       );
+      if (resp.status === 429) {
+        openverseCooldownUntil = Date.now() + OPENVERSE_COOLDOWN_MS;
+        return [] as Array<Record<string, unknown>>;
+      }
       if (!resp.ok) return [] as Array<Record<string, unknown>>;
       const results = ((resp.data as { results?: Array<Record<string, unknown>> })?.results ?? []);
-      return results
+      const tracks = results
         .map((item) => {
           const url = safeHttpsUrl(item.url);
           const id = String(item.id || '').trim();
@@ -3154,6 +3420,8 @@ async function createApp() {
           };
         })
         .filter(Boolean) as Array<Record<string, unknown>>;
+      if (tracks.length > 0) openverseCache.set(ovKey, { tracks, online: true });
+      return tracks;
     };
 
     const searchCcmixter = async () => {
@@ -3214,35 +3482,40 @@ async function createApp() {
     };
 
     const searchArchive = async () => {
-      const escaped = q.replace(/["'\\]/g, ' ').trim();
-      const aq = `mediatype:audio AND (${escaped})`;
+      const escaped = q.replace(/["'\\():\[\]{}^~*?!&|]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!escaped) return [] as Array<Record<string, unknown>>;
+      const cacheKey = `arcres:${escaped.toLowerCase()}:${perProvider}`;
+      const cached = archiveCache.get(cacheKey);
+      if (cached && Array.isArray(cached.tracks)) return cached.tracks as Array<Record<string, unknown>>;
+
+      const aq = `(mediatype:audio OR mediatype:etree) AND (title:(${escaped}) OR creator:(${escaped}) OR (${escaped}))`;
       const url = `${ARCHIVE_API_BASE}/advancedsearch.php?q=${encodeURIComponent(aq)}&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=downloads&sort[]=downloads+desc&rows=${perProvider}&output=json`;
       const resp = await fetchJsonWithTimeout(url, 6000);
       if (!resp.ok) return [] as Array<Record<string, unknown>>;
       const docs = ((resp.data as { response?: { docs?: Array<{ identifier?: string; title?: string; creator?: string | string[]; downloads?: number }> } })?.response?.docs ?? []);
       const metaItems = await Promise.allSettled(
-        docs.slice(0, Math.min(4, perProvider)).map(async (doc) => {
+        docs.slice(0, Math.min(5, perProvider)).map(async (doc) => {
           if (!doc.identifier) return null;
           const mResp = await fetchJsonWithTimeout(`${ARCHIVE_API_BASE}/metadata/${encodeURIComponent(doc.identifier)}/files`, 4500);
           if (!mResp.ok) return null;
-          const files = ((mResp.data as { result?: Array<{ name?: string; format?: string; length?: string; size?: string }> })?.result ?? []);
-          const bestFile =
-            files.find((f) => f.name && /\.mp3$/i.test(f.name) && Number(f.size || 0) > 60_000 && Number(f.size || 0) < 55 * 1024 * 1024) ||
-            files.find((f) => f.name && /\.(ogg|flac|m4a)$/i.test(f.name) && Number(f.size || 0) > 60_000 && Number(f.size || 0) < 55 * 1024 * 1024);
+          const files = ((mResp.data as { result?: Array<{ name?: string; title?: string; format?: string; length?: string; size?: string }> })?.result ?? []);
+          const bestFile = pickBestArchiveAudioFile(files, escaped);
           if (!bestFile?.name) return null;
+          const streamUrl = safeHttpsUrl(encodeArchivePath(doc.identifier, bestFile.name));
+          if (!streamUrl) return null;
           const creator = Array.isArray(doc.creator) ? doc.creator.join(', ') : doc.creator || 'Internet Archive';
           const rawLen = Number(bestFile.length || 0);
-          const durSec = Number.isFinite(rawLen) && rawLen > 20 ? Math.round(rawLen) : parseMmSsDuration(bestFile.length) || 240;
-          const ext = (bestFile.name.match(/\.(mp3|ogg|flac|m4a)$/i)?.[1] || 'MP3').toUpperCase();
+          const durSec = Number.isFinite(rawLen) && rawLen > 20 ? Math.round(rawLen) : parseMmSsDuration(String(bestFile.length || '')) || 240;
+          const ext = (bestFile.name.match(ARCHIVE_AUDIO_EXT_REGEX)?.[1] || 'MP3').toUpperCase().replace('OGA', 'OGG');
           return {
             id: `arc-${doc.identifier}-${bestFile.name.replace(/[^a-z0-9]/gi, '').slice(-10)}`,
-            title: String(doc.title || bestFile.name).trim(),
+            title: String(doc.title || bestFile.title || bestFile.name).trim(),
             artist: String(creator).trim(),
             album: 'Internet Archive',
             durationSec: durSec,
             source: 'archive',
             playable: true,
-            streamUrl: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(bestFile.name)}`,
+            streamUrl,
             formatLabel: `Archive · ${ext}`,
             genre: 'Archive',
             plays: Number(doc.downloads || 0),
@@ -3256,12 +3529,15 @@ async function createApp() {
           };
         })
       );
-      return metaItems
+      const tracks = metaItems
         .map((r) => (r.status === 'fulfilled' ? r.value : null))
         .filter(Boolean) as Array<Record<string, unknown>>;
+      if (tracks.length > 0) archiveCache.set(cacheKey, { tracks, online: true });
+      return tracks;
     };
 
     const searchItunes = async () => {
+      if (!includePreviews) return [] as Array<Record<string, unknown>>;
       const resp = await fetchJsonWithTimeout(
         `${ITUNES_API_BASE}?term=${encodeURIComponent(q)}&media=music&entity=song&limit=${perProvider}`,
         5000
@@ -3354,7 +3630,7 @@ async function createApp() {
     };
 
     const searchDeezer = async () => {
-      if (Date.now() < deezerCooldownUntil) return [] as Array<Record<string, unknown>>;
+      if (!includePreviews || Date.now() < deezerCooldownUntil) return [] as Array<Record<string, unknown>>;
       const resp = await fetchDeezerJson(
         `${DEEZER_API_BASE}/search/track?q=${encodeURIComponent(q)}&limit=${perProvider}`
       );
@@ -3363,10 +3639,12 @@ async function createApp() {
       return data.map(mapDeezerTrack).filter(Boolean) as Array<Record<string, unknown>>;
     };
 
-    const [audRes, jamRes, arcRes, ovRes, ccmRes, wikiRes, itvRes, dzRes] = await Promise.allSettled([
+    const [audRes, htRes, jamRes, arcRes, fmaRes, ovRes, ccmRes, wikiRes, itvRes, dzRes] = await Promise.allSettled([
       fetchAudiusTracksServer(q, perProvider),
+      fetchHearThisTracksServer(q, perProvider),
       searchJamendo(),
       searchArchive(),
+      fetchFmaArchiveTracksServer(q, Math.max(3, Math.ceil(perProvider / 2))),
       searchOpenverse(),
       searchCcmixter(),
       fetchWikimediaTracksServer(q, Math.max(4, perProvider)),
@@ -3377,32 +3655,94 @@ async function createApp() {
     const unwrap = (r: PromiseSettledResult<Array<Record<string, unknown>>>) =>
       r.status === 'fulfilled' ? r.value : [];
 
-    const buckets = {
-      audius: unwrap(audRes),
-      jamendo: unwrap(jamRes),
-      archive: unwrap(arcRes),
-      openverse: unwrap(ovRes),
-      ccmixter: unwrap(ccmRes),
-      wikimedia: unwrap(wikiRes),
-      itunes: unwrap(itvRes),
-      deezer: unwrap(dzRes),
+    const queryTokens = q
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+
+    const scoreBucketItem = (item: Record<string, unknown>): number => {
+      const hay = `${String(item.artist || '')} ${String(item.title || '')}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ');
+      let s = 0;
+      for (const tok of queryTokens) {
+        if (hay.includes(tok)) s += 20;
+      }
+      const dur = Number(item.durationSec || 0);
+      if (dur >= 60 && dur <= 600) s += 5;
+      if (/\b(karaoke|tribute|type\s*beat|slowed|reverb|nightcore|sped\s*up|parody)\b/i.test(String(item.title || ''))) {
+        s -= 25;
+      }
+      return s;
     };
 
-    // Full open sources first, 30s previews last, deduplicated by streamUrl
+    const sortBucket = (items: Array<Record<string, unknown>>) =>
+      [...items].sort((a, b) => scoreBucketItem(b) - scoreBucketItem(a));
+
+    const buckets = {
+      audius: sortBucket(unwrap(audRes)),
+      hearthis: sortBucket(unwrap(htRes)),
+      jamendo: sortBucket(unwrap(jamRes)),
+      fma: sortBucket(unwrap(fmaRes)),
+      archive: sortBucket(unwrap(arcRes)),
+      openverse: sortBucket(unwrap(ovRes)),
+      ccmixter: sortBucket(unwrap(ccmRes)),
+      wikimedia: sortBucket(unwrap(wikiRes)),
+      itunes: sortBucket(unwrap(itvRes)),
+      deezer: sortBucket(unwrap(dzRes)),
+    };
+
+    // Tier 1 (Best Full Audio) -> Tier 2 (Catalog Fallbacks) -> Tier 3 (30s Previews),
+    // taking top N from each tier first so no single noisy bucket crowds out fallbacks.
+    const orderedKeys = [
+      'audius',
+      'hearthis',
+      'jamendo',
+      'fma',
+      'archive',
+      'openverse',
+      'ccmixter',
+      'wikimedia',
+      'itunes',
+      'deezer',
+    ] as const;
+
     const seen = new Set<string>();
     const combined: Array<Record<string, unknown>> = [];
-    for (const key of ['audius', 'jamendo', 'archive', 'openverse', 'ccmixter', 'wikimedia', 'itunes', 'deezer'] as const) {
+    const tierCapPerProvider = Math.max(3, Math.ceil(limit / 8));
+    for (const key of orderedKeys) {
+      let added = 0;
       for (const item of buckets[key]) {
+        if (added >= tierCapPerProvider) break;
         const u = String(item.streamUrl || '');
         if (!u || seen.has(u)) continue;
         seen.add(u);
         combined.push(item);
+        added += 1;
+      }
+    }
+    if (combined.length < limit) {
+      for (const key of orderedKeys) {
+        for (const item of buckets[key]) {
+          if (combined.length >= limit) break;
+          const u = String(item.streamUrl || '');
+          if (!u || seen.has(u)) continue;
+          seen.add(u);
+          combined.push(item);
+        }
       }
     }
 
     const providers = {
       audius: buckets.audius.length,
+      hearthis: buckets.hearthis.length,
       jamendo: buckets.jamendo.length,
+      fma: buckets.fma.length,
       archive: buckets.archive.length,
       openverse: buckets.openverse.length,
       ccmixter: buckets.ccmixter.length,
@@ -3469,9 +3809,12 @@ async function createApp() {
     'audio/',
     'application/ogg',
     'application/flac',
+    'application/x-flac',
+    'application/mp4',
     'application/octet-stream',
     'binary/octet-stream',
     'video/mp4',
+    'video/webm',
   ];
   const REJECTED_DOWNLOAD_MIMES = ['text/html', 'application/json', 'text/plain', 'application/xml', 'text/xml'];
 
@@ -3731,6 +4074,270 @@ async function createApp() {
     } finally {
       req.off('close', onClose);
     }
+  });
+
+  // ── 16b. Safe Artwork Proxy & Multi-Provider Cover Lookup (reloads blocked/failed covers cleanly) ─
+  const ALLOWED_ARTWORK_MIME_RE =
+    /^image\/(jpeg|jpg|png|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)\b/i;
+  const artworkLookupCache = new Map<string, { imageUrl: string; provider: 'deezer' | 'itunes'; expiresAt: number }>();
+
+  app.get('/api/artwork/proxy', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl || rawUrl.length > 1500) {
+      res.status(400).end();
+      return;
+    }
+
+    const clientAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) clientAbort.abort();
+    };
+    req.on('close', onClose);
+
+    const fetchImageWithRedirects = async (
+      startUrl: string
+    ): Promise<{ upstream: globalThis.Response; finalUrl: URL }> => {
+      let currentUrl = await assertSafePublicHttpsUrl(startUrl);
+      for (let hop = 0; hop < 5; hop++) {
+        const timeoutSignal = AbortSignal.timeout(8000);
+        const signal =
+          typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([clientAbort.signal, timeoutSignal])
+            : timeoutSignal;
+        const resp = await fetch(currentUrl.toString(), {
+          redirect: 'manual',
+          headers: {
+            'User-Agent': VESPER_USER_AGENT,
+            Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
+          },
+          signal,
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) throw new Error('Redirect missing location.');
+          const next = new URL(loc, currentUrl);
+          currentUrl = await assertSafePublicHttpsUrl(next.toString());
+          continue;
+        }
+        return { upstream: resp, finalUrl: currentUrl };
+      }
+      throw new Error('Too many redirects from artwork source.');
+    };
+
+    try {
+      const { upstream, finalUrl } = await fetchImageWithRedirects(rawUrl);
+      if (!upstream || !upstream.ok) {
+        if (!res.headersSent) {
+          res.status(upstream?.status === 404 ? 404 : 502).end();
+        }
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase().trim();
+      const pathname = finalUrl.pathname.toLowerCase();
+      const isSvgOrText =
+        contentType.includes('svg') ||
+        contentType.includes('html') ||
+        contentType.includes('json') ||
+        contentType.includes('xml') ||
+        contentType.startsWith('text/');
+      const isRasterMime =
+        ALLOWED_ARTWORK_MIME_RE.test(contentType) ||
+        ((contentType === '' || contentType.startsWith('application/octet-stream')) &&
+          /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(pathname));
+
+      if (isSvgOrText || !isRasterMime) {
+        res.status(415).end();
+        return;
+      }
+
+      const maxBytes = 5 * 1024 * 1024;
+      const clHeader = Number(upstream.headers.get('content-length') || 0);
+      if (clHeader > maxBytes) {
+        res.status(413).end();
+        return;
+      }
+
+      if (!upstream.body) {
+        res.status(404).end();
+        return;
+      }
+
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          if (clientAbort.signal.aborted) {
+            await reader.cancel().catch(() => {});
+            return;
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            total += value.byteLength;
+            if (total > maxBytes) {
+              await reader.cancel().catch(() => {});
+              if (!res.headersSent) res.status(413).end();
+              return;
+            }
+            chunks.push(value);
+          }
+        }
+      } catch {
+        await reader.cancel().catch(() => {});
+        if (!res.headersSent && !clientAbort.signal.aborted) res.status(502).end();
+        return;
+      }
+
+      if (total === 0) {
+        res.status(404).end();
+        return;
+      }
+
+      const resolvedContentType = ALLOWED_ARTWORK_MIME_RE.test(contentType)
+        ? contentType.split(';')[0]
+        : 'image/jpeg';
+      res.setHeader('Content-Type', resolvedContentType);
+      res.setHeader('Content-Length', String(total));
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(Buffer.concat(chunks));
+    } catch (err) {
+      if (clientAbort.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : '';
+      const status = msg.includes('Blocked') || msg.includes('HTTPS') || msg.includes('Credentials') ? 403 : 502;
+      if (!res.headersSent) res.status(status).end();
+      else res.end();
+    } finally {
+      req.off('close', onClose);
+    }
+  });
+
+  app.get('/api/artwork/lookup', async (req: Request, res: Response) => {
+    const rawTitle = sanitizeQuery(req.query.title);
+    const rawArtist = sanitizeQuery(req.query.artist);
+    const rawQuery = sanitizeQuery(req.query.q);
+
+    const cleanPart = (text: string) =>
+      text
+        .replace(/\(feat\.[^)]*\)|\[feat\.[^\]]*\]/gi, ' ')
+        .replace(/\((?:official\s*(?:audio|video|music\s*video|lyric\s*video)?|lyrics?|hd|4k)\)/gi, ' ')
+        .replace(/\[(?:official[^\]]*|lyrics?)\]/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const cleanTitle = cleanPart(rawTitle);
+    const cleanArtist = cleanPart(rawArtist);
+    const query = rawQuery || [cleanArtist, cleanTitle].filter(Boolean).join(' ').trim();
+
+    if (!query) {
+      res.json({ imageUrl: null });
+      return;
+    }
+
+    const cacheKey = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}::${query.toLowerCase()}`;
+    const cached = artworkLookupCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ imageUrl: cached.imageUrl, provider: cached.provider, cached: true });
+      return;
+    }
+
+    const scoreCandidate = (candTitle: string, candArtist: string): number => {
+      const nt = candTitle.toLowerCase();
+      const na = candArtist.toLowerCase();
+      let score = 0;
+      if (cleanTitle) {
+        const ct = cleanTitle.toLowerCase();
+        if (nt === ct) score += 6;
+        else if (nt.includes(ct) || ct.includes(nt)) score += 3;
+      }
+      if (cleanArtist) {
+        const ca = cleanArtist.toLowerCase();
+        const primary = ca.split(/[,&]|feat\./i)[0]?.trim() || ca;
+        if (na === ca) score += 5;
+        else if (na.includes(primary) || primary.includes(na)) score += 3;
+      }
+      return score;
+    };
+
+    try {
+      // 1. Try Deezer official track art
+      const deezerQuery =
+        cleanArtist && cleanTitle ? `artist:"${cleanArtist}" track:"${cleanTitle}"` : query;
+      const deezerResp = await fetchDeezerJson(
+        `${DEEZER_API_BASE}/search/track?q=${encodeURIComponent(deezerQuery)}&limit=6`
+      );
+      if (deezerResp.ok) {
+        const rows = ((deezerResp.data as { data?: DeezerTrackRaw[] })?.data ?? [])
+          .map(mapDeezerTrack)
+          .filter((t): t is NonNullable<ReturnType<typeof mapDeezerTrack>> => Boolean(t?.artwork?.imageUrl));
+        if (rows.length > 0) {
+          rows.sort(
+            (a, b) => scoreCandidate(b.title, b.artist) - scoreCandidate(a.title, a.artist)
+          );
+          const best = rows[0];
+          const bestScore = scoreCandidate(best.title, best.artist);
+          if (!cleanTitle || bestScore >= 3) {
+            const imageUrl = best.artwork.imageUrl!;
+            artworkLookupCache.set(cacheKey, {
+              imageUrl,
+              provider: 'deezer',
+              expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+            });
+            res.json({ imageUrl, provider: 'deezer' });
+            return;
+          }
+        }
+      }
+
+      // 2. Fallback to iTunes Search API (reliable high-res 600x600 square covers without strict 429 burst limits)
+      const itunesResp = await fetchJsonWithTimeout(
+        `${ITUNES_API_BASE}?term=${encodeURIComponent(query)}&media=music&entity=song&limit=8`,
+        5500
+      );
+      if (itunesResp.ok) {
+        const items =
+          ((itunesResp.data as {
+            results?: Array<{
+              trackName?: string;
+              artistName?: string;
+              artworkUrl100?: string;
+              artworkUrl60?: string;
+            }>;
+          })?.results ?? []);
+        const scored = items
+          .map((item) => {
+            const rawArt = item.artworkUrl100 || item.artworkUrl60;
+            const upgraded = rawArt
+              ? rawArt.replace(/\/\d+x\d+bb\.(jpg|jpeg|png|webp)$/i, '/600x600bb.$1')
+              : '';
+            const safeArt = safeHttpsUrl(upgraded);
+            if (!safeArt) return null;
+            return {
+              imageUrl: safeArt,
+              score: scoreCandidate(item.trackName || '', item.artistName || ''),
+            };
+          })
+          .filter((x): x is { imageUrl: string; score: number } => Boolean(x))
+          .sort((a, b) => b.score - a.score);
+
+        if (scored.length > 0 && (!cleanTitle || scored[0].score >= 2)) {
+          const imageUrl = scored[0].imageUrl;
+          artworkLookupCache.set(cacheKey, {
+            imageUrl,
+            provider: 'itunes',
+            expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+          });
+          res.json({ imageUrl, provider: 'itunes' });
+          return;
+        }
+      }
+    } catch {
+      // Non-fatal: fall through to null response (never cache failures)
+    }
+
+    res.json({ imageUrl: null });
   });
 
   // ── 17. Shareable Vesper Playlist Store (POST /api/playlists/share, GET /api/playlists/share/:id) ─

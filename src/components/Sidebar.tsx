@@ -497,7 +497,11 @@ export function Sidebar({
                       onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
                       aria-current={active ? 'page' : undefined}
                       title={`${pl.name} · ${pl.trackIds.length} tracks${
-                        offlineSummary.status === 'full' ? ' · Offline' : ''
+                        offlineSummary.status === 'full'
+                          ? ' · Offline'
+                          : offlineSummary.status === 'previews'
+                          ? ` · ${offlineSummary.fullOfflineCount} full, ${offlineSummary.previewOfflineCount} 30s preview`
+                          : ''
                       }`}
                       aria-label={pl.name}
                       className={`relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
@@ -561,6 +565,13 @@ export function Sidebar({
                                 <span aria-hidden="true">·</span>
                                 <span className="truncate font-medium text-[#70d69c]">
                                   Offline
+                                </span>
+                              </>
+                            ) : offlineSummary.status === 'previews' ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate font-medium text-[#f0b35e]">
+                                  {offlineSummary.fullOfflineCount}/{offlineSummary.totalCount} · {offlineSummary.previewOfflineCount} 30s
                                 </span>
                               </>
                             ) : offlineSummary.status === 'partial' ? (

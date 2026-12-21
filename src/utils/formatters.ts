@@ -36,6 +36,8 @@ export function getSourceLabel(source: AudioSourceType, playable = true): string
       return 'YouTube';
     case 'audius':
       return 'Audius';
+    case 'hearthis':
+      return 'HearThis.at';
     case 'jamendo':
       return 'Jamendo';
     case 'openverse':
@@ -44,6 +46,8 @@ export function getSourceLabel(source: AudioSourceType, playable = true): string
       return 'ccMixter';
     case 'archive':
       return 'Internet Archive';
+    case 'fma':
+      return 'FMA';
     case 'deezer':
       return 'Deezer';
     case 'preview':

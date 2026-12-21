@@ -1,4 +1,17 @@
-export type AudioSourceType = 'local' | 'youtube' | 'audius' | 'radio' | 'jamendo' | 'openverse' | 'ccmixter' | 'archive' | 'deezer' | 'preview' | 'imported';
+export type AudioSourceType =
+  | 'local'
+  | 'youtube'
+  | 'audius'
+  | 'hearthis'
+  | 'radio'
+  | 'jamendo'
+  | 'openverse'
+  | 'ccmixter'
+  | 'archive'
+  | 'fma'
+  | 'deezer'
+  | 'preview'
+  | 'imported';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -6,7 +19,9 @@ export interface ProviderStatus {
   youtube: boolean;
   jamendo: boolean;
   audius: boolean;
+  hearthis?: boolean;
   internetArchive?: boolean;
+  fma?: boolean;
   deezer: boolean;
   itunes?: boolean;
   musicBrainz?: boolean;
@@ -15,6 +30,8 @@ export interface ProviderStatus {
   lrclib?: boolean;
   openverse?: boolean;
   ccmixter?: boolean;
+  wikimedia?: boolean;
+  phishin?: boolean;
   listenBrainz?: boolean;
 }
 
@@ -78,6 +95,10 @@ export type MiniPlayerCorner = 'bottom-right' | 'bottom-left';
 
 export type LoudnessMode = 'off' | 'quiet' | 'normal' | 'loud';
 
+export type OfflineQualityPreference = 'best' | 'standard';
+
+export type OfflineSourceSelectionMode = 'auto' | 'manual';
+
 export interface AppSettings {
   localFolders: string[];
   diskCacheLimitMb: DiskCacheLimitMb;
@@ -91,6 +112,10 @@ export interface AppSettings {
   youtubeMiniPlayerCorner: MiniPlayerCorner;
   offlineMode: boolean;
   playlistSyncIntervalMin: 0 | 15 | 30 | 60;
+  offlineAllowPreviewFallback?: boolean;
+  offlineQuality?: OfflineQualityPreference;
+  offlineDisabledProviders?: string[];
+  offlineSourceMode?: OfflineSourceSelectionMode;
 }
 
 export type UnmatchedLinkPayload =
@@ -111,10 +136,12 @@ export type LibrarySourceFilter =
   | 'recent'
   | 'youtube'
   | 'audius'
+  | 'hearthis'
   | 'jamendo'
   | 'openverse'
   | 'ccmixter'
   | 'archive'
+  | 'fma'
   | 'deezer'
   | 'preview'
   | 'local'

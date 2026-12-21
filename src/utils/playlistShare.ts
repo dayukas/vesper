@@ -52,8 +52,10 @@ const VALID_MOTIFS = new Set<Playlist['artwork']['motif']>([
 const VALID_SOURCES = new Set<Track['source']>([
   'local',
   'audius',
+  'hearthis',
   'jamendo',
   'archive',
+  'fma',
   'openverse',
   'ccmixter',
   'youtube',

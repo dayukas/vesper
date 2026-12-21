@@ -1,4 +1,5 @@
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
+import { matchesArtistName, splitArtistCredits } from './artistMatch';
 import { normalizeText } from './formatters';
 
 export type OfflineSongsFilter = 'all' | 'full' | 'preview' | 'local';
@@ -44,13 +45,61 @@ export interface OfflineLibraryGroups {
   albums: OfflineAlbumGroup[];
 }
 
+export interface OfflineProviderOption {
+  id: string;
+  label: string;
+  kind: 'full' | 'preview';
+  tier: 1 | 2 | 3;
+}
+
+/**
+ * Strictly ordered best-first -> fallbacks -> optional 30s official previews.
+ */
+export const OFFLINE_PROVIDER_OPTIONS: OfflineProviderOption[] = [
+  { id: 'audius', label: 'Audius', kind: 'full', tier: 1 },
+  { id: 'hearthis', label: 'HearThis.at', kind: 'full', tier: 1 },
+  { id: 'jamendo', label: 'Jamendo', kind: 'full', tier: 1 },
+  { id: 'fma', label: 'Free Music Archive', kind: 'full', tier: 2 },
+  { id: 'archive', label: 'Internet Archive', kind: 'full', tier: 2 },
+  { id: 'phishin', label: 'Phish.in', kind: 'full', tier: 2 },
+  { id: 'openverse', label: 'Openverse', kind: 'full', tier: 2 },
+  { id: 'ccmixter', label: 'ccMixter', kind: 'full', tier: 2 },
+  { id: 'wikimedia', label: 'Wikimedia', kind: 'full', tier: 2 },
+  { id: 'itunes', label: 'iTunes (30s)', kind: 'preview', tier: 3 },
+  { id: 'deezer', label: 'Deezer (30s)', kind: 'preview', tier: 3 },
+];
+
+const PROVIDER_TIER_MAP = new Map<string, 1 | 2 | 3>(
+  OFFLINE_PROVIDER_OPTIONS.map((p) => [p.id, p.tier])
+);
+
+export function getProviderTier(providerKey: string): 1 | 2 | 3 {
+  return PROVIDER_TIER_MAP.get(providerKey) ?? (providerKey === 'preview' || providerKey === 'deezer' || providerKey === 'itunes' ? 3 : 2);
+}
+
+export function getProviderTierLabel(providerKey: string): string {
+  const tier = getProviderTier(providerKey);
+  if (tier === 1) return 'Best Source';
+  if (tier === 3) return '30s Preview';
+  return 'Fallback';
+}
+
+export function getTrackProviderKey(track: Pick<Track, 'id' | 'source'>): string {
+  if (track.id.startsWith('wiki-')) return 'wikimedia';
+  if (track.id.startsWith('arc-phish-')) return 'phishin';
+  if (track.id.startsWith('itv-')) return 'itunes';
+  return track.source;
+}
+
 export interface PlaylistOfflineSummary {
   totalCount: number;
   playableCount: number;
   cachedCount: number;
   availableOfflineCount: number;
+  fullOfflineCount: number;
+  previewOfflineCount: number;
   totalBytes: number;
-  status: 'none' | 'partial' | 'full';
+  status: 'none' | 'partial' | 'previews' | 'full';
 }
 
 export interface PlaylistDownloadProgress {
@@ -59,6 +108,7 @@ export interface PlaylistDownloadProgress {
   done: number;
   total: number;
   savedCount: number;
+  previewCount?: number;
   failedCount: number;
   currentTitle?: string;
 }
@@ -145,8 +195,10 @@ export function isDirectDownloadableTrack(
   if (!track.playable || !track.streamUrl) return false;
   return (
     track.source === 'audius' ||
+    track.source === 'hearthis' ||
     track.source === 'jamendo' ||
     track.source === 'archive' ||
+    track.source === 'fma' ||
     track.source === 'openverse' ||
     track.source === 'ccmixter' ||
     track.source === 'deezer' ||
@@ -249,6 +301,8 @@ export function getPlaylistOfflineSummary(
   let playableCount = 0;
   let cachedCount = 0;
   let availableOfflineCount = 0;
+  let fullOfflineCount = 0;
+  let previewOfflineCount = 0;
   let totalBytes = 0;
 
   for (const id of trackIds) {
@@ -262,12 +316,21 @@ export function getPlaylistOfflineSummary(
     }
     if (isTrackAvailableOffline(t)) {
       availableOfflineCount += 1;
+      if (t.source === 'local' && !t.offlineCached) {
+        fullOfflineCount += 1;
+      } else if (isPreviewOnlyTrack(t)) {
+        previewOfflineCount += 1;
+      } else {
+        fullOfflineCount += 1;
+      }
     }
   }
 
   const status: PlaylistOfflineSummary['status'] =
-    totalCount > 0 && availableOfflineCount === totalCount
+    totalCount > 0 && availableOfflineCount === totalCount && previewOfflineCount === 0
       ? 'full'
+      : totalCount > 0 && availableOfflineCount === totalCount && previewOfflineCount > 0
+      ? 'previews'
       : availableOfflineCount > 0
       ? 'partial'
       : 'none';
@@ -277,27 +340,72 @@ export function getPlaylistOfflineSummary(
     playableCount,
     cachedCount,
     availableOfflineCount,
+    fullOfflineCount,
+    previewOfflineCount,
     totalBytes,
     status,
   };
 }
 
 const OFFLINE_SOURCE_BONUS: Record<string, number> = {
-  audius: 28,
-  jamendo: 24,
-  archive: 22,
-  openverse: 20,
-  ccmixter: 18,
+  audius: 42,
+  hearthis: 38,
+  jamendo: 36,
+  fma: 24,
+  archive: 20,
+  phishin: 18,
+  openverse: 16,
+  ccmixter: 14,
+  wikimedia: 12,
+  itunes: 6,
   deezer: 4,
-  preview: 2,
+  preview: 4,
 };
+
+const GENERIC_UPLOADER_ARTISTS = new Set([
+  'unknown artist',
+  'independent artist',
+  'hearthis artist',
+  'jamendo artist',
+  'ccmixter artist',
+  'internet archive',
+  'free music archive',
+  'wikimedia commons',
+  'creative commons',
+  'public domain',
+  'various artists',
+  'various',
+  'artist',
+  'spotify metadata',
+]);
+
+const HARD_JUNK_VARIANT_RE =
+  /\b(karaoke|instrumental|tribute|parody|cover|reaction|tutorial|lesson|type\s*beat|free\s*beat|ringtone|8d|slowed|reverb|nightcore|sped\s*up|acapella|a\s*cappella|backing\s*track|soundalike|made\s*famous\s*by|in\s*the\s*style\s*of|midi)\b/i;
+
+const EDIT_VARIANT_RE =
+  /\b(remix|mashup|bootleg|megamix|dj\s*mix|live\s+(?:at|from|in|session))\b/i;
 
 function stripParens(raw: string): string {
   return String(raw || '')
     .replace(/\([^)]*\)/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/i, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function isGenericUploaderArtist(raw: string): boolean {
+  const norm = normalizeText(raw);
+  return !norm || GENERIC_UPLOADER_ARTISTS.has(norm);
+}
+
+function extractLeadingArtistTitle(rawTitle: string): { prefixArtist: string; remainderTitle: string } | null {
+  const m = String(rawTitle || '').match(/^([^—–-]{2,48}?)\s+[—–-]\s+(.+)$/);
+  if (!m) return null;
+  const left = m[1].trim();
+  const right = m[2].trim();
+  if (left.length < 2 || right.length < 2) return null;
+  return { prefixArtist: left, remainderTitle: right };
 }
 
 function tokenMatchRatio(needleRaw: string, haystackRaw: string): number {
@@ -319,75 +427,244 @@ function tokenMatchRatio(needleRaw: string, haystackRaw: string): number {
   return hits / needleTokens.length;
 }
 
+export interface OfflineRankOptions {
+  allowPreviewFallback?: boolean;
+  quality?: 'best' | 'standard';
+  disabledProviders?: string[];
+  relaxed?: boolean;
+}
+
+export interface OfflineCandidateEvaluation {
+  accepted: boolean;
+  isFull: boolean;
+  tier: 1 | 2 | 3;
+  score: number;
+  matchPercent: number;
+  matchLabel: 'Exact Match' | 'Strong Match' | 'Possible Match' | 'Mismatch';
+  providerKey: string;
+}
+
 /**
- * Ranks direct-downloadable candidate streams for offline caching:
- * requires genuine title alignment, strictly favors full-length open
- * sources over 30s previews, and avoids downloading wrong songs on weak token hits.
+ * Evaluates a single downloadable candidate against a target track using strict
+ * symmetric title matching, mandatory artist verification (never bypassed by exact titles),
+ * variant/junk rejection, duration sanity checks, and best-first provider tiers.
  */
-export function rankOfflineAudioCandidates(target: Track, candidates: Track[]): Track[] {
-  const cleanTitle = stripParens(target.title);
-  const normTargetTitle = normalizeText(cleanTitle || target.title);
-  const primaryArtist = (target.artist || '').split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b)\s*/i)[0]?.trim() || target.artist;
-  const normPrimaryArtist = normalizeText(primaryArtist);
+export function evaluateOfflineCandidate(
+  target: Track,
+  cand: Track,
+  options: OfflineRankOptions = {}
+): OfflineCandidateEvaluation {
+  const {
+    allowPreviewFallback = true,
+    quality = 'best',
+    disabledProviders = [],
+    relaxed = false,
+  } = options;
 
-  const scored: Array<{ track: Track; isFull: boolean; score: number }> = [];
-  const seenUrls = new Set<string>();
+  const providerKey = getTrackProviderKey(cand);
+  const tier = getProviderTier(providerKey);
+  const disabledSet = new Set(disabledProviders);
 
-  for (const cand of candidates) {
-    if (!isDirectDownloadableTrack(cand) || !cand.streamUrl) continue;
-    if (seenUrls.has(cand.streamUrl)) continue;
-    seenUrls.add(cand.streamUrl);
+  const reject = (): OfflineCandidateEvaluation => ({
+    accepted: false,
+    isFull: false,
+    tier,
+    score: -1,
+    matchPercent: 0,
+    matchLabel: 'Mismatch',
+    providerKey,
+  });
 
-    const candCleanTitle = stripParens(cand.title);
-    const candNormTitle = normalizeText(candCleanTitle || cand.title);
-    const candNormArtist = normalizeText(cand.artist);
+  if (!isDirectDownloadableTrack(cand) || !cand.streamUrl) return reject();
+  if (disabledSet.has(providerKey) || disabledSet.has(cand.source)) return reject();
 
-    const titleExact = candNormTitle === normTargetTitle && normTargetTitle.length > 0;
-    const titleRatio = tokenMatchRatio(cleanTitle || target.title, `${candCleanTitle} ${cand.title}`);
-    const artistRatio = normPrimaryArtist
-      ? tokenMatchRatio(primaryArtist, `${cand.artist} ${cand.title}`)
-      : 0;
-    const artistMatch =
-      Boolean(normPrimaryArtist) &&
-      (candNormArtist.includes(normPrimaryArtist) ||
-        normPrimaryArtist.includes(candNormArtist) ||
-        artistRatio >= 0.5);
+  const candIsPreview = isPreviewOnlyTrack(cand);
+  if (!allowPreviewFallback && candIsPreview) return reject();
 
-    // Must actually match the song title (or exact multi-word title + artist)
-    if (!titleExact && titleRatio < 0.6) continue;
-    if (!titleExact && normPrimaryArtist && artistRatio < 0.4 && !artistMatch) continue;
+  // Reject ultra-short non-preview clips
+  if (!candIsPreview && cand.durationSec > 0 && cand.durationSec < 45) return reject();
 
-    let score = titleRatio * 55;
-    if (titleExact) score += 30;
-    if (artistMatch) score += 28;
-    else score += artistRatio * 18;
+  // Strict junk / variant guard (unless target title intentionally contains the same tag)
+  const targetMetaText = `${target.title} ${target.album || ''}`;
+  const candMetaText = `${cand.title} ${cand.album || ''}`;
+  const junkMatch = candMetaText.match(HARD_JUNK_VARIANT_RE);
+  if (junkMatch && !HARD_JUNK_VARIANT_RE.test(targetMetaText)) {
+    return reject();
+  }
+  if (!relaxed) {
+    const editMatch = cand.title.match(EDIT_VARIANT_RE);
+    if (editMatch && !EDIT_VARIANT_RE.test(target.title)) {
+      return reject();
+    }
+  }
 
-    score += OFFLINE_SOURCE_BONUS[cand.source] ?? 0;
+  const targetArtists = splitArtistCredits(target.artist).filter((a) => !isGenericUploaderArtist(a));
+  const fallbackPrimaryArtist =
+    (target.artist || '').split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b)\s*/i)[0]?.trim() || '';
+  const allTargetArtists =
+    targetArtists.length > 0
+      ? targetArtists
+      : !isGenericUploaderArtist(fallbackPrimaryArtist) && fallbackPrimaryArtist
+      ? [fallbackPrimaryArtist]
+      : [];
 
-    const isFull = !isPreviewOnlyTrack(cand) && (cand.durationSec === 0 || cand.durationSec > 45);
-    if (isFull) {
-      score += 36;
-      const expectedDur = target.fullDurationSec || (target.durationSec > 45 ? target.durationSec : 0);
-      if (expectedDur > 45 && cand.durationSec > 45) {
-        const delta = Math.abs(expectedDur - cand.durationSec);
-        if (delta <= 6) score += 16;
-        else if (delta <= 20) score += 8;
-        else if (delta > 120) score -= 12;
+  // Check if candidate title embeds "<Artist> - <SongTitle>"
+  const prefixSplit = extractLeadingArtistTitle(cand.title);
+  const embeddedArtistInPrefix =
+    Boolean(prefixSplit) &&
+    allTargetArtists.some((ta) => matchesArtistName(prefixSplit!.prefixArtist, ta));
+
+  const targetCleanTitle = stripParens(target.title) || target.title;
+  const normTargetTitle = normalizeText(targetCleanTitle);
+  const effectiveCandTitle = embeddedArtistInPrefix && prefixSplit
+    ? prefixSplit.remainderTitle
+    : cand.title;
+  const candCleanTitle = stripParens(effectiveCandTitle) || effectiveCandTitle;
+  const candNormTitle = normalizeText(candCleanTitle);
+
+  if (!normTargetTitle || !candNormTitle) return reject();
+
+  const titleExact = candNormTitle === normTargetTitle;
+  const titleForward = tokenMatchRatio(targetCleanTitle, candCleanTitle);
+  const titleReverse = tokenMatchRatio(candCleanTitle, targetCleanTitle);
+
+  if (!relaxed) {
+    if (!titleExact && (titleForward < 0.72 || titleReverse < 0.5)) {
+      return reject();
+    }
+  } else {
+    if (!titleExact && titleForward < 0.45) {
+      return reject();
+    }
+  }
+
+  // Mandatory strict artist verification (never skipped even when titleExact is true)
+  const candHasNamedArtist = !isGenericUploaderArtist(cand.artist);
+  let artistMatched = false;
+  let artistScore = 0;
+
+  if (allTargetArtists.length === 0) {
+    artistMatched = true;
+    artistScore = 20;
+  } else {
+    if (candHasNamedArtist && allTargetArtists.some((ta) => matchesArtistName(cand.artist, ta))) {
+      artistMatched = true;
+      artistScore = 36;
+    } else if (candHasNamedArtist) {
+      const compactCandArtist = normalizeText(cand.artist).replace(/\s+/g, '');
+      const bestTokenArtistRatio = Math.max(
+        ...allTargetArtists.map((ta) => {
+          const compactTarget = normalizeText(ta).replace(/\s+/g, '');
+          if (compactTarget.length >= 4 && compactCandArtist === compactTarget) return 1;
+          const fwd = tokenMatchRatio(ta, cand.artist);
+          const rev = tokenMatchRatio(cand.artist, ta);
+          return fwd >= 0.75 && rev >= 0.65 ? Math.min(fwd, rev) : 0;
+        })
+      );
+      if (bestTokenArtistRatio >= 0.75) {
+        artistMatched = true;
+        artistScore = Math.round(30 * bestTokenArtistRatio);
       }
     }
 
-    if (/\b(karaoke|instrumental|tribute|cover|8d|slowed|reverb|nightcore|sped\s*up)\b/i.test(cand.title) &&
-        !/\b(karaoke|instrumental|tribute|cover|8d|slowed|reverb|nightcore|sped\s*up)\b/i.test(target.title)) {
-      score -= 35;
+    if (!artistMatched && embeddedArtistInPrefix) {
+      artistMatched = true;
+      artistScore = candHasNamedArtist ? 24 : 30;
     }
 
-    scored.push({ track: cand, isFull, score });
+    if (!artistMatched && !relaxed) {
+      return reject();
+    }
+    if (!artistMatched && relaxed && (!titleExact || candHasNamedArtist)) {
+      return reject();
+    }
+  }
+
+  // Strict duration sanity check on full tracks
+  const isFull = !candIsPreview && (cand.durationSec === 0 || cand.durationSec > 45);
+  const expectedDur =
+    target.fullDurationSec && target.fullDurationSec > 45
+      ? target.fullDurationSec
+      : target.durationSec > 45 && !isPreviewOnlyTrack(target)
+      ? target.durationSec
+      : 0;
+
+  let durationScore = 0;
+  if (isFull && expectedDur > 45 && cand.durationSec > 45) {
+    const delta = Math.abs(expectedDur - cand.durationSec);
+    const maxDelta = Math.max(45, Math.round(expectedDur * 0.45));
+    if (!relaxed && delta > maxDelta) {
+      return reject();
+    }
+    if (delta <= 6) durationScore = 24;
+    else if (delta <= 18) durationScore = 14;
+    else if (delta <= 35) durationScore = 5;
+    else durationScore = -16;
+  } else if (isFull && cand.durationSec >= 90 && cand.durationSec <= 480) {
+    durationScore = 6;
+  }
+
+  let score = titleForward * 40 + titleReverse * 18 + artistScore + durationScore;
+  if (titleExact) score += 28;
+  score += OFFLINE_SOURCE_BONUS[providerKey] ?? OFFLINE_SOURCE_BONUS[cand.source] ?? 0;
+
+  const ext = inferAudioExtension(cand.streamUrl || cand.formatLabel);
+  if (quality === 'best') {
+    if (ext === 'flac' || ext === 'wav' || ext === 'm4a' || /320/.test(cand.formatLabel || '')) {
+      score += 6;
+    }
+  } else {
+    if (ext === 'mp3' || ext === 'm4a' || ext === 'ogg') score += 6;
+    if (ext === 'flac' || ext === 'wav') score -= 6;
+  }
+
+  // Compute human-readable match accuracy % (independent of provider tier bonus)
+  const rawMatchRatio =
+    (titleExact ? 0.5 : Math.min(0.45, titleForward * 0.28 + titleReverse * 0.17)) +
+    (artistMatched ? Math.min(0.35, (artistScore / 36) * 0.35) : 0) +
+    (durationScore >= 14 ? 0.15 : durationScore >= 0 ? 0.1 : 0.02);
+  const matchPercent = Math.max(40, Math.min(99, Math.round(rawMatchRatio * 100)));
+  const matchLabel: OfflineCandidateEvaluation['matchLabel'] =
+    matchPercent >= 88 ? 'Exact Match' : matchPercent >= 74 ? 'Strong Match' : 'Possible Match';
+
+  return {
+    accepted: true,
+    isFull,
+    tier,
+    score,
+    matchPercent,
+    matchLabel,
+    providerKey,
+  };
+}
+
+/**
+ * Ranks direct-downloadable candidate streams for offline caching:
+ * strictly enforces accurate song/artist/duration matching, puts Full Audio above
+ * 30s previews, orders verified providers Best-First -> Fallbacks -> Official Previews,
+ * and respects user quality/provider preferences.
+ */
+export function rankOfflineAudioCandidates(
+  target: Track,
+  candidates: Track[],
+  options: OfflineRankOptions = {}
+): Track[] {
+  const scored: Array<{ track: Track; evalRes: OfflineCandidateEvaluation }> = [];
+  const seenUrls = new Set<string>();
+
+  for (const cand of candidates) {
+    if (!cand.streamUrl || seenUrls.has(cand.streamUrl)) continue;
+    const evalRes = evaluateOfflineCandidate(target, cand, options);
+    if (!evalRes.accepted) continue;
+    seenUrls.add(cand.streamUrl);
+    scored.push({ track: cand, evalRes });
   }
 
   return scored
     .sort((a, b) => {
-      if (a.isFull !== b.isFull) return a.isFull ? -1 : 1;
-      return b.score - a.score;
+      if (a.evalRes.isFull !== b.evalRes.isFull) return a.evalRes.isFull ? -1 : 1;
+      if (a.evalRes.tier !== b.evalRes.tier) return a.evalRes.tier - b.evalRes.tier;
+      return b.evalRes.score - a.evalRes.score;
     })
     .map((s) => s.track);
 }

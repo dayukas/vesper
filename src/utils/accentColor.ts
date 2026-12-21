@@ -1,4 +1,5 @@
 import type { ArtworkVariant } from '../types/music';
+import { buildArtworkProxyUrl } from './artworkCandidates';
 
 const DEFAULT_AMBIENT_RGB = '208, 24, 64'; // Vesper crimson
 
@@ -70,25 +71,25 @@ export function getAmbientRgbFromArtwork(artwork?: ArtworkVariant | null): strin
 }
 
 /**
- * Attempts to sample an average vibrant color from a CORS-enabled HTTPS image URL.
- * Gracefully returns null if tainted or unavailable so palette fallback applies immediately.
+ * Attempts to sample an average vibrant color from an HTTPS or local image URL.
+ * Uses Vesper's same-origin proxy for external URLs so canvas pixel extraction never hits CORS tainting.
  */
 export async function sampleAmbientRgbFromImage(
   imageUrl?: string,
   signal?: AbortSignal
 ): Promise<string | null> {
-  if (
-    !imageUrl ||
-    typeof document === 'undefined' ||
-    typeof Image === 'undefined' ||
-    !imageUrl.startsWith('https://')
-  ) {
+  if (!imageUrl || typeof document === 'undefined' || typeof Image === 'undefined') {
     return null;
   }
+  const isRemoteHttps = imageUrl.startsWith('https://');
+  const isLocalSafe = imageUrl.startsWith('/api/artwork/proxy?') || imageUrl.startsWith('blob:') || imageUrl.startsWith('data:');
+  if (!isRemoteHttps && !isLocalSafe) {
+    return null;
+  }
+  const resolvedSrc = isRemoteHttps ? buildArtworkProxyUrl(imageUrl) : imageUrl;
 
   return new Promise((resolve) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
     img.decoding = 'async';
 
     const finish = (val: string | null) => {
@@ -132,7 +133,6 @@ export async function sampleAmbientRgbFromImage(
           const max = Math.max(r, g, b);
           const min = Math.min(r, g, b);
           const sat = max > 0 ? (max - min) / max : 0;
-          // Ignore near-black / near-white pixels; weight vibrant tones higher
           if (max < 35 || min > 230) continue;
           const w = 0.25 + sat * 2.5;
           sumR += r * w;
@@ -147,12 +147,11 @@ export async function sampleAmbientRgbFromImage(
         }
         finish(clampAmbientRgb(sumR / weightTotal, sumG / weightTotal, sumB / weightTotal));
       } catch {
-        // Cross-origin tainted canvas; fall back silently to palette
         finish(null);
       }
     };
 
     img.onerror = () => finish(null);
-    img.src = imageUrl;
+    img.src = resolvedSrc;
   });
 }

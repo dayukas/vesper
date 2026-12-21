@@ -4,7 +4,9 @@ const DEFAULT_STATUS: ProviderStatus = {
   youtube: false,
   jamendo: false,
   audius: true,
+  hearthis: true,
   internetArchive: true,
+  fma: true,
   deezer: true,
   itunes: true,
   musicBrainz: true,
@@ -13,6 +15,8 @@ const DEFAULT_STATUS: ProviderStatus = {
   lrclib: true,
   openverse: true,
   ccmixter: true,
+  wikimedia: true,
+  phishin: true,
   listenBrainz: true,
 };
 
@@ -32,7 +36,9 @@ export async function fetchProviderStatus(signal?: AbortSignal): Promise<Provide
       youtube: Boolean(data.youtube),
       jamendo: Boolean(data.jamendo),
       audius: data.audius !== false,
+      hearthis: data.hearthis !== false,
       internetArchive: data.internetArchive !== false,
+      fma: data.fma !== false,
       deezer: data.deezer !== false,
       itunes: data.itunes !== false,
       musicBrainz: data.musicBrainz !== false,
@@ -41,6 +47,8 @@ export async function fetchProviderStatus(signal?: AbortSignal): Promise<Provide
       lrclib: data.lrclib !== false,
       openverse: data.openverse !== false,
       ccmixter: data.ccmixter !== false,
+      wikimedia: data.wikimedia !== false,
+      phishin: data.phishin !== false,
       listenBrainz: data.listenBrainz !== false,
     };
   } catch {

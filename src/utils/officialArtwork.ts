@@ -49,27 +49,37 @@ export function pickPreferredArtwork(
 }
 
 const COVER_CACHE_KEY = 'vesper_official_covers_v1';
-const memCoverCache = new Map<string, string | null>();
+const NEGATIVE_CACHE_TTL_MS = 2 * 60 * 1000; // Re-try transient failures after 2 minutes instead of locking forever
+const memCoverCache = new Map<string, string>();
+const memNegativeCoverUntil = new Map<string, number>();
 const inflightCovers = new Map<string, Promise<string | null>>();
 
-function readDiskCoverCache(): Record<string, string | null> {
+function readDiskCoverCache(): Record<string, string> {
   try {
     const raw = localStorage.getItem(COVER_CACHE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && /^https:\/\//i.test(v)) {
+        clean[k] = v;
+      }
+    }
+    return clean;
   } catch {
     return {};
   }
 }
 
-function writeDiskCoverCache(key: string, url: string | null): void {
+function writeDiskCoverCache(key: string, url: string): void {
+  if (!url || !/^https:\/\//i.test(url)) return;
   try {
     const all = readDiskCoverCache();
     all[key] = url;
     const keys = Object.keys(all);
-    if (keys.length > 250) {
-      keys.slice(0, keys.length - 250).forEach((k) => delete all[k]);
+    if (keys.length > 350) {
+      keys.slice(0, keys.length - 350).forEach((k) => delete all[k]);
     }
     localStorage.setItem(COVER_CACHE_KEY, JSON.stringify(all));
   } catch {
@@ -77,33 +87,81 @@ function writeDiskCoverCache(key: string, url: string | null): void {
   }
 }
 
-export function trackNeedsOfficialCover(track: Track): boolean {
+export function clearOfficialCoverNegativeCache(): void {
+  memNegativeCoverUntil.clear();
+  memNegativeArtistUntil.clear();
+}
+
+export function invalidateOfficialCoverCacheForTrack(track: Track): void {
+  const cleanTitle = formatDisplayTitle(track.title, track.artist);
+  const cleanArtist = formatDisplayArtist(track.artist);
+  const key = `${normalizeText(cleanArtist)}::${normalizeText(cleanTitle)}`;
+  if (!key || key === '::') return;
+  memCoverCache.delete(key);
+  memNegativeCoverUntil.delete(key);
+  try {
+    const all = readDiskCoverCache();
+    if (key in all) {
+      delete all[key];
+      localStorage.setItem(COVER_CACHE_KEY, JSON.stringify(all));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function trackNeedsOfficialCover(track: Track, brokenTrackIds?: Set<string>): boolean {
   if (!track.artist || !track.title) return false;
   if (track.source === 'radio' || track.source === 'local') return false;
   // Skip synthetic mock tracks with non-real ids
   if (/^(trk|imp|aud-mock|dzr-mock)-/i.test(track.id) && !track.youtubeVideoId) return false;
+  if (brokenTrackIds?.has(track.id)) return true;
   const url = track.artwork?.imageUrl;
-  if (!url) return track.source === 'youtube' || track.source === 'audius' || track.source === 'deezer';
+  if (!url) {
+    return (
+      track.source === 'youtube' ||
+      track.source === 'audius' ||
+      track.source === 'deezer' ||
+      track.source === 'imported' ||
+      track.source === 'hearthis' ||
+      track.source === 'fma' ||
+      track.source === 'archive' ||
+      track.source === 'jamendo' ||
+      track.source === 'openverse' ||
+      track.source === 'ccmixter' ||
+      track.source === 'preview'
+    );
+  }
   return isVideoThumbnailUrl(url);
 }
 
 /**
- * Resolves official square studio album artwork from Deezer/iTunes for a track
- * whose current image is missing or a 16:9 YouTube video thumbnail.
- * Cached in memory and localStorage so each song is only looked up once.
+ * Resolves official square studio album artwork from Deezer / iTunes via `/api/artwork/lookup`
+ * (and direct Deezer fallback). Never persists `null` permanently to disk so covers always recover.
  */
-export async function fetchOfficialCoverForTrack(track: Track): Promise<string | null> {
+export async function fetchOfficialCoverForTrack(
+  track: Track,
+  options?: { force?: boolean }
+): Promise<string | null> {
   const cleanTitle = formatDisplayTitle(track.title, track.artist);
   const cleanArtist = formatDisplayArtist(track.artist);
   const key = `${normalizeText(cleanArtist)}::${normalizeText(cleanTitle)}`;
   if (!key || key === '::') return null;
 
-  if (memCoverCache.has(key)) return memCoverCache.get(key) ?? null;
+  if (options?.force) {
+    memCoverCache.delete(key);
+    memNegativeCoverUntil.delete(key);
+  } else {
+    const cachedUrl = memCoverCache.get(key);
+    if (cachedUrl) return cachedUrl;
+    const negUntil = memNegativeCoverUntil.get(key);
+    if (negUntil && negUntil > Date.now()) return null;
 
-  const disk = readDiskCoverCache();
-  if (key in disk) {
-    memCoverCache.set(key, disk[key]);
-    return disk[key];
+    const disk = readDiskCoverCache();
+    if (key in disk && disk[key]) {
+      memCoverCache.set(key, disk[key]);
+      return disk[key];
+    }
   }
 
   const inflight = inflightCovers.get(key);
@@ -111,37 +169,64 @@ export async function fetchOfficialCoverForTrack(track: Track): Promise<string |
 
   const task = (async () => {
     try {
-      const q = `${cleanArtist} ${cleanTitle}`.trim();
-      const res = await fetch(`/api/deezer/search/tracks?q=${encodeURIComponent(q)}&limit=5`, {
+      const params = new URLSearchParams({
+        title: cleanTitle,
+        artist: cleanArtist,
+      });
+      const res = await fetch(`/api/artwork/lookup?${params.toString()}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!res.ok) return null;
-      const json = (await res.json()) as { tracks?: Track[] };
-      const list = Array.isArray(json.tracks) ? json.tracks : [];
-      const targetTitle = normalizeText(cleanTitle);
-      const targetArtist = normalizeText(cleanArtist.split(/[,&]| feat\.?| ft\.?/i)[0] || cleanArtist);
+      if (res.ok) {
+        const json = (await res.json()) as { imageUrl?: string | null };
+        if (json.imageUrl && /^https:\/\//i.test(json.imageUrl)) {
+          memCoverCache.set(key, json.imageUrl);
+          memNegativeCoverUntil.delete(key);
+          writeDiskCoverCache(key, json.imageUrl);
+          return json.imageUrl;
+        }
+      }
 
-      const best =
-        list.find((cand) => {
-          if (!cand.artwork?.imageUrl) return false;
-          const ct = normalizeText(cand.title);
-          const ca = normalizeText(cand.artist);
-          const titleOk = ct === targetTitle || ct.includes(targetTitle) || targetTitle.includes(ct);
-          const artistOk = !targetArtist || ca.includes(targetArtist) || targetArtist.includes(ca);
-          return titleOk && artistOk;
-        }) ?? list.find((cand) => {
-          if (!cand.artwork?.imageUrl) return false;
-          const ct = normalizeText(cand.title);
-          return ct === targetTitle;
-        });
+      // Secondary client fallback if unified lookup returned empty
+      const q = `${cleanArtist} ${cleanTitle}`.trim();
+      const dzRes = await fetch(`/api/deezer/search/tracks?q=${encodeURIComponent(q)}&limit=5`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (dzRes.ok) {
+        const json = (await dzRes.json()) as { tracks?: Track[] };
+        const list = Array.isArray(json.tracks) ? json.tracks : [];
+        const targetTitle = normalizeText(cleanTitle);
+        const targetArtist = normalizeText(cleanArtist.split(/[,&]| feat\.?| ft\.?/i)[0] || cleanArtist);
 
-      const foundUrl = best?.artwork?.imageUrl && /^https:\/\//i.test(best.artwork.imageUrl)
-        ? best.artwork.imageUrl
-        : null;
-      memCoverCache.set(key, foundUrl);
-      writeDiskCoverCache(key, foundUrl);
-      return foundUrl;
+        const best =
+          list.find((cand) => {
+            if (!cand.artwork?.imageUrl) return false;
+            const ct = normalizeText(cand.title);
+            const ca = normalizeText(cand.artist);
+            const titleOk = ct === targetTitle || ct.includes(targetTitle) || targetTitle.includes(ct);
+            const artistOk = !targetArtist || ca.includes(targetArtist) || targetArtist.includes(ca);
+            return titleOk && artistOk;
+          }) ??
+          list.find((cand) => {
+            if (!cand.artwork?.imageUrl) return false;
+            return normalizeText(cand.title) === targetTitle;
+          });
+
+        const foundUrl =
+          best?.artwork?.imageUrl && /^https:\/\//i.test(best.artwork.imageUrl)
+            ? best.artwork.imageUrl
+            : null;
+        if (foundUrl) {
+          memCoverCache.set(key, foundUrl);
+          memNegativeCoverUntil.delete(key);
+          writeDiskCoverCache(key, foundUrl);
+          return foundUrl;
+        }
+      }
+
+      memNegativeCoverUntil.set(key, Date.now() + NEGATIVE_CACHE_TTL_MS);
+      return null;
     } catch {
+      memNegativeCoverUntil.set(key, Date.now() + 30_000);
       return null;
     } finally {
       inflightCovers.delete(key);
@@ -299,21 +384,30 @@ export function getCoreTrackKey(track: Track): string {
 }
 
 const ARTIST_PORTRAIT_CACHE_KEY = 'vesper_artist_portraits_v1';
-const memArtistCache = new Map<string, string | null>();
+const memArtistCache = new Map<string, string>();
+const memNegativeArtistUntil = new Map<string, number>();
 const inflightArtists = new Map<string, Promise<string | null>>();
 
-function readDiskArtistCache(): Record<string, string | null> {
+function readDiskArtistCache(): Record<string, string> {
   try {
     const raw = localStorage.getItem(ARTIST_PORTRAIT_CACHE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && /^https:\/\//i.test(v)) {
+        clean[k] = v;
+      }
+    }
+    return clean;
   } catch {
     return {};
   }
 }
 
-function writeDiskArtistCache(key: string, url: string | null): void {
+function writeDiskArtistCache(key: string, url: string): void {
+  if (!url || !/^https:\/\//i.test(url)) return;
   try {
     const all = readDiskArtistCache();
     all[key] = url;
@@ -328,23 +422,32 @@ function writeDiskArtistCache(key: string, url: string | null): void {
 }
 
 /**
- * Fetches an official high-res artist portrait from Deezer via Vesper's server proxy.
+ * Fetches an official high-res artist portrait from Deezer via Vesper's server proxy,
+ * with iTunes cover fallback and automatic TTL expiry on failures.
  */
-export async function fetchArtistPortrait(name: string): Promise<string | null> {
+export async function fetchArtistPortrait(
+  name: string,
+  options?: { force?: boolean }
+): Promise<string | null> {
   const clean = formatDisplayArtist(name).trim();
   const key = normalizeText(clean);
   if (!key) return null;
   if (DEMO_SEED_ARTISTS.has(key)) return null;
 
-  if (memArtistCache.has(key)) {
-    const cachedMem = memArtistCache.get(key) ?? null;
+  if (options?.force) {
+    memArtistCache.delete(key);
+    memNegativeArtistUntil.delete(key);
+  } else {
+    const cachedMem = memArtistCache.get(key);
     if (cachedMem) return cachedMem;
-  }
+    const negUntil = memNegativeArtistUntil.get(key);
+    if (negUntil && negUntil > Date.now()) return null;
 
-  const disk = readDiskArtistCache();
-  if (key in disk && disk[key]) {
-    memArtistCache.set(key, disk[key]);
-    return disk[key];
+    const disk = readDiskArtistCache();
+    if (key in disk && disk[key]) {
+      memArtistCache.set(key, disk[key]);
+      return disk[key];
+    }
   }
 
   const inflight = inflightArtists.get(key);
@@ -380,12 +483,13 @@ export async function fetchArtistPortrait(name: string): Promise<string | null> 
         const best = exact ?? strict;
         if (best && isUsablePortraitUrl(best.pictureUrl)) {
           memArtistCache.set(key, best.pictureUrl);
+          memNegativeArtistUntil.delete(key);
           writeDiskArtistCache(key, best.pictureUrl);
           return best.pictureUrl;
         }
       }
 
-      // Fallback: grab official square release artwork from a track genuinely credited to this artist
+      // Fallback 1: Deezer track artwork credited to this artist
       const trRes = await fetch(`/api/deezer/search/tracks?q=${encodeURIComponent(clean)}&limit=6`, {
         headers: { Accept: 'application/json' },
       });
@@ -402,14 +506,30 @@ export async function fetchArtistPortrait(name: string): Promise<string | null> 
         });
         if (matchedTrack && isUsablePortraitUrl(matchedTrack.artwork?.imageUrl)) {
           memArtistCache.set(key, matchedTrack.artwork.imageUrl);
+          memNegativeArtistUntil.delete(key);
           writeDiskArtistCache(key, matchedTrack.artwork.imageUrl);
           return matchedTrack.artwork.imageUrl;
         }
       }
 
-      memArtistCache.set(key, null);
+      // Fallback 2: unified /api/artwork/lookup (handles Deezer cooldown via iTunes)
+      const lookupRes = await fetch(`/api/artwork/lookup?artist=${encodeURIComponent(clean)}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (lookupRes.ok) {
+        const lookupJson = (await lookupRes.json()) as { imageUrl?: string | null };
+        if (isUsablePortraitUrl(lookupJson.imageUrl ?? undefined)) {
+          memArtistCache.set(key, lookupJson.imageUrl!);
+          memNegativeArtistUntil.delete(key);
+          writeDiskArtistCache(key, lookupJson.imageUrl!);
+          return lookupJson.imageUrl!;
+        }
+      }
+
+      memNegativeArtistUntil.set(key, Date.now() + NEGATIVE_CACHE_TTL_MS);
       return null;
     } catch {
+      memNegativeArtistUntil.set(key, Date.now() + 30_000);
       return null;
     } finally {
       inflightArtists.delete(key);

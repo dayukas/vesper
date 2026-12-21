@@ -64,6 +64,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   youtubeMiniPlayerCorner: 'bottom-right',
   offlineMode: false,
   playlistSyncIntervalMin: 30,
+  offlineAllowPreviewFallback: true,
+  offlineQuality: 'best',
+  offlineDisabledProviders: [],
+  offlineSourceMode: 'auto',
 };
 
 /**
@@ -160,6 +164,16 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
         ? saved.offlineMode
         : DEFAULT_SETTINGS.offlineMode,
     playlistSyncIntervalMin: normalizePlaylistSyncInterval(saved?.playlistSyncIntervalMin),
+    offlineAllowPreviewFallback:
+      typeof saved?.offlineAllowPreviewFallback === 'boolean'
+        ? saved.offlineAllowPreviewFallback
+        : DEFAULT_SETTINGS.offlineAllowPreviewFallback,
+    offlineQuality: saved?.offlineQuality === 'standard' ? 'standard' : 'best',
+    offlineDisabledProviders:
+      Array.isArray(saved?.offlineDisabledProviders)
+        ? saved.offlineDisabledProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
+        : [],
+    offlineSourceMode: saved?.offlineSourceMode === 'manual' ? 'manual' : 'auto',
   };
 }
 
@@ -355,7 +369,13 @@ export function createMockMusicService(): MusicService {
 
     findAudiusCandidates(track: Track, catalog: Track[], filterQuery = ''): Track[] {
       const streamTracks = catalog.filter(
-        (t) => (t.source === 'audius' || t.source === 'jamendo' || t.source === 'archive') && t.playable
+        (t) =>
+          (t.source === 'audius' ||
+            t.source === 'hearthis' ||
+            t.source === 'jamendo' ||
+            t.source === 'archive' ||
+            t.source === 'fma') &&
+          t.playable
       );
       const q = normalizeText(filterQuery);
       const targetGenre = normalizeText(track.genre);

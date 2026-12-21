@@ -48,6 +48,13 @@ export function SourceTag({ source, playable = true, className = '' }: SourceTag
           <span>{label}</span>
         </span>
       );
+    case 'hearthis':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
+          <Cloud className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
     case 'jamendo':
       return (
         <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#FCFCFC]/90 ${className}`}>
@@ -73,6 +80,13 @@ export function SourceTag({ source, playable = true, className = '' }: SourceTag
       return (
         <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
           <Archive className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      );
+    case 'fma':
+      return (
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[#B8B8C0] ${className}`}>
+          <Archive className="h-3.5 w-3.5 text-[#70d69c]" aria-hidden="true" />
           <span>{label}</span>
         </span>
       );
