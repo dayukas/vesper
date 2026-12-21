@@ -1304,7 +1304,7 @@ var mbQueue = Promise.resolve();
 var mbLastRequestAt = 0;
 var innertubePromise = null;
 var innertubeCooldownUntil = 0;
-var INNERTUBE_COOLDOWN_MS = 1e3 * 60 * 5;
+var INNERTUBE_COOLDOWN_MS = 1e3 * 20;
 function getInnertube() {
   if (!innertubePromise) {
     innertubePromise = Innertube.create({
@@ -1389,11 +1389,11 @@ async function searchYouTubeMusicSongs(q, limit) {
       }
     } catch {
     }
-    const queryWords = q.toLowerCase().replace(/[^a-z0-9\s]+/g, " ").split(/\s+/).filter((w) => w.length >= 3 && !["official", "audio", "video", "original", "music"].includes(w));
+    const queryWords = q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}\s]+/gu, " ").split(/\s+/).filter((w) => w.length >= 2 && !["official", "audio", "video", "original", "music", "lyrics", "lyric"].includes(w));
     const strongTier1Hits = queryWords.length === 0 ? items.length : items.filter((it) => {
-      const hay = `${String(it.title || "")} ${String(it.artist || "")}`.toLowerCase();
+      const hay = `${String(it.title || "")} ${String(it.artist || "")}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       const hits = queryWords.filter((w) => hay.includes(w)).length;
-      return hits >= Math.min(queryWords.length, Math.max(2, Math.ceil(queryWords.length * 0.7)));
+      return hits >= Math.min(queryWords.length, Math.max(1, Math.ceil(queryWords.length * 0.65)));
     }).length;
     if (items.length < Math.min(3, limit) || strongTier1Hits < 2) {
       const targetLimit = strongTier1Hits < 2 ? Math.max(limit, items.length + 6) : limit;
@@ -1433,9 +1433,9 @@ async function searchYouTubeMusicSongs(q, limit) {
       }
     }
     const strongCombinedHits = queryWords.length === 0 ? items.length : items.filter((it) => {
-      const hay = `${String(it.title || "")} ${String(it.artist || "")}`.toLowerCase();
+      const hay = `${String(it.title || "")} ${String(it.artist || "")}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       const hits = queryWords.filter((w) => hay.includes(w)).length;
-      return hits >= Math.min(queryWords.length, Math.max(2, Math.ceil(queryWords.length * 0.7)));
+      return hits >= Math.min(queryWords.length, Math.max(1, Math.ceil(queryWords.length * 0.65)));
     }).length;
     if (items.length < Math.min(3, limit) || strongCombinedHits < 2) {
       const targetLimit = strongCombinedHits < 2 ? Math.max(limit, items.length + 5) : limit;
@@ -1471,7 +1471,7 @@ async function searchYouTubeMusicSongs(q, limit) {
     if (queryWords.length > 0 && strongTier1Hits < 2) {
       items.sort((a, b) => {
         const scoreItem = (it) => {
-          const hay = `${String(it.title || "")} ${String(it.artist || "")}`.toLowerCase();
+          const hay = `${String(it.title || "")} ${String(it.artist || "")}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
           const hits = queryWords.filter((w) => hay.includes(w)).length;
           const studioBonus = String(it.formatLabel || "").includes("Studio") ? 0.25 : 0;
           return hits + studioBonus;
@@ -1767,7 +1767,7 @@ function parseSpotifyPublicLink(raw) {
       canonicalUrl: `https://open.spotify.com/${kind2}/${id}`
     };
   }
-  const candidate = trimmed.startsWith("open.spotify.com/") ? `https://${trimmed}` : trimmed;
+  const candidate = trimmed.startsWith("open.spotify.com/") ? `https://${trimmed}` : trimmed.startsWith("http://open.spotify.com/") ? trimmed.replace(/^http:/i, "https:") : trimmed;
   let parsed;
   try {
     parsed = new URL(candidate);
@@ -1785,6 +1785,9 @@ function parseSpotifyPublicLink(raw) {
   if (segments[idx] === "embed") {
     idx += 1;
   }
+  if (segments[idx]?.toLowerCase() === "user" && segments[idx + 2]?.toLowerCase() === "playlist") {
+    idx += 2;
+  }
   const rawKind = segments[idx]?.toLowerCase();
   const rawId = segments[idx + 1];
   if (!rawKind || !rawId || !SPOTIFY_KINDS.has(rawKind) || !SPOTIFY_ID_RE.test(rawId)) {
@@ -1796,6 +1799,45 @@ function parseSpotifyPublicLink(raw) {
     id: rawId,
     canonicalUrl: `https://open.spotify.com/${kind}/${rawId}`
   };
+}
+async function resolveSpotifyShortLinkIfNeeded(rawUrl) {
+  const trimmed = rawUrl.trim();
+  const candidate = /^spotify\.link\//i.test(trimmed) || /^spoti\.fi\//i.test(trimmed) ? `https://${trimmed}` : trimmed;
+  let currentUrl;
+  try {
+    currentUrl = new URL(candidate);
+  } catch {
+    return trimmed;
+  }
+  const host = currentUrl.hostname.toLowerCase();
+  if (currentUrl.protocol !== "https:" || host !== "spotify.link" && host !== "spoti.fi") {
+    return trimmed;
+  }
+  try {
+    let urlStr = currentUrl.toString();
+    for (let hop = 0; hop < 3; hop++) {
+      const resp = await fetch(urlStr, {
+        method: "GET",
+        redirect: "manual",
+        headers: { "User-Agent": VESPER_USER_AGENT },
+        signal: AbortSignal.timeout(5e3)
+      });
+      const loc = resp.headers.get("location");
+      if (!loc) break;
+      const next = new URL(loc, urlStr);
+      const nextHost = next.hostname.toLowerCase();
+      if (next.protocol === "https:" && nextHost === "open.spotify.com") {
+        return next.toString();
+      }
+      if (next.protocol === "https:" && (nextHost === "spotify.link" || nextHost === "spoti.fi")) {
+        urlStr = next.toString();
+        continue;
+      }
+      break;
+    }
+  } catch {
+  }
+  return trimmed;
 }
 function cleanSpotifyText(raw) {
   if (typeof raw !== "string") return "";
@@ -2562,10 +2604,11 @@ async function createApp() {
   });
   app.get("/api/spotify/metadata", async (req, res) => {
     const rawUrl = typeof req.query.url === "string" ? req.query.url : "";
-    const parsed = parseSpotifyPublicLink(rawUrl);
+    const resolvedUrl = await resolveSpotifyShortLinkIfNeeded(rawUrl);
+    const parsed = parseSpotifyPublicLink(resolvedUrl);
     if (!parsed) {
       res.status(400).json({
-        error: "Paste a valid public Spotify track, album, or playlist link (open.spotify.com/...)."
+        error: "Paste a valid public Spotify track, album, or playlist link (open.spotify.com/... or spotify.link/...)."
       });
       return;
     }
@@ -2639,7 +2682,9 @@ async function createApp() {
             if (!title) continue;
             const rawUri = cleanSpotifyText(entry.uri);
             const validUri = /^spotify:track:[A-Za-z0-9]{15,30}$/.test(rawUri) ? rawUri : void 0;
-            const artist = cleanSpotifyText(entry.subtitle) || (parsed.kind === "album" ? subtitle : "") || "Unknown Artist";
+            const entryArtists = Array.isArray(entry.artists) ? entry.artists.map((a) => cleanSpotifyText(a?.name)).filter(Boolean).join(", ") : "";
+            const rawSubtitleArtist = cleanSpotifyText(entry.subtitle);
+            const artist = entryArtists || rawSubtitleArtist.replace(/\s*,\s*/g, ", ") || (parsed.kind === "album" ? subtitle : "") || "Unknown Artist";
             const rawDuration = Number(entry.duration);
             const durationMs = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : 0;
             tracks.push({
