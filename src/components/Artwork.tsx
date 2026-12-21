@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ArtworkVariant } from '../types/music';
 import {
   buildArtworkCandidateChain,
+  isYouTubePlaceholderImage,
+  markArtworkUrlFailed,
   VESPER_RELOAD_COVERS_EVENT,
 } from '../utils/artworkCandidates';
 
@@ -49,11 +51,16 @@ export function Artwork({
   const retryTimerRef = useRef<number | null>(null);
   const exhaustedNotifiedUrlRef = useRef<string | undefined>(undefined);
 
+  const loadedRef = useRef(false);
+  const lastIdentityRef = useRef('');
+
   const [reloadNonce, setReloadNonce] = useState(0);
   const [autoRetryCount, setAutoRetryCount] = useState(0);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [c1, c2, c3] = artwork.palette;
+
+  loadedRef.current = loaded;
 
   const candidates = useMemo(
     () => buildArtworkCandidateChain(artwork.imageUrl, targetPx, fallbackImageUrl, reloadNonce),
@@ -61,8 +68,10 @@ export function Artwork({
   );
   const sourceIdentity = `${artwork.imageUrl ?? ''}|${targetPx}|${fallbackImageUrl ?? ''}`;
 
-  // Reset retry state cleanly whenever the track's cover URL changes
-  useEffect(() => {
+  // Reset retry state cleanly whenever the track's cover URL changes (before paint to prevent flashing)
+  useLayoutEffect(() => {
+    if (lastIdentityRef.current === sourceIdentity) return;
+    lastIdentityRef.current = sourceIdentity;
     if (retryTimerRef.current !== null) {
       window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
@@ -74,7 +83,7 @@ export function Artwork({
     setLoaded(false);
   }, [sourceIdentity]);
 
-  // Listen for global cover reload requests or online reconnection so failed covers automatically recover
+  // Listen for global cover reload requests or online reconnection once (never churn on loaded flips)
   useEffect(() => {
     const handleReload = () => {
       if (retryTimerRef.current !== null) {
@@ -87,7 +96,7 @@ export function Artwork({
       setReloadNonce((n) => n + 1);
     };
     const handleOnline = () => {
-      if (!loaded) handleReload();
+      if (!loadedRef.current) handleReload();
     };
     window.addEventListener(VESPER_RELOAD_COVERS_EVENT, handleReload);
     window.addEventListener('online', handleOnline);
@@ -95,7 +104,7 @@ export function Artwork({
       window.removeEventListener(VESPER_RELOAD_COVERS_EVENT, handleReload);
       window.removeEventListener('online', handleOnline);
     };
-  }, [loaded]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -108,16 +117,24 @@ export function Artwork({
 
   const activeSrc = candidates[candidateIdx];
 
-  // Immediately reveal images that were already decoded/cached before React attached onLoad
-  useEffect(() => {
+  // Immediately reveal images that were already decoded/cached before paint (zero flash)
+  useLayoutEffect(() => {
     const img = imgRef.current;
-    if (img && activeSrc && img.complete && img.naturalWidth > 0) {
+    if (!img || !activeSrc || !img.complete) return;
+    if (img.naturalWidth > 0) {
+      if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
+        markArtworkUrlFailed(activeSrc);
+        handleImageError();
+        return;
+      }
       setLoaded(true);
     }
   }, [activeSrc]);
 
   const handleImageError = () => {
+    if (activeSrc) markArtworkUrlFailed(activeSrc);
     if (candidateIdx + 1 < candidates.length) {
+      setLoaded(false);
       setCandidateIdx((prev) => prev + 1);
       return;
     }
@@ -149,10 +166,7 @@ export function Artwork({
 
   return (
     <div
-      className={`relative shrink-0 overflow-hidden ${sizeClass} ${roundedClass} ${className}`}
-      style={{
-        background: `linear-gradient(145deg, ${c1} 0%, ${c2} 62%, ${c1} 100%)`,
-      }}
+      className={`relative shrink-0 overflow-hidden bg-[#09090d] ${sizeClass} ${roundedClass} ${className}`}
       role={activeSrc ? undefined : 'img'}
       aria-label={activeSrc ? undefined : alt}
     >
@@ -195,7 +209,14 @@ export function Artwork({
           loading={priority ? 'eager' : 'lazy'}
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
-          onLoad={() => setLoaded(true)}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
+              handleImageError();
+              return;
+            }
+            setLoaded(true);
+          }}
           onError={handleImageError}
           className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
             isLetterboxedYouTubeThumb(activeSrc) ? 'scale-[1.38]' : ''

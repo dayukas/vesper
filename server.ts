@@ -4076,61 +4076,110 @@ async function createApp() {
     }
   });
 
-  // ── 16b. Safe Artwork Proxy & Multi-Provider Cover Lookup (reloads blocked/failed covers cleanly) ─
+  // ── 16b. Safe Artwork Proxy & Multi-Provider Cover Lookup (LRU cache + dedupe + retry) ─
   const ALLOWED_ARTWORK_MIME_RE =
     /^image\/(jpeg|jpg|png|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)\b/i;
   const artworkLookupCache = new Map<string, { imageUrl: string; provider: 'deezer' | 'itunes'; expiresAt: number }>();
 
-  app.get('/api/artwork/proxy', async (req: Request, res: Response) => {
-    const rawUrl = String(req.query.url || '').trim();
-    if (!rawUrl || rawUrl.length > 1500) {
-      res.status(400).end();
-      return;
+  interface CachedArtworkEntry {
+    buffer: Buffer;
+    contentType: string;
+    expiresAt: number;
+  }
+  type ArtworkProxyResult =
+    | { ok: true; entry: CachedArtworkEntry }
+    | { ok: false; status: number };
+
+  const ARTWORK_PROXY_CACHE_MAX_ENTRIES = 120;
+  const ARTWORK_PROXY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+  const ARTWORK_PROXY_CACHE_TTL_MS = 20 * 60 * 1000;
+  const ARTWORK_PROXY_MAX_SINGLE_BYTES = 5 * 1024 * 1024;
+  const artworkProxyCache = new Map<string, CachedArtworkEntry>();
+  let artworkProxyCacheBytes = 0;
+  const inflightArtworkFetches = new Map<string, Promise<ArtworkProxyResult>>();
+
+  const getCachedArtwork = (url: string): CachedArtworkEntry | null => {
+    const entry = artworkProxyCache.get(url);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      artworkProxyCache.delete(url);
+      artworkProxyCacheBytes -= entry.buffer.byteLength;
+      return null;
     }
+    // Refresh LRU order
+    artworkProxyCache.delete(url);
+    artworkProxyCache.set(url, entry);
+    return entry;
+  };
 
-    const clientAbort = new AbortController();
-    const onClose = () => {
-      if (!res.writableEnded) clientAbort.abort();
+  const setCachedArtwork = (url: string, buffer: Buffer, contentType: string): CachedArtworkEntry => {
+    const entry: CachedArtworkEntry = {
+      buffer,
+      contentType,
+      expiresAt: Date.now() + ARTWORK_PROXY_CACHE_TTL_MS,
     };
-    req.on('close', onClose);
+    const existing = artworkProxyCache.get(url);
+    if (existing) {
+      artworkProxyCacheBytes -= existing.buffer.byteLength;
+      artworkProxyCache.delete(url);
+    }
+    while (
+      artworkProxyCache.size >= ARTWORK_PROXY_CACHE_MAX_ENTRIES ||
+      (artworkProxyCacheBytes + buffer.byteLength > ARTWORK_PROXY_CACHE_MAX_BYTES &&
+        artworkProxyCache.size > 0)
+    ) {
+      const oldestKey = artworkProxyCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = artworkProxyCache.get(oldestKey);
+      artworkProxyCache.delete(oldestKey);
+      if (oldest) artworkProxyCacheBytes -= oldest.buffer.byteLength;
+    }
+    if (buffer.byteLength <= ARTWORK_PROXY_CACHE_MAX_BYTES) {
+      artworkProxyCache.set(url, entry);
+      artworkProxyCacheBytes += buffer.byteLength;
+    }
+    return entry;
+  };
 
-    const fetchImageWithRedirects = async (
-      startUrl: string
-    ): Promise<{ upstream: globalThis.Response; finalUrl: URL }> => {
+  const fetchArtworkWithRetry = async (startUrl: string): Promise<ArtworkProxyResult> => {
+    const fetchOnce = async (): Promise<ArtworkProxyResult & { retryable?: boolean }> => {
       let currentUrl = await assertSafePublicHttpsUrl(startUrl);
+      let upstream: globalThis.Response | null = null;
+      let finalUrl = currentUrl;
+
       for (let hop = 0; hop < 5; hop++) {
-        const timeoutSignal = AbortSignal.timeout(8000);
-        const signal =
-          typeof AbortSignal.any === 'function'
-            ? AbortSignal.any([clientAbort.signal, timeoutSignal])
-            : timeoutSignal;
         const resp = await fetch(currentUrl.toString(), {
           redirect: 'manual',
           headers: {
             'User-Agent': VESPER_USER_AGENT,
             Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
           },
-          signal,
+          signal: AbortSignal.timeout(8000),
         });
         if (resp.status >= 300 && resp.status < 400) {
           const loc = resp.headers.get('location');
-          if (!loc) throw new Error('Redirect missing location.');
+          if (!loc) return { ok: false, status: 502 };
           const next = new URL(loc, currentUrl);
           currentUrl = await assertSafePublicHttpsUrl(next.toString());
           continue;
         }
-        return { upstream: resp, finalUrl: currentUrl };
+        upstream = resp;
+        finalUrl = currentUrl;
+        break;
       }
-      throw new Error('Too many redirects from artwork source.');
-    };
 
-    try {
-      const { upstream, finalUrl } = await fetchImageWithRedirects(rawUrl);
-      if (!upstream || !upstream.ok) {
-        if (!res.headersSent) {
-          res.status(upstream?.status === 404 ? 404 : 502).end();
-        }
-        return;
+      if (!upstream) return { ok: false, status: 502 };
+      if (!upstream.ok) {
+        const retryable =
+          upstream.status === 429 ||
+          upstream.status === 502 ||
+          upstream.status === 503 ||
+          upstream.status === 504;
+        return {
+          ok: false,
+          status: upstream.status === 404 ? 404 : 502,
+          retryable,
+        };
       }
 
       const contentType = (upstream.headers.get('content-type') || '').toLowerCase().trim();
@@ -4146,72 +4195,105 @@ async function createApp() {
         ((contentType === '' || contentType.startsWith('application/octet-stream')) &&
           /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(pathname));
 
-      if (isSvgOrText || !isRasterMime) {
-        res.status(415).end();
-        return;
-      }
+      if (isSvgOrText || !isRasterMime) return { ok: false, status: 415 };
 
-      const maxBytes = 5 * 1024 * 1024;
       const clHeader = Number(upstream.headers.get('content-length') || 0);
-      if (clHeader > maxBytes) {
-        res.status(413).end();
-        return;
-      }
-
-      if (!upstream.body) {
-        res.status(404).end();
-        return;
-      }
+      if (clHeader > ARTWORK_PROXY_MAX_SINGLE_BYTES) return { ok: false, status: 413 };
+      if (!upstream.body) return { ok: false, status: 404 };
 
       const chunks: Uint8Array[] = [];
       let total = 0;
       const reader = upstream.body.getReader();
       try {
         while (true) {
-          if (clientAbort.signal.aborted) {
-            await reader.cancel().catch(() => {});
-            return;
-          }
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
             total += value.byteLength;
-            if (total > maxBytes) {
+            if (total > ARTWORK_PROXY_MAX_SINGLE_BYTES) {
               await reader.cancel().catch(() => {});
-              if (!res.headersSent) res.status(413).end();
-              return;
+              return { ok: false, status: 413 };
             }
             chunks.push(value);
           }
         }
       } catch {
         await reader.cancel().catch(() => {});
-        if (!res.headersSent && !clientAbort.signal.aborted) res.status(502).end();
-        return;
+        return { ok: false, status: 502, retryable: true };
       }
 
-      if (total === 0) {
-        res.status(404).end();
-        return;
+      if (total === 0) return { ok: false, status: 404 };
+
+      // Skip caching/serving YouTube's tiny 120x90 gray placeholder JPEG
+      const isYtHighRes =
+        /i\.ytimg\.com$/i.test(finalUrl.hostname) &&
+        /\/(?:maxresdefault|sddefault)\.jpg$/i.test(finalUrl.pathname);
+      if (isYtHighRes && total < 2000) {
+        return { ok: false, status: 404 };
       }
 
       const resolvedContentType = ALLOWED_ARTWORK_MIME_RE.test(contentType)
         ? contentType.split(';')[0]
         : 'image/jpeg';
-      res.setHeader('Content-Type', resolvedContentType);
-      res.setHeader('Content-Length', String(total));
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(Buffer.concat(chunks));
+      const entry = setCachedArtwork(startUrl, Buffer.concat(chunks), resolvedContentType);
+      return { ok: true, entry };
+    };
+
+    try {
+      const first = await fetchOnce();
+      if (first.ok || !first.retryable) return first;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      return await fetchOnce();
     } catch (err) {
-      if (clientAbort.signal.aborted) return;
       const msg = err instanceof Error ? err.message : '';
-      const status = msg.includes('Blocked') || msg.includes('HTTPS') || msg.includes('Credentials') ? 403 : 502;
-      if (!res.headersSent) res.status(status).end();
-      else res.end();
-    } finally {
-      req.off('close', onClose);
+      const status =
+        msg.includes('Blocked') || msg.includes('HTTPS') || msg.includes('Credentials') ? 403 : 502;
+      return { ok: false, status };
     }
+  };
+
+  app.get('/api/artwork/proxy', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl || rawUrl.length > 1500) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(400).end();
+      return;
+    }
+
+    const skipCache = Boolean(req.query._vr);
+    if (!skipCache) {
+      const cached = getCachedArtwork(rawUrl);
+      if (cached) {
+        res.setHeader('Content-Type', cached.contentType);
+        res.setHeader('Content-Length', String(cached.buffer.byteLength));
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.send(cached.buffer);
+        return;
+      }
+    }
+
+    let pending = inflightArtworkFetches.get(rawUrl);
+    if (!pending) {
+      pending = fetchArtworkWithRetry(rawUrl).finally(() => {
+        inflightArtworkFetches.delete(rawUrl);
+      });
+      inflightArtworkFetches.set(rawUrl, pending);
+    }
+
+    const result = await pending;
+    if (res.writableEnded) return;
+    if (!result.ok) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).end();
+      return;
+    }
+
+    res.setHeader('Content-Type', result.entry.contentType);
+    res.setHeader('Content-Length', String(result.entry.buffer.byteLength));
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(result.entry.buffer);
   });
 
   app.get('/api/artwork/lookup', async (req: Request, res: Response) => {

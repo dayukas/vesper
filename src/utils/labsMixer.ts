@@ -1052,4 +1052,23 @@ export function resolveWebAudioStreamUrl(url: string): string {
   }
 }
 
-
+/**
+ * Estimates BPM from a sequence of recent tap timestamps in milliseconds.
+ * Discards pauses longer than 2.5 seconds and clamps results to 50..220 BPM.
+ */
+export function computeTapTempoBpm(tapsMs: number[]): number | null {
+  if (!Array.isArray(tapsMs) || tapsMs.length < 2) return null;
+  const intervals: number[] = [];
+  for (let i = 1; i < tapsMs.length; i++) {
+    const dt = tapsMs[i] - tapsMs[i - 1];
+    if (dt >= 250 && dt <= 2500) {
+      intervals.push(dt);
+    }
+  }
+  if (intervals.length === 0) return null;
+  const recent = intervals.slice(-7);
+  const avgMs = recent.reduce((sum, v) => sum + v, 0) / recent.length;
+  if (!Number.isFinite(avgMs) || avgMs <= 0) return null;
+  const bpm = Math.round(60000 / avgMs);
+  return Math.max(50, Math.min(220, bpm));
+}

@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Link2,
   Loader2,
   Pause,
   Play,
+  Plus,
+  Search,
   Shuffle,
   Sparkles,
 } from 'lucide-react';
-import { HERO_BANNER_IMAGE } from '../data/mockCatalog';
 import type { NavRoute, Playlist, Track } from '../types/music';
 import { theAudioDbService } from '../services/theAudioDbService';
 import {
@@ -37,11 +39,17 @@ import {
   getPersonalizedArtists,
   scoreTrackForTaste,
 } from '../utils/taste';
-import { buildCuratedHomeShelves, buildMixSubtitle, type CuratedMixCard } from '../utils/discoveryEngine';
+import { buildCuratedHomeShelves, buildMixSubtitle, type CuratedMixCard, type MoreLikeShelfItem } from '../utils/discoveryEngine';
 import { Artwork } from './Artwork';
 import { ArtistLinks } from './ArtistLinks';
-import { MadeForShelf, RecommendedStationsShelf, TopMixesShelf } from './DiscoveryShelves';
+import {
+  MadeForShelf,
+  MoreLikeArtistShelfSection,
+  RecommendedStationsShelf,
+  TopMixesShelf,
+} from './DiscoveryShelves';
 import { RecentPlaylistsGrid } from './RecentPlaylistsGrid';
+import { ResilientCoverImg } from './ResilientCoverImg';
 import {
   buildHomeRecentShortcuts,
   type RecentCollectionEntry,
@@ -99,6 +107,9 @@ interface HomeViewProps {
   onPlayRecentCollection?: (entry: RecentCollectionEntry, resolvedMix?: CuratedMixCard) => void;
   onClearRecentCollections?: () => void;
   onRecordRecentMix?: (mix: CuratedMixCard, resolvedCover?: string) => void;
+  onCreatePlaylist?: () => void;
+  onOpenImportLink?: () => void;
+  onOpenImportCsv?: () => void;
 }
 
 function getArtistInitials(name: string): string {
@@ -110,7 +121,7 @@ function getArtistInitials(name: string): string {
   return name.slice(0, 2).toUpperCase();
 }
 
-export function HomeView({
+export const HomeView = memo(function HomeView({
   tracks,
   playlists,
   recentIds,
@@ -142,6 +153,9 @@ export function HomeView({
   onPlayRecentCollection,
   onClearRecentCollections,
   onRecordRecentMix,
+  onCreatePlaylist,
+  onOpenImportLink,
+  onOpenImportCsv,
 }: HomeViewProps) {
   const openArtist = useCallback(
     (artistName: string) => onNavigate({ view: 'artist', artistName }),
@@ -151,6 +165,7 @@ export function HomeView({
   const [artistImages, setArtistImages] = useState<Record<string, string>>({});
   const [failedArtistImages, setFailedArtistImages] = useState<Record<string, boolean>>({});
   const [stationRelatedMap, setStationRelatedMap] = useState<Record<string, string[]>>({});
+  const [stationRelatedTracksMap, setStationRelatedTracksMap] = useState<Record<string, Track[]>>({});
   const [heroPlaylistIdx, setHeroPlaylistIdx] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
   const [loadingLocalMixId, setLoadingLocalMixId] = useState<string | null>(null);
@@ -297,15 +312,31 @@ export function HomeView({
   const getResolvedArtistImage = useCallback(
     (name?: string): string | undefined => {
       if (!name) return undefined;
-      if (!failedArtistImages[name] && artistImages[name]) return artistImages[name];
+      const primary = artistImages[name];
+      if (primary && !failedArtistImages[name] && !failedArtistImages[primary]) return primary;
       const norm = normalizeText(formatDisplayArtist(name));
-      return trackFallbackArtMap.get(norm);
+      const fallback = trackFallbackArtMap.get(norm);
+      if (fallback && fallback !== primary && !failedArtistImages[fallback]) return fallback;
+      return undefined;
     },
     [artistImages, failedArtistImages, trackFallbackArtMap]
   );
 
-  const curatedShelves = useMemo(() => {
-    const built = buildCuratedHomeShelves({
+  const baseCuratedShelves = useMemo(
+    () =>
+      buildCuratedHomeShelves({
+        tracks,
+        playlists,
+        likedTrackIds,
+        recentIds,
+        followedArtists,
+        playCounts,
+        blockedTrackIds,
+        blockedArtistKeys,
+        tasteProfile,
+        personalizedArtists,
+      }),
+    [
       tracks,
       playlists,
       likedTrackIds,
@@ -316,7 +347,10 @@ export function HomeView({
       blockedArtistKeys,
       tasteProfile,
       personalizedArtists,
-    });
+    ]
+  );
+
+  const curatedShelves = useMemo(() => {
     const overlayCached = (card: CuratedMixCard): CuratedMixCard => {
       const cached = getCachedMixEntry(card.id, card.refreshKey);
       const leadName = card.seedArtists[0] ?? card.title;
@@ -369,27 +403,102 @@ export function HomeView({
             : card.subtitle,
       };
     };
+    const moreLikeArtists = baseCuratedShelves.moreLikeArtists.map((shelf) => {
+      const cachedRel = getCachedStationRelated(shelf.artistName);
+      const livePeers = stationRelatedMap[shelf.artistKey] ?? cachedRel?.relatedArtists ?? [];
+      const liveTracks = stationRelatedTracksMap[shelf.artistKey] ?? cachedRel?.relatedTracks ?? [];
+      const effectivePeers =
+        livePeers.length > 0
+          ? Array.from(new Set([...livePeers, ...shelf.relatedArtists])).slice(0, 6)
+          : shelf.relatedArtists;
+      const existingIds = new Set(shelf.allTracks.map((t) => t.id));
+      const mergedTracks = [
+        ...liveTracks.filter((t) => !existingIds.has(t.id)),
+        ...shelf.allTracks,
+      ].slice(0, 50);
+
+      if (livePeers.length === 0 && liveTracks.length === 0) return shelf;
+
+      const updatedRadio = {
+        ...shelf.radioMix,
+        featuredArtists: effectivePeers.slice(0, 3),
+        subtitle: buildMixSubtitle(effectivePeers.slice(0, 3), 'with'),
+        tracks: mergedTracks,
+      };
+      const trackCandidates = [
+        ...liveTracks,
+        ...shelf.items
+          .filter((it): it is Extract<MoreLikeShelfItem, { kind: 'track' }> => it.kind === 'track')
+          .map((it) => it.track),
+      ].filter((t, i, arr) => arr.findIndex((x) => getCoreTrackKey(x) === getCoreTrackKey(t)) === i);
+
+      const mixItems = shelf.items.filter(
+        (it): it is Extract<MoreLikeShelfItem, { kind: 'mix' }> => it.kind === 'mix'
+      );
+      const nextItems: MoreLikeShelfItem[] = [];
+      if (trackCandidates[0]) {
+        nextItems.push({
+          kind: 'track',
+          id: `${shelf.id}-lt0-${trackCandidates[0].id}`,
+          title: formatDisplayTitle(trackCandidates[0].title, trackCandidates[0].artist),
+          subtitle: formatDisplayArtist(trackCandidates[0].artist),
+          track: trackCandidates[0],
+        });
+      }
+      if (mixItems[0]) nextItems.push(mixItems[0]);
+      if (trackCandidates[1]) {
+        nextItems.push({
+          kind: 'track',
+          id: `${shelf.id}-lt1-${trackCandidates[1].id}`,
+          title: formatDisplayTitle(trackCandidates[1].title, trackCandidates[1].artist),
+          subtitle: formatDisplayArtist(trackCandidates[1].artist),
+          track: trackCandidates[1],
+        });
+      }
+      nextItems.push({
+        kind: 'radio',
+        id: `${shelf.id}-radio`,
+        title: `${shelf.artistName} Radio`,
+        subtitle: updatedRadio.subtitle,
+        mix: updatedRadio,
+      });
+      if (mixItems[1]) nextItems.push(mixItems[1]);
+      effectivePeers.slice(0, 2).forEach((peerName, pIdx) => {
+        nextItems.push({
+          kind: 'artist',
+          id: `${shelf.id}-la-${pIdx}-${normalizeText(peerName)}`,
+          artistName: peerName,
+          subtitle: 'Artist',
+        });
+      });
+      trackCandidates.slice(2, 5).forEach((tr, tIdx) => {
+        nextItems.push({
+          kind: 'track',
+          id: `${shelf.id}-ltx-${tIdx}-${tr.id}`,
+          title: formatDisplayTitle(tr.title, tr.artist),
+          subtitle: formatDisplayArtist(tr.artist),
+          track: tr,
+        });
+      });
+
+      return {
+        ...shelf,
+        relatedArtists: effectivePeers,
+        radioMix: updatedRadio,
+        items: nextItems,
+        allTracks: mergedTracks,
+      };
+    });
+
     return {
-      madeFor: built.madeFor.map(overlayCached),
-      stations: built.stations.map(overlayCached),
-      topMixes: built.topMixes.map(overlayCached),
+      madeFor: baseCuratedShelves.madeFor.map(overlayCached),
+      stations: baseCuratedShelves.stations.map(overlayCached),
+      topMixes: baseCuratedShelves.topMixes.map(overlayCached),
+      moreLikeArtists,
     };
     // curatedCacheVersion triggers refresh after quick-playing a newly expanded mix
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    tracks,
-    playlists,
-    likedTrackIds,
-    recentIds,
-    followedArtists,
-    playCounts,
-    blockedTrackIds,
-    blockedArtistKeys,
-    tasteProfile,
-    personalizedArtists,
-    stationRelatedMap,
-    curatedCacheVersion,
-  ]);
+  }, [baseCuratedShelves, stationRelatedMap, stationRelatedTracksMap, curatedCacheVersion]);
 
   // Enrich Recommended Stations in throttled batches of 3 with real related artists + portraits
   useEffect(() => {
@@ -404,6 +513,11 @@ export function HomeView({
         if (cached) {
           relatedAttemptedRef.current.add(key);
           setStationRelatedMap((prev) => (prev[key] ? prev : { ...prev, [key]: cached.relatedArtists }));
+          if (cached.relatedTracks && cached.relatedTracks.length > 0) {
+            setStationRelatedTracksMap((prev) =>
+              prev[key] ? prev : { ...prev, [key]: cached.relatedTracks! }
+            );
+          }
           if (Object.keys(cached.portraitUpdates).length > 0) {
             setArtistImages((prev) => ({ ...cached.portraitUpdates, ...prev }));
           }
@@ -425,6 +539,7 @@ export function HomeView({
         );
         if (controller.signal.aborted) break;
         const relatedUpdates: Record<string, string[]> = {};
+        const trackUpdates: Record<string, Track[]> = {};
         const portraitUpdates: Record<string, string> = {};
         results.forEach((res, idx) => {
           if (res.status !== 'fulfilled') return;
@@ -432,10 +547,16 @@ export function HomeView({
           if (res.value.relatedArtists.length > 0) {
             relatedUpdates[artistKey] = res.value.relatedArtists;
           }
+          if (res.value.relatedTracks && res.value.relatedTracks.length > 0) {
+            trackUpdates[artistKey] = res.value.relatedTracks;
+          }
           Object.assign(portraitUpdates, res.value.portraitUpdates);
         });
         if (Object.keys(relatedUpdates).length > 0) {
           setStationRelatedMap((prev) => ({ ...prev, ...relatedUpdates }));
+        }
+        if (Object.keys(trackUpdates).length > 0) {
+          setStationRelatedTracksMap((prev) => ({ ...prev, ...trackUpdates }));
         }
         if (Object.keys(portraitUpdates).length > 0) {
           setArtistImages((prev) => {
@@ -613,8 +734,15 @@ export function HomeView({
     (name: string) => getResolvedArtistImage(name) ?? null,
     [getResolvedArtistImage]
   );
-  const handleArtistImageError = useCallback((name: string) => {
-    setFailedArtistImages((prev) => (prev[name] ? prev : { ...prev, [name]: true }));
+  const handleArtistImageError = useCallback((name: string, failedUrl?: string) => {
+    setFailedArtistImages((prev) => {
+      if (prev[name] && (!failedUrl || prev[failedUrl])) return prev;
+      return {
+        ...prev,
+        [name]: true,
+        ...(failedUrl ? { [failedUrl]: true } : {}),
+      };
+    });
   }, []);
 
   // Candidate pool uses the persisted catalog directly
@@ -677,26 +805,6 @@ export function HomeView({
     }
     return out;
   }, [cleanTracks, mergedTracks, tasteProfile, likedTrackIds, recentIds, playCounts]);
-
-  const heroTrack = useMemo(() => {
-    const cleanHeroPool = playableCatalog.filter(
-      (t) => Boolean(t.artwork.imageUrl) && !isJunkHomeTrack(t) && formatDisplayTitle(t.title, t.artist).length <= 48
-    );
-    if (tasteProfile.hasSignal) {
-      return (
-        cleanHeroPool.find((t) => !t.isPreview) ??
-        cleanHeroPool[0] ??
-        playableCatalog.find((t) => Boolean(t.artwork.imageUrl) && !t.isPreview) ??
-        playableCatalog[0] ??
-        tracks.find((t) => t.playable && !isJunkHomeTrack(t)) ??
-        tracks[0]
-      );
-    }
-    return cleanHeroPool[0] ?? playableCatalog[0] ?? tracks.find((t) => t.playable && !isJunkHomeTrack(t)) ?? tracks[0];
-  }, [playableCatalog, tracks, tasteProfile.hasSignal]);
-
-  const heroActive = currentTrackId === heroTrack?.id && isPlaying;
-  const heroImageUrl = heroTrack?.artwork.imageUrl ? heroTrack.artwork.imageUrl : HERO_BANNER_IMAGE;
 
   const trackById = useMemo(() => new Map(mergedTracks.map((t) => [t.id, t])), [mergedTracks]);
 
@@ -789,7 +897,7 @@ export function HomeView({
 
   // Unified "Trending Now" shelf blending top taste-aligned full tracks & global releases
   const trendingTracks = useMemo(() => {
-    const exclude = new Set<string>(heroTrack ? [heroTrack.id] : []);
+    const exclude = new Set<string>();
     const excludeCores = new Set<string>();
     const out: Track[] = [];
     for (const t of playableCatalog) {
@@ -802,7 +910,7 @@ export function HomeView({
       if (out.length >= 8) break;
     }
     return out;
-  }, [playableCatalog, heroTrack]);
+  }, [playableCatalog]);
 
   const moodTracks = useMemo(() => {
     const pool = cleanTracks.length > 0 ? cleanTracks : mergedTracks;
@@ -910,14 +1018,19 @@ export function HomeView({
           className="group relative -mx-5 cursor-pointer overflow-hidden px-5 pt-5 pb-6 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
         >
           {/* Soft atmospheric wash from playlist cover bleeding cleanly into #070709 */}
-          <img
-            key={activeSpotlightPlaylist.id}
-            src={activeSpotlightCoverUrl || HERO_BANNER_IMAGE}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover object-center opacity-25 blur-3xl saturate-150 transition-opacity duration-700"
-          />
+          {activeSpotlightCoverUrl && (
+            <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-25" aria-hidden="true">
+              <ResilientCoverImg
+                key={activeSpotlightPlaylist.id}
+                src={activeSpotlightCoverUrl}
+                alt=""
+                decorative
+                priority
+                targetPx={160}
+                className="h-full w-full scale-110 object-cover object-center blur-2xl transform-gpu"
+              />
+            </div>
+          )}
           <div
             className="pointer-events-none absolute inset-0"
             style={{
@@ -1157,23 +1270,16 @@ export function HomeView({
             </div>
           </div>
         </section>
-      ) : heroTrack ? (
+      ) : (
         <section
-          aria-label="Featured track"
-          className="group relative -mx-5 overflow-hidden px-5 pt-5 pb-6 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
+          aria-label="Welcome"
+          className="relative -mx-5 overflow-hidden px-5 pt-5 pb-6 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
         >
-          <img
-            src={heroImageUrl}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover object-center opacity-28 blur-3xl saturate-150 transition-transform duration-700 ease-out"
-          />
           <div
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                'radial-gradient(ellipse 70% 80% at 18% 25%, rgba(var(--vesper-ambient-rgb, 208, 24, 64), 0.24) 0%, transparent 65%), linear-gradient(180deg, rgba(7,7,9,0.28) 0%, rgba(7,7,9,0.65) 62%, #070709 100%)',
+                'radial-gradient(ellipse 65% 85% at 15% 20%, rgba(208, 24, 64, 0.16) 0%, transparent 65%), linear-gradient(180deg, rgba(16,16,22,0.45) 0%, #070709 100%)',
             }}
             aria-hidden="true"
           />
@@ -1182,86 +1288,55 @@ export function HomeView({
             aria-hidden="true"
           />
 
-          <div className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-5">
-            <div className="h-[112px] w-[112px] shrink-0 overflow-hidden rounded-lg bg-[#111116] ring-1 ring-white/[0.12] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.9)] sm:h-[132px] sm:w-[132px] lg:h-[140px] lg:w-[140px]">
-              <Artwork
-                artwork={heroTrack.artwork}
-                alt={heroTrack.artwork.imageUrl ? `${heroTrack.title} cover art` : heroTrack.title}
-                sizeClass="h-full w-full"
-                roundedClass="rounded-xl"
-                priority
-                targetPx={544}
-                fallbackImageUrl={heroImageUrl}
-              />
+          <div className="relative z-10 flex flex-col gap-3">
+            <div>
+              <p className="mb-1.5 text-[12.5px] font-medium text-[#F06078]">
+                {userName ? `Welcome back, ${userName}` : 'Your Home'}
+                {liveStatus === 'offline' && (
+                  <span className="ml-2 text-[#70d69c]">· Offline</span>
+                )}
+              </p>
+              <h1 className="font-display text-[clamp(1.4rem,2.2vw,1.9rem)] leading-[1.12] font-bold tracking-[-0.03em] text-[#FCFCFC]">
+                Your playlists live here
+              </h1>
+              <p className="mt-1.5 max-w-[54ch] text-[13.5px] text-[#9c9ca8]">
+                Create a playlist or import one from Spotify or CSV to spotlight it at the top of Home.
+              </p>
             </div>
 
-            <div className="min-w-0 flex-1 sm:pb-1">
-              <p className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-[#B8B8C0]">
-                <span className="text-[#F06078]">Featured</span>
-                {heroTrack.year && (
-                  <>
-                    <span className="text-[#565660]" aria-hidden="true">·</span>
-                    <span className="font-mono text-[12px] tabular-nums">{heroTrack.year}</span>
-                  </>
-                )}
-                {heroTrack.genre && (
-                  <>
-                    <span className="text-[#565660]" aria-hidden="true">·</span>
-                    <span>{heroTrack.genre}</span>
-                  </>
-                )}
-                {liveStatus === 'loading' && (
-                  <>
-                    <span className="text-[#565660]" aria-hidden="true">·</span>
-                    <span className="text-[#80808a]">Updating…</span>
-                  </>
-                )}
-                {liveStatus === 'offline' && (
-                  <>
-                    <span className="text-[#565660]" aria-hidden="true">·</span>
-                    <span className="text-[#70d69c]">Offline library</span>
-                  </>
-                )}
-              </p>
-
-              <h1 className="line-clamp-2 max-w-[20ch] text-balance font-display text-[clamp(1.5rem,2.4vw,2.15rem)] leading-[1.08] font-bold tracking-[-0.03em] text-[#FCFCFC]">
-                {formatDisplayTitle(heroTrack.title, heroTrack.artist)}
-              </h1>
-              <p className="mt-2 truncate text-[14.5px] text-[#B8B8C0]">
-                <ArtistLinks artist={heroTrack.artist} onOpenArtist={openArtist} />
-              </p>
-
-              <div className="mt-3.5 flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {onCreatePlaylist && (
                 <button
                   type="button"
-                  onClick={() =>
-                    currentTrackId === heroTrack.id
-                      ? onTogglePlay()
-                      : onPlayTrack(heroTrack, playableCatalog)
-                  }
-                  className="vesper-crimson-glow inline-flex h-10 items-center gap-2 rounded-full bg-[#D01840] px-6 text-[13.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
+                  onClick={onCreatePlaylist}
+                  className="vesper-crimson-glow inline-flex h-10 items-center gap-2 rounded-full bg-[#D01840] px-5 text-[13.5px] font-semibold text-[#FCFCFC] transition-all duration-150 hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
                 >
-                  {heroActive ? (
-                    <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-                  ) : (
-                    <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                  )}
-                  <span>{heroActive ? 'Pause' : 'Play Now'}</span>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>Create Playlist</span>
                 </button>
-
+              )}
+              {(onOpenImportLink || onOpenImportCsv) && (
                 <button
                   type="button"
-                  onClick={() => onSmartShufflePlay(playableCatalog)}
+                  onClick={onOpenImportLink ?? onOpenImportCsv}
                   className="inline-flex h-10 items-center gap-2 rounded-full bg-white/[0.08] px-4.5 text-[13.5px] font-medium text-[#FCFCFC] backdrop-blur-md transition-colors hover:bg-white/[0.14] whitespace-nowrap"
                 >
-                  <Shuffle className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
-                  <span>Shuffle</span>
+                  <Link2 className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+                  <span>Import Spotify / CSV</span>
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate({ view: 'search', query: '' })}
+                className="inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.05] hover:text-[#FCFCFC] whitespace-nowrap"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Search Music</span>
+              </button>
             </div>
           </div>
         </section>
-      ) : null}
+      )}
 
       {/* 2. Recent Playlists & Mixes (Adaptive quick-access grid; hidden when empty) */}
       <RecentPlaylistsGrid
@@ -1293,6 +1368,26 @@ export function HomeView({
         onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
         onOpenArtist={openArtist}
       />
+
+      {curatedShelves.moreLikeArtists.map((shelf) => (
+        <MoreLikeArtistShelfSection
+          key={shelf.id}
+          shelf={shelf}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
+          loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
+          getArtistImage={getArtistImageForShelf}
+          onArtistImageError={handleArtistImageError}
+          onOpenMix={handleOpenCuratedCard}
+          onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
+          onPlayTrack={(track, ctx, label) => {
+            onAddOnlineTracks?.([track, ...ctx.slice(0, 12)]);
+            onPlayTrack(track, ctx, label);
+          }}
+          onTogglePlay={onTogglePlay}
+          onOpenArtist={openArtist}
+        />
+      ))}
 
       <RecommendedStationsShelf
         id="heading-recommended-stations"
@@ -1517,14 +1612,20 @@ export function HomeView({
               >
                 <div className="relative aspect-square w-full max-w-[136px] overflow-hidden rounded-full bg-[#14141b] ring-1 ring-white/[0.08] shadow-[0_12px_28px_-10px_rgba(0,0,0,0.75)] transition-transform duration-200 group-hover:scale-[1.04] group-hover:ring-[#F06078]/40">
                   {imageUrl ? (
-                    <img
+                    <ResilientCoverImg
                       src={imageUrl}
                       alt={name}
-                      loading="lazy"
-                      onError={() =>
-                        setFailedArtistImages((prev) => ({ ...prev, [name]: true }))
-                      }
+                      targetPx={280}
+                      onAllFailed={() => handleArtistImageError(name, imageUrl)}
                       className="h-full w-full object-cover object-top"
+                      fallback={
+                        <span
+                          className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${hues[idx % hues.length]} font-display text-[20px] font-semibold tracking-wide text-[#FCFCFC] group-hover:text-[#F06078]`}
+                          aria-hidden="true"
+                        >
+                          {getArtistInitials(name)}
+                        </span>
+                      }
                     />
                   ) : (
                     <span
@@ -1590,4 +1691,4 @@ export function HomeView({
       )}
     </div>
   );
-}
+});

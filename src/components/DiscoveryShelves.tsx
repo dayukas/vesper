@@ -1,7 +1,9 @@
 import { useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2, Pause, Play } from 'lucide-react';
-import type { CuratedMixCard } from '../utils/discoveryEngine';
+import type { CuratedMixCard, MoreLikeArtistShelf } from '../utils/discoveryEngine';
+import type { Track } from '../types/music';
 import { Artwork } from './Artwork';
+import { ResilientCoverImg } from './ResilientCoverImg';
 
 function VesperGlyph({ color = '#09090d', size = 16 }: { color?: string; size?: number }) {
   return (
@@ -194,14 +196,15 @@ function DiscoverWeeklyCover({ coverUrl }: { coverUrl?: string }) {
   return (
     <div className="pointer-events-none relative h-full w-full overflow-hidden bg-[#12070c]">
       {coverUrl && (
-        <img
-          src={coverUrl}
-          alt=""
-          aria-hidden="true"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-[2px] saturate-125"
-        />
+        <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-35" aria-hidden="true">
+          <ResilientCoverImg
+            src={coverUrl}
+            alt=""
+            decorative
+            targetPx={500}
+            className="h-full w-full scale-110 object-cover blur-[2px] saturate-125"
+          />
+        </div>
       )}
       <div
         className="absolute inset-0"
@@ -265,35 +268,42 @@ function DiscoverWeeklyCover({ coverUrl }: { coverUrl?: string }) {
 
 function ReleaseRadarCover({
   coverUrl,
+  fallbackCoverUrl,
   artwork,
   title,
   onImageError,
 }: {
   coverUrl?: string;
+  fallbackCoverUrl?: string;
   artwork: CuratedMixCard['artwork'];
   title: string;
   onImageError?: () => void;
 }) {
+  const fallbackSleeve = (
+    <div className="h-full w-full grayscale">
+      <Artwork
+        artwork={{ ...artwork, imageUrl: undefined }}
+        alt={title}
+        sizeClass="w-full h-full"
+        roundedClass="rounded-none"
+      />
+    </div>
+  );
+
   return (
     <div className="pointer-events-none relative h-full w-full overflow-hidden bg-[#12090d]">
-      {coverUrl ? (
-        <img
+      {coverUrl || fallbackCoverUrl ? (
+        <ResilientCoverImg
           src={coverUrl}
+          fallbackSrc={fallbackCoverUrl}
           alt={title}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={onImageError}
+          targetPx={500}
+          onAllFailed={onImageError}
+          fallback={fallbackSleeve}
           className="h-full w-full object-cover object-top grayscale contrast-125 brightness-90 transition-transform duration-300 group-hover:scale-[1.04]"
         />
       ) : (
-        <div className="h-full w-full grayscale">
-          <Artwork
-            artwork={artwork}
-            alt={title}
-            sizeClass="w-full h-full"
-            roundedClass="rounded-none"
-          />
-        </div>
+        fallbackSleeve
       )}
 
       {/* Subtle crimson/rose top-edge ambient sheen + bottom contrast scrim */}
@@ -336,7 +346,7 @@ interface DiscoveryShelfProps {
   isPlaying: boolean;
   loadingMixId?: string | null;
   getArtistImage: (artist: string) => string | null;
-  onArtistImageError: (artist: string) => void;
+  onArtistImageError: (artist: string, failedUrl?: string) => void;
   onOpenMix: (mix: CuratedMixCard) => void;
   onPlayMix: (mix: CuratedMixCard) => void;
   onOpenArtist?: (artistName: string) => void;
@@ -381,7 +391,7 @@ export function MadeForShelf({
             : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
         }
       >
-        {mixes.map((mix) => {
+        {mixes.map((mix, idx) => {
           const active =
             isPlaying &&
             Boolean(currentTrackId) &&
@@ -389,9 +399,21 @@ export function MadeForShelf({
           const loading = loadingMixId === mix.id;
           const leadArtistImg = mix.seedArtists[0] ? getArtistImage(mix.seedArtists[0]) : null;
           const coverSrc = leadArtistImg ?? mix.coverUrl ?? undefined;
+          const fallbackCoverSrc =
+            leadArtistImg && mix.coverUrl && mix.coverUrl !== leadArtistImg
+              ? mix.coverUrl
+              : undefined;
           const resolvedMix =
             coverSrc && coverSrc !== mix.coverUrl ? { ...mix, coverUrl: coverSrc } : mix;
           const isDailySix = mix.kind === 'daily-mix' && mix.shortNumber === '06';
+          const dailyFallbackSleeve = (
+            <Artwork
+              artwork={{ ...mix.artwork, imageUrl: undefined }}
+              alt={mix.title}
+              sizeClass="w-full h-full"
+              roundedClass="rounded-none"
+            />
+          );
 
           return (
             <div
@@ -413,38 +435,36 @@ export function MadeForShelf({
                 ) : mix.kind === 'release-radar' ? (
                   <ReleaseRadarCover
                     coverUrl={coverSrc}
+                    fallbackCoverUrl={fallbackCoverSrc}
                     artwork={mix.artwork}
                     title={mix.title}
                     onImageError={() => {
                       if (mix.seedArtists[0] && coverSrc === leadArtistImg) {
-                        onArtistImageError(mix.seedArtists[0]);
+                        onArtistImageError(mix.seedArtists[0], coverSrc);
                       }
                     }}
                   />
                 ) : (
                   <div className="pointer-events-none relative h-full w-full">
-                    {coverSrc ? (
-                      <img
+                    {coverSrc || fallbackCoverSrc ? (
+                      <ResilientCoverImg
                         src={coverSrc}
+                        fallbackSrc={fallbackCoverSrc}
                         alt={mix.title}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={() => {
+                        targetPx={500}
+                        priority={idx < 7}
+                        onAllFailed={() => {
                           if (mix.seedArtists[0] && coverSrc === leadArtistImg) {
-                            onArtistImageError(mix.seedArtists[0]);
+                            onArtistImageError(mix.seedArtists[0], coverSrc);
                           }
                         }}
+                        fallback={dailyFallbackSleeve}
                         className={`h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.04] ${
                           isDailySix ? 'grayscale contrast-115 brightness-95' : ''
                         }`}
                       />
                     ) : (
-                      <Artwork
-                        artwork={mix.artwork}
-                        alt={mix.title}
-                        sizeClass="w-full h-full"
-                        roundedClass="rounded-none"
-                      />
+                      dailyFallbackSleeve
                     )}
                     <div
                       className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/88 via-black/28 to-black/10"
@@ -599,12 +619,17 @@ export function RecommendedStationsShelf({
                     style={{ boxShadow: `0 0 0 2px ${mix.surfaceColor}` }}
                   >
                     {leftImg ? (
-                      <img
+                      <ResilientCoverImg
                         src={leftImg}
                         alt=""
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={() => leftArtist && onArtistImageError(leftArtist)}
+                        decorative
+                        targetPx={250}
+                        onAllFailed={() => leftArtist && onArtistImageError(leftArtist, leftImg)}
+                        fallback={
+                          <span className="flex h-full w-full items-center justify-center bg-black/25 text-[10px] font-bold">
+                            {getArtistInitials(leftArtist || centerArtist)}
+                          </span>
+                        }
                         className="h-full w-full object-cover object-top"
                       />
                     ) : (
@@ -619,12 +644,17 @@ export function RecommendedStationsShelf({
                     style={{ boxShadow: `0 0 0 3px ${mix.surfaceColor}` }}
                   >
                     {centerImg ? (
-                      <img
+                      <ResilientCoverImg
                         src={centerImg}
+                        fallbackSrc={mix.coverUrl && mix.coverUrl !== centerImg ? mix.coverUrl : undefined}
                         alt={centerArtist}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={() => onArtistImageError(centerArtist)}
+                        targetPx={250}
+                        onAllFailed={() => onArtistImageError(centerArtist, centerImg)}
+                        fallback={
+                          <span className="flex h-full w-full items-center justify-center bg-black/30 font-display text-[16px] font-extrabold">
+                            {getArtistInitials(centerArtist)}
+                          </span>
+                        }
                         className="h-full w-full object-cover object-top"
                       />
                     ) : (
@@ -639,12 +669,17 @@ export function RecommendedStationsShelf({
                     style={{ boxShadow: `0 0 0 2px ${mix.surfaceColor}` }}
                   >
                     {rightImg ? (
-                      <img
+                      <ResilientCoverImg
                         src={rightImg}
                         alt=""
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={() => rightArtist && onArtistImageError(rightArtist)}
+                        decorative
+                        targetPx={250}
+                        onAllFailed={() => rightArtist && onArtistImageError(rightArtist, rightImg)}
+                        fallback={
+                          <span className="flex h-full w-full items-center justify-center bg-black/25 text-[10px] font-bold">
+                            {getArtistInitials(rightArtist || centerArtist)}
+                          </span>
+                        }
                         className="h-full w-full object-cover object-top"
                       />
                     ) : (
@@ -750,22 +785,36 @@ export function TopMixesShelf({
                 />
 
                 {coverSrc ? (
-                  <img
+                  <ResilientCoverImg
                     src={coverSrc}
+                    fallbackSrc={
+                      seedArtistImg && mix.coverUrl && mix.coverUrl !== seedArtistImg
+                        ? mix.coverUrl
+                        : undefined
+                    }
                     alt={mix.title}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    onError={() => {
+                    targetPx={500}
+                    onAllFailed={() => {
                       if (mix.seedArtists[0] && coverSrc === seedArtistImg) {
-                        onArtistImageError(mix.seedArtists[0]);
+                        onArtistImageError(mix.seedArtists[0], coverSrc);
                       }
                     }}
+                    fallback={
+                      <div className="pointer-events-none h-full w-full">
+                        <Artwork
+                          artwork={{ ...mix.artwork, imageUrl: undefined }}
+                          alt={mix.title}
+                          sizeClass="w-full h-full"
+                          roundedClass="rounded-none"
+                        />
+                      </div>
+                    }
                     className="pointer-events-none h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.04]"
                   />
                 ) : (
                   <div className="pointer-events-none h-full w-full">
                     <Artwork
-                      artwork={mix.artwork}
+                      artwork={{ ...mix.artwork, imageUrl: undefined }}
                       alt={mix.title}
                       sizeClass="w-full h-full"
                       roundedClass="rounded-none"
@@ -813,6 +862,438 @@ export function TopMixesShelf({
                 {mix.title}
               </button>
               <ClickableMixCaption mix={resolvedMix} onOpenMix={onOpenMix} onOpenArtist={onOpenArtist} />
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+interface MoreLikeArtistShelfProps {
+  shelf: MoreLikeArtistShelf;
+  currentTrackId: string | null;
+  isPlaying: boolean;
+  loadingMixId?: string | null;
+  getArtistImage: (artist: string) => string | null;
+  onArtistImageError: (artist: string, failedUrl?: string) => void;
+  onOpenMix: (mix: CuratedMixCard) => void;
+  onPlayMix: (mix: CuratedMixCard) => void;
+  onPlayTrack: (track: Track, contextTracks: Track[], contextLabel: string) => void;
+  onTogglePlay: () => void;
+  onOpenArtist: (artistName: string) => void;
+}
+
+export function MoreLikeArtistShelfSection({
+  shelf,
+  currentTrackId,
+  isPlaying,
+  loadingMixId,
+  getArtistImage,
+  onArtistImageError,
+  onOpenMix,
+  onPlayMix,
+  onPlayTrack,
+  onTogglePlay,
+  onOpenArtist,
+}: MoreLikeArtistShelfProps) {
+  const [expanded, setExpanded] = useState(false);
+  const railRef = useRef<HTMLDivElement>(null);
+
+  if (!shelf.items || shelf.items.length === 0) return null;
+
+  const seedAvatar = getArtistImage(shelf.artistName) ?? shelf.radioMix.coverUrl ?? null;
+  const headingId = `heading-${shelf.id}`;
+
+  return (
+    <section aria-labelledby={headingId}>
+      <div className="mb-3 flex items-end justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => onOpenArtist(shelf.artistName)}
+          className="group flex min-w-0 items-center gap-3 text-left focus-visible:outline-offset-4"
+        >
+          <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-full bg-[#16161d] ring-1 ring-white/[0.1] shadow-[0_8px_20px_-8px_rgba(0,0,0,0.85)]">
+            {seedAvatar ? (
+              <ResilientCoverImg
+                src={seedAvatar}
+                alt={shelf.artistName}
+                targetPx={140}
+                onAllFailed={() => onArtistImageError(shelf.artistName, seedAvatar)}
+                className="h-full w-full object-cover object-top transition-transform duration-200 group-hover:scale-105"
+                fallback={
+                  <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#4a1224] to-[#160b10] font-display text-[13px] font-bold text-[#FCFCFC]">
+                    {getArtistInitials(shelf.artistName)}
+                  </span>
+                }
+              />
+            ) : (
+              <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#4a1224] to-[#160b10] font-display text-[13px] font-bold text-[#FCFCFC]">
+                {getArtistInitials(shelf.artistName)}
+              </span>
+            )}
+          </span>
+          <span className="min-w-0">
+            <span className="block truncate text-[11px] font-medium text-[#8a8a98]">More like</span>
+            <h2
+              id={headingId}
+              className="truncate font-display text-[20px] leading-[1.12] font-bold tracking-[-0.025em] text-[#FCFCFC] transition-colors group-hover:text-[#F06078]"
+            >
+              {shelf.artistName}
+            </h2>
+          </span>
+        </button>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onPlayMix(shelf.radioMix)}
+            aria-label={`Play ${shelf.artistName} vibe radio`}
+            className="hidden items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-[#d4d4de] transition-colors hover:bg-[#D01840] hover:text-[#FCFCFC] sm:inline-flex whitespace-nowrap"
+          >
+            <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+            <span>Play vibe</span>
+          </button>
+          {!expanded && (
+            <div className="hidden items-center gap-0.5 sm:flex">
+              <button
+                type="button"
+                onClick={() => railRef.current?.scrollBy({ left: -420, behavior: 'smooth' })}
+                aria-label={`Scroll More like ${shelf.artistName} left`}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a98] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => railRef.current?.scrollBy({ left: 420, behavior: 'smooth' })}
+                aria-label={`Scroll More like ${shelf.artistName} right`}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a98] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setExpanded((e) => !e)}
+            className="text-[12.5px] font-semibold text-[#9a9aa8] transition-colors hover:text-[#FCFCFC] hover:underline whitespace-nowrap"
+          >
+            {expanded ? 'Show less' : 'Show all'}
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={railRef}
+        className={
+          expanded
+            ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
+            : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
+        }
+      >
+        {shelf.items.map((item) => {
+          const widthClass = expanded ? 'w-full' : 'w-[152px] shrink-0 sm:w-[160px]';
+
+          if (item.kind === 'track') {
+            const isCurrent = currentTrackId === item.track.id;
+            const active = isCurrent && isPlaying;
+            return (
+              <div key={item.id} className={`group flex min-w-0 flex-col ${widthClass}`}>
+                <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isCurrent
+                        ? onTogglePlay()
+                        : onPlayTrack(item.track, shelf.allTracks, `More like ${shelf.artistName}`)
+                    }
+                    aria-label={active ? `Pause ${item.title}` : `Play ${item.title}`}
+                    className="absolute inset-0 z-10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                  />
+                  <Artwork
+                    artwork={item.track.artwork}
+                    alt={item.title}
+                    sizeClass="h-full w-full"
+                    roundedClass="rounded-none"
+                    targetPx={360}
+                    className="pointer-events-none transition-transform duration-300 group-hover:scale-[1.04]"
+                  />
+                  <FloatingPlayButton
+                    active={active}
+                    loading={false}
+                    label={active ? `Pause ${item.title}` : `Play ${item.title}`}
+                    onClick={() =>
+                      isCurrent
+                        ? onTogglePlay()
+                        : onPlayTrack(item.track, shelf.allTracks, `More like ${shelf.artistName}`)
+                    }
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    isCurrent
+                      ? onTogglePlay()
+                      : onPlayTrack(item.track, shelf.allTracks, `More like ${shelf.artistName}`)
+                  }
+                  className={`mt-2 truncate text-left font-display text-[13.5px] font-bold transition-colors hover:text-[#F06078] ${
+                    isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
+                  }`}
+                >
+                  {item.title}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenArtist(item.subtitle.split(/,|&|\bfeat\.?\b/i)[0]?.trim() || item.subtitle)}
+                  className="mt-1 truncate text-left text-[12px] text-[#8d8d9b] transition-colors hover:text-[#FCFCFC] hover:underline"
+                >
+                  {item.subtitle}
+                </button>
+              </div>
+            );
+          }
+
+          if (item.kind === 'radio') {
+            const mix = item.mix;
+            const active =
+              isPlaying && Boolean(currentTrackId) && mix.tracks.some((t) => t.id === currentTrackId);
+            const loading = loadingMixId === mix.id;
+            const centerArtist = mix.seedArtists[0] ?? shelf.artistName;
+            const leftArtist = mix.featuredArtists[0] ?? mix.seedArtists[1];
+            const rightArtist = mix.featuredArtists[1] ?? mix.seedArtists[2];
+            const centerImg = getArtistImage(centerArtist) ?? mix.coverUrl ?? null;
+            const leftImg = leftArtist ? getArtistImage(leftArtist) : null;
+            const rightImg = rightArtist ? getArtistImage(rightArtist) : null;
+            const resolvedMix = centerImg && centerImg !== mix.coverUrl ? { ...mix, coverUrl: centerImg } : mix;
+
+            return (
+              <div key={item.id} className={`group flex min-w-0 flex-col ${widthClass}`}>
+                <div
+                  className="relative flex aspect-square w-full flex-col justify-between gap-1 overflow-hidden rounded-xl p-3.5 select-none shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)] transition-transform duration-200 group-hover:scale-[1.015]"
+                  style={{
+                    backgroundColor: mix.surfaceColor,
+                    backgroundImage:
+                      'radial-gradient(circle at 82% 14%, rgba(240,96,120,0.22) 0%, transparent 56%), linear-gradient(180deg, rgba(255,255,255,0.03) 0%, rgba(0,0,0,0.38) 100%)',
+                    color: '#FCFCFC',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenMix(resolvedMix)}
+                    aria-label={`Open ${item.title}`}
+                    className="absolute inset-0 z-10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                  />
+                  <div className="pointer-events-none relative z-10 flex w-full shrink-0 items-center justify-between">
+                    <VesperGlyph color="rgba(255,255,255,0.7)" size={13} />
+                    <span className="text-[9.5px] font-semibold tracking-[0.16em] uppercase opacity-75">
+                      Radio
+                    </span>
+                  </div>
+                  <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 items-center justify-center">
+                    <div
+                      className="-mr-4 aspect-square h-[58%] max-h-[48px] shrink-0 overflow-hidden rounded-full bg-black/25"
+                      style={{ boxShadow: `0 0 0 2px ${mix.surfaceColor}` }}
+                    >
+                      {leftImg ? (
+                        <ResilientCoverImg
+                          src={leftImg}
+                          alt=""
+                          decorative
+                          targetPx={180}
+                          onAllFailed={() => leftArtist && onArtistImageError(leftArtist, leftImg)}
+                          fallback={
+                            <span className="flex h-full w-full items-center justify-center text-[10px] font-bold">
+                              {getArtistInitials(leftArtist || centerArtist)}
+                            </span>
+                          }
+                          className="h-full w-full object-cover object-top"
+                        />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center text-[10px] font-bold">
+                          {getArtistInitials(leftArtist || centerArtist)}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="relative z-10 aspect-square h-[88%] max-h-[76px] shrink-0 overflow-hidden rounded-full bg-black/30 shadow-md transition-transform duration-300 group-hover:scale-[1.06]"
+                      style={{ boxShadow: `0 0 0 3px ${mix.surfaceColor}` }}
+                    >
+                      {centerImg ? (
+                        <ResilientCoverImg
+                          src={centerImg}
+                          alt={centerArtist}
+                          targetPx={200}
+                          onAllFailed={() => onArtistImageError(centerArtist, centerImg)}
+                          fallback={
+                            <span className="flex h-full w-full items-center justify-center font-display text-[15px] font-extrabold">
+                              {getArtistInitials(centerArtist)}
+                            </span>
+                          }
+                          className="h-full w-full object-cover object-top"
+                        />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center font-display text-[15px] font-extrabold">
+                          {getArtistInitials(centerArtist)}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="-ml-4 aspect-square h-[58%] max-h-[48px] shrink-0 overflow-hidden rounded-full bg-black/25"
+                      style={{ boxShadow: `0 0 0 2px ${mix.surfaceColor}` }}
+                    >
+                      {rightImg ? (
+                        <ResilientCoverImg
+                          src={rightImg}
+                          alt=""
+                          decorative
+                          targetPx={180}
+                          onAllFailed={() => rightArtist && onArtistImageError(rightArtist, rightImg)}
+                          fallback={
+                            <span className="flex h-full w-full items-center justify-center text-[10px] font-bold">
+                              {getArtistInitials(rightArtist || centerArtist)}
+                            </span>
+                          }
+                          className="h-full w-full object-cover object-top"
+                        />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center text-[10px] font-bold">
+                          {getArtistInitials(rightArtist || centerArtist)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p className="pointer-events-none relative z-10 shrink-0 truncate pb-0.5 text-left font-display text-[15px] leading-[1.2] font-black tracking-[-0.025em]">
+                    {shelf.artistName}
+                  </p>
+                  <FloatingPlayButton
+                    active={active}
+                    loading={loading}
+                    variant="light"
+                    label={active ? `Pause ${item.title}` : `Play ${item.title}`}
+                    onClick={() => onPlayMix(resolvedMix)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenMix(resolvedMix)}
+                  className="mt-2 truncate text-left font-display text-[13.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
+                >
+                  {item.title}
+                </button>
+                <ClickableMixCaption mix={resolvedMix} onOpenMix={onOpenMix} onOpenArtist={onOpenArtist} />
+              </div>
+            );
+          }
+
+          if (item.kind === 'mix') {
+            const mix = item.mix;
+            const active =
+              isPlaying && Boolean(currentTrackId) && mix.tracks.some((t) => t.id === currentTrackId);
+            const loading = loadingMixId === mix.id;
+            const coverSrc = mix.coverUrl ?? (mix.seedArtists[0] ? getArtistImage(mix.seedArtists[0]) : null) ?? undefined;
+            const resolvedMix = coverSrc && coverSrc !== mix.coverUrl ? { ...mix, coverUrl: coverSrc } : mix;
+
+            return (
+              <div key={item.id} className={`group flex min-w-0 flex-col ${widthClass}`}>
+                <div
+                  className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]"
+                  style={{
+                    backgroundImage: `linear-gradient(145deg, ${item.surfacePalette[1]} 0%, ${item.surfacePalette[0]} 70%)`,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenMix(resolvedMix)}
+                    aria-label={`Open ${item.title}`}
+                    className="absolute inset-0 z-10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                  />
+                  {coverSrc && (
+                    <div className="pointer-events-none absolute inset-0 opacity-65">
+                      <ResilientCoverImg
+                        src={coverSrc}
+                        alt={item.title}
+                        targetPx={360}
+                        className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.04]"
+                      />
+                    </div>
+                  )}
+                  <div
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background: `linear-gradient(180deg, rgba(7,7,9,0.22) 0%, rgba(7,7,9,0.34) 45%, rgba(7,7,9,0.92) 100%)`,
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span className="pointer-events-none absolute top-3 left-3 opacity-75" aria-hidden="true">
+                    <VesperGlyph color="#FCFCFC" size={12} />
+                  </span>
+                  <div className="pointer-events-none absolute inset-x-3.5 bottom-3 flex flex-col items-start gap-1">
+                    <span
+                      className="h-[2.5px] w-6 rounded-full"
+                      style={{ backgroundColor: item.accentColor }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-[9.5px] font-semibold tracking-[0.14em] text-white/75 uppercase">
+                      {item.eyebrow}
+                    </span>
+                    <span className="max-w-full truncate font-display text-[16px] leading-tight font-extrabold tracking-[-0.025em] text-[#FCFCFC]">
+                      {item.title}
+                    </span>
+                  </div>
+                  <FloatingPlayButton
+                    active={active}
+                    loading={loading}
+                    label={active ? `Pause ${item.title}` : `Play ${item.title}`}
+                    onClick={() => onPlayMix(resolvedMix)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenMix(resolvedMix)}
+                  className="mt-2 truncate text-left font-display text-[13.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
+                >
+                  {item.title}
+                </button>
+                <ClickableMixCaption mix={resolvedMix} onOpenMix={onOpenMix} onOpenArtist={onOpenArtist} />
+              </div>
+            );
+          }
+
+          // Similar Artist circular card
+          const peerImg = getArtistImage(item.artistName);
+          return (
+            <div key={item.id} className={`group flex min-w-0 flex-col ${widthClass}`}>
+              <button
+                type="button"
+                onClick={() => onOpenArtist(item.artistName)}
+                className="flex flex-col text-left focus-visible:outline-offset-4"
+              >
+                <span className="relative aspect-square w-full overflow-hidden rounded-full bg-[#14141b] ring-1 ring-white/[0.08] shadow-[0_14px_28px_-14px_rgba(0,0,0,0.85)] transition-transform duration-200 group-hover:scale-[1.03] group-hover:ring-[#F06078]/45">
+                  {peerImg ? (
+                    <ResilientCoverImg
+                      src={peerImg}
+                      alt={item.artistName}
+                      targetPx={300}
+                      onAllFailed={() => onArtistImageError(item.artistName, peerImg)}
+                      className="h-full w-full object-cover object-top"
+                      fallback={
+                        <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#3a1220] to-[#170c12] font-display text-[22px] font-bold text-[#FCFCFC]">
+                          {getArtistInitials(item.artistName)}
+                        </span>
+                      }
+                    />
+                  ) : (
+                    <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#3a1220] to-[#170c12] font-display text-[22px] font-bold text-[#FCFCFC]">
+                      {getArtistInitials(item.artistName)}
+                    </span>
+                  )}
+                </span>
+                <span className="mt-2 truncate font-display text-[13.5px] font-bold text-[#FCFCFC] transition-colors group-hover:text-[#F06078]">
+                  {item.artistName}
+                </span>
+                <span className="mt-1 truncate text-[12px] text-[#8d8d9b]">{item.subtitle}</span>
+              </button>
             </div>
           );
         })}

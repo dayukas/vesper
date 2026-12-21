@@ -485,6 +485,35 @@ class VesperAudioEngine {
     this.fallbackFadeRaf = window.requestAnimationFrame(step);
   }
 
+  private applyStartSec(
+    el: HTMLAudioElement,
+    startSec: number,
+    durationFallback: number | undefined,
+    isStillValid: () => boolean
+  ) {
+    const performSeek = () => {
+      if (!isStillValid()) return;
+      const maxDur =
+        Number.isFinite(el.duration) && el.duration > 0
+          ? el.duration
+          : durationFallback && durationFallback > 0
+          ? durationFallback
+          : undefined;
+      const target =
+        maxDur !== undefined ? Math.max(0, Math.min(startSec, Math.max(0, maxDur - 0.25))) : Math.max(0, startSec);
+      try {
+        el.currentTime = target;
+      } catch {
+        // Ignore browser seek rejection
+      }
+    };
+    if (el.readyState >= 1) {
+      performSeek();
+      return;
+    }
+    el.addEventListener('loadedmetadata', performSeek, { once: true });
+  }
+
   private playWithoutCorsFallback(track: Track, mediaUrl: string, startSec: number) {
     if (!this.isPlaying || this.currentTrack?.id !== track.id) return;
     this.usingCorsBypass = true;
@@ -507,11 +536,12 @@ class VesperAudioEngine {
     this.fallbackAudio.playbackRate = this.playbackRate;
     this.applyLabNodes();
     if (!track.isLive && Number.isFinite(startSec) && startSec >= 0) {
-      try {
-        this.fallbackAudio.currentTime = startSec;
-      } catch {
-        // Ignore until metadata arrives
-      }
+      this.applyStartSec(
+        this.fallbackAudio,
+        startSec,
+        track.durationSec,
+        () => this.usingCorsBypass && this.currentTrack?.id === track.id
+      );
     }
     this.rampFallbackElement(
       this.fallbackAudio,
@@ -581,11 +611,12 @@ class VesperAudioEngine {
         curSlot.audio.playbackRate = this.playbackRate;
         this.applyLabNodes();
         if (!track.isLive && Number.isFinite(startSec) && startSec >= 0) {
-          try {
-            curSlot.audio.currentTime = startSec;
-          } catch {
-            // Ignore until metadata loads
-          }
+          this.applyStartSec(
+            curSlot.audio,
+            startSec,
+            track.durationSec,
+            () => !this.usingCorsBypass && this.currentTrack?.id === track.id && curSlot.url === mediaUrl
+          );
         }
         const effective = this.muted ? 0 : this.getEffectiveGain();
         this.rampGainNode(curSlot.gain, effective, effective, 0.05);
@@ -626,11 +657,12 @@ class VesperAudioEngine {
       nextSlot.audio.playbackRate = this.playbackRate;
       this.applyLabNodes();
       if (!track.isLive && Number.isFinite(startSec) && startSec > 0) {
-        try {
-          nextSlot.audio.currentTime = startSec;
-        } catch {
-          // Will seek once metadata loads
-        }
+        this.applyStartSec(
+          nextSlot.audio,
+          startSec,
+          track.durationSec,
+          () => !this.usingCorsBypass && this.currentTrack?.id === track.id && nextSlot.url === mediaUrl
+        );
       }
 
       const oldWasAudible = Boolean(

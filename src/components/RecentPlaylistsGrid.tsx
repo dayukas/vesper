@@ -6,6 +6,7 @@ import {
   type RecentGridLayout,
 } from '../utils/recentPlaylists';
 import { Artwork } from './Artwork';
+import { ResilientCoverImg } from './ResilientCoverImg';
 
 interface RecentPlaylistsGridProps {
   entries: RecentCollectionEntry[];
@@ -83,17 +84,26 @@ function RecentCoverThumb({
     return (
       <div className={`relative ${sizeClass} shrink-0 overflow-hidden bg-[#12090d]`}>
         {entry.coverUrl ? (
-          <img
+          <ResilientCoverImg
             src={entry.coverUrl}
             alt={entry.title}
-            loading="lazy"
-            referrerPolicy="no-referrer"
+            targetPx={250}
+            fallback={
+              <div className="h-full w-full grayscale">
+                <Artwork
+                  artwork={{ ...artwork, imageUrl: undefined }}
+                  alt={entry.title}
+                  sizeClass="h-full w-full"
+                  roundedClass="rounded-none"
+                />
+              </div>
+            }
             className="h-full w-full object-cover object-top grayscale contrast-125 brightness-90 transition-transform duration-300 group-hover:scale-[1.07]"
           />
         ) : (
           <div className="h-full w-full grayscale">
             <Artwork
-              artwork={artwork}
+              artwork={{ ...artwork, imageUrl: undefined }}
               alt={entry.title}
               sizeClass="h-full w-full"
               roundedClass="rounded-none"
@@ -125,11 +135,19 @@ function RecentCoverThumb({
     return (
       <div className={`relative ${sizeClass} shrink-0 overflow-hidden bg-[#121218]`}>
         {entry.coverUrl ? (
-          <img
+          <ResilientCoverImg
             src={entry.coverUrl}
             alt={entry.title}
-            loading="lazy"
-            referrerPolicy="no-referrer"
+            targetPx={250}
+            fallback={
+              <div
+                className="h-full w-full"
+                style={{
+                  background: `radial-gradient(circle at 22% 20%, ${accent}55 0%, transparent 62%), linear-gradient(135deg, ${entry.artwork.palette[0] || '#121218'} 0%, ${entry.artwork.palette[1] || '#1d1624'} 100%)`,
+                }}
+                aria-hidden="true"
+              />
+            }
             className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.07]"
           />
         ) : (
@@ -177,16 +195,23 @@ function RecentCoverThumb({
           className="h-[72%] w-[72%] overflow-hidden rounded-full bg-black/30 ring-2 ring-white/[0.16] transition-transform duration-300 group-hover:scale-[1.08]"
         >
           {entry.coverUrl ? (
-            <img
+            <ResilientCoverImg
               src={entry.coverUrl}
               alt={entry.title}
-              loading="lazy"
-              referrerPolicy="no-referrer"
+              targetPx={250}
+              fallback={
+                <Artwork
+                  artwork={{ ...artwork, imageUrl: undefined }}
+                  alt={entry.title}
+                  sizeClass="h-full w-full"
+                  roundedClass="rounded-full"
+                />
+              }
               className="h-full w-full object-cover object-top"
             />
           ) : (
             <Artwork
-              artwork={artwork}
+              artwork={{ ...artwork, imageUrl: undefined }}
               alt={entry.title}
               sizeClass="h-full w-full"
               roundedClass="rounded-full"

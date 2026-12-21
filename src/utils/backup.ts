@@ -1,5 +1,6 @@
 import type { AppSettings, EQSettings, Playlist, RepeatMode, Track } from '../types/music';
 import { normalizePlaylistSyncInterval } from './playlistSync';
+import { normalizeGlassAccent, normalizeMiniPlayerTheme, normalizeThemeMode } from './theme';
 
 export const BACKUP_FORMAT_VERSION = 1;
 const MAX_BACKUP_BYTES = 5 * 1024 * 1024; // 5 MB safety limit
@@ -175,6 +176,19 @@ export function parseAndValidateBackup(
                 ? {
                     playlistSyncIntervalMin: normalizePlaylistSyncInterval(
                       (obj.settings as Record<string, unknown>).playlistSyncIntervalMin
+                    ),
+                  }
+                : {}),
+              ...((obj.settings as Record<string, unknown>).theme !== undefined
+                ? { theme: normalizeThemeMode((obj.settings as Record<string, unknown>).theme) }
+                : {}),
+              ...((obj.settings as Record<string, unknown>).glassAccent !== undefined
+                ? { glassAccent: normalizeGlassAccent((obj.settings as Record<string, unknown>).glassAccent) }
+                : {}),
+              ...((obj.settings as Record<string, unknown>).miniPlayerTheme !== undefined
+                ? {
+                    miniPlayerTheme: normalizeMiniPlayerTheme(
+                      (obj.settings as Record<string, unknown>).miniPlayerTheme
                     ),
                   }
                 : {}),

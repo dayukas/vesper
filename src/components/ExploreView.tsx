@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Flame,
   Heart,
@@ -24,6 +24,7 @@ import {
 } from '../utils/taste';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
+import { ResilientCoverImg } from './ResilientCoverImg';
 import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
 
@@ -64,7 +65,7 @@ interface ExploreViewProps {
   downloadingTrackId?: string | null;
 }
 
-export function ExploreView({
+export const ExploreView = memo(function ExploreView({
   tracks,
   playlists,
   recentIds = [],
@@ -266,13 +267,16 @@ export function ExploreView({
       {/* Edge-to-Edge Atmospheric Stage Header */}
       <header className="relative -mx-5 overflow-hidden px-5 pt-7 pb-6 xl:-mx-6 xl:px-6">
         {stageBackdropUrl && (
-          <img
-            src={stageBackdropUrl}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover object-center opacity-18 blur-3xl saturate-150 transition-opacity duration-700"
-          />
+          <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-[0.18]" aria-hidden="true">
+            <ResilientCoverImg
+              src={stageBackdropUrl}
+              alt=""
+              decorative
+              priority
+              targetPx={160}
+              className="h-full w-full scale-110 object-cover object-center blur-2xl transform-gpu"
+            />
+          </div>
         )}
         <div
           className="pointer-events-none absolute inset-0"
@@ -1046,4 +1050,4 @@ export function ExploreView({
       )}
     </div>
   );
-}
+});

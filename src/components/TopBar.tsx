@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -7,6 +7,7 @@ import {
   Loader2,
   LogIn,
   Menu,
+  PanelRightOpen,
   Search,
   Users,
   WifiOff,
@@ -39,9 +40,10 @@ interface TopBarProps {
   cloudSyncing?: boolean;
   onSignIn?: () => void;
   onOpenAccount?: () => void;
+  onShowNowPlaying?: () => void;
 }
 
-export function TopBar({
+export const TopBar = memo(function TopBar({
   searchQuery,
   canGoBack,
   canGoForward,
@@ -65,8 +67,14 @@ export function TopBar({
   cloudSyncing = false,
   onSignIn,
   onOpenAccount,
+  onShowNowPlaying,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.photoUrl]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -256,11 +264,12 @@ export function TopBar({
             title={`Signed in as ${user.displayName}${cloudSyncing ? ' (syncing...)' : ''}`}
             className="ml-1 inline-flex h-8.5 shrink-0 items-center gap-2 rounded-full bg-white/[0.06] pr-3 pl-1 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.11] whitespace-nowrap"
           >
-            {user.photoUrl ? (
+            {user.photoUrl && !avatarFailed ? (
               <img
                 src={user.photoUrl}
                 alt={user.displayName}
                 referrerPolicy="no-referrer"
+                onError={() => setAvatarFailed(true)}
                 className="h-6 w-6 rounded-full object-cover"
               />
             ) : (
@@ -289,7 +298,19 @@ export function TopBar({
             <span className="hidden sm:inline">Sign in</span>
           </button>
         ) : null}
+
+        {onShowNowPlaying && (
+          <button
+            type="button"
+            onClick={onShowNowPlaying}
+            aria-label="Show Now Playing view"
+            title="Show Now Playing view"
+            className="ml-0.5 hidden h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full text-[#a2a2ae] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] md:inline-flex"
+          >
+            <PanelRightOpen className="h-[17px] w-[17px]" aria-hidden="true" />
+          </button>
+        )}
       </div>
     </header>
   );
-}
+});

@@ -135,6 +135,8 @@ class VesperYouTubeController {
   private playbackRate = 1;
   private callbacks: YouTubePlayerCallbacks = {};
   private activeVideoId: string | null = null;
+  private seekHoldTargetSec: number | null = null;
+  private seekHoldUntilMs = 0;
 
   public setCallbacks(callbacks: YouTubePlayerCallbacks) {
     this.callbacks = callbacks;
@@ -218,12 +220,43 @@ class VesperYouTubeController {
     }
     this.ready = false;
     this.activeVideoId = null;
+    this.seekHoldTargetSec = null;
+    this.seekHoldUntilMs = 0;
+  }
+
+  public cue(videoId: string, startSec = 0) {
+    const safeStart = Number.isFinite(startSec) ? Math.max(0, startSec) : 0;
+    this.pendingVideoId = videoId;
+    this.pendingStartSec = safeStart;
+    this.pendingAutoPlay = false;
+    this.seekHoldTargetSec = safeStart > 0 ? safeStart : null;
+    this.seekHoldUntilMs = safeStart > 0 ? Date.now() + 1200 : 0;
+
+    if (!this.player || !this.ready) return;
+    if (this.activeVideoId === videoId) {
+      if (safeStart > 0) {
+        try {
+          this.player.seekTo(safeStart, true);
+        } catch {
+          // Ignore seek before metadata
+        }
+      }
+      return;
+    }
+    this.activeVideoId = videoId;
+    try {
+      this.player.cueVideoById({ videoId, startSeconds: safeStart });
+    } catch {
+      // Ignore cue errors if iframe is initializing
+    }
   }
 
   public loadAndPlay(videoId: string, startSec = 0) {
     this.pendingVideoId = videoId;
     this.pendingStartSec = startSec;
     this.pendingAutoPlay = true;
+    this.seekHoldTargetSec = startSec > 0 ? startSec : null;
+    this.seekHoldUntilMs = startSec > 0 ? Date.now() + 1200 : 0;
 
     if (!this.player || !this.ready) return;
     if (this.activeVideoId === videoId) {
@@ -254,10 +287,13 @@ class VesperYouTubeController {
   }
 
   public seek(sec: number) {
-    this.pendingStartSec = sec;
+    const safeSec = Number.isFinite(sec) ? Math.max(0, sec) : 0;
+    this.pendingStartSec = safeSec;
+    this.seekHoldTargetSec = safeSec;
+    this.seekHoldUntilMs = Date.now() + 1200;
     if (this.player && this.ready) {
       try {
-        this.player.seekTo(Math.max(0, sec), true);
+        this.player.seekTo(safeSec, true);
       } catch {
         // Ignore seek while buffering
       }
@@ -303,7 +339,19 @@ class VesperYouTubeController {
     if (!this.player || !this.ready) return null;
     try {
       const t = this.player.getCurrentTime();
-      return Number.isFinite(t) ? t : null;
+      if (!Number.isFinite(t)) return null;
+      if (this.seekHoldTargetSec !== null) {
+        if (Math.abs(t - this.seekHoldTargetSec) <= 1.5) {
+          this.seekHoldTargetSec = null;
+          this.seekHoldUntilMs = 0;
+        } else if (Date.now() < this.seekHoldUntilMs) {
+          return null;
+        } else {
+          this.seekHoldTargetSec = null;
+          this.seekHoldUntilMs = 0;
+        }
+      }
+      return t;
     } catch {
       return null;
     }

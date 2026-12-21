@@ -129,9 +129,10 @@ export function upgradeArtworkUrl(rawUrl?: string, targetPx = 544): string | und
     return trimmed.replace(/\/\d+x\d+bb(\.[a-z]+)$/i, `/${size}x${size}bb$1`);
   }
 
-  // Deezer CDN covers (56x56 / 250x250 -> 500x500)
+  // Deezer CDN covers & artist portraits only serve fixed dimensions (250, 500, 1000)
   if (/^https:\/\/(?:e-cdns-images|cdn-images)\.dzcdn\.net\//i.test(trimmed)) {
-    return trimmed.replace(/\/\d+x\d+-000000-/i, `/${size}x${size}-000000-`);
+    const dzSize = size >= 750 ? 1000 : size >= 375 ? 500 : 250;
+    return trimmed.replace(/\/\d+x\d+-000000-/i, `/${dzSize}x${dzSize}-000000-`);
   }
 
   // YouTube video thumbnails: avoid tiny default.jpg

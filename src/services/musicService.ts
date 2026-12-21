@@ -24,6 +24,14 @@ import {
   normalizeYouTubeMiniPlayerMode,
 } from '../utils/miniPlayer';
 import { normalizePlaylistSyncInterval } from '../utils/playlistSync';
+import {
+  DEFAULT_GLASS_ACCENT,
+  DEFAULT_MINI_PLAYER_THEME,
+  DEFAULT_THEME_MODE,
+  normalizeGlassAccent,
+  normalizeMiniPlayerTheme,
+  normalizeThemeMode,
+} from '../utils/theme';
 import { musicBrainzService } from './musicBrainzService';
 import { onlineStreamingService } from './onlineStreamingService';
 import { catalogSearchService } from './catalogSearchService';
@@ -68,6 +76,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   offlineQuality: 'best',
   offlineDisabledProviders: [],
   offlineSourceMode: 'auto',
+  theme: DEFAULT_THEME_MODE,
+  glassAccent: DEFAULT_GLASS_ACCENT,
+  miniPlayerTheme: DEFAULT_MINI_PLAYER_THEME,
 };
 
 /**
@@ -174,6 +185,9 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
         ? saved.offlineDisabledProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
         : [],
     offlineSourceMode: saved?.offlineSourceMode === 'manual' ? 'manual' : 'auto',
+    theme: normalizeThemeMode(saved?.theme),
+    glassAccent: normalizeGlassAccent(saved?.glassAccent),
+    miniPlayerTheme: normalizeMiniPlayerTheme(saved?.miniPlayerTheme),
   };
 }
 

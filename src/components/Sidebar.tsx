@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Download,
@@ -68,7 +68,7 @@ interface SidebarProps {
   playlistDownloadProgress?: PlaylistDownloadProgress;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   route,
   tracks,
   playlists,
@@ -94,12 +94,13 @@ export function Sidebar({
   const isWide = !collapsed && width >= 340;
 
   useEffect(() => {
+    if (dragging) return;
     try {
       localStorage.setItem(SIDEBAR_STORAGE_KEY, JSON.stringify(sidebarState));
     } catch {
       // Ignore storage quota errors
     }
-  }, [sidebarState]);
+  }, [sidebarState, dragging]);
 
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -703,4 +704,4 @@ export function Sidebar({
       </aside>
     </>
   );
-}
+});

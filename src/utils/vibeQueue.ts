@@ -243,16 +243,26 @@ export function buildPlaylistTasteCentroid(
       ? [...sourceTracks, options.anchorTrack]
       : sourceTracks;
 
-  for (let i = 0; i < allTracks.length; i++) {
+  const trackCount = allTracks.length;
+  const hasEarlySkips = Boolean(options?.skipFeedback && options.skipFeedback.skippedTrackIds.size > 0);
+
+  for (let i = 0; i < trackCount; i++) {
     const track = allTracks[i];
     if (!track) continue;
     sourceTrackIds.add(track.id);
     const ck = getCoreTrackKey(track);
     if (ck && ck !== '::') sourceCoreKeys.add(ck);
 
-    // Subtle lift for explicit likes & the final/anchor track for smoother handoff
+    // Recency weighting: closing 3 tracks gently steer the mood bridge while the full
+    // playlist centroid anchors against Markov drift. On early skips, snap back to core taste.
     const isAnchor = options?.anchorTrack?.id === track.id;
-    const baseW = (isAnchor ? 1.45 : 1.0) * (liked?.has(track.id) ? 1.25 : 1.0);
+    const distFromEnd = trackCount - 1 - i;
+    const recencyBoost =
+      !hasEarlySkips && trackCount >= 4 && distFromEnd < 3
+        ? 1 + (3 - distFromEnd) * 0.1
+        : 1.0;
+    const anchorBoost = isAnchor ? (hasEarlySkips ? 1.0 : 1.35) : 1.0;
+    const baseW = anchorBoost * recencyBoost * (liked?.has(track.id) ? 1.25 : 1.0);
 
     if (EDIT_VIBE_RE.test(track.title)) editTrackCount += 1;
     EDIT_VIBE_RE.lastIndex = 0;
@@ -373,8 +383,64 @@ export function buildPlaylistTasteCentroid(
 }
 
 /**
+ * Picks complementary, non-redundant anchor tracks from a finished playlist so
+ * collaborative "Up Next" lookups don't drift off the playlist's real core taste
+ * if the final track happens to be an outlier.
+ */
+export function pickDiverseAnchorSeeds(
+  sourceTracks: Track[],
+  tailTrack: Track | null,
+  centroid: PlaylistTasteCentroid,
+  maxSeeds = 2
+): Track[] {
+  const seeds: Track[] = [];
+  const usedIds = new Set<string>();
+  const usedArtists = new Set<string>();
+
+  if (tailTrack && tailTrack.playable && !tailTrack.isLive) {
+    seeds.push(tailTrack);
+    usedIds.add(tailTrack.id);
+    const tailArtist = normalizeText(getPrimaryArtistName(tailTrack.artist));
+    if (tailArtist) usedArtists.add(tailArtist);
+  }
+
+  if (seeds.length >= maxSeeds || sourceTracks.length === 0) {
+    return seeds;
+  }
+
+  // Score remaining playlist tracks by how well they represent the playlist's core centroid
+  const scored = sourceTracks
+    .filter((t) => t && t.playable && !t.isLive && !usedIds.has(t.id))
+    .map((track) => {
+      const primaryKey = normalizeText(getPrimaryArtistName(track.artist));
+      let rep = 0;
+      const artistW = centroid.artistWeights.get(primaryKey) ?? 0;
+      rep += artistW * 12;
+      const genreKey = normalizeText(getCleanGenre(track.genre));
+      if (genreKey) rep += (centroid.genreWeights.get(genreKey) ?? 0) * 18;
+      if (track.youtubeVideoId) rep += 8;
+      if (!track.isPreview) rep += 5;
+      if (primaryKey && usedArtists.has(primaryKey)) rep -= 20;
+      return { track, rep, primaryKey };
+    })
+    .sort((a, b) => b.rep - a.rep);
+
+  for (const item of scored) {
+    if (seeds.length >= maxSeeds) break;
+    if (item.primaryKey && usedArtists.has(item.primaryKey) && scored.length > maxSeeds) {
+      continue;
+    }
+    seeds.push(item.track);
+    usedIds.add(item.track.id);
+    if (item.primaryKey) usedArtists.add(item.primaryKey);
+  }
+
+  return seeds;
+}
+
+/**
  * Scores a candidate track against the active Playlist Taste Centroid + optional anchor track
- * + related artist graph + early-skip negative feedback.
+ * + related artist graph + multi-source collaborative consensus + early-skip negative feedback.
  */
 export function scoreCandidateForCentroid(
   candidate: Track,
@@ -385,9 +451,12 @@ export function scoreCandidateForCentroid(
     skipFeedback?: SkipFeedbackState;
     /** Preserved original ranking bonus from real listener-overlap sources (e.g. YouTube Music getUpNext) */
     automixRankIndex?: number;
+    /** How many independent recommendation sources surfaced this track (multi-anchor consensus) */
+    consensusCount?: number;
   }
 ): number {
   let score = 0;
+  let affinityHits = 0;
 
   // 1. Artist graph affinity (moderate lift for seed artists, strong lift for related peers)
   const candCredits = splitArtistCredits(candidate.artist).filter((s) => !/^various artists?$/i.test(s));
@@ -399,9 +468,11 @@ export function scoreCandidateForCentroid(
     const share = idx === 0 ? 1 : 0.6;
     const seedW = centroid.artistWeights.get(key) ?? 0;
     if (seedW > 0) {
+      affinityHits += 1;
       artistMatchScore += Math.min(26, seedW * 9) * share;
     }
     if (options?.relatedArtistKeys?.has(key)) {
+      affinityHits += 1;
       matchedRelatedPeer = true;
       artistMatchScore += 28 * share;
     }
@@ -413,10 +484,12 @@ export function scoreCandidateForCentroid(
   if (genreKey) {
     const mass = centroid.genreWeights.get(genreKey) ?? 0;
     if (mass > 0) {
+      affinityHits += 1;
       score += 18 + mass * 26;
     } else {
       for (const [gKey, gMass] of centroid.genreWeights.entries()) {
         if (gKey && (gKey.includes(genreKey) || genreKey.includes(gKey))) {
+          affinityHits += 1;
           score += 12 + gMass * 16;
           break;
         }
@@ -434,6 +507,7 @@ export function scoreCandidateForCentroid(
     const w = centroid.vibeTokens.get(tok) ?? 0;
     if (w > 0) vibeScore += Math.min(9, w * 3.5);
   }
+  if (vibeScore > 0) affinityHits += 1;
   score += Math.min(28, vibeScore);
 
   // 4. Energy continuity (blend centroid + anchor track for smooth transition)
@@ -454,9 +528,14 @@ export function scoreCandidateForCentroid(
     const diff = Math.abs(targetBpm - candidate.bpm);
     // Account for half-time / double-time feel (e.g. 75 BPM trap vs 150 BPM trap)
     const harmonicDiff = Math.min(diff, Math.abs(targetBpm - candidate.bpm * 2), Math.abs(targetBpm * 2 - candidate.bpm));
-    if (harmonicDiff <= 12) score += 16;
-    else if (harmonicDiff <= 24) score += 9;
-    else if (harmonicDiff > 45) score -= 6;
+    if (harmonicDiff <= 12) {
+      affinityHits += 1;
+      score += 16;
+    } else if (harmonicDiff <= 24) {
+      score += 9;
+    } else if (harmonicDiff > 45) {
+      score -= 6;
+    }
   }
 
   // 6. Era / year closeness
@@ -468,7 +547,19 @@ export function scoreCandidateForCentroid(
 
   // 7. Listener-overlap prior (e.g. YouTube Music getUpNext ordering)
   if (typeof options?.automixRankIndex === 'number' && options.automixRankIndex >= 0) {
+    affinityHits += 1;
     score += Math.max(0, 26 - options.automixRankIndex * 1.6);
+  }
+
+  // 7b. Multi-source collaborative consensus lift (confirmed by ≥2 anchors/providers)
+  if (typeof options?.consensusCount === 'number' && options.consensusCount >= 2) {
+    affinityHits += 1;
+    score += Math.min(28, (options.consensusCount - 1) * 14);
+  }
+
+  // Anti-drift guardrail: gently penalize off-vibe tracks with zero similarity/collaborative hits
+  if (affinityHits === 0 && (centroid.topArtists.length > 0 || centroid.topGenres.length > 0)) {
+    score -= 22;
   }
 
   // 8. Quality preference: full playable streams over 30s previews
@@ -530,6 +621,8 @@ export function rerankWithMMRAndDiversity(
     relatedArtists?: string[];
     skipFeedback?: SkipFeedbackState;
     automixRankMap?: ReadonlyMap<string, number>;
+    /** Tracks confirmed across multiple seeds/providers get extra collaborative confidence */
+    automixConsensusMap?: ReadonlyMap<string, number>;
     maxCount?: number;
     /** Lambda in [0..1]: higher = stricter vibe relevance, lower = wider artist diversity */
     lambda?: number;
@@ -540,8 +633,12 @@ export function rerankWithMMRAndDiversity(
   } = {}
 ): Track[] {
   const maxCount = options.maxCount ?? 10;
-  const lambda = options.lambda ?? 0.72;
-  const artistCooldown = options.artistCooldown ?? 2;
+  const hasEarlySkips = Boolean(options.skipFeedback && options.skipFeedback.skippedTrackIds.size > 0);
+  // Early-skip adaptation: pivot toward wider variety and stricter artist spacing right away
+  const lambda = hasEarlySkips ? Math.min(options.lambda ?? 0.72, 0.64) : options.lambda ?? 0.72;
+  const artistCooldown = hasEarlySkips
+    ? Math.max(options.artistCooldown ?? 2, 3)
+    : options.artistCooldown ?? 2;
   const maxPerArtist = options.maxPerArtist ?? 2;
 
   const relatedArtistKeys = new Set(
@@ -582,6 +679,7 @@ export function rerankWithMMRAndDiversity(
         relatedArtistKeys,
         skipFeedback: options.skipFeedback,
         automixRankIndex: options.automixRankMap?.get(track.id),
+        consensusCount: options.automixConsensusMap?.get(track.id),
       }),
       artistKey: normalizeText(getPrimaryArtistName(track.artist)),
     });
@@ -624,6 +722,32 @@ export function rerankWithMMRAndDiversity(
       }
 
       let mmr = lambda * rel - (1 - lambda) * maxRedundancy;
+
+      // Transition-smoothness step bonus relative to the immediately preceding track
+      const prevTrack = selected.length > 0 ? selected[selected.length - 1] : options.anchorTrack ?? null;
+      if (prevTrack) {
+        const bpmA = typeof prevTrack.bpm === 'number' && prevTrack.bpm > 40 ? prevTrack.bpm : null;
+        const bpmB = typeof cand.track.bpm === 'number' && cand.track.bpm > 40 ? cand.track.bpm : null;
+        const eA = typeof prevTrack.energy === 'number' ? prevTrack.energy : null;
+        const eB = typeof cand.track.energy === 'number' ? cand.track.energy : null;
+        let bpmGap = 0;
+        let energyGap = 0;
+        if (bpmA && bpmB) {
+          bpmGap = Math.min(
+            Math.abs(bpmA - bpmB),
+            Math.abs(bpmA - bpmB * 2),
+            Math.abs(bpmA * 2 - bpmB)
+          );
+          if (bpmGap <= 14) mmr += 0.06;
+        }
+        if (eA !== null && eB !== null) {
+          energyGap = Math.abs(eA - eB);
+          if (energyGap <= 0.2) mmr += 0.05;
+        }
+        if (bpmA && bpmB && eA !== null && eB !== null && bpmGap > 42 && energyGap > 0.4) {
+          mmr -= 0.07;
+        }
+      }
 
       // Soft-hard artist spacing penalties so we strongly prefer variety unless pool is tiny
       if (inCooldown) mmr -= 0.9;

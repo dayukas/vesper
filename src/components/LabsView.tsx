@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   AudioWaveform,
   BookmarkPlus,
   Disc3,
   FlaskConical,
   Pause,
   Play,
+  Plus,
   RotateCcw,
+  Search,
   Shuffle,
   Sliders,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
 import { audioEngine } from '../services/audioEngine';
@@ -18,6 +22,7 @@ import {
   DEFAULT_LAB_STATE,
   formatCutoffHz,
   formatSweepLabel,
+  isDirectDeckTrack,
   LAB_PRESETS,
   loadCustomLabPresets,
   saveCustomLabPresets,
@@ -29,8 +34,10 @@ import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/fo
 import { isTrackAvailableOffline } from '../utils/offline';
 import { Artwork } from './Artwork';
 import { LiveDecksPanel } from './LiveDecksPanel';
+import { LabTrackPickerModal } from './LabTrackPickerModal';
 
 type LabsTab = 'sound' | 'decks' | 'mixer';
+type LabsPickerMode = 'sound' | 'mixer-a' | 'mixer-b' | null;
 
 interface LabsViewProps {
   tracks: Track[];
@@ -57,19 +64,26 @@ const FLOW_STYLES: Array<{ id: MixFlowStyle; label: string; hint: string }> = [
 
 const MIX_LENGTHS = [12, 20, 30, 50] as const;
 
-function isDirectAudioTrack(track: Track | null): boolean {
-  if (!track || !track.playable) return false;
-  return (
-    Boolean(track.streamUrl) &&
-    (track.source === 'local' ||
-      track.source === 'jamendo' ||
-      track.source === 'audius' ||
-      track.source === 'openverse' ||
-      track.source === 'ccmixter' ||
-      track.source === 'archive' ||
-      track.source === 'deezer' ||
-      track.offlineCached === true)
-  );
+const QUICK_MACRO_IDS = [
+  'original',
+  'slowed-reverb',
+  'sped-up',
+  'lofi-night',
+  'club-bass',
+  'echo-chamber',
+] as const;
+
+const CUSTOM_A_ID = 'custom:a';
+const CUSTOM_B_ID = 'custom:b';
+
+function estimateTrackEnergy(track: Track): number {
+  if (typeof track.energy === 'number' && Number.isFinite(track.energy)) {
+    return Math.max(0.18, Math.min(1, track.energy));
+  }
+  if (typeof track.bpm === 'number' && track.bpm > 40) {
+    return Math.max(0.2, Math.min(0.98, (track.bpm - 65) / 95));
+  }
+  return 0.55;
 }
 
 function LabSpectrumMeter({ isPlaying, activeEffect }: { isPlaying: boolean; activeEffect: boolean }) {
@@ -88,7 +102,7 @@ function LabSpectrumMeter({ isPlaying, activeEffect }: { isPlaying: boolean; act
     const render = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const width = canvas.clientWidth || 320;
-      const height = canvas.clientHeight || 56;
+      const height = canvas.clientHeight || 52;
       if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
         canvas.width = Math.round(width * dpr);
         canvas.height = Math.round(height * dpr);
@@ -107,7 +121,6 @@ function LabSpectrumMeter({ isPlaying, activeEffect }: { isPlaying: boolean; act
       const barCount = 40;
       const gap = 3;
       const barW = Math.max(2, (width - gap * (barCount - 1)) / barCount);
-
       phase += isPlaying ? 0.08 : 0.02;
 
       for (let i = 0; i < barCount; i++) {
@@ -131,7 +144,7 @@ function LabSpectrumMeter({ isPlaying, activeEffect }: { isPlaying: boolean; act
           grad.addColorStop(0, activeEffect ? '#F06078' : '#e04264');
           grad.addColorStop(1, 'rgba(208, 24, 64, 0.25)');
         } else {
-          grad.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
+          grad.addColorStop(0, 'rgba(255, 255, 255, 0.2)');
           grad.addColorStop(1, 'rgba(255, 255, 255, 0.05)');
         }
         ctx.fillStyle = grad;
@@ -239,6 +252,7 @@ export function LabsView({
   onSaveMixAsPlaylist,
 }: LabsViewProps) {
   const [activeTab, setActiveTab] = useState<LabsTab>('decks');
+  const [pickerMode, setPickerMode] = useState<LabsPickerMode>(null);
   const [customPresets, setCustomPresets] = useState<LabPreset[]>(() => loadCustomLabPresets());
   const [newPresetName, setNewPresetName] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
@@ -249,12 +263,15 @@ export function LabsView({
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
   const playableTracks = useMemo(() => tracks.filter((t) => t.playable), [tracks]);
   const directStreamTracks = useMemo(
-    () => playableTracks.filter((t) => isDirectAudioTrack(t)),
+    () => playableTracks.filter((t) => isDirectDeckTrack(t)),
     [playableTracks]
   );
 
-  // Mix Builder state
-  const deckOptions = useMemo(() => {
+  // Mix Builder custom hand-picked tracks (no random dump fallback!)
+  const [customSetA, setCustomSetA] = useState<Track[]>([]);
+  const [customSetB, setCustomSetB] = useState<Track[]>([]);
+
+  const collectionOptions = useMemo(() => {
     const opts: Array<{ id: string; label: string; tracks: Track[] }> = [];
     for (const pl of playlists) {
       const plTracks = pl.trackIds
@@ -272,60 +289,76 @@ export function LabsView({
     if (offlineTracks.length > 0) {
       opts.push({ id: 'sys:offline', label: 'Offline Library', tracks: offlineTracks });
     }
-    if (directStreamTracks.length > 0) {
-      opts.push({ id: 'sys:direct', label: 'Studio Direct Streams', tracks: directStreamTracks });
-    }
-    if (playableTracks.length > 0) {
-      opts.push({ id: 'sys:all', label: 'All Library Tracks', tracks: playableTracks });
-    }
     return opts;
-  }, [playlists, trackById, playableTracks, likedTrackIds, directStreamTracks]);
+  }, [playlists, trackById, playableTracks, likedTrackIds]);
 
-  const [deckAId, setDeckAId] = useState<string>('');
-  const [deckBId, setDeckBId] = useState<string>('');
+  const deckAOptions = useMemo(
+    () => [
+      { id: CUSTOM_A_ID, label: 'Custom picks A', tracks: customSetA },
+      ...collectionOptions,
+    ],
+    [customSetA, collectionOptions]
+  );
+
+  const deckBOptions = useMemo(
+    () => [
+      { id: CUSTOM_B_ID, label: 'Custom picks B', tracks: customSetB },
+      ...collectionOptions,
+    ],
+    [customSetB, collectionOptions]
+  );
+
+  const [deckAId, setDeckAId] = useState<string>(() => collectionOptions[0]?.id ?? CUSTOM_A_ID);
+  const [deckBId, setDeckBId] = useState<string>(() => collectionOptions[1]?.id ?? CUSTOM_B_ID);
   const [ratioB, setRatioB] = useState(0.5);
   const [flowStyle, setFlowStyle] = useState<MixFlowStyle>('bpm-bridge');
   const [maxTracks, setMaxTracks] = useState<number>(20);
   const [mixSeed, setMixSeed] = useState<number>(17);
   const [mixName, setMixName] = useState('');
 
+  // Keep selected IDs valid if playlists are deleted
   useEffect(() => {
-    if (deckOptions.length === 0) return;
-    if (!deckOptions.some((o) => o.id === deckAId)) {
-      setDeckAId(deckOptions[0].id);
+    if (!deckAOptions.some((o) => o.id === deckAId)) {
+      setDeckAId(collectionOptions[0]?.id ?? CUSTOM_A_ID);
     }
-    if (!deckOptions.some((o) => o.id === deckBId)) {
-      const alt = deckOptions.find((o) => o.id !== (deckAId || deckOptions[0].id)) ?? deckOptions[0];
-      setDeckBId(alt.id);
+    if (!deckBOptions.some((o) => o.id === deckBId)) {
+      setDeckBId(collectionOptions[1]?.id ?? CUSTOM_B_ID);
     }
-  }, [deckOptions, deckAId, deckBId]);
+  }, [deckAOptions, deckBOptions, collectionOptions, deckAId, deckBId]);
 
   const deckA = useMemo(
-    () => deckOptions.find((o) => o.id === deckAId) ?? deckOptions[0] ?? null,
-    [deckOptions, deckAId]
+    () => deckAOptions.find((o) => o.id === deckAId) ?? deckAOptions[0],
+    [deckAOptions, deckAId]
   );
   const deckB = useMemo(
-    () => deckOptions.find((o) => o.id === deckBId) ?? deckOptions[1] ?? deckOptions[0] ?? null,
-    [deckOptions, deckBId]
+    () => deckBOptions.find((o) => o.id === deckBId) ?? deckBOptions[0],
+    [deckBOptions, deckBId]
   );
 
   const defaultMixName = useMemo(() => {
-    if (!deckA && !deckB) return 'Labs Mix';
-    if (deckA && deckB && deckA.id !== deckB.id) {
+    const aHas = deckA.tracks.length > 0;
+    const bHas = deckB.tracks.length > 0;
+    if (!aHas && !bHas) return 'Labs Mix';
+    if (aHas && bHas && deckA.id !== deckB.id) {
       return `${deckA.label} × ${deckB.label}`.slice(0, 48);
     }
-    return `${deckA?.label ?? 'Library'} Remix`.slice(0, 48);
+    return `${(aHas ? deckA : deckB).label} Mix`.slice(0, 48);
   }, [deckA, deckB]);
 
   const mixResult = useMemo(
     () =>
-      buildLabMix(deckA?.tracks ?? [], deckB?.tracks ?? [], {
+      buildLabMix(deckA.tracks, deckB.tracks, {
         ratioB,
         maxTracks,
         flowStyle,
         seed: mixSeed,
       }),
-    [deckA, deckB, ratioB, maxTracks, flowStyle, mixSeed]
+    [deckA.tracks, deckB.tracks, ratioB, maxTracks, flowStyle, mixSeed]
+  );
+
+  const directInMix = useMemo(
+    () => mixResult.tracks.filter((t) => isDirectDeckTrack(t)),
+    [mixResult.tracks]
   );
 
   const isYouTubeActive = currentTrack?.source === 'youtube';
@@ -344,6 +377,13 @@ export function LabsView({
     !labEffects.preservesPitch;
 
   const allPresets = useMemo(() => [...LAB_PRESETS, ...customPresets], [customPresets]);
+  const quickMacros = useMemo(
+    () =>
+      QUICK_MACRO_IDS.map((id) => LAB_PRESETS.find((p) => p.id === id)).filter(
+        (p): p is LabPreset => Boolean(p)
+      ),
+    []
+  );
 
   const applyPreset = (preset: LabPreset) => {
     setFxBypassed(false);
@@ -419,13 +459,48 @@ export function LabsView({
   };
 
   const handleAutoMixInDecks = () => {
-    const directInMix = mixResult.tracks.filter((t) => isDirectAudioTrack(t));
-    const queue = directInMix.length > 0 ? directInMix : directStreamTracks;
+    if (directInMix.length === 0) return;
     setAutoMixQueueToLoad({
-      tracks: queue,
+      tracks: directInMix,
       label: mixName.trim() || defaultMixName,
     });
     setActiveTab('decks');
+  };
+
+  const handleSwapBuilderSides = () => {
+    const prevAId = deckAId;
+    const prevBId = deckBId;
+    const prevCustomA = customSetA;
+    const prevCustomB = customSetB;
+
+    const nextA = prevBId === CUSTOM_B_ID ? CUSTOM_A_ID : prevBId;
+    const nextB = prevAId === CUSTOM_A_ID ? CUSTOM_B_ID : prevAId;
+
+    if (prevAId === CUSTOM_A_ID || prevBId === CUSTOM_B_ID) {
+      setCustomSetA(prevCustomB);
+      setCustomSetB(prevCustomA);
+    }
+    setDeckAId(nextA);
+    setDeckBId(nextB);
+  };
+
+  const handlePickerSelect = (track: Track) => {
+    if (pickerMode === 'sound') {
+      onPlayTrack(track, [track], 'Sound Lab');
+      setPickerMode(null);
+      return;
+    }
+    if (pickerMode === 'mixer-a') {
+      setCustomSetA((prev) => (prev.some((t) => t.id === track.id) ? prev : [...prev, track]));
+      setDeckAId(CUSTOM_A_ID);
+      setPickerMode(null);
+      return;
+    }
+    if (pickerMode === 'mixer-b') {
+      setCustomSetB((prev) => (prev.some((t) => t.id === track.id) ? prev : [...prev, track]));
+      setDeckBId(CUSTOM_B_ID);
+      setPickerMode(null);
+    }
   };
 
   return (
@@ -443,7 +518,7 @@ export function LabsView({
             DJ Mixer &amp; Sound Lab
           </h1>
           <p className="mt-0.5 text-[12.5px] text-[#8d8d9b]">
-            Blend songs live with continuous Auto-Mix, shape audio with studio FX, or smart-sequence playlists.
+            Pick or search your own tracks to mix live, apply studio FX, or blend playlists.
           </p>
         </div>
 
@@ -485,6 +560,7 @@ export function LabsView({
 
       <div className={activeTab === 'decks' ? 'block' : 'hidden'}>
         <LiveDecksPanel
+          isActive={activeTab === 'decks'}
           deckReadyTracks={directStreamTracks}
           playlists={playlists}
           likedTrackIds={likedTrackIds}
@@ -498,7 +574,7 @@ export function LabsView({
       {activeTab === 'sound' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <section className="space-y-4 lg:col-span-8">
-            <div className="rounded-xl bg-white/[0.035] p-4 ring-1 ring-white/[0.06]">
+            <div className="rounded-xl bg-white/[0.03] p-4 ring-1 ring-white/[0.06]">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
                   {currentTrack ? (
@@ -519,46 +595,50 @@ export function LabsView({
                     <p className="truncate font-display text-[14.5px] font-bold text-[#FCFCFC]">
                       {currentTrack
                         ? formatDisplayTitle(currentTrack.title, currentTrack.artist)
-                        : 'No track playing'}
+                        : 'No track selected'}
                     </p>
                     <p className="truncate text-[12px] text-[#8d8d9b]">
                       {currentTrack
                         ? formatDisplayArtist(currentTrack.artist)
-                        : 'Hit Play sample or start any track in Vesper'}
+                        : 'Choose or search a track to shape live'}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {currentTrack ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={onTogglePlay}
+                        className="vesper-crimson-glow inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                      >
+                        {isPlaying ? (
+                          <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        ) : (
+                          <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        )}
+                        <span>{isPlaying ? 'Pause' : 'Play'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPickerMode('sound')}
+                        className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.06] px-3 text-[12px] font-medium text-[#d4d4de] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC]"
+                      >
+                        <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Change</span>
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
-                      onClick={onTogglePlay}
+                      onClick={() => setPickerMode('sound')}
                       className="vesper-crimson-glow inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
                     >
-                      {isPlaying ? (
-                        <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                      )}
-                      <span>{isPlaying ? 'Pause' : 'Play'}</span>
+                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Choose or search</span>
                     </button>
-                  ) : playableTracks.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onPlayTrack(
-                          directStreamTracks[0] ?? playableTracks[0],
-                          directStreamTracks.length > 0 ? directStreamTracks : playableTracks,
-                          'Labs Session'
-                        )
-                      }
-                      className="vesper-crimson-glow inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
-                    >
-                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                      <span>Play sample</span>
-                    </button>
-                  ) : null}
+                  )}
 
                   <button
                     type="button"
@@ -572,7 +652,7 @@ export function LabsView({
                         : 'bg-white/[0.06] text-[#c8c8d4] hover:bg-white/[0.12] hover:text-[#FCFCFC]'
                     }`}
                   >
-                    <span>{fxBypassed ? 'Bypassed (Dry)' : 'A/B Bypass'}</span>
+                    <span>{fxBypassed ? 'Dry' : 'A/B'}</span>
                   </button>
 
                   <button
@@ -595,22 +675,39 @@ export function LabsView({
                 <LabSpectrumMeter isPlaying={isPlaying} activeEffect={hasActiveEffect} />
               </div>
 
+              {/* Quick 1-click FX macros */}
+              <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {quickMacros.map((macro) => {
+                  const active = labEffects.presetId === macro.id;
+                  return (
+                    <button
+                      key={macro.id}
+                      type="button"
+                      onClick={() => applyPreset(macro)}
+                      className={`shrink-0 rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[#D01840] text-[#FCFCFC]'
+                          : 'bg-white/[0.06] text-[#c8c8d4] hover:bg-white/[0.12] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {macro.name === 'Late Night Lo-Fi' ? 'Lo-Fi' : macro.name === 'Echo Chamber' ? 'Echo' : macro.name}
+                    </button>
+                  );
+                })}
+              </div>
+
               {isYouTubeActive && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5 text-[12px] text-[#a0a0ae]">
                   <span>
-                    Speed works live on YouTube streams. Echo, reverb, warmth, sweep, and EQ apply to direct streams and local files.
+                    Speed works live on YouTube streams. Echo, reverb, warmth, sweep, and EQ need a direct stream or local file.
                   </span>
-                  {directStreamTracks.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onPlayTrack(directStreamTracks[0], directStreamTracks, 'Labs Direct Audio')
-                      }
-                      className="shrink-0 font-semibold text-[#F06078] hover:underline whitespace-nowrap"
-                    >
-                      Try direct stream
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPickerMode('sound')}
+                    className="shrink-0 font-semibold text-[#F06078] hover:underline whitespace-nowrap"
+                  >
+                    Pick direct stream
+                  </button>
                 </div>
               )}
             </div>
@@ -843,12 +940,12 @@ export function LabsView({
             </div>
           </section>
 
-          {/* Presets */}
+          {/* All Presets */}
           <aside className="space-y-2.5 lg:col-span-4">
             <h2 className="text-[11px] font-semibold tracking-[0.12em] text-[#848494] uppercase">
-              Presets ({allPresets.length})
+              All Presets ({allPresets.length})
             </h2>
-            <div className="grid max-h-[500px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 lg:grid-cols-1">
+            <div className="grid max-h-[520px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 lg:grid-cols-1">
               {allPresets.map((preset) => {
                 const active = labEffects.presetId === preset.id;
                 return (
@@ -903,54 +1000,114 @@ export function LabsView({
       {activeTab === 'mixer' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Mix Controls */}
-          <section className="space-y-3 rounded-xl bg-white/[0.03] p-3.5 ring-1 ring-white/[0.06] lg:col-span-5">
+          <section className="space-y-3 rounded-xl bg-white/[0.03] p-4 ring-1 ring-white/[0.06] lg:col-span-5">
             <div className="space-y-2.5">
-              <div>
-                <label
-                  htmlFor="mix-deck-a"
-                  className="mb-1 flex items-center justify-between text-[11.5px] font-semibold text-[#F06078] uppercase"
-                >
-                  <span>Playlist A</span>
-                  <span className="font-mono text-[11px] text-[#8a8a98] tabular-nums">
-                    {Math.round((1 - ratioB) * 100)}%
-                  </span>
-                </label>
+              {/* Side A */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="mix-deck-a"
+                    className="text-[11.5px] font-semibold text-[#F06078] uppercase"
+                  >
+                    Side A · {Math.round((1 - ratioB) * 100)}%
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setPickerMode('mixer-a')}
+                    className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-[#d4d4de] hover:bg-white/[0.14] hover:text-[#FCFCFC]"
+                  >
+                    <Plus className="h-3 w-3 text-[#F06078]" aria-hidden="true" />
+                    <span>Add Track</span>
+                  </button>
+                </div>
                 <select
                   id="mix-deck-a"
                   value={deckAId}
                   onChange={(e) => setDeckAId(e.target.value)}
                   className="h-9 w-full rounded-lg bg-[#111116] px-2.5 text-[13px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none"
                 >
-                  {deckOptions.map((opt) => (
+                  {deckAOptions.map((opt) => (
                     <option key={`a-${opt.id}`} value={opt.id}>
                       {opt.label} ({opt.tracks.length})
                     </option>
                   ))}
                 </select>
+                {deckAId === CUSTOM_A_ID && customSetA.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {customSetA.map((t) => (
+                      <button
+                        key={`ca-${t.id}`}
+                        type="button"
+                        onClick={() => setCustomSetA((prev) => prev.filter((x) => x.id !== t.id))}
+                        title="Remove from Side A"
+                        className="inline-flex max-w-full items-center gap-1 rounded bg-[#D01840]/18 px-2 py-0.5 text-[11px] text-[#f5b4c1] hover:bg-[#D01840]/30"
+                      >
+                        <span className="truncate">{formatDisplayTitle(t.title, t.artist)}</span>
+                        <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div>
-                <label
-                  htmlFor="mix-deck-b"
-                  className="mb-1 flex items-center justify-between text-[11.5px] font-semibold text-[#8bb8ff] uppercase"
+              {/* Swap A <-> B */}
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleSwapBuilderSides}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1 text-[11px] font-medium text-[#b4b4c4] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC]"
                 >
-                  <span>Playlist B</span>
-                  <span className="font-mono text-[11px] text-[#8a8a98] tabular-nums">
-                    {Math.round(ratioB * 100)}%
-                  </span>
-                </label>
+                  <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+                  <span>Swap A ↔ B</span>
+                </button>
+              </div>
+
+              {/* Side B */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="mix-deck-b"
+                    className="text-[11.5px] font-semibold text-[#8bb8ff] uppercase"
+                  >
+                    Side B · {Math.round(ratioB * 100)}%
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setPickerMode('mixer-b')}
+                    className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-[#d4d4de] hover:bg-white/[0.14] hover:text-[#FCFCFC]"
+                  >
+                    <Plus className="h-3 w-3 text-[#8bb8ff]" aria-hidden="true" />
+                    <span>Add Track</span>
+                  </button>
+                </div>
                 <select
                   id="mix-deck-b"
                   value={deckBId}
                   onChange={(e) => setDeckBId(e.target.value)}
                   className="h-9 w-full rounded-lg bg-[#111116] px-2.5 text-[13px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none"
                 >
-                  {deckOptions.map((opt) => (
+                  {deckBOptions.map((opt) => (
                     <option key={`b-${opt.id}`} value={opt.id}>
                       {opt.label} ({opt.tracks.length})
                     </option>
                   ))}
                 </select>
+                {deckBId === CUSTOM_B_ID && customSetB.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {customSetB.map((t) => (
+                      <button
+                        key={`cb-${t.id}`}
+                        type="button"
+                        onClick={() => setCustomSetB((prev) => prev.filter((x) => x.id !== t.id))}
+                        title="Remove from Side B"
+                        className="inline-flex max-w-full items-center gap-1 rounded bg-[#3b82f6]/18 px-2 py-0.5 text-[11px] text-[#b9d4ff] hover:bg-[#3b82f6]/30"
+                      >
+                        <span className="truncate">{formatDisplayTitle(t.title, t.artist)}</span>
+                        <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1054,28 +1211,29 @@ export function LabsView({
               </button>
               <button
                 type="button"
+                disabled={mixResult.tracks.length < 2}
                 onClick={() => setMixSeed((s) => s + 13)}
                 aria-label="Remix track order"
                 title="Remix order"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-[#c8c8d4] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC]"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-[#c8c8d4] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] disabled:opacity-40"
               >
                 <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
 
-            {directStreamTracks.length > 0 && (
+            {directInMix.length > 0 && (
               <button
                 type="button"
                 onClick={handleAutoMixInDecks}
                 className="flex h-8.5 w-full items-center justify-center gap-1.5 rounded-lg bg-white/[0.055] text-[12px] font-medium text-[#d4d4de] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC] whitespace-nowrap"
               >
                 <Disc3 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                <span>Auto-Mix Live in Decks</span>
+                <span>Auto-Mix {directInMix.length} Direct Tracks in Decks</span>
               </button>
             )}
           </section>
 
-          {/* Blended Preview List with Transition Quality */}
+          {/* Energy Curve + Preview Track List */}
           <section className="space-y-3 lg:col-span-7">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="font-display text-[16px] font-bold text-[#FCFCFC]">
@@ -1088,17 +1246,89 @@ export function LabsView({
               </p>
             </div>
 
+            {/* Interactive Energy Curve Mini-Chart */}
+            {mixResult.items.length > 1 && (
+              <div className="rounded-xl bg-white/[0.03] px-3.5 pt-2.5 pb-3 ring-1 ring-white/[0.06]">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#848494]">
+                  <span>Energy Flow (click a bar to play)</span>
+                  <span className="font-mono tabular-nums">
+                    <span className="text-[#F06078]">A</span> · <span className="text-[#8bb8ff]">B</span>
+                  </span>
+                </div>
+                <div className="flex h-[56px] items-end gap-1" role="list" aria-label="Mix energy curve">
+                  {mixResult.items.map((item, idx) => {
+                    const energy = estimateTrackEnergy(item.track);
+                    const isCurrent = currentTrack?.id === item.track.id;
+                    const heightPct = Math.round(energy * 100);
+                    return (
+                      <button
+                        key={`bar-${item.track.id}-${idx}`}
+                        type="button"
+                        role="listitem"
+                        onClick={() =>
+                          onPlayTrack(
+                            item.track,
+                            mixResult.tracks,
+                            mixName.trim() || defaultMixName
+                          )
+                        }
+                        title={`${idx + 1}. ${formatDisplayTitle(item.track.title, item.track.artist)}${
+                          typeof item.track.bpm === 'number' && item.track.bpm > 40
+                            ? ` · ${Math.round(item.track.bpm)} BPM`
+                            : ''
+                        }`}
+                        className="group flex h-full flex-1 items-end focus:outline-none"
+                      >
+                        <span
+                          className={`w-full rounded-t-sm transition-all ${
+                            item.deck === 'A'
+                              ? isCurrent
+                                ? 'bg-[#FCFCFC]'
+                                : 'bg-[#D01840]/80 group-hover:bg-[#F06078]'
+                              : isCurrent
+                              ? 'bg-[#FCFCFC]'
+                              : 'bg-[#3b82f6]/75 group-hover:bg-[#8bb8ff]'
+                          }`}
+                          style={{ height: `${heightPct}%`, minHeight: '8px' }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {mixResult.items.length === 0 ? (
-              <div className="rounded-xl bg-white/[0.03] px-5 py-10 text-center ring-1 ring-white/[0.06]">
-                <p className="text-[13.5px] font-medium text-[#d4d4de]">
-                  No playable tracks in the selected playlists yet.
-                </p>
-                <p className="mt-1 text-[12px] text-[#848494]">
-                  Choose different playlists or add music to your library to blend a mix.
-                </p>
+              <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] px-5 py-12 text-center">
+                <div>
+                  <p className="text-[13.5px] font-semibold text-[#d4d4de]">
+                    Pick playlists or search songs to build a mix
+                  </p>
+                  <p className="mt-1 text-[12px] text-[#848494]">
+                    Mix Builder blends only the music you choose — no random library tracks.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPickerMode('mixer-a')}
+                    className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12px] font-semibold text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add to Side A</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPickerMode('mixer-b')}
+                    className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#3b82f6]/25 px-4 text-[12px] font-semibold text-[#cfe0ff] hover:bg-[#3b82f6]/40"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add to Side B</span>
+                  </button>
+                </div>
               </div>
             ) : (
-              <div className="max-h-[490px] divide-y divide-white/[0.04] overflow-y-auto rounded-xl bg-white/[0.025] ring-1 ring-white/[0.06]">
+              <div className="max-h-[460px] divide-y divide-white/[0.04] overflow-y-auto rounded-xl bg-white/[0.025] ring-1 ring-white/[0.06]">
                 {mixResult.items.map((item, idx) => {
                   const isCurrent = currentTrack?.id === item.track.id;
                   const active = isCurrent && isPlaying;
@@ -1181,6 +1411,29 @@ export function LabsView({
           </section>
         </div>
       )}
+
+      <LabTrackPickerModal
+        open={pickerMode !== null}
+        title={
+          pickerMode === 'sound'
+            ? 'Choose Track for Sound Lab'
+            : pickerMode === 'mixer-a'
+            ? 'Add Track to Side A'
+            : 'Add Track to Side B'
+        }
+        subtitle={
+          pickerMode === 'sound'
+            ? 'Search online direct streams or choose from your library for full live FX.'
+            : 'Pick any song to blend into your custom mix.'
+        }
+        actionLabel={pickerMode === 'sound' ? 'Play' : 'Add'}
+        directOnly={pickerMode === 'sound'}
+        libraryTracks={tracks}
+        playlists={playlists}
+        likedTrackIds={likedTrackIds}
+        onSelectTrack={handlePickerSelect}
+        onClose={() => setPickerMode(null)}
+      />
     </div>
   );
 }

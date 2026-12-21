@@ -99,6 +99,12 @@ export type OfflineQualityPreference = 'best' | 'standard';
 
 export type OfflineSourceSelectionMode = 'auto' | 'manual';
 
+export type ThemeMode = 'obsidian' | 'glassy';
+
+export type GlassAccentId = 'ice' | 'rose' | 'violet' | 'emerald' | 'amber';
+
+export type MiniPlayerThemeId = 'clear' | 'glass' | 'ambient' | 'obsidian';
+
 export interface AppSettings {
   localFolders: string[];
   diskCacheLimitMb: DiskCacheLimitMb;
@@ -116,6 +122,9 @@ export interface AppSettings {
   offlineQuality?: OfflineQualityPreference;
   offlineDisabledProviders?: string[];
   offlineSourceMode?: OfflineSourceSelectionMode;
+  theme?: ThemeMode;
+  glassAccent?: GlassAccentId;
+  miniPlayerTheme?: MiniPlayerThemeId;
 }
 
 export type UnmatchedLinkPayload =

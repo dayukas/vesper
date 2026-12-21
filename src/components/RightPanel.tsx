@@ -6,8 +6,7 @@ import {
   GripVertical,
   ListPlus,
   Maximize2,
-  Move,
-  PanelRight,
+  PanelRightClose,
   Play,
   Plus,
   Share2,
@@ -17,7 +16,11 @@ import {
   X,
 } from 'lucide-react';
 import type { ArtistProfile, LyricLine, RightPanelTab, Track } from '../types/music';
-import { getActiveLyricIndex, sanitizeLyricsForDuration } from '../utils/lyrics';
+import {
+  getActiveLyricIndex,
+  getInstrumentalGapInfo,
+  sanitizeLyricsForDuration,
+} from '../utils/lyrics';
 import { formatLyricsOffset } from '../utils/playbackTools';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { splitArtistCredits } from '../utils/artistMatch';
@@ -26,30 +29,20 @@ import { fetchArtistPortrait } from '../utils/officialArtwork';
 import { theAudioDbService } from '../services/theAudioDbService';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
+import { ResilientCoverImg } from './ResilientCoverImg';
 
 const RIGHT_PANEL_STORAGE_KEY = 'vesper_right_panel_state_v1';
 const DEFAULT_PANEL_WIDTH = 304;
 const MIN_PANEL_WIDTH = 280;
 const MAX_PANEL_WIDTH = 460;
-const DEFAULT_FLOAT_HEIGHT = 580;
-const MIN_FLOAT_HEIGHT = 340;
 
 interface RightPanelLayoutState {
   width: number;
-  floating: boolean;
-  floatX: number;
-  floatY: number;
-  floatHeight: number;
 }
 
 function loadPanelLayout(): RightPanelLayoutState {
-  const defaultX = typeof window !== 'undefined' ? Math.max(24, window.innerWidth - 356) : 900;
   const fallback: RightPanelLayoutState = {
     width: DEFAULT_PANEL_WIDTH,
-    floating: false,
-    floatX: defaultX,
-    floatY: 72,
-    floatHeight: DEFAULT_FLOAT_HEIGHT,
   };
   try {
     const raw = localStorage.getItem(RIGHT_PANEL_STORAGE_KEY);
@@ -59,17 +52,7 @@ function loadPanelLayout(): RightPanelLayoutState {
     const width = typeof p.width === 'number' && Number.isFinite(p.width)
       ? Math.max(MIN_PANEL_WIDTH, Math.min(maxW, Math.round(p.width)))
       : DEFAULT_PANEL_WIDTH;
-    const maxX = typeof window !== 'undefined' ? Math.max(12, window.innerWidth - width - 12) : 900;
-    const maxY = typeof window !== 'undefined' ? Math.max(12, window.innerHeight - 200) : 400;
-    return {
-      width,
-      floating: Boolean(p.floating),
-      floatX: typeof p.floatX === 'number' ? Math.max(12, Math.min(maxX, Math.round(p.floatX))) : defaultX,
-      floatY: typeof p.floatY === 'number' ? Math.max(12, Math.min(maxY, Math.round(p.floatY))) : 72,
-      floatHeight: typeof p.floatHeight === 'number'
-        ? Math.max(MIN_FLOAT_HEIGHT, Math.min(typeof window !== 'undefined' ? window.innerHeight - 108 : 760, Math.round(p.floatHeight)))
-        : DEFAULT_FLOAT_HEIGHT,
-    };
+    return { width };
   } catch {
     return fallback;
   }
@@ -155,9 +138,15 @@ export function RightPanel({
     [lyrics, currentTrack?.durationSec]
   );
 
-  const activeLyricIdx = getActiveLyricIndex(safeLyrics, currentTimeSec + lyricsOffsetSec);
+  const adjustedLyricsTime = Math.max(0, currentTimeSec + lyricsOffsetSec);
+  const activeLyricIdx = getActiveLyricIndex(safeLyrics, adjustedLyricsTime);
+  const gapInfo = useMemo(
+    () => getInstrumentalGapInfo(safeLyrics, adjustedLyricsTime),
+    [safeLyrics, adjustedLyricsTime]
+  );
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const lyricsUserScrollUntilRef = useRef(0);
 
   const [queueSubTab, setQueueSubTab] = useState<'upnext' | 'recent'>('upnext');
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
@@ -167,7 +156,6 @@ export function RightPanel({
   const [artistPhotoUrl, setArtistPhotoUrl] = useState<string | null>(null);
   const [layout, setLayout] = useState<RightPanelLayoutState>(loadPanelLayout);
   const [isResizing, setIsResizing] = useState(false);
-  const [isMoving, setIsMoving] = useState(false);
 
   useEffect(() => {
     try {
@@ -176,26 +164,6 @@ export function RightPanel({
       // Ignore storage quota issues
     }
   }, [layout]);
-
-  // Keep floating panel inside viewport on window resize
-  useEffect(() => {
-    const onResize = () => {
-      setLayout((prev) => {
-        if (!prev.floating) return prev;
-        const maxX = Math.max(12, window.innerWidth - prev.width - 12);
-        const maxY = Math.max(12, window.innerHeight - 200);
-        const maxH = Math.max(MIN_FLOAT_HEIGHT, window.innerHeight - 108);
-        return {
-          ...prev,
-          floatX: Math.min(prev.floatX, maxX),
-          floatY: Math.min(prev.floatY, maxY),
-          floatHeight: Math.min(prev.floatHeight, maxH),
-        };
-      });
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
 
   const startEdgeResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -208,86 +176,19 @@ export function RightPanel({
       const delta = startX - ev.clientX; // dragging left widens panel
       const maxW = Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, window.innerWidth - 360));
       const nextWidth = Math.max(MIN_PANEL_WIDTH, Math.min(maxW, Math.round(startWidth + delta)));
-      setLayout((prev) => ({ ...prev, width: nextWidth }));
+      setLayout({ width: nextWidth });
     };
 
     const onUp = () => {
       setIsResizing(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('blur', onUp);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-  };
-
-  const startHeaderDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!layout.floating) return;
-    if ((e.target as HTMLElement).closest('button')) return;
-    e.preventDefault();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const originX = layout.floatX;
-    const originY = layout.floatY;
-    setIsMoving(true);
-
-    const onMove = (ev: PointerEvent) => {
-      const maxX = Math.max(12, window.innerWidth - layout.width - 12);
-      const maxY = Math.max(12, window.innerHeight - 160);
-      const nextX = Math.max(12, Math.min(maxX, Math.round(originX + (ev.clientX - startX))));
-      const nextY = Math.max(12, Math.min(maxY, Math.round(originY + (ev.clientY - startY))));
-      setLayout((prev) => ({ ...prev, floatX: nextX, floatY: nextY }));
-    };
-
-    const onUp = () => {
-      setIsMoving(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  };
-
-  const startCornerResize = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startW = layout.width;
-    const startH = layout.floatHeight;
-    setIsResizing(true);
-
-    const onMove = (ev: PointerEvent) => {
-      const maxW = Math.min(480, Math.max(MIN_PANEL_WIDTH, window.innerWidth - layout.floatX - 12));
-      const maxH = Math.max(MIN_FLOAT_HEIGHT, window.innerHeight - layout.floatY - 96);
-      const nextW = Math.max(MIN_PANEL_WIDTH, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
-      const nextH = Math.max(MIN_FLOAT_HEIGHT, Math.min(maxH, Math.round(startH + (ev.clientY - startY))));
-      setLayout((prev) => ({ ...prev, width: nextW, floatHeight: nextH }));
-    };
-
-    const onUp = () => {
-      setIsResizing(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  };
-
-  const toggleFloating = () => {
-    setLayout((prev) => {
-      if (prev.floating) return { ...prev, floating: false };
-      const maxX = Math.max(12, window.innerWidth - prev.width - 24);
-      return {
-        ...prev,
-        floating: true,
-        floatX: Math.min(prev.floatX, maxX),
-        floatY: Math.max(16, Math.min(prev.floatY, 76)),
-        floatHeight: Math.min(prev.floatHeight, Math.max(MIN_FLOAT_HEIGHT, window.innerHeight - 168)),
-      };
-    });
+    window.addEventListener('blur', onUp);
   };
 
   const primaryArtistName = useMemo(() => {
@@ -354,6 +255,7 @@ export function RightPanel({
 
   useEffect(() => {
     if (tab !== 'lyrics' || !activeLineRef.current || !lyricsScrollRef.current) return;
+    if (Date.now() < lyricsUserScrollUntilRef.current) return;
     const container = lyricsScrollRef.current;
     const el = activeLineRef.current;
     const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
@@ -395,29 +297,16 @@ export function RightPanel({
     setDropTargetIdx(null);
   };
 
-  const asideStyle: React.CSSProperties = layout.floating
-    ? {
-        width: `${layout.width}px`,
-        height: `${layout.floatHeight}px`,
-        left: `${layout.floatX}px`,
-        top: `${layout.floatY}px`,
-      }
-    : {
-        width: `${layout.width}px`,
-      };
+  const asideStyle: React.CSSProperties = {
+    width: `${layout.width}px`,
+  };
 
   return (
     <aside
       style={asideStyle}
-      className={
-        layout.floating
-          ? `fixed z-40 flex flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#09090E]/96 shadow-[0_28px_80px_-16px_rgba(0,0,0,0.95)] backdrop-blur-xl ${
-              isMoving || isResizing ? 'select-none' : ''
-            }`
-          : `fixed top-0 right-0 bottom-[84px] z-40 flex shrink-0 flex-col border-l border-white/[0.07] bg-[#09090E] shadow-2xl md:relative md:top-auto md:right-auto md:bottom-auto md:z-auto md:shadow-none ${
-              isResizing ? 'select-none' : ''
-            }`
-      }
+      className={`fixed top-0 right-0 bottom-[84px] z-40 flex shrink-0 flex-col border-l border-white/[0.07] bg-[#09090E] shadow-2xl md:relative md:top-auto md:right-auto md:bottom-auto md:z-auto md:shadow-none ${
+        isResizing ? 'select-none' : ''
+      }`}
       aria-label={
         tab === 'now_playing'
           ? 'Now playing panel'
@@ -426,46 +315,42 @@ export function RightPanel({
           : 'Play queue panel'
       }
     >
-      {/* Draggable Left-Edge Resize Handle when docked */}
-      {!layout.floating && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize now playing panel"
-          aria-valuenow={layout.width}
-          aria-valuemin={MIN_PANEL_WIDTH}
-          aria-valuemax={MAX_PANEL_WIDTH}
-          tabIndex={0}
-          title="Drag to resize · Double-click to reset width"
-          onPointerDown={startEdgeResize}
-          onDoubleClick={() => setLayout((prev) => ({ ...prev, width: DEFAULT_PANEL_WIDTH }))}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowLeft') {
-              e.preventDefault();
-              setLayout((prev) => ({
-                ...prev,
-                width: Math.min(MAX_PANEL_WIDTH, prev.width + 16),
-              }));
-            } else if (e.key === 'ArrowRight') {
-              e.preventDefault();
-              setLayout((prev) => ({
-                ...prev,
-                width: Math.max(MIN_PANEL_WIDTH, prev.width - 16),
-              }));
-            }
-          }}
-          className="group absolute inset-y-0 -left-1 z-30 hidden w-2 cursor-col-resize items-center justify-center md:flex"
-        >
-          <span
-            className={`h-full w-[2px] transition-colors ${
-              isResizing
-                ? 'bg-[#D01840]'
-                : 'bg-transparent group-hover:bg-[#F06078]/65 group-focus-visible:bg-[#F06078]'
-            }`}
-            aria-hidden="true"
-          />
-        </div>
-      )}
+      {/* Draggable Left-Edge Resize Handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize now playing panel"
+        aria-valuenow={layout.width}
+        aria-valuemin={MIN_PANEL_WIDTH}
+        aria-valuemax={MAX_PANEL_WIDTH}
+        tabIndex={0}
+        title="Drag to resize · Double-click to reset width"
+        onPointerDown={startEdgeResize}
+        onDoubleClick={() => setLayout({ width: DEFAULT_PANEL_WIDTH })}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            setLayout((prev) => ({
+              width: Math.min(MAX_PANEL_WIDTH, prev.width + 16),
+            }));
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            setLayout((prev) => ({
+              width: Math.max(MIN_PANEL_WIDTH, prev.width - 16),
+            }));
+          }
+        }}
+        className="group absolute inset-y-0 -left-1 z-30 hidden w-2 cursor-col-resize items-center justify-center md:flex"
+      >
+        <span
+          className={`h-full w-[2px] transition-colors ${
+            isResizing
+              ? 'bg-[#D01840]'
+              : 'bg-transparent group-hover:bg-[#F06078]/65 group-focus-visible:bg-[#F06078]'
+          }`}
+          aria-hidden="true"
+        />
+      </div>
 
       {/* Subtle ambient glow tinted from active track artwork */}
       {currentTrack && (
@@ -478,13 +363,8 @@ export function RightPanel({
         />
       )}
 
-      {/* Clean Underline Header (doubles as drag handle when floating) */}
-      <div
-        onPointerDown={startHeaderDrag}
-        className={`relative z-10 flex h-[54px] shrink-0 items-center justify-between border-b border-white/[0.06] px-3.5 ${
-          layout.floating ? (isMoving ? 'cursor-grabbing' : 'cursor-grab') : ''
-        }`}
-      >
+      {/* Clean Underline Header */}
+      <div className="relative z-10 flex h-[54px] shrink-0 items-center justify-between border-b border-white/[0.06] px-3.5">
         <div className="flex min-w-0 shrink-0 items-center gap-3.5" role="tablist">
           <button
             type="button"
@@ -542,23 +422,6 @@ export function RightPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 pl-2">
-          <button
-            type="button"
-            onClick={toggleFloating}
-            aria-label={layout.floating ? 'Dock panel to side' : 'Float and move panel'}
-            title={layout.floating ? 'Dock back to right side' : 'Undock to move & resize freely'}
-            className={`hidden rounded-full p-1.5 transition-colors md:inline-flex ${
-              layout.floating
-                ? 'bg-[#D01840]/20 text-[#F06078] hover:bg-[#D01840]/35'
-                : 'text-[#707070] hover:bg-[#1e1e26] hover:text-[#FCFCFC]'
-            }`}
-          >
-            {layout.floating ? (
-              <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Move className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </button>
           {(tab === 'lyrics' || tab === 'now_playing') && onOpenFullscreenLyrics && currentTrack && (
             <button
               type="button"
@@ -593,12 +456,21 @@ export function RightPanel({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Playing from context label */}
-              {queueContextLabel && (
-                <p className="truncate font-display text-[13.5px] font-bold tracking-tight text-[#FCFCFC]">
-                  {queueContextLabel}
+              {/* Playing from context label with Hide Now Playing view toggle */}
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Hide Now Playing view"
+                  title="Hide Now Playing view"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#a2a2b0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                >
+                  <PanelRightClose className="h-[18px] w-[18px]" aria-hidden="true" />
+                </button>
+                <p className="min-w-0 truncate font-display text-[14.5px] font-bold tracking-tight text-[#FCFCFC]">
+                  {queueContextLabel || 'Now playing'}
                 </p>
-              )}
+              </div>
 
               {/* Large Square Cover Artwork */}
               <div className="aspect-square w-full overflow-hidden rounded-xl bg-[#111116] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.85)]">
@@ -752,11 +624,21 @@ export function RightPanel({
                 >
                   <div className="relative h-36 w-full overflow-hidden bg-[#0c0c10]">
                     {artistPhotoUrl || currentTrack.artwork.imageUrl ? (
-                      <img
+                      <ResilientCoverImg
                         src={artistPhotoUrl || currentTrack.artwork.imageUrl}
+                        fallbackSrc={artistPhotoUrl ? currentTrack.artwork.imageUrl : undefined}
                         alt={primaryArtistName}
-                        referrerPolicy="no-referrer"
+                        targetPx={544}
                         className="h-full w-full object-cover object-top"
+                        fallback={
+                          <div
+                            className="h-full w-full"
+                            style={{
+                              background: `linear-gradient(135deg, rgba(${lyricsCardRgb}, 0.45) 0%, #131318 100%)`,
+                            }}
+                            aria-hidden="true"
+                          />
+                        }
                       />
                     ) : (
                       <div
@@ -810,7 +692,16 @@ export function RightPanel({
 
       {/* Lyrics View */}
       {tab === 'lyrics' && (
-        <div ref={lyricsScrollRef} className="relative flex-1 overflow-y-auto px-5 py-5">
+        <div
+          ref={lyricsScrollRef}
+          onWheel={() => {
+            lyricsUserScrollUntilRef.current = Date.now() + 3500;
+          }}
+          onTouchMove={() => {
+            lyricsUserScrollUntilRef.current = Date.now() + 3500;
+          }}
+          className="vesper-sidebar-scroll relative flex-1 overflow-y-auto px-5 py-5"
+        >
           {!currentTrack ? (
             <p className="py-12 text-center text-[13px] text-[#707070]">
               Play a track to view synced lyrics.
@@ -887,42 +778,95 @@ export function RightPanel({
               </div>
 
               <div className="space-y-2.5 pb-20">
+                {gapInfo?.kind === 'intro' && (
+                  <button
+                    type="button"
+                    onClick={() => onSeek(gapInfo.nextTimeSec)}
+                    aria-label={`Vocals enter at ${formatTime(gapInfo.nextTimeSec)}`}
+                    className="inline-flex items-center gap-1.5 rounded-full px-1.5 py-1"
+                  >
+                    {[0, 1, 2].map((dotIdx) => {
+                      const fill = Math.min(1, Math.max(0, (gapInfo.progress - dotIdx / 3) * 3));
+                      return (
+                        <span
+                          key={dotIdx}
+                          className="block h-1.5 w-1.5 rounded-full transition-all duration-150"
+                          style={{
+                            backgroundColor: fill > 0.1 ? '#FCFCFC' : 'rgba(255,255,255,0.28)',
+                            opacity: 0.35 + fill * 0.65,
+                            transform: `scale(${0.86 + fill * 0.25})`,
+                          }}
+                          aria-hidden="true"
+                        />
+                      );
+                    })}
+                  </button>
+                )}
+
                 {safeLyrics.map((line, idx) => {
                   const isActive = idx === activeLyricIdx;
                   const isPast = activeLyricIdx !== -1 && idx < activeLyricIdx;
                   return (
-                    <button
-                      key={`${line.timeSec}-${idx}`}
-                      ref={isActive ? activeLineRef : null}
-                      type="button"
-                      onClick={() => onSeek(line.timeSec)}
-                      className={`group flex w-full items-baseline justify-between gap-2.5 rounded-md px-1.5 py-1.5 text-left transition-all duration-200 ${
-                        isActive
-                          ? 'text-[#FCFCFC]'
-                          : isPast
-                          ? 'text-[#6c6c78] hover:text-[#B8B8C0]'
-                          : 'text-[#a2a2b0] hover:text-[#FCFCFC]'
-                      }`}
-                    >
-                      <span
-                        className={`font-display leading-snug transition-all duration-200 ${
+                    <div key={`${line.timeSec}-${idx}`}>
+                      <button
+                        ref={isActive ? activeLineRef : null}
+                        type="button"
+                        onClick={() => {
+                          lyricsUserScrollUntilRef.current = 0;
+                          onSeek(line.timeSec);
+                        }}
+                        className={`group flex w-full items-baseline justify-between gap-2.5 rounded-md px-1.5 py-1.5 text-left transition-all duration-200 ${
                           isActive
-                            ? 'text-[18.5px] font-bold tracking-[-0.02em] text-[#FCFCFC]'
-                            : 'text-[14.5px] font-medium'
+                            ? 'text-[#FCFCFC]'
+                            : isPast
+                            ? 'text-[#6c6c78] hover:text-[#B8B8C0]'
+                            : 'text-[#a2a2b0] hover:text-[#FCFCFC]'
                         }`}
                       >
-                        {line.text}
-                      </span>
-                      <span
-                        className={`shrink-0 font-mono text-[10.5px] tabular-nums transition-opacity ${
-                          isActive
-                            ? 'text-[#F06078] opacity-100'
-                            : 'text-[#707070] opacity-0 group-hover:opacity-100'
-                        }`}
-                      >
-                        {formatTime(line.timeSec)}
-                      </span>
-                    </button>
+                        <span
+                          className={`font-display leading-snug transition-all duration-200 ${
+                            isActive
+                              ? 'text-[18.5px] font-bold tracking-[-0.02em] text-[#FCFCFC]'
+                              : 'text-[14.5px] font-medium'
+                          }`}
+                        >
+                          {line.text}
+                        </span>
+                        <span
+                          className={`shrink-0 font-mono text-[10.5px] tabular-nums transition-opacity ${
+                            isActive
+                              ? 'text-[#F06078] opacity-100'
+                              : 'text-[#707070] opacity-0 group-hover:opacity-100'
+                          }`}
+                        >
+                          {formatTime(line.timeSec)}
+                        </span>
+                      </button>
+                      {isActive && gapInfo?.kind === 'interlude' && (
+                        <button
+                          type="button"
+                          onClick={() => onSeek(gapInfo.nextTimeSec)}
+                          aria-label={`Vocals resume at ${formatTime(gapInfo.nextTimeSec)}`}
+                          className="mt-1 inline-flex items-center gap-1.5 rounded-full px-1.5 py-1"
+                        >
+                          {[0, 1, 2].map((dotIdx) => {
+                            const fill = Math.min(1, Math.max(0, (gapInfo.progress - dotIdx / 3) * 3));
+                            return (
+                              <span
+                                key={dotIdx}
+                                className="block h-1.5 w-1.5 rounded-full transition-all duration-150"
+                                style={{
+                                  backgroundColor: fill > 0.1 ? '#FCFCFC' : 'rgba(255,255,255,0.28)',
+                                  opacity: 0.35 + fill * 0.65,
+                                  transform: `scale(${0.86 + fill * 0.25})`,
+                                }}
+                                aria-hidden="true"
+                              />
+                            );
+                          })}
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -1202,20 +1146,6 @@ export function RightPanel({
           )}
             </div>
           )}
-        </div>
-      )}
-      {/* Bottom-right corner resize grip when floating */}
-      {layout.floating && (
-        <div
-          role="separator"
-          aria-label="Resize floating panel"
-          title="Drag to resize"
-          onPointerDown={startCornerResize}
-          className="absolute right-0 bottom-0 z-30 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 text-[#80808a] transition-colors hover:text-[#F06078]"
-        >
-          <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
-            <path d="M11 3L3 11M11 7L7 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
         </div>
       )}
     </aside>

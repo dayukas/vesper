@@ -70,7 +70,7 @@ export function PlaybackToolsPopover({
     <div
       role="dialog"
       aria-label="Playback Tools"
-      className="absolute right-0 bottom-12 z-40 w-[316px] rounded-2xl border border-[#28282C] bg-[#121216] p-4 shadow-2xl"
+      className="vesper-glass-popover absolute right-0 bottom-12 z-40 w-[316px] rounded-2xl border border-[#28282C] bg-[#121216] p-4 shadow-2xl"
     >
       <div className="flex items-center justify-between">
         <div>

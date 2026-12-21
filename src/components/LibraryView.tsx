@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Download,
@@ -31,6 +31,7 @@ import {
 } from '../utils/libraryManage';
 import { formatBytes, isTrackAvailableOffline } from '../utils/offline';
 import { OfflineLibrarySection, type FailedDownloadItem } from './OfflineLibrarySection';
+import { ResilientCoverImg } from './ResilientCoverImg';
 import { TrackTable } from './TrackTable';
 
 interface LibraryViewProps {
@@ -91,7 +92,7 @@ const SECONDARY_FILTER_LABELS: Record<string, string> = {
   imported: 'Imported',
 };
 
-export function LibraryView({
+export const LibraryView = memo(function LibraryView({
   tracks,
   recentIds = [],
   playlists,
@@ -244,14 +245,16 @@ export function LibraryView({
       youtube: 0,
       audius: 1,
       jamendo: 2,
-      openverse: 3,
-      ccmixter: 4,
-      archive: 5,
-      deezer: 6,
-      preview: 7,
-      radio: 8,
-      local: 9,
-      imported: 10,
+      hearthis: 3,
+      fma: 4,
+      openverse: 5,
+      ccmixter: 6,
+      archive: 7,
+      deezer: 8,
+      preview: 9,
+      radio: 10,
+      local: 11,
+      imported: 12,
     };
     const mult = sortDir === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
@@ -379,13 +382,16 @@ export function LibraryView({
       {/* Edge-to-Edge Atmospheric Stage Header */}
       <header className="relative -mx-5 overflow-hidden px-5 pt-7 pb-6 xl:-mx-6 xl:px-6">
         {headerBackdropUrl && (
-          <img
-            src={headerBackdropUrl}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover object-center opacity-16 blur-3xl saturate-150 transition-opacity duration-700"
-          />
+          <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-[0.16]" aria-hidden="true">
+            <ResilientCoverImg
+              src={headerBackdropUrl}
+              alt=""
+              decorative
+              priority
+              targetPx={160}
+              className="h-full w-full scale-110 object-cover object-center blur-2xl transform-gpu"
+            />
+          </div>
         )}
         <div
           className="pointer-events-none absolute inset-0"
@@ -727,4 +733,4 @@ export function LibraryView({
       )}
     </div>
   );
-}
+});

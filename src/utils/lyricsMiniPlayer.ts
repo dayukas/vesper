@@ -1,0 +1,166 @@
+export type MiniPlayerTab = 'lyrics' | 'queue';
+
+export type MiniPlayerResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+export interface MiniPlayerRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface MiniPlayerState extends MiniPlayerRect {
+  tab: MiniPlayerTab;
+}
+
+export type MiniPlayerScale = 'compact' | 'regular' | 'expanded';
+
+export const MINI_PLAYER_STORAGE_KEY = 'vesper_mini_player_state_v1';
+export const DEFAULT_MINI_WIDTH = 344;
+export const DEFAULT_MINI_HEIGHT = 540;
+export const MIN_MINI_WIDTH = 264;
+export const MAX_MINI_WIDTH = 620;
+export const MIN_MINI_HEIGHT = 300;
+export const MAX_MINI_HEIGHT = 820;
+export const MINI_VIEWPORT_MARGIN = 12;
+
+export function clampMiniPlayerRect(
+  rect: MiniPlayerRect,
+  viewportW: number,
+  viewportH: number
+): MiniPlayerRect {
+  const safeVW = Math.max(MIN_MINI_WIDTH + MINI_VIEWPORT_MARGIN * 2, Math.round(viewportW));
+  const safeVH = Math.max(MIN_MINI_HEIGHT + MINI_VIEWPORT_MARGIN * 2, Math.round(viewportH));
+
+  const maxAllowedW = Math.max(MIN_MINI_WIDTH, Math.min(MAX_MINI_WIDTH, safeVW - MINI_VIEWPORT_MARGIN * 2));
+  const maxAllowedH = Math.max(MIN_MINI_HEIGHT, Math.min(MAX_MINI_HEIGHT, safeVH - MINI_VIEWPORT_MARGIN * 2));
+
+  const width = Math.max(MIN_MINI_WIDTH, Math.min(maxAllowedW, Math.round(rect.width)));
+  const height = Math.max(MIN_MINI_HEIGHT, Math.min(maxAllowedH, Math.round(rect.height)));
+
+  const maxX = Math.max(MINI_VIEWPORT_MARGIN, safeVW - width - MINI_VIEWPORT_MARGIN);
+  const maxY = Math.max(MINI_VIEWPORT_MARGIN, safeVH - height - MINI_VIEWPORT_MARGIN);
+
+  const x = Math.max(MINI_VIEWPORT_MARGIN, Math.min(maxX, Math.round(rect.x)));
+  const y = Math.max(MINI_VIEWPORT_MARGIN, Math.min(maxY, Math.round(rect.y)));
+
+  return { x, y, width, height };
+}
+
+/**
+ * Computes a new Mini Player rectangle while resizing from any edge or corner.
+ * Anchors the opposite edge firmly so dragging West/North never jitters or drifts.
+ */
+export function computeResizedMiniPlayerRect(
+  start: MiniPlayerRect,
+  edge: MiniPlayerResizeEdge,
+  dx: number,
+  dy: number,
+  viewportW: number,
+  viewportH: number
+): MiniPlayerRect {
+  const safeVW = Math.max(MIN_MINI_WIDTH + MINI_VIEWPORT_MARGIN * 2, Math.round(viewportW));
+  const safeVH = Math.max(MIN_MINI_HEIGHT + MINI_VIEWPORT_MARGIN * 2, Math.round(viewportH));
+
+  const maxAllowedW = Math.max(MIN_MINI_WIDTH, Math.min(MAX_MINI_WIDTH, safeVW - MINI_VIEWPORT_MARGIN * 2));
+  const maxAllowedH = Math.max(MIN_MINI_HEIGHT, Math.min(MAX_MINI_HEIGHT, safeVH - MINI_VIEWPORT_MARGIN * 2));
+
+  let left = start.x;
+  let right = start.x + start.width;
+  let top = start.y;
+  let bottom = start.y + start.height;
+
+  if (edge.includes('e')) {
+    const rawW = start.width + dx;
+    const clampedW = Math.max(MIN_MINI_WIDTH, Math.min(maxAllowedW, Math.min(safeVW - MINI_VIEWPORT_MARGIN - left, rawW)));
+    right = left + clampedW;
+  }
+  if (edge.includes('w')) {
+    const rawW = start.width - dx;
+    const clampedW = Math.max(MIN_MINI_WIDTH, Math.min(maxAllowedW, Math.min(right - MINI_VIEWPORT_MARGIN, rawW)));
+    left = right - clampedW;
+  }
+  if (edge.includes('s')) {
+    const rawH = start.height + dy;
+    const clampedH = Math.max(MIN_MINI_HEIGHT, Math.min(maxAllowedH, Math.min(safeVH - MINI_VIEWPORT_MARGIN - top, rawH)));
+    bottom = top + clampedH;
+  }
+  if (edge.includes('n')) {
+    const rawH = start.height - dy;
+    const clampedH = Math.max(MIN_MINI_HEIGHT, Math.min(maxAllowedH, Math.min(bottom - MINI_VIEWPORT_MARGIN, rawH)));
+    top = bottom - clampedH;
+  }
+
+  return {
+    x: Math.round(left),
+    y: Math.round(top),
+    width: Math.round(right - left),
+    height: Math.round(bottom - top),
+  };
+}
+
+export function getMiniPlayerLyricScale(width: number, height: number): MiniPlayerScale {
+  if (width >= 420 && height >= 500) return 'expanded';
+  if (width < 305 || height < 390) return 'compact';
+  return 'regular';
+}
+
+export function getDefaultMiniPlayerState(viewportW = 1280, viewportH = 800): MiniPlayerState {
+  const height = Math.min(DEFAULT_MINI_HEIGHT, Math.max(MIN_MINI_HEIGHT, viewportH - 168));
+  const rect = clampMiniPlayerRect(
+    {
+      x: viewportW - DEFAULT_MINI_WIDTH - 24,
+      y: Math.max(72, viewportH - height - 96),
+      width: DEFAULT_MINI_WIDTH,
+      height,
+    },
+    viewportW,
+    viewportH
+  );
+  return { ...rect, tab: 'lyrics' };
+}
+
+export function loadMiniPlayerState(
+  viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280,
+  viewportH = typeof window !== 'undefined' ? window.innerHeight : 800
+): MiniPlayerState {
+  const fallback = getDefaultMiniPlayerState(viewportW, viewportH);
+  if (typeof localStorage === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(MINI_PLAYER_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<MiniPlayerState>;
+    const tab: MiniPlayerTab = parsed.tab === 'queue' ? 'queue' : 'lyrics';
+    if (
+      typeof parsed.x !== 'number' ||
+      typeof parsed.y !== 'number' ||
+      typeof parsed.width !== 'number' ||
+      typeof parsed.height !== 'number' ||
+      !Number.isFinite(parsed.x) ||
+      !Number.isFinite(parsed.y) ||
+      !Number.isFinite(parsed.width) ||
+      !Number.isFinite(parsed.height)
+    ) {
+      return { ...fallback, tab };
+    }
+    return {
+      ...clampMiniPlayerRect(
+        { x: parsed.x, y: parsed.y, width: parsed.width, height: parsed.height },
+        viewportW,
+        viewportH
+      ),
+      tab,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveMiniPlayerState(state: MiniPlayerState): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(MINI_PLAYER_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}

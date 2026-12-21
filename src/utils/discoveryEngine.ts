@@ -43,12 +43,59 @@ export interface CuratedMixCard {
   refreshKey: string;
   targetCount: number;
   excludePlayed?: boolean;
+  maxTotalPerArtist?: number;
+  preserveOrder?: boolean;
+}
+
+export type MoreLikeShelfItem =
+  | {
+      kind: 'track';
+      id: string;
+      title: string;
+      subtitle: string;
+      track: Track;
+    }
+  | {
+      kind: 'radio';
+      id: string;
+      title: string;
+      subtitle: string;
+      mix: CuratedMixCard;
+    }
+  | {
+      kind: 'mix';
+      id: string;
+      title: string;
+      eyebrow: string;
+      subtitle: string;
+      accentColor: string;
+      surfacePalette: [string, string, string];
+      mix: CuratedMixCard;
+    }
+  | {
+      kind: 'artist';
+      id: string;
+      artistName: string;
+      subtitle: string;
+    };
+
+export interface MoreLikeArtistShelf {
+  id: string;
+  artistName: string;
+  artistKey: string;
+  score: number;
+  genreHint?: string;
+  relatedArtists: string[];
+  radioMix: CuratedMixCard;
+  items: MoreLikeShelfItem[];
+  allTracks: Track[];
 }
 
 export interface CuratedHomeShelves {
   madeFor: CuratedMixCard[];
   stations: CuratedMixCard[];
   topMixes: CuratedMixCard[];
+  moreLikeArtists: MoreLikeArtistShelf[];
 }
 
 const DAILY_MIX_THEMES = [
@@ -143,6 +190,7 @@ export function enforceDiversityOrder(
     maxPerArtist?: number;
     maxTotalPerArtist?: number;
     seedKey?: string;
+    preserveOrder?: boolean;
   } = {}
 ): Track[] {
   const targetCount = options.targetCount ?? TARGET_MIX_TRACK_COUNT;
@@ -163,9 +211,9 @@ export function enforceDiversityOrder(
     unique.push(t);
   }
 
-  // Light seeded tie-break shuffle only inside the same priority tier when requested
+  // Light seeded tie-break shuffle only inside the same priority tier when requested (skip when preserveOrder is true, e.g. Release Radar)
   const pool = [...unique];
-  if (options.seedKey) {
+  if (options.seedKey && !options.preserveOrder) {
     const rand = createSeededRandom(options.seedKey);
     const jittered = pool.map((t, idx) => ({ t, score: idx + (rand() - 0.5) * 3.5 }));
     jittered.sort((a, b) => a.score - b.score);
@@ -284,6 +332,7 @@ export function mergeAndDiversifyMixTracks(
     blockedArtistKeys?: Set<string>;
     seedKey?: string;
     maxTotalPerArtist?: number;
+    preserveOrder?: boolean;
   } = {}
 ): Track[] {
   const targetCount = options.targetCount ?? TARGET_MIX_TRACK_COUNT;
@@ -310,6 +359,7 @@ export function mergeAndDiversifyMixTracks(
     maxPerArtist: 1,
     maxTotalPerArtist: options.maxTotalPerArtist ?? 6,
     seedKey: options.seedKey,
+    preserveOrder: options.preserveOrder,
   });
 }
 
@@ -610,29 +660,98 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
   const recentSet = new Set(recentIds.slice(0, 20));
   const currentYear = new Date().getFullYear();
 
+  // Track pure listening-affinity score (play counts + recency + likes + follows + playlists)
+  // Used specifically to pick 1, 2, or 3 genuine "More like [Artist]" shelves without inventing random picks.
+  const personalAffinityWeight = new Map<string, number>();
+  const recordAffinity = (rawName: string, weight: number) => {
+    const clean = rawName.trim();
+    if (!isCleanArtistName(clean)) return;
+    if (blockedArtistKeys && blockedArtistKeys.size > 0 && isArtistBlocked(clean, blockedArtistKeys)) {
+      return;
+    }
+    const key = normalizeText(clean);
+    if (!key) return;
+    if (!canonicalArtistName.has(key)) canonicalArtistName.set(key, clean);
+    personalAffinityWeight.set(key, (personalAffinityWeight.get(key) ?? 0) + weight);
+  };
+
+  followedArtists.forEach((a, i) => recordAffinity(a, 14 - Math.min(i, 6)));
+  for (const [id, count] of Object.entries(playCounts)) {
+    const tr = trackById.get(id);
+    if (!tr || count <= 0 || (useRealOnly && isDemoSeedTrack(tr))) continue;
+    getArtistCreditsForTrack(tr).forEach((name) => recordAffinity(name, Math.min(count * 4, 28)));
+  }
+  recentIds.slice(0, 20).forEach((id, idx) => {
+    const tr = trackById.get(id);
+    if (!tr || (useRealOnly && isDemoSeedTrack(tr))) return;
+    const recencyBoost = idx < 5 ? 6 : idx < 12 ? 4 : 2;
+    getArtistCreditsForTrack(tr).forEach((name) => recordAffinity(name, recencyBoost));
+  });
+  for (const id of likedTrackIds) {
+    const tr = trackById.get(id);
+    if (!tr || (useRealOnly && isDemoSeedTrack(tr))) continue;
+    getArtistCreditsForTrack(tr).forEach((name) => recordAffinity(name, 5));
+  }
+  for (const pl of playlists) {
+    if (pl.origin === 'curated') continue;
+    for (const id of pl.trackIds ?? []) {
+      const tr = trackById.get(id);
+      if (!tr || (useRealOnly && isDemoSeedTrack(tr))) continue;
+      getArtistCreditsForTrack(tr).forEach((name) => recordAffinity(name, 2));
+    }
+  }
+
   // --- 1. Made For You (8 cards: Discover Weekly + Daily Mix 01..06 + Release Radar) ---
+  // Discover Weekly mirrors Spotify's novelty-first model: exclude liked/recent/heavily played,
+  // prioritize adjacent peer artists (co-occurrence + genre neighbors) before falling back to top artists.
   const unseenDiscoveryPool = tasteRanked.filter(
     (t) => !likedSet.has(t.id) && !recentSet.has(t.id) && (playCounts[t.id] ?? 0) <= 1
   );
-  const discoverSeeds = topArtists.slice(0, 4);
-  const discoverSeedMatches = unseenDiscoveryPool.filter((t) =>
-    discoverSeeds.some((a) => matchesArtistName(t.artist, a))
+  const discoverAnchorArtists = topArtists.slice(0, 4);
+  const discoverPeerSet = new Set<string>();
+  const discoverPeerNames: string[] = [];
+  for (const anchor of discoverAnchorArtists) {
+    for (const peer of getPeersForArtist(anchor, 3, 1)) {
+      const pKey = normalizeText(peer);
+      if (!pKey || discoverPeerSet.has(pKey)) continue;
+      if (discoverAnchorArtists.some((a) => normalizeText(a) === pKey)) continue;
+      discoverPeerSet.add(pKey);
+      discoverPeerNames.push(peer);
+    }
+  }
+  const discoverSeeds =
+    discoverPeerNames.length >= 2
+      ? [...discoverPeerNames.slice(0, 3), discoverAnchorArtists[0]].filter(Boolean)
+      : discoverAnchorArtists;
+
+  const discoverPeerMatches = unseenDiscoveryPool.filter((t) =>
+    discoverPeerNames.some((p) => matchesArtistName(t.artist, p))
   );
+  const discoverAnchorMatches = unseenDiscoveryPool.filter(
+    (t) =>
+      !discoverPeerMatches.some((pm) => pm.id === t.id) &&
+      discoverAnchorArtists.some((a) => matchesArtistName(t.artist, a))
+  );
+  const discoverCandidatePool = [...discoverPeerMatches, ...discoverAnchorMatches];
   const discoverTracks = enforceDiversityOrder(
-    discoverSeedMatches.length >= 12
-      ? discoverSeedMatches
+    discoverCandidatePool.length >= 12
+      ? discoverCandidatePool
       : hasUserPersonalSignals && unseenDiscoveryPool.length >= 12
-      ? unseenDiscoveryPool
-      : discoverSeedMatches,
+      ? [...discoverCandidatePool, ...unseenDiscoveryPool]
+      : discoverCandidatePool,
     {
       targetCount: TARGET_MIX_TRACK_COUNT,
       windowSize: 4,
       maxPerArtist: 1,
-      maxTotalPerArtist: 3,
+      maxTotalPerArtist: 2,
       seedKey: `discover-${weekKey}${nonceSuffix}`,
     }
   );
-  const discoverFeatured = extractFeaturedArtists(discoverTracks, discoverSeeds.slice(0, 2), 3);
+  const discoverFeatured = extractFeaturedArtists(
+    discoverTracks,
+    discoverPeerNames.length >= 2 ? discoverPeerNames.slice(0, 2) : discoverAnchorArtists.slice(0, 2),
+    3
+  );
 
   const discoverWeekly: CuratedMixCard = {
     id: 'discover-weekly',
@@ -647,9 +766,10 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     surfaceColor: '#14090e',
     seedArtists: discoverSeeds,
     seedQueries: [
-      ...discoverSeeds.slice(0, 2).map((a) => `${a} similar artists underground`),
-      ...topGenres.slice(0, 2).map((g) => `best ${g} deep cuts`),
-      discoverSeeds[2] ? `${discoverSeeds[2]} radio mix` : 'indie hidden gems new music',
+      ...discoverAnchorArtists.slice(0, 2).map((a) => `${a} similar artists underground`),
+      ...discoverPeerNames.slice(0, 2).map((p) => `${p} deep cuts`),
+      ...topGenres.slice(0, 1).map((g) => `best ${g} deep cuts`),
+      discoverAnchorArtists[2] ? `${discoverAnchorArtists[2]} radio mix` : 'indie hidden gems new music',
     ],
     featuredArtists: discoverFeatured,
     tracks: discoverTracks,
@@ -663,6 +783,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     refreshKey: `${weekKey}${nonceSuffix}`,
     targetCount: TARGET_MIX_TRACK_COUNT,
     excludePlayed: true,
+    maxTotalPerArtist: 2,
   };
 
   // Partition taste pool into distinct mood/energy clusters for Daily Mix 01..06
@@ -686,13 +807,30 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
 
   const dailyClusterConfigs = dailyLeadArtists.map((lead, idx) => {
     const peers = getPeersForArtist(lead, 2, idx + 1);
-    const genreHint = topGenres[idx % Math.max(1, topGenres.length)];
+    const leadKey = normalizeText(lead);
+    const leadGenres = artistGenreMap.get(leadKey);
+    const genreHint =
+      (leadGenres && leadGenres.size > 0 ? Array.from(leadGenres)[0] : undefined) ??
+      topGenres[idx % Math.max(1, topGenres.length)];
+
+    // Core familiar cluster tracks (lead + co-occurrence/genre peers)
     const artistCluster = tasteRanked.filter(
       (t) =>
         matchesArtistName(t.artist, lead) ||
         peers.some((p) => matchesArtistName(t.artist, p))
     );
-    const genreSupplement = !hasUserPersonalSignals
+    const clusterIds = new Set(artistCluster.map((t) => t.id));
+
+    // Coherent same-genre supplement so Daily Mix 01–06 stay musically focused instead of dumping unrelated tracks
+    const sameGenreSupplement = genreHint
+      ? tasteRanked.filter(
+          (t) =>
+            !clusterIds.has(t.id) &&
+            normalizeText(t.genre ?? '').includes(normalizeText(genreHint))
+        )
+      : [];
+
+    const moodFallback = !hasUserPersonalSignals
       ? []
       : idx === 2
       ? energyPool
@@ -701,9 +839,18 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       : idx === 4
       ? deepCutsPool
       : idx === 5
-      ? energyPool.filter((t) => !artistCluster.some((c) => c.id === t.id))
+      ? energyPool
       : [];
-    const strictPool = [...artistCluster, ...genreSupplement];
+    const filteredMoodSupplement = moodFallback.filter(
+      (t) => !clusterIds.has(t.id) && !sameGenreSupplement.some((g) => g.id === t.id)
+    );
+
+    // Keep familiar cluster first, fill with same-genre neighbors, and only lean on mood fallback when sparse
+    const strictPool =
+      artistCluster.length >= 10
+        ? [...artistCluster, ...sameGenreSupplement.slice(0, 12)]
+        : [...artistCluster, ...sameGenreSupplement.slice(0, 18), ...filteredMoodSupplement.slice(0, 18)];
+
     const querySuffix =
       idx === 2
         ? 'hype upbeat mix'
@@ -735,7 +882,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       targetCount: TARGET_MIX_TRACK_COUNT,
       windowSize: 3,
       maxPerArtist: 1,
-      maxTotalPerArtist: 5,
+      maxTotalPerArtist: 6,
       seedKey: `daily-${theme.num}-${dateKey}${nonceSuffix}`,
     });
     const cover = pickBestCover(mixTracks, usedCovers);
@@ -767,24 +914,33 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       updatedLabel: 'Updates daily · 50 songs',
       refreshKey: `${dateKey}${nonceSuffix}`,
       targetCount: TARGET_MIX_TRACK_COUNT,
+      maxTotalPerArtist: 6,
     };
   });
 
-  // Release Radar (card #8 — newest tracks from followed/liked/top artists)
+  // Release Radar (card #8 — newest tracks from followed/liked/top artists, strict newest-first ordering)
   const releaseRadarSeeds = Array.from(
     new Set([...followedArtists.filter(isCleanArtistName), ...topArtists].slice(0, 6))
   ).slice(0, 6);
+  const followedLower = new Set(followedArtists.map((a) => normalizeText(a)));
   const releaseLeadArtist = releaseRadarSeeds[1] ?? releaseRadarSeeds[0] ?? 'The Weeknd';
   const releasePoolRaw = tasteRanked.filter((t) =>
     releaseRadarSeeds.some((a) => matchesArtistName(t.artist, a))
   );
-  const releasePoolSorted = [...releasePoolRaw].sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+  const releasePoolSorted = [...releasePoolRaw].sort((a, b) => {
+    const yearDiff = (b.year ?? 0) - (a.year ?? 0);
+    if (yearDiff !== 0) return yearDiff;
+    const aFollowed = followedLower.has(getPrimaryArtistKey(a.artist)) ? 1 : 0;
+    const bFollowed = followedLower.has(getPrimaryArtistKey(b.artist)) ? 1 : 0;
+    return bFollowed - aFollowed;
+  });
   const releaseTracks = enforceDiversityOrder(releasePoolSorted, {
     targetCount: TARGET_MIX_TRACK_COUNT,
     windowSize: 3,
     maxPerArtist: 1,
     maxTotalPerArtist: 4,
     seedKey: `release-radar-${fridayKey}${nonceSuffix}`,
+    preserveOrder: true,
   });
   const releaseCover = pickBestCover(releaseTracks, usedCovers);
   const releaseFeatured = extractFeaturedArtists(releaseTracks, releaseRadarSeeds.slice(0, 3), 3);
@@ -817,6 +973,8 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     updatedLabel: 'Updates Fridays · 50 songs',
     refreshKey: `${fridayKey}${nonceSuffix}`,
     targetCount: TARGET_MIX_TRACK_COUNT,
+    maxTotalPerArtist: 4,
+    preserveOrder: true,
   };
 
   // --- 2. Recommended Stations (up to 18 vibrant pastel radio cards with real peer trios) ---
@@ -885,6 +1043,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     return clean.charAt(0).toUpperCase() + clean.slice(1) + ' Mix';
   };
 
+  const top0Peers = getPeersForArtist(topArtists[0], 3, 0);
   const topMixSpecs = [
     {
       id: 'top-hype',
@@ -921,9 +1080,9 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       pool: tasteRanked.filter(
         (t) =>
           matchesArtistName(t.artist, topArtists[0]) ||
-          getPeersForArtist(topArtists[0], 3, 0).some((p) => matchesArtistName(t.artist, p))
+          top0Peers.some((p) => matchesArtistName(t.artist, p))
       ),
-      seeds: [topArtists[0], ...getPeersForArtist(topArtists[0], 2, 0)].filter(Boolean),
+      seeds: [topArtists[0], ...top0Peers.slice(0, 2)].filter(Boolean),
       queries: [`${topArtists[0]} best songs`, `${topArtists[0]} similar artists`, topArtists[1] ? `${topArtists[1]} mix` : 'pop hits'],
     },
     {
@@ -988,6 +1147,276 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       updatedLabel: 'Updates daily · 50 songs',
       refreshKey: `${dateKey}${nonceSuffix}`,
       targetCount: TARGET_MIX_TRACK_COUNT,
+      maxTotalPerArtist: 5,
+    };
+  });
+
+  // --- 4. Dynamic "More like [Artist]" shelves (1, 2, or 3 based on strongest real listening affinity) ---
+  // Shows 0 when a user has no real listening history yet (no random filler).
+  const rankedAffinityEntries = Array.from(personalAffinityWeight.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([key, score]) => ({
+      key,
+      name: canonicalArtistName.get(key) ?? '',
+      score,
+    }))
+    .filter((entry) => Boolean(entry.name) && entry.score >= 4);
+
+  const selectedMoreLike: typeof rankedAffinityEntries = [];
+  if (rankedAffinityEntries.length >= 1) {
+    const topScore = rankedAffinityEntries[0].score;
+    selectedMoreLike.push(rankedAffinityEntries[0]);
+    if (
+      rankedAffinityEntries.length >= 2 &&
+      rankedAffinityEntries[1].score >= Math.max(8, topScore * 0.25)
+    ) {
+      selectedMoreLike.push(rankedAffinityEntries[1]);
+    }
+    if (
+      rankedAffinityEntries.length >= 3 &&
+      rankedAffinityEntries[2].score >= Math.max(8, topScore * 0.18)
+    ) {
+      selectedMoreLike.push(rankedAffinityEntries[2]);
+    }
+  }
+
+  const MORE_LIKE_ACCENTS: Array<{ accent: string; palette: [string, string, string] }> = [
+    { accent: '#d01840', palette: ['#16060b', '#6d1229', '#d01840'] },
+    { accent: '#f06078', palette: ['#17080e', '#651e34', '#f06078'] },
+    { accent: '#e86852', palette: ['#1a0907', '#6c2217', '#e86852'] },
+  ];
+
+  const moreLikeArtists: MoreLikeArtistShelf[] = selectedMoreLike.map((entry, idx) => {
+    const artistName = entry.name;
+    const artistKey = entry.key;
+    const slug = artistKey.replace(/[^a-z0-9]+/g, '-') || String(idx);
+    const matchingStation = stations.find((s) => normalizeText(s.title) === artistKey);
+    const peers = matchingStation
+      ? matchingStation.featuredArtists.filter((p) => normalizeText(p) !== artistKey).slice(0, 5)
+      : getPeersForArtist(artistName, 5, idx + 2);
+    const myGenres = artistGenreMap.get(artistKey);
+    const rawGenre =
+      myGenres && myGenres.size > 0
+        ? Array.from(myGenres)[0]
+        : topGenres[idx % Math.max(1, topGenres.length)];
+    const prettyGenre = rawGenre
+      ? rawGenre
+          .split(/\s+/)
+          .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
+          .join(' ')
+      : undefined;
+
+    const peerTracks = tasteRanked.filter(
+      (t) =>
+        !matchesArtistName(t.artist, artistName) &&
+        peers.some((p) => matchesArtistName(t.artist, p))
+    );
+    const genreTracks =
+      rawGenre && peerTracks.length < 8
+        ? tasteRanked.filter(
+            (t) =>
+              !matchesArtistName(t.artist, artistName) &&
+              !peerTracks.some((pt) => pt.id === t.id) &&
+              normalizeText(t.genre ?? '').includes(normalizeText(rawGenre))
+          )
+        : [];
+    const selfTracks = tasteRanked.filter((t) => matchesArtistName(t.artist, artistName));
+
+    const combinedPool = enforceDiversityOrder([...peerTracks, ...genreTracks, ...selfTracks], {
+      targetCount: TARGET_MIX_TRACK_COUNT,
+      windowSize: 2,
+      maxPerArtist: 1,
+      maxTotalPerArtist: 5,
+      seedKey: `more-like-${slug}-${dateKey}${nonceSuffix}`,
+    });
+
+    const accentTheme = MORE_LIKE_ACCENTS[idx % MORE_LIKE_ACCENTS.length];
+    const stationTheme = STATION_THEMES[idx % STATION_THEMES.length];
+
+    const radioMix: CuratedMixCard = matchingStation ?? {
+      id: `station-${slug}`,
+      shelf: 'stations',
+      kind: 'radio-station',
+      title: artistName,
+      badgeLabel: 'RADIO',
+      subtitle: buildMixSubtitle(peers.slice(0, 3), 'with'),
+      description: `Non-stop radio station inspired by ${artistName}, featuring similar artists and sounds.`,
+      accentColor: stationTheme.bg,
+      accentTextColor: stationTheme.ink,
+      surfaceColor: stationTheme.bg,
+      seedArtists: [artistName, ...peers.slice(0, 2)],
+      seedQueries: [
+        `${artistName} radio mix`,
+        `${artistName} similar artists`,
+        ...peers.slice(0, 2).map((p) => `${p} best tracks`),
+      ],
+      featuredArtists: peers.slice(0, 3),
+      tracks: combinedPool,
+      coverUrl:
+        selfTracks.find((t) => t.artwork?.imageUrl && !isVideoThumbnailUrl(t.artwork.imageUrl))
+          ?.artwork.imageUrl ??
+        combinedPool.find((t) => t.artwork?.imageUrl && !isVideoThumbnailUrl(t.artwork.imageUrl))
+          ?.artwork.imageUrl,
+      artwork: {
+        imageUrl: selfTracks.find((t) => t.artwork?.imageUrl)?.artwork.imageUrl,
+        palette: stationTheme.palette,
+        motif: 'rings',
+        monogram: artistName.slice(0, 2).toUpperCase(),
+      },
+      updatedLabel: 'Non-stop station · 50 songs',
+      refreshKey: `${dateKey}${nonceSuffix}`,
+      targetCount: TARGET_MIX_TRACK_COUNT,
+      maxTotalPerArtist: 6,
+    };
+
+    const freshFindsMix: CuratedMixCard = {
+      id: `more-like-fresh-${slug}`,
+      shelf: 'top-mixes',
+      kind: 'top-mix',
+      title: prettyGenre ? `${prettyGenre} Finds` : `${artistName} Scene`,
+      badgeLabel: 'Fresh Finds',
+      subtitle: buildMixSubtitle(peers.slice(0, 3), 'artists'),
+      description: `Fresh picks and underrated releases orbiting ${artistName}${prettyGenre ? ` in ${prettyGenre}` : ''}.`,
+      accentColor: accentTheme.accent,
+      accentTextColor: '#fcfcfc',
+      surfaceColor: '#14141b',
+      seedArtists: [artistName, ...peers.slice(0, 2)],
+      seedQueries: [
+        prettyGenre ? `fresh ${prettyGenre} ${currentYear}` : `${artistName} underground mix`,
+        `${artistName} similar songs`,
+        peers[0] ? `${peers[0]} mix` : `${artistName} type vibe`,
+      ],
+      featuredArtists: peers.slice(0, 3),
+      tracks: combinedPool,
+      coverUrl: combinedPool.find((t) => t.artwork?.imageUrl && !isVideoThumbnailUrl(t.artwork.imageUrl))
+        ?.artwork.imageUrl,
+      artwork: {
+        imageUrl: combinedPool.find((t) => t.artwork?.imageUrl)?.artwork.imageUrl,
+        palette: accentTheme.palette,
+        motif: 'prism',
+        monogram: (prettyGenre ?? artistName).slice(0, 2).toUpperCase(),
+      },
+      updatedLabel: 'Updates daily · 50 songs',
+      refreshKey: `${dateKey}${nonceSuffix}`,
+      targetCount: TARGET_MIX_TRACK_COUNT,
+      maxTotalPerArtist: 5,
+    };
+
+    const nextWaveMix: CuratedMixCard = {
+      id: `more-like-wave-${slug}`,
+      shelf: 'top-mixes',
+      kind: 'top-mix',
+      title: prettyGenre ? `${prettyGenre} Next` : 'Next Wave',
+      badgeLabel: 'Curated Mix',
+      subtitle: peers.length >= 2 ? `With ${peers.slice(0, 3).join(', ')} and more` : `Sounds close to ${artistName}`,
+      description: `Rising artists and deep cuts listeners of ${artistName} also spin.`,
+      accentColor: '#f07c66',
+      accentTextColor: '#fcfcfc',
+      surfaceColor: '#181014',
+      seedArtists: [...peers.slice(0, 3), artistName].filter(Boolean),
+      seedQueries: [
+        peers[0] ? `${peers[0]} similar artists` : `${artistName} hidden gems`,
+        prettyGenre ? `rising ${prettyGenre} artists ${currentYear}` : `${artistName} playlist`,
+      ],
+      featuredArtists: peers.slice(0, 3),
+      tracks: enforceDiversityOrder([...genreTracks, ...peerTracks], {
+        targetCount: TARGET_MIX_TRACK_COUNT,
+        windowSize: 3,
+        maxPerArtist: 1,
+        maxTotalPerArtist: 4,
+        seedKey: `more-like-wave-${slug}-${dateKey}${nonceSuffix}`,
+      }),
+      coverUrl: combinedPool[1]?.artwork?.imageUrl ?? combinedPool[0]?.artwork?.imageUrl,
+      artwork: {
+        imageUrl: combinedPool[1]?.artwork?.imageUrl,
+        palette: ['#180b0e', '#5a1e2e', '#f07c66'],
+        motif: 'horizon',
+        monogram: 'NW',
+      },
+      updatedLabel: 'Updates daily · 50 songs',
+      refreshKey: `${dateKey}${nonceSuffix}`,
+      targetCount: TARGET_MIX_TRACK_COUNT,
+      maxTotalPerArtist: 4,
+    };
+
+    // Compose Spotify-inspired mixed row: Track -> Editorial Mix -> Track -> Radio -> Next Wave -> Artist(s) -> more tracks
+    const trackCandidates = [...peerTracks, ...genreTracks].filter(
+      (t, i, arr) => arr.findIndex((x) => getCoreTrackKey(x) === getCoreTrackKey(t)) === i
+    );
+    const items: MoreLikeShelfItem[] = [];
+    if (trackCandidates[0]) {
+      items.push({
+        kind: 'track',
+        id: `ml-${slug}-t0-${trackCandidates[0].id}`,
+        title: trackCandidates[0].title,
+        subtitle: formatDisplayArtist(trackCandidates[0].artist),
+        track: trackCandidates[0],
+      });
+    }
+    items.push({
+      kind: 'mix',
+      id: freshFindsMix.id,
+      title: freshFindsMix.title,
+      eyebrow: 'Fresh Finds',
+      subtitle: freshFindsMix.subtitle,
+      accentColor: accentTheme.accent,
+      surfacePalette: accentTheme.palette,
+      mix: freshFindsMix,
+    });
+    if (trackCandidates[1]) {
+      items.push({
+        kind: 'track',
+        id: `ml-${slug}-t1-${trackCandidates[1].id}`,
+        title: trackCandidates[1].title,
+        subtitle: formatDisplayArtist(trackCandidates[1].artist),
+        track: trackCandidates[1],
+      });
+    }
+    items.push({
+      kind: 'radio',
+      id: `ml-${slug}-radio`,
+      title: `${artistName} Radio`,
+      subtitle: radioMix.subtitle,
+      mix: radioMix,
+    });
+    items.push({
+      kind: 'mix',
+      id: nextWaveMix.id,
+      title: nextWaveMix.title,
+      eyebrow: 'Up Next',
+      subtitle: nextWaveMix.subtitle,
+      accentColor: '#f07c66',
+      surfacePalette: ['#180b0e', '#5a1e2e', '#f07c66'],
+      mix: nextWaveMix,
+    });
+    peers.slice(0, 2).forEach((peerName, pIdx) => {
+      items.push({
+        kind: 'artist',
+        id: `ml-${slug}-artist-${pIdx}-${normalizeText(peerName)}`,
+        artistName: peerName,
+        subtitle: 'Artist',
+      });
+    });
+    trackCandidates.slice(2, 5).forEach((tr, tIdx) => {
+      items.push({
+        kind: 'track',
+        id: `ml-${slug}-tx-${tIdx}-${tr.id}`,
+        title: tr.title,
+        subtitle: formatDisplayArtist(tr.artist),
+        track: tr,
+      });
+    });
+
+    return {
+      id: `more-like-${slug}`,
+      artistName,
+      artistKey,
+      score: entry.score,
+      genreHint: prettyGenre,
+      relatedArtists: peers,
+      radioMix,
+      items,
+      allTracks: combinedPool,
     };
   });
 
@@ -995,5 +1424,6 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     madeFor: [discoverWeekly, ...dailyMixes, releaseRadar],
     stations,
     topMixes,
+    moreLikeArtists,
   };
 }

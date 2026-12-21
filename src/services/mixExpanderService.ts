@@ -29,6 +29,7 @@ interface StationRelatedEntry {
   updatedAt: number;
   relatedArtists: string[];
   portraitUpdates: Record<string, string>;
+  relatedTracks?: Track[];
 }
 
 type StationRelatedCacheMap = Record<string, StationRelatedEntry>;
@@ -36,6 +37,7 @@ type StationRelatedCacheMap = Record<string, StationRelatedEntry>;
 export interface RelatedArtistsPreview {
   relatedArtists: string[];
   portraitUpdates: Record<string, string>;
+  relatedTracks?: Track[];
 }
 
 function loadMixCache(): MixCacheMap {
@@ -103,6 +105,7 @@ export function getCachedStationRelated(artist: string): RelatedArtistsPreview |
   return {
     relatedArtists: entry.relatedArtists,
     portraitUpdates: entry.portraitUpdates ?? {},
+    relatedTracks: entry.relatedTracks ?? [],
   };
 }
 
@@ -140,19 +143,25 @@ export async function fetchRelatedArtistsPreview(
       if (relatedArtists.length >= 5) break;
     }
 
+    const relatedTracks = res.tracks
+      .filter((t) => t && t.playable && !matchesArtistName(t.artist, clean) && t.source !== 'jamendo')
+      .slice(0, 6)
+      .map((t) => ({ ...t, blobUrl: undefined }));
+
     if (relatedArtists.length > 0 && !signal?.aborted) {
       const cache = loadStationRelatedCache();
       cache[key] = {
         updatedAt: Date.now(),
         relatedArtists,
         portraitUpdates,
+        relatedTracks,
       };
       saveStationRelatedCache(cache);
     }
 
-    return { relatedArtists, portraitUpdates };
+    return { relatedArtists, portraitUpdates, relatedTracks };
   } catch {
-    return { relatedArtists: [], portraitUpdates: {} };
+    return { relatedArtists: [], portraitUpdates: {}, relatedTracks: [] };
   }
 }
 
@@ -227,6 +236,8 @@ export async function expandMixToTarget(
         blockedTrackIds: options.blockedTrackIds,
         blockedArtistKeys: options.blockedArtistKeys,
         seedKey: `${mix.id}-${mix.refreshKey}`,
+        maxTotalPerArtist: mix.maxTotalPerArtist,
+        preserveOrder: mix.preserveOrder,
       });
       onProgress?.(sanitized, cached.relatedArtists);
       return { tracks: sanitized, relatedArtists: cached.relatedArtists, fromCache: true };
@@ -245,6 +256,8 @@ export async function expandMixToTarget(
           blockedTrackIds: options.blockedTrackIds,
           blockedArtistKeys: options.blockedArtistKeys,
           seedKey: `${mix.id}-${mix.refreshKey}`,
+          maxTotalPerArtist: mix.maxTotalPerArtist,
+          preserveOrder: mix.preserveOrder,
         }
       );
 
@@ -276,6 +289,8 @@ export async function expandMixToTarget(
       blockedTrackIds: options.blockedTrackIds,
       blockedArtistKeys: options.blockedArtistKeys,
       seedKey: `${mix.id}-${mix.refreshKey}`,
+      maxTotalPerArtist: mix.maxTotalPerArtist,
+      preserveOrder: mix.preserveOrder,
     });
     onProgress?.(collected, Array.from(relatedSet).slice(0, 6));
   };
@@ -345,6 +360,8 @@ export async function expandMixToTarget(
         blockedTrackIds: options.blockedTrackIds,
         blockedArtistKeys: options.blockedArtistKeys,
         seedKey: `${mix.id}-${mix.refreshKey}-rel`,
+        maxTotalPerArtist: mix.maxTotalPerArtist,
+        preserveOrder: mix.preserveOrder,
       });
     }
   }

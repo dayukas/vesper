@@ -28,6 +28,7 @@ import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
 import { findDuplicateTrackIndices } from '../utils/playbackTools';
 import { formatLastSyncedLabel } from '../utils/playlistSync';
 import { Artwork } from './Artwork';
+import { ResilientCoverImg } from './ResilientCoverImg';
 import { TrackTable } from './TrackTable';
 
 interface PlaylistViewProps {
@@ -262,13 +263,20 @@ export function PlaylistView({
               {[0, 1, 2, 3].map((slot) => {
                 const url = collageUrls[slot % collageUrls.length];
                 return (
-                  <img
+                  <ResilientCoverImg
                     key={`collage-${slot}`}
                     src={url}
                     alt=""
-                    loading="eager"
+                    decorative
+                    priority
+                    targetPx={280}
                     className="h-full w-full object-cover"
-                    referrerPolicy="no-referrer"
+                    fallback={
+                      <div
+                        className="h-full w-full bg-gradient-to-br from-[#231420] to-[#101016]"
+                        aria-hidden="true"
+                      />
+                    }
                   />
                 );
               })}

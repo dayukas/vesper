@@ -17,6 +17,7 @@ import type { UnifiedSearchSnapshot } from '../services/unifiedSearchService';
 import { formatDisplayTitle, formatTime } from '../utils/formatters';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
+import { ResilientCoverImg } from './ResilientCoverImg';
 import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
 
@@ -71,22 +72,23 @@ function ArtistAvatar({
   sizeClass: string;
   iconClass: string;
 }) {
-  const [broken, setBroken] = useState(false);
-  const showImage = Boolean(src) && !broken;
+  const fallbackIcon = (
+    <div className="flex h-full w-full items-center justify-center text-[#F06078]">
+      <User className={iconClass} aria-hidden="true" />
+    </div>
+  );
   return (
     <div className={`${sizeClass} overflow-hidden rounded-full bg-[#1a1318] shadow-lg`}>
-      {showImage ? (
-        <img
+      {src ? (
+        <ResilientCoverImg
           src={src}
           alt={alt}
-          className="h-full w-full object-cover"
-          loading="lazy"
-          onError={() => setBroken(true)}
+          targetPx={280}
+          className="h-full w-full object-cover object-top"
+          fallback={fallbackIcon}
         />
       ) : (
-        <div className="flex h-full w-full items-center justify-center text-[#F06078]">
-          <User className={iconClass} aria-hidden="true" />
-        </div>
+        fallbackIcon
       )}
     </div>
   );

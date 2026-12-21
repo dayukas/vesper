@@ -4,12 +4,12 @@ import {
   Download,
   HardDriveDownload,
   Heart,
-  Infinity as InfinityIcon,
   ListMusic,
   Loader2,
   Maximize2,
   Mic2,
   Pause,
+  PictureInPicture2,
   Play,
   Repeat,
   Repeat1,
@@ -18,11 +18,8 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  SquarePlay,
   Timer,
   Trash2,
-  Video,
-  VideoOff,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -48,7 +45,6 @@ interface PlayerBarProps {
   volume: number;
   muted: boolean;
   smartShuffle: boolean;
-  autoplay?: boolean;
   repeatMode: RepeatMode;
   isLiked: boolean;
   rightPanelOpen: boolean;
@@ -61,7 +57,6 @@ interface PlayerBarProps {
   onVolumeChange: (vol: number) => void;
   onToggleMute: () => void;
   onToggleSmartShuffle: () => void;
-  onToggleAutoplay?: () => void;
   onCycleRepeat: () => void;
   onToggleLike: () => void;
   onToggleRightPanel: (tab: RightPanelTab) => void;
@@ -69,8 +64,8 @@ interface PlayerBarProps {
   onOpenFullscreenLyrics?: () => void;
   onOpenArtist?: (artistName: string) => void;
   onShareTrack?: (track: Track) => void;
-  videoMiniPlayerOpen?: boolean;
-  onToggleVideoMiniPlayer?: () => void;
+  miniPlayerOpen?: boolean;
+  onToggleMiniPlayer?: () => void;
   sleepMode?: SleepTimerMode;
   sleepRemainingSec?: number | null;
   playbackRate?: number;
@@ -101,7 +96,6 @@ export function PlayerBar({
   volume,
   muted,
   smartShuffle,
-  autoplay = true,
   repeatMode,
   isLiked,
   rightPanelOpen,
@@ -114,7 +108,6 @@ export function PlayerBar({
   onVolumeChange,
   onToggleMute,
   onToggleSmartShuffle,
-  onToggleAutoplay,
   onCycleRepeat,
   onToggleLike,
   onToggleRightPanel,
@@ -122,8 +115,8 @@ export function PlayerBar({
   onOpenFullscreenLyrics,
   onOpenArtist,
   onShareTrack,
-  videoMiniPlayerOpen = false,
-  onToggleVideoMiniPlayer,
+  miniPlayerOpen = false,
+  onToggleMiniPlayer,
   sleepMode = 'off',
   sleepRemainingSec = null,
   playbackRate = 1,
@@ -148,7 +141,12 @@ export function PlayerBar({
   const [eqOpen, setEqOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [scrubHover, setScrubHover] = useState<{ pct: number; sec: number } | null>(null);
+  const [volumeHover, setVolumeHover] = useState(false);
   const popoversRef = useRef<HTMLDivElement>(null);
+
+  const eqActive =
+    eq.enabled && (Math.abs(eq.bassDb) > 0.05 || Math.abs(eq.midDb) > 0.05 || Math.abs(eq.trebleDb) > 0.05);
 
   useEffect(() => {
     if (!eqOpen && !toolsOpen && !downloadMenuOpen) return;
@@ -224,8 +222,11 @@ export function PlayerBar({
           aria-hidden="true"
         >
           <div
-            className="h-full bg-gradient-to-r from-[#D01840] to-[#F06078] transition-[width] duration-150"
-            style={{ width: `${progressPct}%` }}
+            className="h-full transition-[width] duration-150"
+            style={{
+              width: `${progressPct}%`,
+              background: 'linear-gradient(90deg, var(--vesper-accent-deep), var(--vesper-accent))',
+            }}
           />
         </div>
       )}
@@ -381,9 +382,12 @@ export function PlayerBar({
             onClick={onTogglePlay}
             disabled={!currentTrack}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className={`flex h-9 w-9 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 md:h-10 md:w-10 ${
-              isPlaying ? 'shadow-[0_0_20px_rgba(240,96,120,0.45)]' : ''
-            }`}
+            className={`flex h-9 w-9 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 md:h-10 md:w-10`}
+            style={
+              isPlaying
+                ? { boxShadow: '0 0 20px rgba(var(--vesper-accent-rgb), 0.45)' }
+                : undefined
+            }
           >
             {isPlaying ? (
               <Pause className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
@@ -426,12 +430,35 @@ export function PlayerBar({
           <span className="w-10 text-right font-mono text-[11px] text-[#707070] tabular-nums">
             {isLive ? 'LIVE' : formatTime(currentTimeSec)}
           </span>
-          <div className="group/range relative flex h-4 flex-1 items-center">
-            <div className="relative h-1 w-full overflow-hidden rounded-full bg-[#242428]">
+          <div
+            className="group/range relative flex h-4 flex-1 items-center"
+            onPointerMove={(e) => {
+              if (isLive || durationSec <= 0) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              setScrubHover({ pct: pct * 100, sec: pct * durationSec });
+            }}
+            onPointerLeave={() => setScrubHover(null)}
+          >
+            {scrubHover && !isLive && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-7 z-20 -translate-x-1/2 rounded-md border border-white/[0.12] bg-[#141419]/95 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#FCFCFC] shadow-lg backdrop-blur-md tabular-nums"
+                style={{ left: `${Math.min(96, Math.max(4, scrubHover.pct))}%` }}
+              >
+                {formatTime(scrubHover.sec)}
+              </span>
+            )}
+            <div className="relative h-1 w-full overflow-hidden rounded-full bg-[#242428] transition-[height] duration-150 group-hover/range:h-[5px]">
               {loopAPct !== null && loopBPct !== null && loopBPct > loopAPct && (
                 <div
-                  className="pointer-events-none absolute top-0 bottom-0 bg-[#F06078]/35"
-                  style={{ left: `${loopAPct}%`, width: `${loopBPct - loopAPct}%` }}
+                  className="pointer-events-none absolute top-0 bottom-0 opacity-35"
+                  style={{
+                    left: `${loopAPct}%`,
+                    width: `${loopBPct - loopAPct}%`,
+                    backgroundColor: 'var(--vesper-accent)',
+                  }}
                   aria-hidden="true"
                 />
               )}
@@ -440,8 +467,8 @@ export function PlayerBar({
                 style={{
                   width: `${progressPct}%`,
                   background: isLive
-                    ? 'linear-gradient(90deg, #D01840, #F85038)'
-                    : 'linear-gradient(90deg, #D01840, #F06078)',
+                    ? 'linear-gradient(90deg, var(--vesper-accent-deep), #F85038)'
+                    : 'linear-gradient(90deg, var(--vesper-accent-deep), var(--vesper-accent))',
                 }}
               />
             </div>
@@ -482,277 +509,290 @@ export function PlayerBar({
         </div>
       </div>
 
-      {/* Right: Autoplay, Video Toggle, Lyrics, Queue, EQ, Volume */}
-      <div className="relative flex shrink-0 items-center justify-end gap-0.5 md:gap-1.5">
-        {onToggleAutoplay && (
+      {/* Right: Clean grouped controls — View panels | Tools & EQ | Volume */}
+      <div className="relative flex shrink-0 items-center justify-end gap-0.5 md:gap-1">
+        {/* Group 1: View Panels & Mini Player */}
+        <div className="flex items-center gap-0.5" role="group" aria-label="Player panels">
           <button
             type="button"
-            onClick={onToggleAutoplay}
-            aria-pressed={autoplay}
-            aria-label={autoplay ? 'Disable infinite autoplay' : 'Enable infinite autoplay'}
-            title={autoplay ? 'Infinite Autoplay On (plays similar tracks when queue ends)' : 'Infinite Autoplay Off'}
-            className={`relative hidden rounded-full p-2 transition-colors md:inline-flex ${
-              autoplay
-                ? 'text-[#F06078] hover:bg-white/[0.07]'
-                : 'text-[#848492] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+            onClick={() => onToggleRightPanel('lyrics')}
+            aria-label="Show lyrics"
+            aria-pressed={rightPanelOpen && rightPanelTab === 'lyrics'}
+            title="Lyrics"
+            className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+              rightPanelOpen && rightPanelTab === 'lyrics'
+                ? 'text-[#F06078] hover:bg-white/[0.06]'
+                : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
             }`}
           >
-            <InfinityIcon className="h-4 w-4" aria-hidden="true" />
-          </button>
-        )}
-
-        {currentTrack?.source === 'youtube' && currentTrack.youtubeVideoId && onToggleVideoMiniPlayer && (
-          <button
-            type="button"
-            onClick={onToggleVideoMiniPlayer}
-            aria-pressed={videoMiniPlayerOpen}
-            aria-label={
-              videoMiniPlayerOpen
-                ? 'Hide video mini-player and keep playing audio'
-                : 'Show YouTube video mini-player'
-            }
-            title={
-              videoMiniPlayerOpen
-                ? 'Hide video (audio keeps playing)'
-                : 'Show video mini-player'
-            }
-            className={`hidden rounded-full p-2 transition-colors sm:inline-flex ${
-              videoMiniPlayerOpen
-                ? 'bg-[#242428] text-[#F06078]'
-                : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
-            }`}
-          >
-            {videoMiniPlayerOpen ? (
-              <Video className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <VideoOff className="h-4 w-4" aria-hidden="true" />
+            <Mic2 className="h-[17px] w-[17px]" aria-hidden="true" />
+            {rightPanelOpen && rightPanelTab === 'lyrics' && (
+              <span
+                aria-hidden="true"
+                className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[#F06078]"
+              />
             )}
           </button>
-        )}
 
-        <button
-          type="button"
-          onClick={() => onToggleRightPanel('now_playing')}
-          aria-label="Show now playing view"
-          title="Now playing view"
-          className={`hidden rounded-full p-2 transition-colors md:inline-flex ${
-            rightPanelOpen && rightPanelTab === 'now_playing'
-              ? 'bg-[#242428] text-[#F06078]'
-              : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
-          }`}
-        >
-          <SquarePlay className="h-4 w-4" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onToggleRightPanel('lyrics')}
-          aria-label="Show lyrics"
-          title="Synced lyrics"
-          className={`rounded-full p-2 transition-colors ${
-            rightPanelOpen && rightPanelTab === 'lyrics'
-              ? 'bg-[#242428] text-[#F06078]'
-              : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
-          }`}
-        >
-          <Mic2 className="h-4 w-4" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onToggleRightPanel('queue')}
-          aria-label="Show queue"
-          title="Play queue"
-          className={`rounded-full p-2 transition-colors ${
-            rightPanelOpen && rightPanelTab === 'queue'
-              ? 'bg-[#242428] text-[#F06078]'
-              : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
-          }`}
-        >
-          <ListMusic className="h-4 w-4" aria-hidden="true" />
-        </button>
-
-        <div ref={popoversRef} className="hidden items-center gap-1.5 md:flex">
-        {onSetSleepMinutes &&
-          onSetSleepEndOfTrack &&
-          onSetPlaybackRate &&
-          onSetLoopA &&
-          onSetLoopB &&
-          onClearLoop &&
-          onSetShuffleMode &&
-          onBlockCurrentTrack && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setToolsOpen((o) => !o);
-                  setEqOpen(false);
-                }}
-                aria-expanded={toolsOpen}
-                aria-label="Open playback tools"
-                title={toolsTooltip}
-                className={`relative rounded-full p-2 transition-colors ${
-                  toolsOpen || toolsActive
-                    ? 'bg-white/[0.09] text-[#F06078]'
-                    : 'text-[#9e9eac] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
-                }`}
-              >
-                <Timer className="h-4 w-4" aria-hidden="true" />
-              </button>
-              {toolsOpen && (
-                <PlaybackToolsPopover
-                  currentTrack={currentTrack}
-                  currentTimeSec={currentTimeSec}
-                  durationSec={durationSec}
-                  sleepMode={sleepMode}
-                  sleepRemainingSec={sleepRemainingSec}
-                  playbackRate={playbackRate}
-                  loopA={loopA}
-                  loopB={loopB}
-                  shuffleMode={shuffleMode}
-                  onSetSleepMinutes={onSetSleepMinutes}
-                  onSetSleepEndOfTrack={onSetSleepEndOfTrack}
-                  onSetPlaybackRate={onSetPlaybackRate}
-                  onSetLoopA={onSetLoopA}
-                  onSetLoopB={onSetLoopB}
-                  onClearLoop={onClearLoop}
-                  onSetShuffleMode={onSetShuffleMode}
-                  onBlockCurrentTrack={onBlockCurrentTrack}
-                  onBlockCurrentArtist={onBlockCurrentArtist}
-                  onMoreLikeThis={onMoreLikeThis}
-                  onClose={() => setToolsOpen(false)}
-                />
-              )}
-            </div>
-          )}
-
-        <div className="relative">
           <button
             type="button"
-            onClick={() => {
-              setEqOpen((o) => !o);
-              setToolsOpen(false);
-              setDownloadMenuOpen(false);
-            }}
-            aria-expanded={eqOpen}
-            aria-label="Open equalizer"
-            title="Equalizer"
-            className={`rounded-full p-2 transition-colors ${
-              eqOpen
-                ? 'bg-[#242428] text-[#F06078]'
-                : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+            onClick={() => onToggleRightPanel('queue')}
+            aria-label="Show queue"
+            aria-pressed={rightPanelOpen && rightPanelTab === 'queue'}
+            title="Queue"
+            className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+              rightPanelOpen && rightPanelTab === 'queue'
+                ? 'text-[#F06078] hover:bg-white/[0.06]'
+                : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
             }`}
           >
-            <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+            <ListMusic className="h-[17px] w-[17px]" aria-hidden="true" />
+            {rightPanelOpen && rightPanelTab === 'queue' && (
+              <span
+                aria-hidden="true"
+                className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[#F06078]"
+              />
+            )}
           </button>
-          {eqOpen && (
-            <EqualizerPopover
-              eq={eq}
-              onChange={onEqChange}
-              onClose={() => setEqOpen(false)}
-            />
+
+          {onToggleMiniPlayer && (
+            <button
+              type="button"
+              onClick={onToggleMiniPlayer}
+              aria-label={miniPlayerOpen ? 'Close mini player' : 'Open mini player'}
+              aria-pressed={miniPlayerOpen}
+              title={miniPlayerOpen ? 'Close mini player' : 'Open mini player (lyrics & queue)'}
+              className={`relative hidden h-8 w-8 items-center justify-center rounded-full transition-colors sm:inline-flex ${
+                miniPlayerOpen
+                  ? 'text-[#F06078] hover:bg-white/[0.06]'
+                  : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <PictureInPicture2 className="h-[17px] w-[17px]" aria-hidden="true" />
+              {miniPlayerOpen && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[#F06078]"
+                />
+              )}
+            </button>
           )}
         </div>
 
-        {currentTrack && (onSaveTrackOffline || onRemoveOfflineTrack || onDownloadTrackFile) && (
+        {/* Hairline group separator */}
+        <span className="mx-1 hidden h-4 w-px bg-white/[0.08] md:block" aria-hidden="true" />
+
+        {/* Group 2: Tools, EQ & Download */}
+        <div ref={popoversRef} className="hidden items-center gap-0.5 md:flex">
+          {onSetSleepMinutes &&
+            onSetSleepEndOfTrack &&
+            onSetPlaybackRate &&
+            onSetLoopA &&
+            onSetLoopB &&
+            onClearLoop &&
+            onSetShuffleMode &&
+            onBlockCurrentTrack && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen((o) => !o);
+                    setEqOpen(false);
+                    setDownloadMenuOpen(false);
+                  }}
+                  aria-expanded={toolsOpen}
+                  aria-label="Open playback tools"
+                  title={toolsTooltip}
+                  className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                    toolsOpen || toolsActive
+                      ? 'text-[#F06078] hover:bg-white/[0.06]'
+                      : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                  }`}
+                >
+                  <Timer className="h-[17px] w-[17px]" aria-hidden="true" />
+                  {(toolsOpen || toolsActive) && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[#F06078]"
+                    />
+                  )}
+                </button>
+                {toolsOpen && (
+                  <PlaybackToolsPopover
+                    currentTrack={currentTrack}
+                    currentTimeSec={currentTimeSec}
+                    durationSec={durationSec}
+                    sleepMode={sleepMode}
+                    sleepRemainingSec={sleepRemainingSec}
+                    playbackRate={playbackRate}
+                    loopA={loopA}
+                    loopB={loopB}
+                    shuffleMode={shuffleMode}
+                    onSetSleepMinutes={onSetSleepMinutes}
+                    onSetSleepEndOfTrack={onSetSleepEndOfTrack}
+                    onSetPlaybackRate={onSetPlaybackRate}
+                    onSetLoopA={onSetLoopA}
+                    onSetLoopB={onSetLoopB}
+                    onClearLoop={onClearLoop}
+                    onSetShuffleMode={onSetShuffleMode}
+                    onBlockCurrentTrack={onBlockCurrentTrack}
+                    onBlockCurrentArtist={onBlockCurrentArtist}
+                    onMoreLikeThis={onMoreLikeThis}
+                    onClose={() => setToolsOpen(false)}
+                  />
+                )}
+              </div>
+            )}
+
           <div className="relative">
             <button
               type="button"
               onClick={() => {
-                setDownloadMenuOpen((o) => !o);
-                setEqOpen(false);
+                setEqOpen((o) => !o);
                 setToolsOpen(false);
+                setDownloadMenuOpen(false);
               }}
-              aria-expanded={downloadMenuOpen}
-              aria-label="Download or save track offline"
-              title={currentTrack.offlineCached ? 'Saved offline — Download options' : 'Save offline or download file'}
-              className={`rounded-full p-2 transition-colors ${
-                downloadMenuOpen
-                  ? 'bg-[#242428] text-[#F06078]'
-                  : currentTrack.offlineCached
-                  ? 'text-[#70d69c] hover:bg-[#242428]'
-                  : 'text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]'
+              aria-expanded={eqOpen}
+              aria-label="Open equalizer"
+              title={eqActive ? `Equalizer (${eq.preset})` : 'Equalizer'}
+              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                eqOpen || eqActive
+                  ? 'text-[#F06078] hover:bg-white/[0.06]'
+                  : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
               }`}
             >
-              {downloadingTrackId === currentTrack.id ? (
-                <Loader2 className="h-4 w-4 animate-spin text-[#F06078]" aria-hidden="true" />
-              ) : currentTrack.offlineCached ? (
-                <Check className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <Download className="h-4 w-4" aria-hidden="true" />
+              <SlidersHorizontal className="h-[17px] w-[17px]" aria-hidden="true" />
+              {(eqOpen || eqActive) && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[#F06078]"
+                />
               )}
             </button>
-            {downloadMenuOpen && (
-              <div
-                className="absolute right-0 bottom-11 z-40 w-56 rounded-2xl border border-[#28282C] bg-[#141419] p-1.5 shadow-2xl"
-                role="menu"
-              >
-                <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
-                  Download &amp; Offline
-                </p>
-                {currentTrack.offlineCached && onRemoveOfflineTrack ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onRemoveOfflineTrack(currentTrack.id);
-                      setDownloadMenuOpen(false);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
-                  >
-                    <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Remove offline copy</span>
-                  </button>
-                ) : onSaveTrackOffline && !currentTrack.offlineCached ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onSaveTrackOffline(currentTrack);
-                      setDownloadMenuOpen(false);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
-                  >
-                    <HardDriveDownload className="h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
-                    <span>Save in app (Offline)</span>
-                  </button>
-                ) : null}
-                {onDownloadTrackFile && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onDownloadTrackFile(currentTrack);
-                      setDownloadMenuOpen(false);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
-                  >
-                    <Download className="h-4 w-4 shrink-0 text-[#70d69c]" aria-hidden="true" />
-                    <span>Download file to device</span>
-                  </button>
-                )}
-              </div>
+            {eqOpen && (
+              <EqualizerPopover
+                eq={eq}
+                onChange={onEqChange}
+                onClose={() => setEqOpen(false)}
+              />
             )}
           </div>
-        )}
+
+          {currentTrack && (onSaveTrackOffline || onRemoveOfflineTrack || onDownloadTrackFile) && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setDownloadMenuOpen((o) => !o);
+                  setEqOpen(false);
+                  setToolsOpen(false);
+                }}
+                aria-expanded={downloadMenuOpen}
+                aria-label="Download or save track offline"
+                title={currentTrack.offlineCached ? 'Saved offline — Download options' : 'Save offline or download file'}
+                className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                  downloadMenuOpen
+                    ? 'text-[#F06078] hover:bg-white/[0.06]'
+                    : currentTrack.offlineCached
+                    ? 'text-[#70d69c] hover:bg-white/[0.06]'
+                    : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                }`}
+              >
+                {downloadingTrackId === currentTrack.id ? (
+                  <Loader2 className="h-[17px] w-[17px] animate-spin text-[#F06078]" aria-hidden="true" />
+                ) : currentTrack.offlineCached ? (
+                  <Check className="h-[17px] w-[17px]" aria-hidden="true" />
+                ) : (
+                  <Download className="h-[17px] w-[17px]" aria-hidden="true" />
+                )}
+              </button>
+              {downloadMenuOpen && (
+                <div
+                  className="vesper-glass-popover absolute right-0 bottom-11 z-40 w-56 rounded-2xl border border-[#28282C] bg-[#141419] p-1.5 shadow-2xl"
+                  role="menu"
+                >
+                  <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
+                    Download &amp; Offline
+                  </p>
+                  {currentTrack.offlineCached && onRemoveOfflineTrack ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onRemoveOfflineTrack(currentTrack.id);
+                        setDownloadMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
+                    >
+                      <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Remove offline copy</span>
+                    </button>
+                  ) : onSaveTrackOffline && !currentTrack.offlineCached ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onSaveTrackOffline(currentTrack);
+                        setDownloadMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                    >
+                      <HardDriveDownload className="h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
+                      <span>Save in app (Offline)</span>
+                    </button>
+                  ) : null}
+                  {onDownloadTrackFile && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onDownloadTrackFile(currentTrack);
+                        setDownloadMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                    >
+                      <Download className="h-4 w-4 shrink-0 text-[#70d69c]" aria-hidden="true" />
+                      <span>Download file to device</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="ml-1 hidden items-center gap-2 md:flex">
+        {/* Hairline group separator */}
+        <span className="mx-1 hidden h-4 w-px bg-white/[0.08] md:block" aria-hidden="true" />
+
+        {/* Group 3: Volume */}
+        <div className="hidden items-center gap-1.5 md:flex">
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={muted || volume === 0 ? 'Unmute audio' : 'Mute audio'}
-            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#9e9eae] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC]"
           >
             {muted || volume === 0 ? (
-              <VolumeX className="h-4 w-4 text-[#F85038]" aria-hidden="true" />
+              <VolumeX className="h-[17px] w-[17px] text-[#F85038]" aria-hidden="true" />
             ) : (
-              <Volume2 className="h-4 w-4" aria-hidden="true" />
+              <Volume2 className="h-[17px] w-[17px]" aria-hidden="true" />
             )}
           </button>
 
-          <div className="group/range relative hidden h-4 w-[78px] items-center lg:flex lg:w-[96px]">
-            <div className="h-1 w-full overflow-hidden rounded-full bg-[#242428]">
+          <div
+            className="group/range relative hidden h-4 w-[78px] items-center lg:flex lg:w-[96px]"
+            onPointerEnter={() => setVolumeHover(true)}
+            onPointerLeave={() => setVolumeHover(false)}
+          >
+            {volumeHover && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-7 left-1/2 z-20 -translate-x-1/2 rounded-md border border-white/[0.12] bg-[#141419]/95 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#FCFCFC] shadow-lg backdrop-blur-md tabular-nums"
+              >
+                {volumePct}%
+              </span>
+            )}
+            <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.12] transition-[height] duration-150 group-hover/range:h-[5px]">
               <div
                 className="h-full rounded-full bg-[#FCFCFC] transition-[width] duration-75 group-hover/range:bg-[#F06078]"
                 style={{ width: `${volumePct}%` }}

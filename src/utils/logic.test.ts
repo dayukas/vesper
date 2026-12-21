@@ -10,14 +10,48 @@ import {
   removeRecentCollection,
 } from './recentPlaylists';
 import {
+  buildPlaybackSessionSnapshot,
+  clearPlaybackSession,
+  loadPlaybackSession,
+  parsePlaybackSession,
+  PLAYBACK_SESSION_KEY,
+  sanitizeSessionTrack,
+  savePlaybackSession,
+} from './playbackSession';
+import {
   buildContinuationQueries,
   buildEnhancedVibeQueries,
   buildForwardQueueIds,
   buildPlaylistTasteCentroid,
   createEmptySkipFeedback,
+  pickDiverseAnchorSeeds,
   recordEarlySkipFeedback,
   rerankWithMMRAndDiversity,
+  scoreCandidateForCentroid,
 } from './vibeQueue';
+import {
+  clampMiniPlayerRect,
+  computeResizedMiniPlayerRect,
+  getDefaultMiniPlayerState,
+  getMiniPlayerLyricScale,
+  MAX_MINI_HEIGHT,
+  MAX_MINI_WIDTH,
+  MIN_MINI_HEIGHT,
+  MIN_MINI_WIDTH,
+} from './lyricsMiniPlayer';
+import {
+  applyThemeToDocument,
+  DEFAULT_GLASS_ACCENT,
+  DEFAULT_MINI_PLAYER_THEME,
+  DEFAULT_THEME_MODE,
+  getGlassAccentOption,
+  getMiniPlayerThemeOption,
+  GLASS_ACCENT_OPTIONS,
+  MINI_PLAYER_THEME_OPTIONS,
+  normalizeGlassAccent,
+  normalizeMiniPlayerTheme,
+  normalizeThemeMode,
+} from './theme';
 import {
   buildAutoMixQueue,
   buildLabMix,
@@ -29,6 +63,7 @@ import {
   computeDeckCompatibility,
   computeLoopBounds,
   computeMixTransitionScore,
+  computeTapTempoBpm,
   computeTransitionQuality,
   formatCutoffHz,
   formatSweepLabel,
@@ -47,7 +82,12 @@ import { formatTime, formatTotalDuration, getSourceLabel, getSpotifyDeepUri, get
 import { parseCsvLine, parseExportifyCsv, serializeTracksToCsv } from './exportifyParser';
 import { buildImportPreview, computeDiceSimilarity, foldStylizedText, matchRowToCatalog } from './trackMatcher';
 import { computeSmartShuffleOrder } from './smartShuffle';
-import { getActiveLyricIndex, sanitizeLyricsForDuration } from './lyrics';
+import {
+  getActiveLyricIndex,
+  getActiveLyricProgress,
+  getInstrumentalGapInfo,
+  sanitizeLyricsForDuration,
+} from './lyrics';
 import { buildLibraryAlbums, createMockMusicService } from '../services/musicService';
 import { autoMatchUnmatchedTracks } from '../services/autoMatchService';
 import {
@@ -72,7 +112,14 @@ import {
   rankAndDeduplicateTracks,
 } from '../services/unifiedSearchService';
 import { clampAmbientRgb, getAmbientRgbFromArtwork } from './accentColor';
-import { buildArtworkProxyUrl, buildArtworkCandidateChain } from './artworkCandidates';
+import {
+  buildArtworkProxyUrl,
+  buildArtworkCandidateChain,
+  clearArtworkFailureCache,
+  isArtworkUrlKnownBad,
+  isYouTubePlaceholderImage,
+  markArtworkUrlFailed,
+} from './artworkCandidates';
 import { trackNeedsOfficialCover } from './officialArtwork';
 import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './autoplay';
 import { buildBackupPayload, parseAndValidateBackup } from './backup';
@@ -4288,5 +4335,542 @@ test('artwork candidate chain and proxy URL builder build resilient URLs', () =>
   assert.equal(trackNeedsOfficialCover(trackNeedingCover), true);
 });
 
+test('playbackSession round-trips track, timestamp, queue, strips blobs/offline flags, and keeps Jamendo metadata-only', () => {
+  const localWithBlob = makeTrack({
+    id: 'loc-session',
+    title: 'Midnight Drive',
+    artist: 'Vesper Test',
+    durationSec: 210,
+    source: 'local',
+    blobUrl: 'blob:https://example.test/temp-audio',
+    offlineCached: true,
+    offlineSizeBytes: 5_000_000,
+    offlineSavedAt: '2026-01-01T00:00:00.000Z',
+    streamUrl: 'javascript:alert(1)',
+  });
+  const jamendoTrack = makeTrack({
+    id: 'jam-session',
+    title: 'Open Road',
+    artist: 'CC Artist',
+    durationSec: 185,
+    source: 'jamendo',
+    streamUrl: 'https://prod-1.storage.jamendo.com/?trackid=123',
+    artwork: {
+      palette: ['#101018', '#D01840', '#F06078'],
+      motif: 'waves',
+      imageUrl: 'https://usercontent.jamendo.com/cover.jpg',
+    },
+  });
+  const ytTrack = makeTrack({
+    id: 'yt-session',
+    title: 'Neon City',
+    artist: 'Synth Wave',
+    durationSec: 240,
+    source: 'youtube',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+  });
+
+  const sanitizedLocal = sanitizeSessionTrack(localWithBlob);
+  assert.ok(sanitizedLocal);
+  assert.equal(sanitizedLocal.blobUrl, undefined);
+  assert.equal(sanitizedLocal.offlineCached, undefined);
+  assert.equal(sanitizedLocal.offlineSizeBytes, undefined);
+  assert.equal(sanitizedLocal.offlineSavedAt, undefined);
+  assert.equal(sanitizedLocal.streamUrl, undefined);
+
+  const sanitizedJamendo = sanitizeSessionTrack(jamendoTrack);
+  assert.ok(sanitizedJamendo);
+  assert.equal(sanitizedJamendo.streamUrl, 'https://prod-1.storage.jamendo.com/?trackid=123');
+  assert.equal(sanitizedJamendo.offlineCached, undefined);
+
+  const trackById = new Map<string, Track>([
+    [localWithBlob.id, localWithBlob],
+    [jamendoTrack.id, jamendoTrack],
+    [ytTrack.id, ytTrack],
+  ]);
+
+  const snapshot = buildPlaybackSessionSnapshot({
+    currentTrackId: ytTrack.id,
+    currentTimeSec: 999,
+    queueIds: [ytTrack.id, jamendoTrack.id, ytTrack.id, localWithBlob.id],
+    queueContextLabel: 'Late Night Mix',
+    continuationState: { startTrackId: ytTrack.id, label: 'Autoplay' },
+    activeCollectionKey: 'playlist:pl-1',
+    trackById,
+  });
+
+  assert.ok(snapshot);
+  assert.equal(snapshot.currentTrackId, ytTrack.id);
+  assert.equal(snapshot.currentTimeSec, 240);
+  assert.deepEqual(snapshot.queueIds, [ytTrack.id, jamendoTrack.id, localWithBlob.id]);
+  assert.equal(snapshot.queueContextLabel, 'Late Night Mix');
+  assert.equal(snapshot.activeCollectionKey, 'playlist:pl-1');
+  assert.equal(snapshot.tracks.length, 3);
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const store = new Map<string, string>();
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+  try {
+    savePlaybackSession({
+      currentTrackId: ytTrack.id,
+      currentTimeSec: 84.36,
+      queueIds: [ytTrack.id, jamendoTrack.id],
+      queueContextLabel: 'Search Results',
+      continuationState: { startTrackId: ytTrack.id, label: null },
+      activeCollectionKey: null,
+      trackById,
+    });
+    const loaded = loadPlaybackSession();
+    assert.ok(loaded);
+    assert.equal(loaded.currentTrackId, ytTrack.id);
+    assert.equal(loaded.currentTimeSec, 84.4);
+    assert.deepEqual(loaded.queueIds, [ytTrack.id, jamendoTrack.id]);
+    assert.equal(loaded.queueContextLabel, 'Search Results');
+    assert.equal(loaded.tracks.length, 2);
+    assert.ok(store.has(PLAYBACK_SESSION_KEY));
+
+    assert.equal(parsePlaybackSession('{bad-json'), null);
+    assert.equal(parsePlaybackSession(JSON.stringify({ currentTrackId: null, queueIds: [] })), null);
+
+    clearPlaybackSession();
+    assert.equal(loadPlaybackSession(), null);
+  } finally {
+    (globalThis as { window?: unknown }).window = origWindow;
+  }
+});
+
+test('artworkCandidates detects YouTube 120x90 placeholders, skips known-bad URLs, prefers hqdefault, and handles Google =sN fallback', () => {
+  clearArtworkFailureCache();
+  try {
+    const maxRes = 'https://i.ytimg.com/vi/xyz987ABC/maxresdefault.jpg';
+    const proxiedMaxRes = buildArtworkProxyUrl(maxRes, 0);
+
+    // 120x90 maxresdefault is YouTube's gray placeholder
+    assert.equal(isYouTubePlaceholderImage(maxRes, 120, 90), true);
+    assert.equal(isYouTubePlaceholderImage(proxiedMaxRes, 120, 90), true);
+    assert.equal(isYouTubePlaceholderImage(maxRes, 1280, 720), false);
+    assert.equal(
+      isYouTubePlaceholderImage('https://i.ytimg.com/vi/xyz987ABC/hqdefault.jpg', 120, 90),
+      false
+    );
+
+    // Before failure, maxresdefault comes first, then crisp hqdefault before mqdefault
+    const initialChain = buildArtworkCandidateChain(maxRes, 544, undefined, 0);
+    const maxIdx = initialChain.indexOf(maxRes);
+    const hqIdx = initialChain.findIndex((u) => u.includes('/hqdefault.jpg'));
+    const mqIdx = initialChain.findIndex((u) => u.includes('/mqdefault.jpg'));
+    assert.ok(maxIdx >= 0);
+    assert.ok(hqIdx > maxIdx);
+    assert.ok(mqIdx > hqIdx);
+
+    // After marking maxresdefault as a broken/placeholder URL, future builds skip it cleanly
+    markArtworkUrlFailed(proxiedMaxRes);
+    assert.equal(isArtworkUrlKnownBad(maxRes), true);
+    const skippedChain = buildArtworkCandidateChain(maxRes, 544, undefined, 0);
+    assert.equal(skippedChain.some((u) => u.includes('maxresdefault.jpg')), false);
+    assert.ok(skippedChain[0].includes('hqdefault.jpg'));
+
+    // Google CDN =s96 profile/cover URL gets a proxied =s240 fallback
+    const googleChain = buildArtworkCandidateChain(
+      'https://lh3.googleusercontent.com/a/test-photo=s96-c',
+      544,
+      undefined,
+      0
+    );
+    assert.ok(googleChain.some((u) => u.includes(encodeURIComponent('=s240-c'))));
+  } finally {
+    clearArtworkFailureCache();
+  }
+});
+
+test('computeTapTempoBpm calculates steady tempo, discards long gaps, and clamps range', () => {
+  assert.equal(computeTapTempoBpm([]), null);
+  assert.equal(computeTapTempoBpm([1000]), null);
+  // 500ms apart => 120 BPM
+  assert.equal(computeTapTempoBpm([0, 500, 1000, 1500, 2000]), 120);
+  // Discards >2.5s pause between taps
+  assert.equal(computeTapTempoBpm([0, 600, 5000, 5600, 6200]), 100);
+  // Clamps very fast / very slow intervals
+  assert.equal(computeTapTempoBpm([0, 255, 510]), 220);
+  assert.equal(computeTapTempoBpm([0, 2000, 4000]), 50);
+});
+
+test('buildCuratedHomeShelves scales More Like Artist shelves from 0 to 3 and upgrades mix constraints', () => {
+  const mkTrack = (
+    id: string,
+    title: string,
+    artist: string,
+    genre: string,
+    year: number,
+    overrides: Partial<{ source: 'audius' | 'deezer' | 'local' }> = {}
+  ): Parameters<typeof buildCuratedHomeShelves>[0]['tracks'][number] => ({
+    id,
+    title,
+    artist,
+    album: `${artist} Tape`,
+    genre,
+    year,
+    durationSec: 180,
+    playable: true,
+    formatLabel: 'MP3',
+    plays: 0,
+    addedAt: new Date(Date.now() - 86400_000).toISOString(),
+    source: overrides.source ?? 'audius',
+    streamUrl: `https://example.com/${id}.mp3`,
+    artwork: { motif: 'waves', palette: ['#D01840', '#F06078', '#111116'] },
+  });
+
+  const baseTracks = [
+    mkTrack('a1', 'Night Run', 'Alpha', 'Hip-Hop', 2025),
+    mkTrack('a2', 'Red Lights', 'Alpha', 'Hip-Hop', 2024),
+    mkTrack('b1', 'Neon Wave', 'Beta', 'Hip-Hop', 2025),
+    mkTrack('b2', 'Deep Echo', 'Beta', 'Hip-Hop', 2023),
+    mkTrack('c1', 'Chrome Heart', 'Gamma', 'Hip-Hop', 2026),
+    mkTrack('c2', 'Static Sky', 'Gamma', 'Hip-Hop', 2022),
+    mkTrack('d1', 'Street Glow', 'Delta', 'Hip-Hop', 2025),
+    mkTrack('e1', 'Low Drift', 'Epsilon', 'Hip-Hop', 2024),
+    mkTrack('f1', 'Velvet Smoke', 'Zeta', 'Hip-Hop', 2026),
+  ];
+
+  // 0 shelves when there is no personal listening history
+  const emptyShelves = buildCuratedHomeShelves({
+    tracks: baseTracks,
+    playlists: [],
+    likedTrackIds: new Set(),
+    recentIds: [],
+    playCounts: {},
+    followedArtists: [],
+    personalizedArtists: [],
+  });
+  assert.equal(emptyShelves.moreLikeArtists.length, 0);
+
+  // 1 shelf when only 1 artist has real listening affinity
+  const oneShelves = buildCuratedHomeShelves({
+    tracks: baseTracks,
+    playlists: [],
+    likedTrackIds: new Set(['a1', 'a2']),
+    recentIds: ['a1'],
+    playCounts: { a1: 8, a2: 5 },
+    followedArtists: [],
+    personalizedArtists: ['Alpha'],
+  });
+  assert.equal(oneShelves.moreLikeArtists.length, 1);
+  assert.equal(oneShelves.moreLikeArtists[0].artistName, 'Alpha');
+
+  // Verify mixed rail item kinds & seed artist excluded from track/artist picks
+  const items = oneShelves.moreLikeArtists[0].items;
+  assert.ok(items.some((i) => i.kind === 'track'));
+  assert.ok(items.some((i) => i.kind === 'radio'));
+  assert.ok(items.some((i) => i.kind === 'mix'));
+  assert.ok(items.some((i) => i.kind === 'artist'));
+  for (const item of items) {
+    if (item.kind === 'track') {
+      assert.notEqual(item.track.artist.toLowerCase(), 'alpha');
+    }
+    if (item.kind === 'artist') {
+      assert.notEqual(item.artistName.toLowerCase(), 'alpha');
+    }
+  }
+
+  // 2 shelves when 2 strong artists exist
+  const twoShelves = buildCuratedHomeShelves({
+    tracks: baseTracks,
+    playlists: [],
+    likedTrackIds: new Set(['a1', 'b1']),
+    recentIds: ['a1', 'b1'],
+    playCounts: { a1: 10, b1: 8 },
+    followedArtists: [],
+    personalizedArtists: ['Alpha', 'Beta'],
+  });
+  assert.equal(twoShelves.moreLikeArtists.length, 2);
+
+  // 3 shelves when 3+ strong artists exist (capped at 3)
+  const threeShelves = buildCuratedHomeShelves({
+    tracks: baseTracks,
+    playlists: [],
+    likedTrackIds: new Set(['a1', 'b1', 'c1', 'd1']),
+    recentIds: ['a1', 'b1', 'c1', 'd1'],
+    playCounts: { a1: 12, b1: 10, c1: 8, d1: 6 },
+    followedArtists: ['Alpha', 'Beta', 'Gamma'],
+    personalizedArtists: ['Alpha', 'Beta', 'Gamma', 'Delta'],
+  });
+  assert.equal(threeShelves.moreLikeArtists.length, 3);
+
+  // Discover Weekly, Release Radar, and Daily Mix constraints
+  const discoverWeekly = threeShelves.madeFor.find((m) => m.id === 'discover-weekly');
+  const releaseRadar = threeShelves.madeFor.find((m) => m.id === 'release-radar');
+  const dailyMixes = threeShelves.madeFor.filter((m) => m.id.startsWith('daily-mix-'));
+
+  assert.ok(discoverWeekly);
+  assert.equal(discoverWeekly.maxTotalPerArtist, 2);
+  assert.ok(releaseRadar);
+  assert.equal(releaseRadar.preserveOrder, true);
+  assert.ok(dailyMixes.length >= 1);
+  for (const dm of dailyMixes) {
+    assert.equal(dm.maxTotalPerArtist, 6);
+  }
+});
+
+test('pickDiverseAnchorSeeds picks tail plus distinct-artist core centroid track', () => {
+  const plTracks = [
+    makeTrack({ id: 'p1', title: 'Core One', artist: 'Alpha', genre: 'Synthwave', source: 'youtube', youtubeVideoId: 'vid1', playable: true }),
+    makeTrack({ id: 'p2', title: 'Core Two', artist: 'Alpha', genre: 'Synthwave', source: 'youtube', youtubeVideoId: 'vid2', playable: true }),
+    makeTrack({ id: 'p3', title: 'Core Peer', artist: 'Beta', genre: 'Synthwave', source: 'youtube', youtubeVideoId: 'vid3', playable: true }),
+    makeTrack({ id: 'p4', title: 'Outlier Tail', artist: 'Jazz Trio', genre: 'Jazz', source: 'youtube', youtubeVideoId: 'vid4', playable: true }),
+  ];
+
+  const centroid = buildPlaylistTasteCentroid(plTracks, 'Synthwave Night');
+  const seeds = pickDiverseAnchorSeeds(plTracks, plTracks[3], centroid, 2);
+  assert.equal(seeds.length, 2);
+  assert.equal(seeds[0].id, 'p4');
+  assert.equal(seeds[1].artist, 'Alpha');
+});
+
+test('scoreCandidateForCentroid rewards multi-source consensus and penalizes zero-affinity drift', () => {
+  const seed = [
+    makeTrack({ id: 's1', title: 'Night Drive', artist: 'Kavinsky', genre: 'Synthwave', bpm: 118, energy: 0.6, source: 'youtube', playable: true }),
+    makeTrack({ id: 's2', title: 'Neon Pulse', artist: 'Timecop1983', genre: 'Synthwave', bpm: 116, energy: 0.58, source: 'youtube', playable: true }),
+  ];
+  const centroid = buildPlaylistTasteCentroid(seed, 'Late Night Synth');
+
+  const aligned = makeTrack({ id: 'c1', title: 'Laser Grid', artist: 'Carpenter Brut', genre: 'Synthwave', bpm: 120, energy: 0.62, source: 'youtube', playable: true });
+  const offVibe = makeTrack({ id: 'c2', title: 'Banjo Barn', artist: 'Totally Random', genre: 'Country', bpm: 170, energy: 0.95, source: 'youtube', playable: true });
+
+  const baseAligned = scoreCandidateForCentroid(aligned, centroid);
+  const consensusAligned = scoreCandidateForCentroid(aligned, centroid, { consensusCount: 3 });
+  const offVibeScore = scoreCandidateForCentroid(offVibe, centroid);
+
+  assert.ok(Math.abs((consensusAligned - baseAligned) - 28) < 1e-9);
+  assert.ok(baseAligned > offVibeScore + 40);
+  // Off-vibe track with zero similarity hits receives the anti-drift penalty (-22)
+  assert.ok(offVibeScore < 26);
+});
+
+test('buildPlaylistTasteCentroid and rerankWithMMRAndDiversity adapt on early skips and smooth transitions', () => {
+  const sourceTracks = [
+    makeTrack({ id: 't1', title: 'Track 1', artist: 'Artist A', genre: 'Electronic', bpm: 120, energy: 0.6, source: 'youtube', playable: true }),
+    makeTrack({ id: 't2', title: 'Track 2', artist: 'Artist A', genre: 'Electronic', bpm: 122, energy: 0.62, source: 'youtube', playable: true }),
+    makeTrack({ id: 't3', title: 'Track 3', artist: 'Artist B', genre: 'Electronic', bpm: 124, energy: 0.64, source: 'youtube', playable: true }),
+    makeTrack({ id: 't4', title: 'Track 4', artist: 'Artist C', genre: 'Rock', bpm: 145, energy: 0.9, source: 'youtube', playable: true }),
+  ];
+
+  // Without early skips, recency/anchor gently boosts the closing Rock track
+  const normalCentroid = buildPlaylistTasteCentroid(sourceTracks, 'Mix', { anchorTrack: sourceTracks[3] });
+  const skipState = recordEarlySkipFeedback(
+    createEmptySkipFeedback(),
+    makeTrack({ id: 'sk1', title: 'Skipped', artist: 'Artist C', genre: 'Rock', source: 'youtube', playable: true })
+  );
+  const snappedCentroid = buildPlaylistTasteCentroid(sourceTracks, 'Mix', {
+    anchorTrack: sourceTracks[3],
+    skipFeedback: skipState,
+  });
+  assert.ok((snappedCentroid.genreWeights.get('electronic') ?? 0) > (normalCentroid.genreWeights.get('electronic') ?? 0));
+
+  // Artist cooldown enforcement with early skips (widens cooldown to >= 3)
+  const anchor = makeTrack({ id: 'anc', title: 'Anchor', artist: 'Seed', genre: 'Electronic', bpm: 120, energy: 0.6, source: 'youtube', playable: true });
+  const candidates = [
+    makeTrack({ id: 'x1', title: 'Smooth 1', artist: 'Peer 1', genre: 'Electronic', bpm: 122, energy: 0.62, source: 'youtube', playable: true }),
+    makeTrack({ id: 'x2', title: 'Smooth 2', artist: 'Peer 1', genre: 'Electronic', bpm: 121, energy: 0.61, source: 'youtube', playable: true }),
+    makeTrack({ id: 'x3', title: 'Smooth 3', artist: 'Peer 2', genre: 'Electronic', bpm: 123, energy: 0.63, source: 'youtube', playable: true }),
+    makeTrack({ id: 'x4', title: 'Smooth 4', artist: 'Peer 3', genre: 'Electronic', bpm: 119, energy: 0.59, source: 'youtube', playable: true }),
+    makeTrack({ id: 'x5', title: 'Jarring', artist: 'Peer 4', genre: 'Electronic', bpm: 175, energy: 0.1, source: 'youtube', playable: true }),
+  ];
+  const consensus = new Map<string, number>([['x1', 3]]);
+  const ranked = rerankWithMMRAndDiversity(candidates, snappedCentroid, {
+    anchorTrack: anchor,
+    automixConsensusMap: consensus,
+    skipFeedback: skipState,
+    maxCount: 4,
+  });
+  assert.equal(ranked[0].id, 'x1');
+  // Smooth tracks (x3, x4) rank ahead of jarring x5, and Peer 1 stays in cooldown for 3 steps
+  assert.notEqual(ranked[1].artist, 'Peer 1');
+  assert.notEqual(ranked[2].artist, 'Peer 1');
+  assert.notEqual(ranked[3].artist, 'Peer 1');
+  assert.equal(ranked[3].id, 'x5');
+});
+
+test('miniPlayer helpers clamp inside viewport, pin opposite edge on resize, and scale lyrics tiers', () => {
+  const def = getDefaultMiniPlayerState(1280, 800);
+  assert.ok(def.x >= 12);
+  assert.ok(def.y >= 12);
+  assert.equal(def.tab, 'lyrics');
+
+  // Clamps out-of-bounds positions & extreme sizes safely
+  const clamped = clampMiniPlayerRect({ x: -200, y: 9999, width: 9999, height: 100 }, 1280, 800);
+  assert.equal(clamped.x, 12);
+  assert.equal(clamped.width, MAX_MINI_WIDTH);
+  assert.equal(clamped.height, MIN_MINI_HEIGHT);
+  assert.equal(clamped.y, 800 - MIN_MINI_HEIGHT - 12);
+
+  // Resizing from West edge pins the East edge firmly
+  const start = { x: 400, y: 120, width: 340, height: 500 };
+  const resizedW = computeResizedMiniPlayerRect(start, 'w', -60, 0, 1280, 800);
+  assert.equal(resizedW.x + resizedW.width, start.x + start.width);
+  assert.equal(resizedW.width, 400);
+
+  // Resizing from North-West corner clamps to minimum without pushing past East/South anchor
+  const shrunkNW = computeResizedMiniPlayerRect(start, 'nw', 500, 500, 1280, 800);
+  assert.equal(shrunkNW.width, MIN_MINI_WIDTH);
+  assert.equal(shrunkNW.height, MIN_MINI_HEIGHT);
+  assert.equal(shrunkNW.x + shrunkNW.width, start.x + start.width);
+  assert.equal(shrunkNW.y + shrunkNW.height, start.y + start.height);
+
+  // Resizing from South-East corner caps cleanly at MAX bounds
+  const grownSE = computeResizedMiniPlayerRect({ x: 100, y: 50, width: 340, height: 500 }, 'se', 800, 800, 1440, 1000);
+  assert.equal(grownSE.width, MAX_MINI_WIDTH);
+  assert.equal(grownSE.height, MAX_MINI_HEIGHT);
+  assert.equal(grownSE.x, 100);
+  assert.equal(grownSE.y, 50);
+
+  // Adaptive lyrics scaling tiers
+  assert.equal(getMiniPlayerLyricScale(280, 400), 'compact');
+  assert.equal(getMiniPlayerLyricScale(344, 540), 'regular');
+  assert.equal(getMiniPlayerLyricScale(460, 560), 'expanded');
+});
+
+test('theme helpers normalize modes and accents, look up palettes, and apply/remove Glassy CSS variables', () => {
+  assert.equal(DEFAULT_THEME_MODE, 'obsidian');
+  assert.equal(DEFAULT_GLASS_ACCENT, 'ice');
+
+  assert.equal(normalizeThemeMode('glassy'), 'glassy');
+  assert.equal(normalizeThemeMode('obsidian'), 'obsidian');
+  assert.equal(normalizeThemeMode('neon'), 'obsidian');
+  assert.equal(normalizeThemeMode(undefined), 'obsidian');
+
+  for (const opt of GLASS_ACCENT_OPTIONS) {
+    assert.equal(normalizeGlassAccent(opt.id), opt.id);
+    assert.equal(getGlassAccentOption(opt.id).label, opt.label);
+  }
+  assert.equal(normalizeGlassAccent('crimson'), 'ice');
+  assert.equal(normalizeGlassAccent(null), 'ice');
+  assert.equal(getGlassAccentOption('unknown' as never).id, 'ice');
+
+  const props = new Map<string, string>();
+  const dataset: Record<string, string> = {};
+  const fakeDoc = {
+    documentElement: {
+      dataset,
+      style: {
+        setProperty: (k: string, v: string) => props.set(k, v),
+        removeProperty: (k: string) => props.delete(k),
+      },
+    },
+  } as unknown as Document;
+
+  // Applying Glassy sets dataset + all 5 CSS custom properties
+  applyThemeToDocument('glassy', 'violet', fakeDoc);
+  assert.equal(dataset.theme, 'glassy');
+  assert.equal(dataset.glassAccent, 'violet');
+  assert.equal(props.get('--vesper-glass-accent'), '#B18CFF');
+  assert.equal(props.get('--vesper-glass-accent-soft'), '#D4C2FF');
+  assert.equal(props.get('--vesper-glass-accent-deep'), '#6D3CE0');
+  assert.equal(props.get('--vesper-glass-rgb'), '177, 140, 255');
+  assert.equal(props.get('--vesper-glass-secondary-rgb'), '96, 165, 250');
+
+  // Switching back to Obsidian clears all Glassy CSS custom properties cleanly
+  applyThemeToDocument('obsidian', 'emerald', fakeDoc);
+  assert.equal(dataset.theme, 'obsidian');
+  assert.equal(dataset.glassAccent, 'emerald');
+  assert.equal(props.size, 0);
+
+  // Null document is a safe no-op
+  applyThemeToDocument('glassy', 'amber', null);
+
+  // Mini Player theme normalization & option lookup
+  assert.equal(DEFAULT_MINI_PLAYER_THEME, 'obsidian');
+  for (const opt of MINI_PLAYER_THEME_OPTIONS) {
+    assert.equal(normalizeMiniPlayerTheme(opt.id), opt.id);
+    assert.equal(getMiniPlayerThemeOption(opt.id).label, opt.label);
+  }
+  assert.equal(normalizeMiniPlayerTheme('opaque'), 'obsidian');
+  assert.equal(normalizeMiniPlayerTheme(undefined), 'obsidian');
+  assert.equal(getMiniPlayerThemeOption('unknown' as never).id, 'obsidian');
+});
+
+test('getActiveLyricProgress and getInstrumentalGapInfo track vocal fill and intro/interlude cues', () => {
+  const lines = [
+    { timeSec: 8, text: 'First line' },
+    { timeSec: 12, text: 'Second line' },
+    { timeSec: 26, text: 'After solo break' },
+  ];
+
+  // Intro cue before first vocal line
+  const intro = getInstrumentalGapInfo(lines, 4);
+  assert.ok(intro);
+  assert.equal(intro.kind, 'intro');
+  assert.equal(intro.remainingSec, 4);
+  assert.equal(intro.progress, 0.5);
+
+  // Active lyric progress mid-line
+  assert.equal(getActiveLyricProgress(lines, -1, 4, 40), null);
+  const mid = getActiveLyricProgress(lines, 0, 10, 40);
+  assert.ok(mid);
+  assert.equal(mid.lineDurationSec, 4);
+  assert.equal(mid.progress, 0.5);
+
+  // No interlude immediately after cue starts, but activates >= 4.2s into a >= 8s gap
+  assert.equal(getInstrumentalGapInfo(lines, 14), null);
+  const interlude = getInstrumentalGapInfo(lines, 19);
+  assert.ok(interlude);
+  assert.equal(interlude.kind, 'interlude');
+  assert.equal(interlude.nextTimeSec, 26);
+  assert.ok(interlude.progress > 0 && interlude.progress < 1);
+});
+
+test('parseLrcLyrics respects [offset:+/-ms] tags and preserves centisecond precision', () => {
+  const shiftedEarlier = parseLrcLyrics('[offset:500]\n[00:10.75] Shifted early');
+  assert.equal(shiftedEarlier.length, 1);
+  assert.equal(shiftedEarlier[0].timeSec, 10.25);
+
+  const shiftedLater = parseLrcLyrics('[offset:-1250]\n[00:10.00] Shifted later');
+  assert.equal(shiftedLater.length, 1);
+  assert.equal(shiftedLater[0].timeSec, 11.25);
+});
+
+test('pickBestLrcMatch handles cleaned YouTube titles, slight intro duration drift, and rejects karaoke/covers', () => {
+  const candidates = [
+    {
+      trackName: 'As You Are (Karaoke Version)',
+      artistName: 'The Weeknd',
+      duration: 340,
+      syncedLyrics: '[00:10.00] Karaoke',
+    },
+    {
+      trackName: 'As You Are',
+      artistName: 'The Weeknd',
+      albumName: 'Beauty Behind The Madness',
+      duration: 340,
+      plainLyrics: 'Plain only',
+    },
+    {
+      trackName: 'As You Are',
+      artistName: 'The Weeknd',
+      albumName: 'Beauty Behind The Madness',
+      duration: 340,
+      syncedLyrics: '[00:15.20] Synced studio vocal',
+    },
+  ];
+
+  // Track from YouTube has extra video title clutter & 6s longer video outro (346s vs 340s)
+  const best = pickBestLrcMatch(candidates, {
+    title: 'The Weeknd - As You Are (Official Audio)',
+    artist: 'The Weeknd - Topic',
+    album: 'Beauty Behind The Madness',
+    durationSec: 346,
+  });
+  assert.ok(best);
+  assert.equal(best.syncedLyrics, '[00:15.20] Synced studio vocal');
+});
 
 

@@ -59,3 +59,85 @@ export function getActiveLyricIndex(lines: LyricLine[], currentTimeSec: number):
 
   return answer;
 }
+
+export interface LyricLineProgress {
+  elapsedSec: number;
+  lineDurationSec: number;
+  progress: number;
+}
+
+/**
+ * Compute normalized 0..1 progress within the currently active lyric line
+ * so visual highlights glide smoothly with the music.
+ */
+export function getActiveLyricProgress(
+  lines: LyricLine[],
+  activeIdx: number,
+  currentTimeSec: number,
+  trackDurationSec?: number
+): LyricLineProgress | null {
+  if (activeIdx < 0 || activeIdx >= lines.length) return null;
+  const start = lines[activeIdx].timeSec;
+  const nextStart =
+    activeIdx + 1 < lines.length
+      ? lines[activeIdx + 1].timeSec
+      : trackDurationSec && Number.isFinite(trackDurationSec) && trackDurationSec > start
+      ? trackDurationSec
+      : start + 5;
+  const span = Math.max(0.6, Math.min(18, nextStart - start));
+  const elapsedSec = Math.max(0, currentTimeSec - start);
+  const progress = Math.min(1, Math.max(0, elapsedSec / span));
+  return { elapsedSec, lineDurationSec: span, progress };
+}
+
+export interface InstrumentalGapInfo {
+  kind: 'intro' | 'interlude';
+  remainingSec: number;
+  totalSec: number;
+  progress: number;
+  nextTimeSec: number;
+}
+
+/**
+ * Detect instrumental intros or long breaks (>= 8s) so lyrics views can show
+ * a subtle synchronized countdown cue before vocals enter.
+ */
+export function getInstrumentalGapInfo(
+  lines: LyricLine[],
+  currentTimeSec: number
+): InstrumentalGapInfo | null {
+  if (!lines.length) return null;
+  const firstCue = lines[0].timeSec;
+  if (currentTimeSec < firstCue && firstCue >= 2.5) {
+    const totalSec = firstCue;
+    const remainingSec = Math.max(0, firstCue - currentTimeSec);
+    return {
+      kind: 'intro',
+      remainingSec,
+      totalSec,
+      progress: Math.min(1, Math.max(0, currentTimeSec / totalSec)),
+      nextTimeSec: firstCue,
+    };
+  }
+
+  const activeIdx = getActiveLyricIndex(lines, currentTimeSec);
+  if (activeIdx >= 0 && activeIdx + 1 < lines.length) {
+    const curStart = lines[activeIdx].timeSec;
+    const nextStart = lines[activeIdx + 1].timeSec;
+    const gap = nextStart - curStart;
+    if (gap >= 8 && currentTimeSec - curStart >= 4.2) {
+      const interludeStart = curStart + 4.2;
+      const totalSec = Math.max(1, nextStart - interludeStart);
+      const remainingSec = Math.max(0, nextStart - currentTimeSec);
+      return {
+        kind: 'interlude',
+        remainingSec,
+        totalSec,
+        progress: Math.min(1, Math.max(0, (currentTimeSec - interludeStart) / totalSec)),
+        nextTimeSec: nextStart,
+      };
+    }
+  }
+  return null;
+}
+

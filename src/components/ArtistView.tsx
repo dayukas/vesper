@@ -25,6 +25,7 @@ import {
 } from '../utils/artistMatch';
 import { Artwork } from './Artwork';
 import { ArtistLinks } from './ArtistLinks';
+import { ResilientCoverImg } from './ResilientCoverImg';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
 
 const FOLLOWED_ARTISTS_KEY = 'vesper_followed_artists_v1';
@@ -103,6 +104,11 @@ export function ArtistView({
   const [followedSet, setFollowedSet] = useState<Set<string>>(() => readFollowedArtists());
   const [loading, setLoading] = useState(true);
   const [offlineNote, setOfflineNote] = useState<string | null>(null);
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [artistName, artistProfile?.logoUrl]);
 
   const artistKey = normalizeText(artistName);
   const isFollowed = followedSet.has(artistKey);
@@ -229,17 +235,27 @@ export function ArtistView({
       <section className="relative min-h-[250px] overflow-hidden bg-[#0e0e13]">
         {heroBanner && (
           <>
-            <img
-              src={heroBanner}
-              alt=""
-              aria-hidden="true"
-              referrerPolicy="no-referrer"
-              className={`pointer-events-none absolute inset-0 h-full w-full object-cover object-center ${
+            <div
+              className={`pointer-events-none absolute inset-0 overflow-hidden ${
                 artistProfile?.bannerUrl || artistProfile?.fanartUrl
                   ? 'opacity-45'
-                  : 'scale-110 opacity-30 blur-2xl'
+                  : 'opacity-30'
               }`}
-            />
+              aria-hidden="true"
+            >
+              <ResilientCoverImg
+                src={heroBanner}
+                alt=""
+                decorative
+                priority
+                targetPx={1000}
+                className={`h-full w-full object-cover object-center ${
+                  artistProfile?.bannerUrl || artistProfile?.fanartUrl
+                    ? ''
+                    : 'scale-110 blur-2xl'
+                }`}
+              />
+            </div>
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-0"
@@ -280,12 +296,14 @@ export function ArtistView({
             )}
 
             <div className="min-w-0 flex-1">
-              {artistProfile?.logoUrl ? (
+              {artistProfile?.logoUrl && !logoFailed ? (
                 <div className="mb-1">
-                  <img
+                  <ResilientCoverImg
                     src={artistProfile.logoUrl}
                     alt={artistName}
-                    referrerPolicy="no-referrer"
+                    priority
+                    targetPx={640}
+                    onAllFailed={() => setLogoFailed(true)}
                     className="max-h-16 w-auto max-w-[320px] object-contain"
                   />
                   <h1 className="sr-only">{artistName}</h1>

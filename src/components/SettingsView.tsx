@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Ban,
   Check,
@@ -14,6 +14,7 @@ import {
   LogIn,
   LogOut,
   MonitorPlay,
+  Palette,
   RefreshCw,
   RotateCcw,
   Shuffle,
@@ -38,6 +39,15 @@ import type { CloudUserInfo } from '../utils/cloudSync';
 import { formatBytes } from '../utils/offline';
 import type { BlockedTrackEntry, ShuffleMode, StartScreen } from '../utils/playbackTools';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  DEFAULT_GLASS_ACCENT,
+  DEFAULT_MINI_PLAYER_THEME,
+  DEFAULT_THEME_MODE,
+  getGlassAccentOption,
+  getMiniPlayerThemeOption,
+  GLASS_ACCENT_OPTIONS,
+  MINI_PLAYER_THEME_OPTIONS,
+} from '../utils/theme';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -126,6 +136,11 @@ export function SettingsView({
   const [newFolderPath, setNewFolderPath] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
   const backupFileRef = useRef<HTMLInputElement>(null);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.photoUrl]);
 
   const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -174,10 +189,268 @@ export function SettingsView({
         </p>
       </div>
 
+      {/* Appearance & Theme Selector (Obsidian vs Glassy + Glassy Color Accent) */}
+      {(() => {
+        const activeTheme = settings.theme ?? DEFAULT_THEME_MODE;
+        const activeGlassAccent = settings.glassAccent ?? DEFAULT_GLASS_ACCENT;
+        const glassMeta = getGlassAccentOption(activeGlassAccent);
+        const activeMiniPlayerTheme = settings.miniPlayerTheme ?? DEFAULT_MINI_PLAYER_THEME;
+        const miniThemeMeta = getMiniPlayerThemeOption(activeMiniPlayerTheme);
+        return (
+          <section
+            aria-labelledby="settings-appearance-heading"
+            className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+          >
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1a1418] text-[#F06078]">
+                <Palette className="h-4.5 w-4.5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2
+                  id="settings-appearance-heading"
+                  className="font-display text-[16px] font-semibold text-[#FCFCFC]"
+                >
+                  Appearance &amp; Theme
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                  Keep the classic Obsidian dark theme or switch to the frosted Glassy edition with custom accent colors.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* Theme 1: Obsidian (Default) */}
+              <button
+                type="button"
+                aria-pressed={activeTheme === 'obsidian'}
+                onClick={() => onUpdateSettings({ theme: 'obsidian' })}
+                className={`group flex flex-col gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+                  activeTheme === 'obsidian'
+                    ? 'border-[#F06078] bg-white/[0.05]'
+                    : 'border-[#202024] bg-[#131318] hover:border-white/[0.16]'
+                }`}
+              >
+                <div className="relative h-20 w-full overflow-hidden rounded-lg border border-white/[0.08] bg-[#070709] p-2.5">
+                  <div className="flex h-full gap-2">
+                    <div className="w-8 rounded bg-[#09090e] ring-1 ring-white/[0.05]" />
+                    <div className="flex flex-1 flex-col justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <span className="h-2 w-10 rounded-full bg-white/[0.22]" />
+                        <span className="h-2 w-2 rounded-full bg-[#D01840]" />
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <span className="h-7 rounded bg-[#141419] ring-1 ring-white/[0.05]" />
+                        <span className="h-7 rounded bg-[#141419] ring-1 ring-white/[0.05]" />
+                        <span className="h-7 rounded bg-[#141419] ring-1 ring-white/[0.05]" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-display text-[14px] font-semibold text-[#FCFCFC]">Obsidian</p>
+                    <p className="text-[11.5px] text-[#848492]">Deep matte black · Crimson rose</p>
+                  </div>
+                  {activeTheme === 'obsidian' && (
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC]">
+                      <Check className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
+                    </span>
+                  )}
+                </div>
+              </button>
+
+              {/* Theme 2: Glassy (Frosted Liquid Glass) */}
+              <button
+                type="button"
+                aria-pressed={activeTheme === 'glassy'}
+                onClick={() => onUpdateSettings({ theme: 'glassy' })}
+                className={`group flex flex-col gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+                  activeTheme === 'glassy'
+                    ? 'border-[#F06078] bg-white/[0.07]'
+                    : 'border-[#202024] bg-[#131318] hover:border-white/[0.16]'
+                }`}
+              >
+                <div
+                  className="relative h-20 w-full overflow-hidden rounded-lg border border-white/[0.18] p-2.5"
+                  style={{
+                    background: `radial-gradient(circle at 18% 20%, rgba(${glassMeta.rgb}, 0.45) 0%, transparent 58%), radial-gradient(circle at 86% 78%, rgba(${glassMeta.secondaryRgb}, 0.42) 0%, transparent 60%), #080c17`,
+                  }}
+                >
+                  <div className="flex h-full gap-2">
+                    <div className="w-8 rounded border border-white/[0.16] bg-white/[0.08] backdrop-blur-md" />
+                    <div className="flex flex-1 flex-col justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <span className="h-2 w-10 rounded-full bg-white/[0.45]" />
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: glassMeta.accent }}
+                        />
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <span className="h-7 rounded border border-white/[0.14] bg-white/[0.1] backdrop-blur-md" />
+                        <span className="h-7 rounded border border-white/[0.14] bg-white/[0.1] backdrop-blur-md" />
+                        <span className="h-7 rounded border border-white/[0.14] bg-white/[0.1] backdrop-blur-md" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-display text-[14px] font-semibold text-[#FCFCFC]">Glassy</p>
+                    <p className="text-[11.5px] text-[#848492]">Frosted liquid glass · {glassMeta.label}</p>
+                  </div>
+                  {activeTheme === 'glassy' && (
+                    <span
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#070709]"
+                      style={{ backgroundColor: glassMeta.accent }}
+                    >
+                      <Check className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
+                    </span>
+                  )}
+                </div>
+              </button>
+            </div>
+
+            {/* Color Palette Strictly for the Glassy Theme */}
+            <div className="mt-4 rounded-xl border border-[#202024] bg-[#131318] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[12.5px] font-semibold text-[#FCFCFC]">Glassy theme color</p>
+                  <p className="text-[11.5px] text-[#7c7c8a]">
+                    {activeTheme === 'glassy'
+                      ? 'Pick the frosted glow and accent color used across Glassy surfaces.'
+                      : 'Choose a color now or switch to Glassy above to preview it live.'}
+                  </p>
+                </div>
+                <span className="text-[11.5px] font-medium text-[#B8B8C0]">{glassMeta.label}</span>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {GLASS_ACCENT_OPTIONS.map((opt) => {
+                  const isSelected = activeGlassAccent === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => onUpdateSettings({ theme: 'glassy', glassAccent: opt.id })}
+                      className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                        isSelected
+                          ? 'border-white/[0.32] bg-white/[0.12] text-[#FCFCFC]'
+                          : 'border-white/[0.08] bg-white/[0.03] text-[#B8B8C0] hover:border-white/[0.18] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded-full ring-1 ring-white/25"
+                        style={{
+                          background: `linear-gradient(135deg, ${opt.soft}, ${opt.accent} 55%, ${opt.deep})`,
+                        }}
+                        aria-hidden="true"
+                      />
+                      <span className="whitespace-nowrap">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Dedicated Mini Player Theme Selector */}
+            <div className="mt-4 rounded-xl border border-[#202024] bg-[#131318] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[12.5px] font-semibold text-[#FCFCFC]">Mini player theme</p>
+                  <p className="text-[11.5px] text-[#7c7c8a]">
+                    Choose how transparent or tinted the floating lyrics &amp; queue window looks.
+                  </p>
+                </div>
+                <span className="text-[11.5px] font-medium text-[#B8B8C0]">{miniThemeMeta.label}</span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                {MINI_PLAYER_THEME_OPTIONS.map((opt) => {
+                  const selected = activeMiniPlayerTheme === opt.id;
+                  const overlayStyle: React.CSSProperties =
+                    opt.id === 'clear'
+                      ? {
+                          background: 'transparent',
+                          backdropFilter: 'none',
+                          borderColor: 'rgba(255, 255, 255, 0.34)',
+                        }
+                      : opt.id === 'glass'
+                      ? {
+                          background: 'rgba(18, 24, 40, 0.36)',
+                          backdropFilter: 'blur(8px)',
+                          borderColor: 'rgba(255, 255, 255, 0.24)',
+                        }
+                      : opt.id === 'ambient'
+                      ? {
+                          background: `linear-gradient(155deg, rgba(${glassMeta.rgb}, 0.34), rgba(10, 12, 22, 0.42))`,
+                          backdropFilter: 'blur(9px)',
+                          borderColor: `rgba(${glassMeta.rgb}, 0.45)`,
+                        }
+                      : {
+                          background: '#070709',
+                          borderColor: 'rgba(255, 255, 255, 0.14)',
+                        };
+
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => onUpdateSettings({ miniPlayerTheme: opt.id })}
+                      className={`group flex flex-col gap-2 rounded-xl border p-2.5 text-left transition-colors ${
+                        selected
+                          ? 'border-[#F06078] bg-white/[0.06]'
+                          : 'border-[#202024] bg-white/[0.02] hover:border-white/[0.18]'
+                      }`}
+                    >
+                      <div
+                        className="relative h-12 w-full overflow-hidden rounded-lg"
+                        style={{
+                          background: `linear-gradient(135deg, rgba(${glassMeta.rgb}, 0.65) 0%, #3b1d5a 52%, rgba(${glassMeta.secondaryRgb}, 0.65) 100%)`,
+                        }}
+                      >
+                        <div className="flex h-full items-center justify-center p-1.5">
+                          <div
+                            className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded border px-1.5"
+                            style={overlayStyle}
+                          >
+                            <span
+                              className="h-1 w-8 rounded-full bg-white/90"
+                              style={{ boxShadow: '0 1px 4px rgba(0,0,0,0.8)' }}
+                            />
+                            <span
+                              className="h-1 w-6 rounded-full bg-white/55"
+                              style={{ boxShadow: '0 1px 4px rgba(0,0,0,0.8)' }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate text-[12px] font-semibold text-[#FCFCFC]">
+                          {opt.label}
+                        </span>
+                        {selected && (
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full bg-[#F06078]"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
       {/* 0. Cloud Account & Cross-Device Sync */}
       <section
         aria-labelledby="settings-account-heading"
-        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+        className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -204,11 +477,12 @@ export function SettingsView({
           {user ? (
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex min-w-0 items-center gap-3">
-                {user.photoUrl ? (
+                {user.photoUrl && !avatarFailed ? (
                   <img
                     src={user.photoUrl}
                     alt={user.displayName}
                     referrerPolicy="no-referrer"
+                    onError={() => setAvatarFailed(true)}
                     className="h-11 w-11 shrink-0 rounded-full border border-white/[0.1] object-cover"
                   />
                 ) : (
@@ -292,7 +566,7 @@ export function SettingsView({
       {/* 0B. Offline Mode & Downloaded Music */}
       <section
         aria-labelledby="settings-offline-heading"
-        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+        className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -418,7 +692,7 @@ export function SettingsView({
       {/* 1. Local Music Folders */}
       <section
         aria-labelledby="settings-folders-heading"
-        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+        className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
       >
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -509,7 +783,7 @@ export function SettingsView({
       {/* 2. Disk Cache Limit */}
       <section
         aria-labelledby="settings-cache-heading"
-        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+        className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -635,7 +909,7 @@ export function SettingsView({
       {/* 3. Audio Output & WASAPI */}
       <section
         aria-labelledby="settings-audio-heading"
-        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+        className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
       >
         <div className="flex items-start gap-3">
           <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1a1418] text-[#F06078]">
@@ -706,7 +980,7 @@ export function SettingsView({
       {/* 4. Playback: Crossfade & Fewer Repeats */}
       <section
         aria-labelledby="settings-playback-heading"
-        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+        className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
       >
         <div className="flex items-start gap-3">
           <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1a1418] text-[#F06078]">
@@ -971,7 +1245,7 @@ export function SettingsView({
                     YouTube Video Mini-Player
                   </p>
                   <p className="mt-0.5 text-[12px] text-[#707070]">
-                    Play YouTube Music cleanly as audio-only, or float a draggable video window anytime from the player bar.
+                    Play YouTube Music cleanly as audio-only, or float a draggable video window right here in Settings.
                   </p>
                 </div>
               </div>
@@ -1038,7 +1312,7 @@ export function SettingsView({
       {/* 5. Online Streaming Sources */}
       <section
         aria-labelledby="settings-online-heading"
-        className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+        className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -1194,7 +1468,7 @@ export function SettingsView({
       {onUnblockTrack && (
         <section
           aria-labelledby="settings-hidden-heading"
-          className="rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
+          className="vesper-settings-card rounded-2xl border border-[#202024] bg-[#0e0e13] p-5"
         >
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-start gap-3">
