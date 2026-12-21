@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { EQSettings, RepeatMode, RightPanelTab, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
+import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import {
   formatCountdown,
   formatPlaybackRate,
@@ -260,11 +261,9 @@ export function PlayerBar({
                 roundedClass="rounded-lg"
                 priority
                 targetPx={500}
-                fallbackImageUrl={
-                  currentTrack.youtubeVideoId
-                    ? `https://i.ytimg.com/vi/${currentTrack.youtubeVideoId}/hqdefault.jpg`
-                    : undefined
-                }
+                fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
+                onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+                onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
               />
               {onOpenFullscreenLyrics && (
                 <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">

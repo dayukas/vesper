@@ -116,11 +116,12 @@ import {
   buildArtworkProxyUrl,
   buildArtworkCandidateChain,
   clearArtworkFailureCache,
+  getTrackFallbackArtworkUrl,
   isArtworkUrlKnownBad,
   isYouTubePlaceholderImage,
   markArtworkUrlFailed,
 } from './artworkCandidates';
-import { trackNeedsOfficialCover } from './officialArtwork';
+import { selectNextOfficialCoverBatch, trackNeedsOfficialCover } from './officialArtwork';
 import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './autoplay';
 import { buildBackupPayload, parseAndValidateBackup } from './backup';
 import { createOnlineStreamingService } from '../services/onlineStreamingService';
@@ -4872,5 +4873,99 @@ test('pickBestLrcMatch handles cleaned YouTube titles, slight intro duration dri
   assert.ok(best);
   assert.equal(best.syncedLyrics, '[00:15.20] Synced studio vocal');
 });
+
+test('artwork recovery builds YouTube fallback URLs, keeps real imports eligible, and prioritizes open playlist tracks', () => {
+  assert.equal(
+    getTrackFallbackArtworkUrl({ youtubeVideoId: 'sVx1mJDeUjY' }),
+    'https://i.ytimg.com/vi/sVx1mJDeUjY/hqdefault.jpg'
+  );
+  assert.equal(getTrackFallbackArtworkUrl({}), undefined);
+
+  // Demo seed vs timestamped Spotify/CSV import
+  const demoSeed = makeTrack({
+    id: 'imp-01',
+    title: 'Habibi',
+    artist: 'Ricky Rich',
+    source: 'imported',
+    artwork: { palette: ['#000', '#111', '#222'], motif: 'rings' },
+  });
+  const realImport = makeTrack({
+    id: 'imp-1734791000-0',
+    title: 'Habibi',
+    artist: 'Ricky Rich',
+    source: 'imported',
+    artwork: { palette: ['#000', '#111', '#222'], motif: 'rings' },
+  });
+  assert.equal(trackNeedsOfficialCover(demoSeed), false);
+  assert.equal(trackNeedsOfficialCover(realImport), true);
+
+  // Broken lh3.googleusercontent.com YouTube Music URL becomes eligible when marked broken
+  const brokenYt = makeTrack({
+    id: 'yt-broken1',
+    title: 'Habibi',
+    artist: 'Ricky Rich',
+    source: 'youtube',
+    youtubeVideoId: 'abc12345',
+    artwork: {
+      imageUrl: 'https://lh3.googleusercontent.com/expired-art=w544-h544-l90-rj',
+      palette: ['#180b12', '#D01840', '#F06078'],
+      motif: 'waves',
+      monogram: 'R',
+    },
+  });
+  assert.equal(trackNeedsOfficialCover(brokenYt), false);
+  assert.equal(trackNeedsOfficialCover(brokenYt, new Set([brokenYt.id])), true);
+
+  // Batch selector prioritizes open playlist/queue tracks ahead of 25 earlier library tracks
+  const bgTracks = Array.from({ length: 25 }, (_, i) =>
+    makeTrack({
+      id: `yt-bg-${i}`,
+      title: `Background Song ${i}`,
+      artist: `Artist ${i}`,
+      source: 'youtube',
+      youtubeVideoId: `bgVid000${i}`,
+      artwork: {
+        imageUrl: `https://i.ytimg.com/vi/bgVid000${i}/hqdefault.jpg`,
+        palette: ['#180b12', '#D01840', '#F06078'],
+        motif: 'bars',
+      },
+    })
+  );
+  const openPlaylistTrack = makeTrack({
+    id: 'yt-open-pl',
+    title: 'Last Night',
+    artist: 'Wham',
+    source: 'youtube',
+    youtubeVideoId: 'openVid1',
+    artwork: { palette: ['#180b12', '#D01840', '#F06078'], motif: 'waves', monogram: 'W' },
+  });
+
+  const attemptedIds = new Set<string>();
+  const batch1 = selectNextOfficialCoverBatch([...bgTracks, openPlaylistTrack, brokenYt], {
+    attemptedIds,
+    brokenIds: new Set([brokenYt.id]),
+    priorityTrackIds: [openPlaylistTrack.id, brokenYt.id],
+    batchSize: 12,
+  });
+
+  assert.equal(batch1.length, 12);
+  assert.equal(batch1[0].id, openPlaylistTrack.id);
+  assert.equal(batch1[1].id, brokenYt.id);
+
+  // Simulate zero-update first batch: subsequent batches must still return tracks 11..24 cleanly
+  batch1.forEach((t) => attemptedIds.add(t.id));
+  const batch2 = selectNextOfficialCoverBatch([...bgTracks, openPlaylistTrack, brokenYt], {
+    attemptedIds,
+    batchSize: 12,
+  });
+  assert.equal(batch2.length, 12);
+  batch2.forEach((t) => attemptedIds.add(t.id));
+  const batch3 = selectNextOfficialCoverBatch([...bgTracks, openPlaylistTrack, brokenYt], {
+    attemptedIds,
+    batchSize: 12,
+  });
+  assert.equal(batch3.length, 3);
+});
+
 
 

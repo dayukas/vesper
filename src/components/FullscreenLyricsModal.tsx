@@ -16,6 +16,7 @@ import {
 } from '../utils/lyrics';
 import { formatLyricsOffset } from '../utils/playbackTools';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
+import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
@@ -422,6 +423,10 @@ export function FullscreenLyricsModal({
               sizeClass="w-[min(340px,38vh,30vw)] aspect-square"
               roundedClass="rounded-2xl"
               className="border border-white/[0.1]"
+              priority
+              fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
+              onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+              onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
             />
           </div>
 
@@ -456,6 +461,10 @@ export function FullscreenLyricsModal({
             sizeClass="h-14 w-14 shrink-0"
             roundedClass="rounded-xl"
             className="border border-white/[0.12]"
+            priority
+            fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
+            onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+            onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
           />
           <div className="min-w-0 flex-1">
             <h1 className="truncate font-display text-[17px] font-bold text-[#FCFCFC]">

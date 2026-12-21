@@ -43,6 +43,7 @@ import {
   type MiniPlayerTab,
 } from '../utils/lyricsMiniPlayer';
 import { Artwork } from './Artwork';
+import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 
 interface DocumentPiPAPI {
   requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
@@ -771,6 +772,10 @@ export function MiniPlayer({
                   alt={currentTrack.album}
                   sizeClass={scale === 'compact' ? 'h-24 w-24' : 'h-32 w-32'}
                   roundedClass="rounded-xl"
+                  priority
+                  fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
+                  onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+                  onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
                 />
                 <div className="space-y-1">
                   <p className="font-display text-[14.5px] font-semibold text-[#FCFCFC]">
@@ -949,6 +954,9 @@ export function MiniPlayer({
                     alt={currentTrack.album}
                     sizeClass="h-9 w-9 shrink-0"
                     roundedClass="rounded"
+                    fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
+                    onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+                    onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
                   />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[13px] font-semibold text-[#F06078]">
@@ -1013,6 +1021,9 @@ export function MiniPlayer({
                             alt={track.album}
                             sizeClass="h-9 w-9"
                             roundedClass="rounded"
+                            fallbackImageUrl={getTrackFallbackArtworkUrl(track)}
+                            onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
+                            onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
                           />
                           <span className="absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] opacity-0 transition-opacity group-hover:opacity-100">
                             <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />

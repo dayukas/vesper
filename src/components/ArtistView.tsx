@@ -27,6 +27,7 @@ import { Artwork } from './Artwork';
 import { ArtistLinks } from './ArtistLinks';
 import { ResilientCoverImg } from './ResilientCoverImg';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
+import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 
 const FOLLOWED_ARTISTS_KEY = 'vesper_followed_artists_v1';
 
@@ -466,11 +467,9 @@ export function ArtistView({
                                 roundedClass="rounded"
                                 priority={idx < 5}
                                 targetPx={240}
-                                fallbackImageUrl={
-                                  track.youtubeVideoId
-                                    ? `https://i.ytimg.com/vi/${track.youtubeVideoId}/hqdefault.jpg`
-                                    : undefined
-                                }
+                                fallbackImageUrl={getTrackFallbackArtworkUrl(track)}
+                                onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
+                                onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
                               />
                             </button>
                             <div className="min-w-0 flex-1">

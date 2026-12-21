@@ -113,8 +113,16 @@ export function invalidateOfficialCoverCacheForTrack(track: Track): void {
 export function trackNeedsOfficialCover(track: Track, brokenTrackIds?: Set<string>): boolean {
   if (!track.artist || !track.title) return false;
   if (track.source === 'radio' || track.source === 'local') return false;
-  // Skip synthetic mock tracks with non-real ids
-  if (/^(trk|imp|aud-mock|dzr-mock)-/i.test(track.id) && !track.youtubeVideoId) return false;
+  // Skip synthetic built-in mock tracks while allowing real timestamped Spotify/CSV imports (`imp-<ts>-<idx>`)
+  if (
+    !track.youtubeVideoId &&
+    (DEMO_SEED_TRACK_IDS.has(track.id) ||
+      /^(?:trk|imp)-\d{1,3}$/i.test(track.id) ||
+      /^(?:aud-mock|dzr-mock)-/i.test(track.id) ||
+      isDemoSeedTrack(track))
+  ) {
+    return false;
+  }
   if (brokenTrackIds?.has(track.id)) return true;
   const url = track.artwork?.imageUrl;
   if (!url) {
@@ -133,6 +141,47 @@ export function trackNeedsOfficialCover(track: Track, brokenTrackIds?: Set<strin
     );
   }
   return isVideoThumbnailUrl(url);
+}
+
+export interface CoverHydrationBatchOptions {
+  attemptedIds: Set<string>;
+  brokenIds?: Set<string>;
+  priorityTrackIds?: Iterable<string>;
+  batchSize?: number;
+}
+
+/**
+ * Selects the next bounded batch of tracks needing official album artwork,
+ * placing currently visible/active tracks (active playlist, queue, now playing)
+ * first so open views hydrate before background library tracks.
+ */
+export function selectNextOfficialCoverBatch(
+  tracks: Track[],
+  options: CoverHydrationBatchOptions
+): Track[] {
+  const { attemptedIds, brokenIds, priorityTrackIds, batchSize = 16 } = options;
+  if (batchSize <= 0 || tracks.length === 0) return [];
+
+  const prioritySet = priorityTrackIds ? new Set(priorityTrackIds) : null;
+  const prioritized: Track[] = [];
+  const remaining: Track[] = [];
+  const seen = new Set<string>();
+
+  for (const track of tracks) {
+    if (!track?.id || seen.has(track.id)) continue;
+    seen.add(track.id);
+    const isBroken = Boolean(brokenIds?.has(track.id));
+    if (!isBroken && attemptedIds.has(track.id)) continue;
+    if (!trackNeedsOfficialCover(track, brokenIds)) continue;
+
+    if (prioritySet?.has(track.id)) {
+      prioritized.push(track);
+    } else {
+      remaining.push(track);
+    }
+  }
+
+  return [...prioritized, ...remaining].slice(0, batchSize);
 }
 
 /**

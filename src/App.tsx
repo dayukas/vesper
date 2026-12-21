@@ -51,9 +51,16 @@ import {
 import {
   fetchOfficialCoverForTrack,
   getCoreTrackKey,
+  invalidateOfficialCoverCacheForTrack,
   pickPreferredArtwork,
+  selectNextOfficialCoverBatch,
   trackNeedsOfficialCover,
 } from './utils/officialArtwork';
+import {
+  getTrackFallbackArtworkUrl,
+  VESPER_BROKEN_TRACK_ARTWORK_EVENT,
+  type BrokenTrackArtworkDetail,
+} from './utils/artworkCandidates';
 import {
   clampLyricsOffset,
   clampPlaybackRate,
@@ -645,40 +652,154 @@ export default function App() {
     });
   }, []);
 
-  // Quietly upgrade YouTube 16:9 video stills & missing covers to official square studio album artwork
+  // Quietly upgrade YouTube 16:9 video stills, missing covers & broken URLs to official square studio artwork
   const attemptedOfficialCoverIdsRef = useRef<Set<string>>(new Set());
+  const brokenCoverIdsRef = useRef<Set<string>>(new Set());
+  const repairedBrokenCoverIdsRef = useRef<Set<string>>(new Set());
+  const coverHydrationRunningRef = useRef(false);
+  const coverHydrationPendingRef = useRef(false);
+  const coverHydrationMountedRef = useRef(true);
+  const coverHydrationTimerRef = useRef<number | null>(null);
+  const [coverHydrationNonce, setCoverHydrationNonce] = useState(0);
+
+  const priorityCoverTrackIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (currentTrackId) ids.add(currentTrackId);
+    for (const qId of queueIds) ids.add(qId);
+    if (currentRoute.view === 'playlist') {
+      const openPlaylist = playlists.find((p) => p.id === currentRoute.playlistId);
+      if (openPlaylist) {
+        for (const tid of openPlaylist.trackIds) ids.add(tid);
+      }
+    }
+    for (const rId of recentIds.slice(0, 12)) ids.add(rId);
+    return ids;
+  }, [currentTrackId, queueIds, currentRoute, playlists, recentIds]);
+
+  const priorityCoverTrackIdsRef = useRef(priorityCoverTrackIds);
+  priorityCoverTrackIdsRef.current = priorityCoverTrackIds;
+  const effectiveOfflineRef = useRef(effectiveOffline);
+  effectiveOfflineRef.current = effectiveOffline;
+
+  useEffect(() => {
+    coverHydrationMountedRef.current = true;
+    return () => {
+      coverHydrationMountedRef.current = false;
+      if (coverHydrationTimerRef.current !== null) {
+        window.clearTimeout(coverHydrationTimerRef.current);
+        coverHydrationTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleBrokenTrackArtwork = (ev: Event) => {
+      const detail = (ev as CustomEvent<BrokenTrackArtworkDetail>).detail;
+      const trackId = detail?.trackId;
+      if (!trackId || repairedBrokenCoverIdsRef.current.has(trackId)) return;
+      if (brokenCoverIdsRef.current.has(trackId)) return;
+      brokenCoverIdsRef.current.add(trackId);
+      setCoverHydrationNonce((n) => n + 1);
+    };
+    window.addEventListener(VESPER_BROKEN_TRACK_ARTWORK_EVENT, handleBrokenTrackArtwork);
+    return () => {
+      window.removeEventListener(VESPER_BROKEN_TRACK_ARTWORK_EVENT, handleBrokenTrackArtwork);
+    };
+  }, []);
+
   useEffect(() => {
     if (!hydrated || effectiveOffline) return;
-    const targets = tracks
-      .filter((t) => trackNeedsOfficialCover(t) && !attemptedOfficialCoverIdsRef.current.has(t.id))
-      .slice(0, 20);
-    if (targets.length === 0) return;
+    if (coverHydrationRunningRef.current) {
+      coverHydrationPendingRef.current = true;
+      return;
+    }
 
-    let cancelled = false;
-    targets.forEach((t) => attemptedOfficialCoverIdsRef.current.add(t.id));
+    const pump = async () => {
+      if (!coverHydrationMountedRef.current || effectiveOfflineRef.current) return;
+      const targets = selectNextOfficialCoverBatch(tracksRef.current, {
+        attemptedIds: attemptedOfficialCoverIdsRef.current,
+        brokenIds: brokenCoverIdsRef.current,
+        priorityTrackIds: priorityCoverTrackIdsRef.current,
+        batchSize: 12,
+      });
+      if (targets.length === 0) return;
 
-    (async () => {
-      const updates = new Map<string, string>();
-      await Promise.all(
-        targets.map(async (track) => {
-          const officialUrl = await fetchOfficialCoverForTrack(track);
-          if (officialUrl) updates.set(track.id, officialUrl);
-        })
-      );
-      if (cancelled || updates.size === 0) return;
-      setTracks((prev) =>
-        prev.map((t) => {
-          const nextUrl = updates.get(t.id);
-          if (!nextUrl || t.artwork?.imageUrl === nextUrl) return t;
-          return { ...t, artwork: { ...t.artwork, imageUrl: nextUrl } };
-        })
-      );
-    })();
+      coverHydrationRunningRef.current = true;
+      coverHydrationPendingRef.current = false;
 
-    return () => {
-      cancelled = true;
+      try {
+        const brokenFlags = new Map<string, boolean>();
+        targets.forEach((t) => {
+          const wasBroken = brokenCoverIdsRef.current.has(t.id);
+          brokenFlags.set(t.id, wasBroken);
+          if (wasBroken) {
+            brokenCoverIdsRef.current.delete(t.id);
+            repairedBrokenCoverIdsRef.current.add(t.id);
+            invalidateOfficialCoverCacheForTrack(t);
+          }
+        });
+
+        const updates = new Map<string, string>();
+        await Promise.all(
+          targets.map(async (track) => {
+            const wasBroken = Boolean(brokenFlags.get(track.id));
+            const officialUrl = await fetchOfficialCoverForTrack(track, { force: wasBroken });
+            attemptedOfficialCoverIdsRef.current.add(track.id);
+            if (officialUrl && officialUrl !== track.artwork?.imageUrl) {
+              updates.set(track.id, officialUrl);
+              return;
+            }
+            if (wasBroken) {
+              const ytFallback = getTrackFallbackArtworkUrl(track);
+              if (ytFallback && ytFallback !== track.artwork?.imageUrl) {
+                updates.set(track.id, ytFallback);
+              }
+            }
+          })
+        );
+
+        if (!coverHydrationMountedRef.current) return;
+        if (updates.size > 0) {
+          setTracks((prev) =>
+            prev.map((t) => {
+              const nextUrl = updates.get(t.id);
+              if (!nextUrl || t.artwork?.imageUrl === nextUrl) return t;
+              return { ...t, artwork: { ...t.artwork, imageUrl: nextUrl } };
+            })
+          );
+        }
+
+        const hasMore =
+          coverHydrationPendingRef.current ||
+          selectNextOfficialCoverBatch(tracksRef.current, {
+            attemptedIds: attemptedOfficialCoverIdsRef.current,
+            brokenIds: brokenCoverIdsRef.current,
+            priorityTrackIds: priorityCoverTrackIdsRef.current,
+            batchSize: 1,
+          }).length > 0;
+
+        if (hasMore && coverHydrationMountedRef.current && !effectiveOfflineRef.current) {
+          if (coverHydrationTimerRef.current !== null) {
+            window.clearTimeout(coverHydrationTimerRef.current);
+          }
+          coverHydrationTimerRef.current = window.setTimeout(() => {
+            coverHydrationTimerRef.current = null;
+            if (coverHydrationMountedRef.current) {
+              setCoverHydrationNonce((n) => n + 1);
+            }
+          }, 80);
+        }
+      } finally {
+        coverHydrationRunningRef.current = false;
+        if (coverHydrationPendingRef.current && coverHydrationMountedRef.current) {
+          coverHydrationPendingRef.current = false;
+          setCoverHydrationNonce((n) => n + 1);
+        }
+      }
     };
-  }, [hydrated, effectiveOffline, tracks]);
+
+    void pump();
+  }, [hydrated, effectiveOffline, tracks.length, priorityCoverTrackIds, coverHydrationNonce]);
 
   // Fetch real live music on startup: YouTube trending, Audius 320kbps, Jamendo proxy, Deezer charts, iTunes previews
   useEffect(() => {

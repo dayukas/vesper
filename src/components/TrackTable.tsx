@@ -22,6 +22,7 @@ import {
 import type { Playlist, SortDirection, SortField, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { formatBytes, isPreviewOnlyTrack } from '../utils/offline';
+import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { SourceTag } from './SourceTag';
@@ -270,6 +271,9 @@ export function TrackTable({
                   roundedClass="rounded-md"
                   priority={index < 8}
                   targetPx={160}
+                  fallbackImageUrl={getTrackFallbackArtworkUrl(track)}
+                  onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
+                  onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
                 />
                 <div className="min-w-0 flex-1 overflow-hidden">
                   <div className="flex min-w-0 items-center gap-2">

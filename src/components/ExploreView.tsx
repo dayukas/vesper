@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { NavRoute, Playlist, Track } from '../types/music';
 import { formatCount, formatDisplayArtist, formatDisplayTitle, formatTime, normalizeText } from '../utils/formatters';
+import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import { filterTracksByMood, MOOD_TABS, type MoodId } from '../utils/mixGenerator';
 import {
@@ -429,6 +430,9 @@ export const ExploreView = memo(function ExploreView({
                   roundedClass="rounded-xl"
                   priority
                   targetPx={320}
+                  fallbackImageUrl={getTrackFallbackArtworkUrl(topForYou)}
+                  onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(topForYou.id, failedUrl)}
+                  onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(topForYou.id, failedUrl)}
                 />
                 <span
                   className={`absolute inset-0 flex items-center justify-center bg-black/45 text-[#FCFCFC] transition-opacity ${
@@ -573,6 +577,9 @@ export const ExploreView = memo(function ExploreView({
                         alt={displayTitle}
                         sizeClass="w-11 h-11"
                         roundedClass="rounded-md"
+                        fallbackImageUrl={getTrackFallbackArtworkUrl(track)}
+                        onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
+                        onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
                       />
                       <span
                         className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
@@ -678,6 +685,9 @@ export const ExploreView = memo(function ExploreView({
                   roundedClass="rounded-xl"
                   priority
                   targetPx={320}
+                  fallbackImageUrl={getTrackFallbackArtworkUrl(topChart)}
+                  onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(topChart.id, failedUrl)}
+                  onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(topChart.id, failedUrl)}
                 />
                 <span
                   className={`absolute inset-0 flex items-center justify-center bg-black/45 text-[#FCFCFC] transition-opacity ${

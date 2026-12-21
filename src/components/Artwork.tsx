@@ -8,7 +8,7 @@ import {
 } from '../utils/artworkCandidates';
 
 interface ArtworkProps {
-  artwork: ArtworkVariant;
+  artwork?: Partial<ArtworkVariant> | null;
   alt: string;
   sizeClass?: string;
   roundedClass?: string;
@@ -19,6 +19,8 @@ interface ArtworkProps {
   targetPx?: number;
   /** Optional secondary image URL if the primary cover fails (e.g. YouTube hqdefault thumbnail). */
   fallbackImageUrl?: string;
+  /** Optional callback fired once if the primary cover URL fails (even when fallbackImageUrl takes over). */
+  onPrimaryFailed?: (failedUrl?: string) => void;
   /** Optional callback fired when all URL candidates + proxy fallbacks fail so a parent can re-resolve art. */
   onImageExhausted?: (failedUrl?: string) => void;
 }
@@ -28,6 +30,7 @@ function isLetterboxedYouTubeThumb(url?: string): boolean {
   return /i\.ytimg\.com\/vi\/[^/]+\/(?:hqdefault|sddefault|default)\.jpg/i.test(url);
 }
 
+const DEFAULT_FALLBACK_PALETTE: [string, string, string] = ['#14141a', '#24242f', '#e5e7eb'];
 const RETRY_DELAYS_MS = [1200, 3400];
 
 /**
@@ -45,11 +48,13 @@ export function Artwork({
   priority = false,
   targetPx = 544,
   fallbackImageUrl,
+  onPrimaryFailed,
   onImageExhausted,
 }: ArtworkProps) {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const retryTimerRef = useRef<number | null>(null);
   const exhaustedNotifiedUrlRef = useRef<string | undefined>(undefined);
+  const primaryFailedNotifiedUrlRef = useRef<string | undefined>(undefined);
 
   const loadedRef = useRef(false);
   const lastIdentityRef = useRef('');
@@ -58,15 +63,24 @@ export function Artwork({
   const [autoRetryCount, setAutoRetryCount] = useState(0);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  const [c1, c2, c3] = artwork.palette;
+
+  const rawPalette = artwork?.palette;
+  const c1 = rawPalette?.[0] || DEFAULT_FALLBACK_PALETTE[0];
+  const c2 = rawPalette?.[1] || DEFAULT_FALLBACK_PALETTE[1];
+  const c3 = rawPalette?.[2] || DEFAULT_FALLBACK_PALETTE[2];
+  const imageUrl = artwork?.imageUrl;
 
   loadedRef.current = loaded;
 
   const candidates = useMemo(
-    () => buildArtworkCandidateChain(artwork.imageUrl, targetPx, fallbackImageUrl, reloadNonce),
-    [artwork.imageUrl, targetPx, fallbackImageUrl, reloadNonce]
+    () => buildArtworkCandidateChain(imageUrl, targetPx, fallbackImageUrl, reloadNonce),
+    [imageUrl, targetPx, fallbackImageUrl, reloadNonce]
   );
-  const sourceIdentity = `${artwork.imageUrl ?? ''}|${targetPx}|${fallbackImageUrl ?? ''}`;
+  const primaryCandidateCount = useMemo(
+    () => (imageUrl ? buildArtworkCandidateChain(imageUrl, targetPx, undefined, reloadNonce).length : 0),
+    [imageUrl, targetPx, reloadNonce]
+  );
+  const sourceIdentity = `${imageUrl ?? ''}|${targetPx}|${fallbackImageUrl ?? ''}`;
 
   // Reset retry state cleanly whenever the track's cover URL changes (before paint to prevent flashing)
   useLayoutEffect(() => {
@@ -77,6 +91,7 @@ export function Artwork({
       retryTimerRef.current = null;
     }
     exhaustedNotifiedUrlRef.current = undefined;
+    primaryFailedNotifiedUrlRef.current = undefined;
     setReloadNonce(0);
     setAutoRetryCount(0);
     setCandidateIdx(0);
@@ -133,17 +148,39 @@ export function Artwork({
 
   const handleImageError = () => {
     if (activeSrc) markArtworkUrlFailed(activeSrc);
-    if (candidateIdx + 1 < candidates.length) {
+    const nextIdx = candidateIdx + 1;
+    if (
+      onPrimaryFailed &&
+      imageUrl &&
+      primaryCandidateCount > 0 &&
+      nextIdx >= primaryCandidateCount &&
+      primaryFailedNotifiedUrlRef.current !== imageUrl
+    ) {
+      primaryFailedNotifiedUrlRef.current = imageUrl;
+      onPrimaryFailed(imageUrl);
+    }
+
+    if (nextIdx < candidates.length) {
       setLoaded(false);
-      setCandidateIdx((prev) => prev + 1);
+      setCandidateIdx(nextIdx);
       return;
     }
 
     setLoaded(false);
     setCandidateIdx(candidates.length);
 
+    const exhaustedTarget = imageUrl || fallbackImageUrl;
+    if (
+      onImageExhausted &&
+      exhaustedTarget &&
+      exhaustedNotifiedUrlRef.current !== exhaustedTarget
+    ) {
+      exhaustedNotifiedUrlRef.current = exhaustedTarget;
+      onImageExhausted(exhaustedTarget);
+    }
+
     // Schedule bounded automatic retry with fresh proxy cache-buster for transient CDN/429 glitches
-    if (autoRetryCount < RETRY_DELAYS_MS.length && (artwork.imageUrl || fallbackImageUrl)) {
+    if (autoRetryCount < RETRY_DELAYS_MS.length && (imageUrl || fallbackImageUrl)) {
       const delay = RETRY_DELAYS_MS[autoRetryCount];
       if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = window.setTimeout(() => {
@@ -152,17 +189,10 @@ export function Artwork({
         setCandidateIdx(0);
         setReloadNonce((n) => n + 1);
       }, delay);
-    } else if (
-      onImageExhausted &&
-      artwork.imageUrl &&
-      exhaustedNotifiedUrlRef.current !== artwork.imageUrl
-    ) {
-      exhaustedNotifiedUrlRef.current = artwork.imageUrl;
-      onImageExhausted(artwork.imageUrl);
     }
   };
 
-  const monogram = (artwork.monogram || alt.trim().charAt(0) || 'V').slice(0, 2).toUpperCase();
+  const monogram = (artwork?.monogram || alt.trim().charAt(0) || 'V').slice(0, 2).toUpperCase();
 
   return (
     <div

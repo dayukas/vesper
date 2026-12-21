@@ -23,6 +23,7 @@ import {
 } from '../utils/lyrics';
 import { formatLyricsOffset } from '../utils/playbackTools';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
+import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import { splitArtistCredits } from '../utils/artistMatch';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
@@ -479,6 +480,9 @@ export function RightPanel({
                   alt={formatDisplayTitle(currentTrack.title, currentTrack.artist)}
                   sizeClass="h-full w-full"
                   roundedClass="rounded-xl"
+                  fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
+                  onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+                  onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
                 />
               </div>
 
@@ -916,6 +920,9 @@ export function RightPanel({
                   alt={currentTrack.album}
                   sizeClass="w-11 h-11 shrink-0"
                   roundedClass="rounded"
+                  fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
+                  onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+                  onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
                 />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[14px] font-semibold text-[#F06078]">
@@ -1015,6 +1022,9 @@ export function RightPanel({
                         alt={track.album}
                         sizeClass="w-10 h-10"
                         roundedClass="rounded"
+                        fallbackImageUrl={getTrackFallbackArtworkUrl(track)}
+                        onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
+                        onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
                       />
                       <button
                         type="button"

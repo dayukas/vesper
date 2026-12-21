@@ -7,6 +7,27 @@ const YT_HIGH_RES_THUMB_RE =
   /i\.ytimg\.com\/vi\/[^/]+\/(?:maxresdefault|sddefault)\.jpg/i;
 
 export const VESPER_RELOAD_COVERS_EVENT = 'vesper:reload-covers';
+export const VESPER_BROKEN_TRACK_ARTWORK_EVENT = 'vesper:broken-track-artwork';
+
+export interface BrokenTrackArtworkDetail {
+  trackId: string;
+  failedUrl?: string;
+}
+
+export function getTrackFallbackArtworkUrl(track?: { youtubeVideoId?: string } | null): string | undefined {
+  const videoId = track?.youtubeVideoId?.trim();
+  if (!videoId) return undefined;
+  return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
+}
+
+export function reportBrokenTrackArtwork(trackId?: string, failedUrl?: string): void {
+  if (!trackId || typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<BrokenTrackArtworkDetail>(VESPER_BROKEN_TRACK_ARTWORK_EVENT, {
+      detail: { trackId, failedUrl },
+    })
+  );
+}
 
 const FAILED_URL_TTL_MS = 10 * 60 * 1000;
 const FAILED_URL_MAX_ENTRIES = 400;
@@ -163,13 +184,11 @@ export function buildArtworkCandidateChain(
 
       if (upgraded && /^https:\/\/(?:yt3|lh3)\.googleusercontent\.com\//i.test(upgraded)) {
         if (/=w\d+-h\d+/i.test(upgraded)) {
-          const stripped = upgraded.replace(/(=w\d+-h\d+)-[a-z0-9-]+$/i, '$1');
-          addWithProxyFallback(stripped, reloadNonce > 0);
           const smaller = upgraded.replace(/=w\d+-h\d+([^&]*)$/i, '=w240-h240$1');
-          addWithProxyFallback(smaller, true);
+          push(buildArtworkProxyUrl(smaller, reloadNonce));
         } else if (/=s\d+/i.test(upgraded)) {
           const smaller = upgraded.replace(/=s\d+([^&]*)$/i, '=s240$1');
-          addWithProxyFallback(smaller, true);
+          push(buildArtworkProxyUrl(smaller, reloadNonce));
         }
       }
     }

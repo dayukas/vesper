@@ -15,6 +15,7 @@ import {
 import type { NavRoute, Playlist, Track } from '../types/music';
 import type { UnifiedSearchSnapshot } from '../services/unifiedSearchService';
 import { formatDisplayTitle, formatTime } from '../utils/formatters';
+import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
@@ -434,6 +435,9 @@ export function SearchView({
             sizeClass="w-full h-full"
             roundedClass="rounded-xl"
             priority
+            fallbackImageUrl={getTrackFallbackArtworkUrl(tr)}
+            onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(tr.id, failedUrl)}
+            onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(tr.id, failedUrl)}
           />
         </div>
         <div className="pointer-events-none relative z-10 mt-5 min-w-0 pr-14">
@@ -682,6 +686,9 @@ export function SearchView({
                                   roundedClass="rounded-md"
                                   priority
                                   targetPx={200}
+                                  fallbackImageUrl={getTrackFallbackArtworkUrl(track)}
+                                  onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
+                                  onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(track.id, failedUrl)}
                                 />
                                 <span
                                   className={`absolute inset-0 flex items-center justify-center bg-black/50 text-[#FCFCFC] transition-opacity ${
