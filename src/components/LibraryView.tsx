@@ -36,6 +36,7 @@ import { buildLibraryAlbums } from '../services/musicService';
 import { musicBrainzService } from '../services/musicBrainzService';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
+import { OfflineLibrarySection, type FailedDownloadItem } from './OfflineLibrarySection';
 import { TrackTable } from './TrackTable';
 
 interface LibraryViewProps {
@@ -50,7 +51,7 @@ interface LibraryViewProps {
   onAutoMatchAll?: () => void;
   onSourceFilterChange: (filter: LibrarySourceFilter) => void;
   onOpenAlbum: (album: AlbumSummary) => void;
-  onPlayTrack: (track: Track, contextTracks: Track[]) => void;
+  onPlayTrack: (track: Track, contextTracks: Track[], contextLabel?: string) => void;
   onTogglePlay: () => void;
   onSmartShufflePlay: (contextTracks: Track[]) => void;
   onToggleLike: (trackId: string) => void;
@@ -61,7 +62,7 @@ interface LibraryViewProps {
   onOpenImportCsv: () => void;
   onOpenPasteSpotifyLink: () => void;
   onOpenAddLocal: () => void;
-  onSaveTrackOffline?: (track: Track) => void;
+  onSaveTrackOffline?: (track: Track, options?: { forceUpgrade?: boolean }) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onClearOfflineTracks?: () => void;
   onRemoveRecentTrack?: (trackId: string) => void;
@@ -71,6 +72,15 @@ interface LibraryViewProps {
   onClearUnmatchedTracks?: () => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
+  activeDownloadIds?: Set<string>;
+  failedDownloads?: FailedDownloadItem[];
+  upgradingPreviews?: boolean;
+  effectiveOffline?: boolean;
+  onRetryFailedDownload?: (item: FailedDownloadItem) => void;
+  onDismissFailedDownload?: (trackId: string) => void;
+  onClearFailedDownloads?: () => void;
+  onUpgradeAllPreviews?: () => void;
+  onOpenPlaylist?: (playlistId: string) => void;
   onOpenArtist?: (artistName: string) => void;
   onOpenAlbumForTrack?: (track: Track) => void;
 }
@@ -121,6 +131,15 @@ export function LibraryView({
   onClearUnmatchedTracks,
   onDownloadTrackFile,
   downloadingTrackId = null,
+  activeDownloadIds,
+  failedDownloads = [],
+  upgradingPreviews = false,
+  effectiveOffline = false,
+  onRetryFailedDownload,
+  onDismissFailedDownload,
+  onClearFailedDownloads,
+  onUpgradeAllPreviews,
+  onOpenPlaylist,
   onOpenArtist,
   onOpenAlbumForTrack,
 }: LibraryViewProps) {
@@ -384,13 +403,6 @@ export function LibraryView({
         onClick: onClearFavorites,
       };
     }
-    if (activeTab === 'offline' && onClearOfflineTracks && savedOfflineTracks.length > 0) {
-      return {
-        label: `Remove All (${savedOfflineTracks.length})`,
-        ariaLabel: `Remove all ${savedOfflineTracks.length} offline tracks`,
-        onClick: onClearOfflineTracks,
-      };
-    }
     if (activeTab === 'unmatched' && onClearUnmatchedTracks && unmatchedTracks.length > 0) {
       return {
         label: `Remove All (${unmatchedTracks.length})`,
@@ -407,8 +419,6 @@ export function LibraryView({
     recentOrdered.length,
     onClearFavorites,
     favoriteTracks.length,
-    onClearOfflineTracks,
-    savedOfflineTracks.length,
     onClearUnmatchedTracks,
     unmatchedTracks.length,
   ]);
@@ -586,7 +596,14 @@ export function LibraryView({
             {!isAlbumsView && playableFiltered.length > 0 && (
               <button
                 type="button"
-                onClick={() => playableFiltered[0] && onPlayTrack(playableFiltered[0], playableFiltered)}
+                onClick={() =>
+                  playableFiltered[0] &&
+                  onPlayTrack(
+                    playableFiltered[0],
+                    playableFiltered,
+                    activeTab === 'offline' ? 'Offline Music' : activeTab === 'liked' ? 'Liked Songs' : activeTab === 'recent' ? 'Recently Played' : 'Your Library'
+                  )
+                }
                 className="vesper-crimson-glow inline-flex h-9.5 shrink-0 items-center gap-2 rounded-full bg-[#D01840] px-4.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-all hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
               >
                 <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -853,6 +870,37 @@ export function LibraryView({
             )}
           </section>
         </div>
+      ) : activeTab === 'offline' && !isSecondaryFilter ? (
+        <OfflineLibrarySection
+          tracks={tracks}
+          playlists={playlists}
+          likedTrackIds={likedTrackIds}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
+          query={localFilter}
+          activeDownloadIds={activeDownloadIds ?? new Set(downloadingTrackId ? [downloadingTrackId] : [])}
+          failedDownloads={failedDownloads}
+          upgradingPreviews={upgradingPreviews}
+          effectiveOffline={effectiveOffline}
+          onPlayTrack={onPlayTrack}
+          onTogglePlay={onTogglePlay}
+          onToggleLike={onToggleLike}
+          onPlayNext={onPlayNext}
+          onAddToPlaylist={onAddToPlaylist}
+          onOpenSpotify={onOpenSpotify}
+          onLinkTrack={onLinkTrack}
+          onOpenArtist={onOpenArtist}
+          onOpenAlbumForTrack={onOpenAlbumForTrack}
+          onOpenPlaylist={onOpenPlaylist}
+          onSaveTrackOffline={onSaveTrackOffline}
+          onRemoveOfflineTrack={onRemoveOfflineTrack}
+          onDownloadTrackFile={onDownloadTrackFile}
+          onRetryFailedDownload={onRetryFailedDownload}
+          onDismissFailedDownload={onDismissFailedDownload}
+          onClearFailedDownloads={onClearFailedDownloads}
+          onUpgradeAllPreviews={onUpgradeAllPreviews}
+          onClearOfflineTracks={onClearOfflineTracks}
+        />
       ) : (
         <TrackTable
           tracks={filteredTracks}
@@ -863,7 +911,17 @@ export function LibraryView({
           sortField={activeTab === 'recent' && !isSecondaryFilter ? undefined : sortField}
           sortDir={sortDir}
           onSort={activeTab === 'recent' && !isSecondaryFilter ? undefined : handleSort}
-          onPlayTrack={onPlayTrack}
+          onPlayTrack={(t, ctx) =>
+            onPlayTrack(
+              t,
+              ctx,
+              activeTab === 'liked'
+                ? 'Liked Songs'
+                : activeTab === 'recent'
+                ? 'Recently Played'
+                : 'Your Library'
+            )
+          }
           onTogglePlay={onTogglePlay}
           onToggleLike={onToggleLike}
           onPlayNext={onPlayNext}
@@ -874,9 +932,10 @@ export function LibraryView({
           onRemoveOfflineTrack={onRemoveOfflineTrack}
           onDownloadTrackFile={onDownloadTrackFile}
           downloadingTrackId={downloadingTrackId}
+          activeDownloadIds={activeDownloadIds}
           onOpenArtist={onOpenArtist}
           onOpenAlbum={onOpenAlbumForTrack}
-          directOfflineRemove={activeTab === 'offline' && !isSecondaryFilter}
+          directOfflineRemove={false}
           onDirectRemoveTrack={directRemoveConfig.handler}
           directRemoveLabel={directRemoveConfig.label}
           emptyMessage={
@@ -886,8 +945,6 @@ export function LibraryView({
               ? 'No recently played songs yet. Play any track to start your listening history.'
               : activeTab === 'liked'
               ? 'No liked songs yet. Tap the heart on any song to save it here.'
-              : activeTab === 'offline'
-              ? 'No offline songs saved yet. Save tracks or download a playlist for offline listening.'
               : 'All caught up — no unmatched tracks right now.'
           }
         />

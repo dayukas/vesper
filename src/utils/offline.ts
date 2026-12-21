@@ -194,6 +194,53 @@ export function usesExternalYouTubePlayer(
   return Boolean(track && track.source === 'youtube' && track.youtubeVideoId && !shouldPlayOfflineBlob(track, effectiveOffline));
 }
 
+export function isOfflinePlayableTrack(
+  track: Pick<Track, 'source' | 'playable' | 'blobUrl' | 'offlineCached'> | null | undefined,
+  effectiveOffline = false
+): boolean {
+  if (!track || !track.playable) return false;
+  if (!effectiveOffline) return true;
+  return isTrackAvailableOffline(track);
+}
+
+export function pickAdjacentOfflinePlayableTrack<
+  T extends Pick<Track, 'id' | 'source' | 'playable' | 'blobUrl' | 'offlineCached'>,
+>(
+  queueTracks: T[],
+  currentTrackId: string | null,
+  direction: 'next' | 'prev',
+  wrapAll = false,
+  effectiveOffline = false
+): T | null {
+  if (queueTracks.length === 0) return null;
+  const eligible = (t: T) => isOfflinePlayableTrack(t, effectiveOffline);
+  const idx = currentTrackId ? queueTracks.findIndex((t) => t.id === currentTrackId) : -1;
+
+  if (direction === 'next') {
+    for (let i = Math.max(0, idx + 1); i < queueTracks.length; i += 1) {
+      if (eligible(queueTracks[i])) return queueTracks[i];
+    }
+    if (wrapAll) {
+      const end = idx >= 0 ? idx : queueTracks.length;
+      for (let i = 0; i < end; i += 1) {
+        if (eligible(queueTracks[i])) return queueTracks[i];
+      }
+      if (idx >= 0 && eligible(queueTracks[idx])) return queueTracks[idx];
+    }
+    return null;
+  }
+
+  const start = idx >= 0 ? idx - 1 : queueTracks.length - 1;
+  for (let i = start; i >= 0; i -= 1) {
+    if (eligible(queueTracks[i])) return queueTracks[i];
+  }
+  for (let i = queueTracks.length - 1; i > Math.max(-1, idx); i -= 1) {
+    if (eligible(queueTracks[i])) return queueTracks[i];
+  }
+  if (idx >= 0 && eligible(queueTracks[idx])) return queueTracks[idx];
+  return null;
+}
+
 export function getPlaylistOfflineSummary(
   trackIds: string[],
   trackById: Map<string, Track>

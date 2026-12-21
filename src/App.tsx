@@ -172,8 +172,10 @@ import {
 import {
   buildMergedOfflineTrack,
   formatBytes,
+  isOfflinePlayableTrack,
   isPreviewOnlyTrack,
   isTrackAvailableOffline,
+  pickAdjacentOfflinePlayableTrack,
   type PlaylistDownloadProgress,
   usesExternalYouTubePlayer,
 } from './utils/offline';
@@ -782,6 +784,13 @@ export default function App() {
   // Helper to route playback to either YouTube IFrame Player or internal VesperAudioEngine (preferring cached offline blobs)
   const startEngineForTrack = useCallback(
     (track: Track, startSec = 0) => {
+      if (effectiveOffline && !isTrackAvailableOffline(track)) {
+        youtubePlayerController.pause();
+        audioEngine.pause();
+        setIsPlaying(false);
+        showToast('You are offline — play saved offline or local tracks, or go online.');
+        return;
+      }
       if (usesExternalYouTubePlayer(track, effectiveOffline) && track.youtubeVideoId) {
         audioEngine.suspendForExternalPlayer();
         youtubePlayerController.loadAndPlay(track.youtubeVideoId, startSec);
@@ -790,7 +799,7 @@ export default function App() {
         audioEngine.play(track, startSec);
       }
     },
-    [effectiveOffline]
+    [effectiveOffline, showToast]
   );
 
   const upgradeTokenRef = useRef(0);
@@ -971,7 +980,7 @@ export default function App() {
     }
 
     // Background Smart Full-Track Upgrade for 30s previews (seamless swap if user is still listening)
-    if (!upgradedFromPreview && (track.isPreview || track.source === 'preview') && !track.isLive) {
+    if (!effectiveOffline && !upgradedFromPreview && (track.isPreview || track.source === 'preview') && !track.isLive) {
       resolveFullTrack(track, tracks)
         .then((hit) => {
           if (!hit || upgradeTokenRef.current !== token) return;
@@ -1202,13 +1211,24 @@ export default function App() {
   const handleNext = useCallback(() => {
     if (queueTracks.length === 0 && !settings.autoplay) return;
     if (repeatMode === 'one' && currentTrack) {
+      if (!isOfflinePlayableTrack(currentTrack, effectiveOffline)) {
+        youtubePlayerController.pause();
+        audioEngine.pause();
+        setIsPlaying(false);
+        return;
+      }
       setCurrentTimeSec(0);
       startEngineForTrack(currentTrack, 0);
       setIsPlaying(true);
       return;
     }
-    const idx = currentTrackId ? queueTracks.findIndex((t) => t.id === currentTrackId) : -1;
-    const nextTrack = queueTracks[idx + 1] ?? (repeatMode === 'all' ? queueTracks[0] : null);
+    const nextTrack = pickAdjacentOfflinePlayableTrack(
+      queueTracks,
+      currentTrackId,
+      'next',
+      repeatMode === 'all',
+      effectiveOffline
+    );
     if (nextTrack) {
       setCurrentTrackId(nextTrack.id);
       setCurrentTimeSec(0);
@@ -1232,8 +1252,32 @@ export default function App() {
       return;
     }
 
-    // Infinite Autoplay: fetch real similar songs (YouTube Music getUpNext automix) first
+    // Infinite Autoplay: fetch real similar songs (YouTube Music getUpNext automix) first when online
     if (settings.autoplay) {
+      if (effectiveOffline) {
+        const fallbackPick = pickNextAutoplayTrack(
+          currentTrack,
+          tracks.filter((t) => !blockedTrackIdSet.has(t.id) && isOfflinePlayableTrack(t, true)),
+          recentIds,
+          queueIds
+        );
+        if (fallbackPick) {
+          setQueueIds((prev) => (prev.includes(fallbackPick.id) ? prev : [...prev, fallbackPick.id]));
+          setQueueContextLabel('Offline Autoplay');
+          setCurrentTrackId(fallbackPick.id);
+          setCurrentTimeSec(0);
+          setIsPlaying(true);
+          startEngineForTrack(fallbackPick, 0);
+          setRecentIds((prev) => [fallbackPick.id, ...prev.filter((id) => id !== fallbackPick.id)].slice(0, 24));
+          return;
+        }
+        youtubePlayerController.pause();
+        audioEngine.pause();
+        setIsPlaying(false);
+        setCurrentTimeSec(0);
+        return;
+      }
+
       if (!autoplayBusyRef.current) {
         autoplayBusyRef.current = true;
         const seedTrack = currentTrack;
@@ -1258,7 +1302,7 @@ export default function App() {
             // Offline / empty fallback: pick the closest playable track still in local library
             const fallbackPick = pickNextAutoplayTrack(
               seedTrack,
-              tracks.filter((t) => !blockedTrackIdSet.has(t.id)),
+              tracks.filter((t) => !blockedTrackIdSet.has(t.id) && isOfflinePlayableTrack(t, effectiveOffline)),
               recentIds,
               queueIds
             );
@@ -1300,6 +1344,7 @@ export default function App() {
     blockedTrackIdSet,
     recentIds,
     settings.autoplay,
+    effectiveOffline,
     startEngineForTrack,
     fetchSimilarForAutoplay,
     handleAddOnlineTracks,
@@ -1314,7 +1359,7 @@ export default function App() {
         return;
       }
     }
-    if (currentTimeSec > 4 && currentTrack) {
+    if (currentTimeSec > 4 && currentTrack && isOfflinePlayableTrack(currentTrack, effectiveOffline)) {
       setCurrentTimeSec(0);
       if (usesExternalYouTubePlayer(currentTrack, effectiveOffline)) youtubePlayerController.seek(0);
       else audioEngine.seek(0);
@@ -1324,8 +1369,13 @@ export default function App() {
       return;
     }
     if (queueTracks.length === 0) return;
-    const idx = currentTrackId ? queueTracks.findIndex((t) => t.id === currentTrackId) : 0;
-    const prevTrack = queueTracks[idx - 1] ?? queueTracks[queueTracks.length - 1];
+    const prevTrack = pickAdjacentOfflinePlayableTrack(
+      queueTracks,
+      currentTrackId,
+      'prev',
+      true,
+      effectiveOffline
+    );
     if (prevTrack) {
       setCurrentTrackId(prevTrack.id);
       setCurrentTimeSec(0);
@@ -1335,6 +1385,8 @@ export default function App() {
         const pt = trackToPartyTrack(prevTrack);
         if (pt) partyClient.sendSetTrack(pt, 0, true);
       }
+    } else if (effectiveOffline) {
+      showToast('No saved offline tracks in this queue.');
     }
   }, [currentTimeSec, currentTrack, effectiveOffline, queueTracks, currentTrackId, startEngineForTrack, showToast]);
 
@@ -2415,11 +2467,16 @@ export default function App() {
   const handleSmartShufflePlay = (contextTracks: Track[], contextLabel?: string) => {
     const playable = contextTracks.filter(
       (t) =>
-        t.playable &&
+        isOfflinePlayableTrack(t, effectiveOffline) &&
         !blockedTrackIdSet.has(t.id) &&
         !isArtistBlocked(t.artist, blockedArtistKeySet)
     );
-    if (playable.length === 0) return;
+    if (playable.length === 0) {
+      if (effectiveOffline) {
+        showToast('No saved offline tracks in this view yet.');
+      }
+      return;
+    }
 
     const historyKey = contextLabel || (currentRoute.view === 'playlist' ? `pl:${currentRoute.playlistId}` : 'global');
     const seenIds = shuffleHistory[historyKey] ?? [];
@@ -3441,6 +3498,14 @@ export default function App() {
   const handleSaveTrackOffline = useCallback(
     async (track: Track, options?: { forceUpgrade?: boolean }) => {
       if (activeDownloadIdsRef.current.has(track.id)) return;
+      if (effectiveOffline && (!isTrackAvailableOffline(track) || options?.forceUpgrade)) {
+        showToast(
+          !isOnline
+            ? 'You are offline — connect to the internet to download new tracks.'
+            : 'Turn off Offline Mode to download new tracks.'
+        );
+        return;
+      }
       markTrackDownloading(track.id, true);
       clearFailedDownload(track.id);
       try {
@@ -3493,7 +3558,7 @@ export default function App() {
         markTrackDownloading(track.id, false);
       }
     },
-    [effectiveOffline, showToast, markTrackDownloading, clearFailedDownload]
+    [effectiveOffline, isOnline, showToast, markTrackDownloading, clearFailedDownload]
   );
 
   const handleRemoveOfflineTrack = useCallback(
@@ -3626,6 +3691,14 @@ export default function App() {
   const handleDownloadTrackFile = useCallback(
     async (track: Track) => {
       if (activeDownloadIdsRef.current.has(track.id)) return;
+      if (effectiveOffline && !isTrackAvailableOffline(track)) {
+        showToast(
+          !isOnline
+            ? 'You are offline — only already-saved tracks can be exported offline.'
+            : 'Turn off Offline Mode to download uncached tracks.'
+        );
+        return;
+      }
       markTrackDownloading(track.id, true);
       clearFailedDownload(track.id);
       try {
@@ -3642,7 +3715,7 @@ export default function App() {
         markTrackDownloading(track.id, false);
       }
     },
-    [showToast, markTrackDownloading, clearFailedDownload]
+    [effectiveOffline, isOnline, showToast, markTrackDownloading, clearFailedDownload]
   );
 
   const handleRetryFailedDownload = useCallback(
@@ -4316,6 +4389,8 @@ export default function App() {
                 onOpenSpotify={setSpotifyTrack}
                 onOpenAlbumForTrack={handleOpenAlbumForTrack}
                 onMoreLikeThis={(t) => void handleMoreLikeThis(t)}
+                effectiveOffline={effectiveOffline}
+                onNotifyOffline={() => showToast('You are offline — save tracks offline first or disable Offline Mode.')}
               />
             )}
 
@@ -4388,6 +4463,7 @@ export default function App() {
                 activeDownloadIds={activeDownloadIds}
                 failedDownloads={Object.values(failedDownloads).sort((a, b) => b.timestamp - a.timestamp)}
                 upgradingPreviews={upgradingPreviews}
+                effectiveOffline={effectiveOffline}
                 onRetryFailedDownload={handleRetryFailedDownload}
                 onDismissFailedDownload={clearFailedDownload}
                 onClearFailedDownloads={handleClearFailedDownloads}

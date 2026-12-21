@@ -50,7 +50,8 @@ interface OfflineLibrarySectionProps {
   activeDownloadIds: Set<string>;
   failedDownloads: FailedDownloadItem[];
   upgradingPreviews?: boolean;
-  onPlayTrack: (track: Track, contextTracks: Track[]) => void;
+  effectiveOffline?: boolean;
+  onPlayTrack: (track: Track, contextTracks: Track[], contextLabel?: string) => void;
   onTogglePlay: () => void;
   onToggleLike: (trackId: string) => void;
   onPlayNext: (trackId: string) => void;
@@ -92,6 +93,7 @@ export function OfflineLibrarySection({
   activeDownloadIds,
   failedDownloads,
   upgradingPreviews = false,
+  effectiveOffline = false,
   onPlayTrack,
   onTogglePlay,
   onToggleLike,
@@ -171,6 +173,11 @@ export function OfflineLibrarySection({
     const q = (presetQuery ?? finderQuery).trim();
     if (!q) return;
     if (presetQuery !== undefined) setFinderQuery(presetQuery);
+    if (effectiveOffline) {
+      setFinderSearched(true);
+      setFinderError('Offline Mode is on — go online to search or download new songs.');
+      return;
+    }
     finderAbortRef.current?.abort();
     const controller = new AbortController();
     finderAbortRef.current = controller;
@@ -671,7 +678,7 @@ export function OfflineLibrarySection({
             isPlaying={isPlaying}
             likedTrackIds={likedTrackIds}
             playlists={playlists}
-            onPlayTrack={onPlayTrack}
+            onPlayTrack={(t, ctx) => onPlayTrack(t, ctx, 'Offline Music')}
             onTogglePlay={onTogglePlay}
             onToggleLike={onToggleLike}
             onPlayNext={onPlayNext}
@@ -737,7 +744,7 @@ export function OfflineLibrarySection({
                 </div>
                 <button
                   type="button"
-                  onClick={() => group.tracks[0] && onPlayTrack(group.tracks[0], group.tracks)}
+                  onClick={() => group.tracks[0] && onPlayTrack(group.tracks[0], group.tracks, group.playlist.name)}
                   title={`Play ${group.playlist.name} offline`}
                   aria-label={`Play ${group.playlist.name} offline`}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-[#FCFCFC] transition-colors hover:bg-[#D01840]"

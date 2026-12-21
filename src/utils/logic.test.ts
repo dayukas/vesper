@@ -154,13 +154,20 @@ import {
 import {
   buildDownloadFilename,
   buildMergedOfflineTrack,
+  buildOfflineLibraryGroups,
   buildProxyDownloadUrl,
+  filterAndSortOfflineTracks,
   formatBytes,
+  getOfflineStats,
   getPlaylistOfflineSummary,
   inferAudioExtension,
   isDirectDownloadableTrack,
+  isOfflinePlayableTrack,
   isPreviewOnlyTrack,
   isTrackAvailableOffline,
+  isValidAudioContentType,
+  looksLikeNonAudioPayloadStart,
+  pickAdjacentOfflinePlayableTrack,
   rankOfflineAudioCandidates,
   shouldPlayOfflineBlob,
   usesExternalYouTubePlayer,
@@ -3384,6 +3391,126 @@ test('mergeAndDiversifyMixTracks caps at 50 and excludes blocked or excluded tra
   assert.equal(merged.some((t) => t.id === 'm-1'), false);
   assert.equal(merged.some((t) => t.id === 'm-2'), false);
 });
+
+test('isValidAudioContentType and looksLikeNonAudioPayloadStart reject error payloads while allowing audio formats', () => {
+  assert.equal(isValidAudioContentType('audio/mpeg'), true);
+  assert.equal(isValidAudioContentType('audio/ogg; codecs=opus'), true);
+  assert.equal(isValidAudioContentType('application/octet-stream'), true);
+  assert.equal(isValidAudioContentType('text/html; charset=utf-8'), false);
+  assert.equal(isValidAudioContentType('application/json'), false);
+
+  assert.equal(looksLikeNonAudioPayloadStart('<!DOCTYPE html><html>'), true);
+  assert.equal(looksLikeNonAudioPayloadStart('{"error":"not found"}'), true);
+  assert.equal(looksLikeNonAudioPayloadStart('ID3\u0003\u0000'), false);
+  assert.equal(looksLikeNonAudioPayloadStart('OggS\u0000'), false);
+});
+
+test('getOfflineStats, buildOfflineLibraryGroups, and filterAndSortOfflineTracks organize offline music cleanly', () => {
+  const fullTrack = makeTrack({
+    id: 'off-1',
+    title: 'Aurora Waltz',
+    artist: 'Nocturne Ensemble',
+    album: 'Winter Etudes',
+    source: 'audius',
+    durationSec: 225,
+    offlineCached: true,
+    offlineSizeBytes: 5_200_000,
+    offlineSavedAt: '2026-12-21T02:00:00.000Z',
+  });
+  const previewTrack = makeTrack({
+    id: 'off-2',
+    title: 'Velvet Sketch',
+    artist: 'Nocturne Ensemble',
+    album: 'Singles',
+    source: 'preview',
+    isPreview: true,
+    offlineCached: true,
+    offlineIsPreview: true,
+    offlineSizeBytes: 480_000,
+    durationSec: 30,
+    offlineSavedAt: '2026-12-21T03:00:00.000Z',
+  });
+  const localTrack = makeTrack({
+    id: 'off-3',
+    title: 'Tape Loop 04',
+    artist: 'Studio Local',
+    album: 'Field Recordings',
+    source: 'local',
+    blobUrl: 'blob:http://localhost:3000/local-04',
+    durationSec: 180,
+    offlineCached: false,
+  });
+  const uncachedTrack = makeTrack({
+    id: 'online-1',
+    title: 'Online Only',
+    artist: 'Cloud Band',
+    source: 'youtube',
+    offlineCached: false,
+    blobUrl: undefined,
+  });
+
+  const all = [fullTrack, previewTrack, localTrack, uncachedTrack];
+  const stats = getOfflineStats(all);
+  assert.equal(stats.totalCount, 3);
+  assert.equal(stats.fullCount, 1);
+  assert.equal(stats.previewCount, 1);
+  assert.equal(stats.localCount, 1);
+  assert.equal(stats.totalBytes, 5_680_000);
+
+  const playlists = [
+    {
+      id: 'pl-night',
+      name: 'Night Study',
+      description: '',
+      trackIds: ['off-1', 'online-1'],
+      createdAt: '2026-12-20',
+      updatedAt: 'Today',
+      origin: 'user' as const,
+      artwork: { palette: ['#070709', '#242428', '#D01840'] as [string, string, string], motif: 'rings' as const },
+    },
+  ];
+  const groups = buildOfflineLibraryGroups(all, playlists);
+  assert.equal(groups.playlists.length, 1);
+  assert.equal(groups.playlists[0].savedCount, 1);
+  assert.equal(groups.playlists[0].totalCount, 2);
+  assert.equal(groups.artists[0].name, 'Nocturne Ensemble');
+  assert.equal(groups.artists[0].trackCount, 2);
+  assert.equal(groups.albums.length, 3);
+
+  assert.deepEqual(
+    filterAndSortOfflineTracks(all, { filter: 'preview' }).map((t) => t.id),
+    ['off-2']
+  );
+  assert.deepEqual(
+    filterAndSortOfflineTracks(all, { filter: 'local' }).map((t) => t.id),
+    ['off-3']
+  );
+  assert.deepEqual(
+    filterAndSortOfflineTracks(all, { filter: 'all', sortBy: 'size', sortDir: 'desc' }).map((t) => t.id),
+    ['off-1', 'off-2', 'off-3']
+  );
+});
+
+test('isOfflinePlayableTrack and pickAdjacentOfflinePlayableTrack skip uncached online tracks in Offline Mode', () => {
+  const cachedA = makeTrack({ id: 'q1', source: 'audius', offlineCached: true, blobUrl: 'blob:a', playable: true });
+  const onlineMid = makeTrack({ id: 'q2', source: 'youtube', youtubeVideoId: 'yt2', offlineCached: false, blobUrl: undefined, playable: true });
+  const cachedB = makeTrack({ id: 'q3', source: 'local', offlineCached: false, blobUrl: 'blob:b', playable: true });
+  const queue = [cachedA, onlineMid, cachedB];
+
+  assert.equal(isOfflinePlayableTrack(onlineMid, false), true);
+  assert.equal(isOfflinePlayableTrack(onlineMid, true), false);
+  assert.equal(isOfflinePlayableTrack(cachedA, true), true);
+  assert.equal(isOfflinePlayableTrack(cachedB, true), true);
+
+  // Online mode advances to q2; Offline mode skips q2 straight to q3
+  assert.equal(pickAdjacentOfflinePlayableTrack(queue, 'q1', 'next', false, false)?.id, 'q2');
+  assert.equal(pickAdjacentOfflinePlayableTrack(queue, 'q1', 'next', false, true)?.id, 'q3');
+  // Offline mode Prev from q3 skips q2 back to q1
+  assert.equal(pickAdjacentOfflinePlayableTrack(queue, 'q3', 'prev', true, true)?.id, 'q1');
+  // If nothing in queue is cached offline, returns null instead of playing online track
+  assert.equal(pickAdjacentOfflinePlayableTrack([onlineMid], 'q2', 'next', true, true), null);
+});
+
 
 
 

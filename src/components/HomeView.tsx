@@ -42,7 +42,7 @@ import { Artwork } from './Artwork';
 import { ArtistLinks } from './ArtistLinks';
 import { MadeForShelf, RecommendedStationsShelf, TopMixesShelf } from './DiscoveryShelves';
 import { isArtistBlocked, type VibeBoostEntry } from '../utils/playbackTools';
-import { getPlaylistOfflineSummary } from '../utils/offline';
+import { getPlaylistOfflineSummary, isTrackAvailableOffline } from '../utils/offline';
 
 const POPULAR_ARTISTS = [
   'The Weeknd',
@@ -87,6 +87,8 @@ interface HomeViewProps {
   onNavigate: (route: NavRoute) => void;
   onOpenSpotify: (track: Track) => void;
   onOpenAlbumForTrack?: (track: Track) => void;
+  effectiveOffline?: boolean;
+  onNotifyOffline?: () => void;
 }
 
 function getArtistInitials(name: string): string {
@@ -123,6 +125,8 @@ export function HomeView({
   onSmartShufflePlay,
   onNavigate,
   onOpenAlbumForTrack,
+  effectiveOffline = false,
+  onNotifyOffline,
 }: HomeViewProps) {
   const openArtist = useCallback(
     (artistName: string) => onNavigate({ view: 'artist', artistName }),
@@ -374,6 +378,7 @@ export function HomeView({
 
   // Enrich Recommended Stations in throttled batches of 3 with real related artists + portraits
   useEffect(() => {
+    if (effectiveOffline) return;
     const controller = new AbortController();
     const pendingArtists = curatedShelves.stations
       .map((s) => s.seedArtists[0] ?? s.title)
@@ -437,10 +442,11 @@ export function HomeView({
     return () => {
       controller.abort();
     };
-  }, [curatedShelves.stations.length]);
+  }, [curatedShelves.stations.length, effectiveOffline]);
 
   // Prefetch artist portraits for all curated shelf cards (Made For, Recommended Stations, Top Mixes)
   useEffect(() => {
+    if (effectiveOffline) return;
     const controller = new AbortController();
     const activePortraits = new Set<string>();
     const names = new Set<string>();
@@ -498,7 +504,7 @@ export function HomeView({
       controller.abort();
       activePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
     };
-  }, [curatedShelves]);
+  }, [curatedShelves, effectiveOffline]);
 
   const handleOpenCuratedCard = useCallback(
     (mix: CuratedMixCard) => {
@@ -531,6 +537,7 @@ export function HomeView({
       const existing = mix.tracks.filter(
         (t) =>
           t.playable &&
+          (!effectiveOffline || isTrackAvailableOffline(t) || t.source === 'local') &&
           !blockedTrackIds?.has(t.id) &&
           !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
       );
@@ -541,6 +548,10 @@ export function HomeView({
       if (existing.length > 0) {
         onAddOnlineTracks?.(existing);
         onPlayTrack(existing[0], existing, displayName);
+        return;
+      }
+      if (effectiveOffline) {
+        onNotifyOffline?.();
         return;
       }
       setLoadingLocalMixId(mix.id);
@@ -568,6 +579,8 @@ export function HomeView({
       blockedArtistKeys,
       currentTrackId,
       isPlaying,
+      effectiveOffline,
+      onNotifyOffline,
       onTogglePlay,
       onAddOnlineTracks,
       onPlayTrack,
