@@ -1,3 +1,5 @@
+extern crate serde_json;
+
 #[cfg(desktop)]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
