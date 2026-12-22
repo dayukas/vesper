@@ -318,6 +318,14 @@ import {
   removeTrackIdFromList,
   restoreRemovedTracksAndPlaylists,
 } from './libraryManage';
+import {
+  isIpLiteralAddress,
+  isPrivateOrReservedIp,
+  isSafeWebSocketOrigin,
+  sanitizeMimeHeader,
+  SlidingWindowRateLimiter,
+  validatePublicHttpsUrlSyntax,
+} from './serverSecurity';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -5366,3 +5374,99 @@ test('Jamendo remains strictly stream-only and excluded from offline providers a
     true
   );
 });
+
+test('serverSecurity blocks private IPv4, IPv6, IPv4-mapped hex IPv6, NAT64, 6to4 private, non-443 ports, and credentials', () => {
+  // Literal IP detection vs domains
+  assert.equal(isIpLiteralAddress('1.1.1.1'), true);
+  assert.equal(isIpLiteralAddress('[2606:4700:4700::1111]'), true);
+  assert.equal(isIpLiteralAddress('cdn.example.com'), false);
+
+  // IPv4 private / metadata / CGNAT / multicast
+  assert.equal(isPrivateOrReservedIp('127.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('10.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('100.64.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('169.254.169.254'), true);
+  assert.equal(isPrivateOrReservedIp('172.16.0.5'), true);
+  assert.equal(isPrivateOrReservedIp('192.168.1.1'), true);
+  assert.equal(isPrivateOrReservedIp('224.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('1.1.1.1'), false);
+
+  // IPv6 loopback, ULA, link-local (with zone), IPv4-mapped hex/dotted, NAT64, 6to4
+  assert.equal(isPrivateOrReservedIp('::1'), true);
+  assert.equal(isPrivateOrReservedIp('::'), true);
+  assert.equal(isPrivateOrReservedIp('fc00::1'), true);
+  assert.equal(isPrivateOrReservedIp('fd12:3456:789a::1'), true);
+  assert.equal(isPrivateOrReservedIp('fe80::1%eth0'), true);
+  assert.equal(isPrivateOrReservedIp('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('::ffff:7f00:1'), true);
+  assert.equal(isPrivateOrReservedIp('0:0:0:0:0:ffff:a9fe:a9fe'), true);
+  assert.equal(isPrivateOrReservedIp('64:ff9b::10.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('2002:0a00:0001::1'), true);
+  assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false);
+
+  // URL syntax validator
+  const ok = validatePublicHttpsUrlSyntax('https://i.ytimg.com/vi/abc/hqdefault.jpg');
+  assert.equal(ok.hostname, 'i.ytimg.com');
+  assert.equal(validatePublicHttpsUrlSyntax('https://cdn.example.com:443/track.mp3').hostname, 'cdn.example.com');
+
+  const blockedUrls = [
+    'http://cdn.example.com/track.mp3',
+    'https://user:pass@cdn.example.com/track.mp3',
+    'https://cdn.example.com:8443/track.mp3',
+    'https://example.com:6379/',
+    'https://redis/info',
+    'https://metadata.google.internal/computeMetadata/v1/',
+    'https://service.local/api',
+    'https://[::ffff:7f00:1]/cover.jpg',
+    'https://[::ffff:169.254.169.254]/latest/meta-data/',
+    'https://[fc00::1]/secret',
+    'https://127.0.0.1/admin',
+  ];
+  for (const candidate of blockedUrls) {
+    assert.throws(() => validatePublicHttpsUrlSyntax(candidate), `Expected block for ${candidate}`);
+  }
+});
+
+test('isSafeWebSocketOrigin, sanitizeMimeHeader, and SlidingWindowRateLimiter enforce strict boundaries', () => {
+  // WebSocket origin validation
+  assert.equal(isSafeWebSocketOrigin(undefined, 'localhost:3000'), true);
+  assert.equal(isSafeWebSocketOrigin('http://localhost:3000', 'localhost:3000'), true);
+  assert.equal(isSafeWebSocketOrigin('https://vesper.music', 'vesper.music'), true);
+  assert.equal(isSafeWebSocketOrigin('null', 'localhost:3000'), false);
+  assert.equal(isSafeWebSocketOrigin('https://evil.example', 'localhost:3000'), false);
+  assert.equal(isSafeWebSocketOrigin('javascript:alert(1)', 'localhost:3000'), false);
+  assert.equal(isSafeWebSocketOrigin('https://vesper.music', ''), false);
+
+  // MIME header normalization prevents injection & parameter smuggling
+  assert.equal(sanitizeMimeHeader('IMAGE/JPEG; charset=utf-8\r\nX-Injected: 1', 'image/png'), 'image/jpeg');
+  assert.equal(sanitizeMimeHeader('invalid-mime\r\nBad: 1', 'application/octet-stream'), 'application/octet-stream');
+
+  // Sliding-window rate limiter enforces capacity, computes Retry-After, and resets after window
+  const limiter = new SlidingWindowRateLimiter({ windowMs: 10_000, maxRequests: 2, maxKeys: 64 });
+  assert.equal(limiter.consume('ip1', 1000).allowed, true);
+  const second = limiter.consume('ip1', 2000);
+  assert.equal(second.allowed, true);
+  assert.equal(second.remaining, 0);
+  const blocked = limiter.consume('ip1', 3000);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.retryAfterSec, 8);
+  assert.equal(limiter.consume('ip1', 12_000).allowed, true);
+});
+
+test('sanitizePartyUrl and sanitizeHttpUrlForCloud strip control chars, credentials, traversal, and non-443 ports', () => {
+  assert.equal(sanitizePartyUrl('https://cdn.example.com/audio.mp3'), 'https://cdn.example.com/audio.mp3');
+  assert.equal(sanitizePartyUrl('/api/jamendo/stream/123'), '/api/jamendo/stream/123');
+  assert.equal(sanitizePartyUrl('https://user:pass@cdn.example.com/a.mp3'), undefined);
+  assert.equal(sanitizePartyUrl('https://cdn.example.com:8080/a.mp3'), undefined);
+  assert.equal(sanitizePartyUrl('/api/%2e%2e/secret'), undefined);
+  assert.equal(sanitizePartyUrl('https://[::ffff:127.0.0.1]/a.mp3'), undefined);
+  assert.equal(sanitizePartyUrl('https://100.64.0.5/a.mp3'), undefined);
+  assert.equal(sanitizePartyUrl('https://service.internal/a.mp3'), undefined);
+
+  assert.equal(sanitizeHttpUrlForCloud('/api/artwork/proxy?url=abc', 500), '/api/artwork/proxy?url=abc');
+  assert.equal(sanitizeHttpUrlForCloud('//evil.com/steal', 500), '');
+  assert.equal(sanitizeHttpUrlForCloud('/api/%2e%2e/secret', 500), '');
+  assert.equal(sanitizeHttpUrlForCloud('https://u:p@example.com/x.png', 500), '');
+  assert.equal(sanitizeHttpUrlForCloud('https://example.com/x.png\r\nBad:1', 500), '');
+});
+

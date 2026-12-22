@@ -21,6 +21,10 @@ import {
   type PartyServerEvent,
   type PartyTrack,
 } from '../src/utils/partySync.ts';
+import {
+  isSafeWebSocketOrigin,
+  SlidingWindowRateLimiter,
+} from '../src/utils/serverSecurity.ts';
 
 const MAX_ROOMS = 200;
 const MAX_MEMBERS_PER_ROOM = 25;
@@ -54,6 +58,8 @@ const ALLOWED_TRACK_SOURCES = new Set([
 interface ConnectedSocket {
   ws: WebSocket;
   memberId: string;
+  clientIp: string;
+  isAlive: boolean;
   roomCode: string | null;
   lastActionAt: number;
   lastChatAt: number;
@@ -299,16 +305,21 @@ function advanceRoomTrack(room: InternalRoom, direction: 'next' | 'prev'): void 
   room.skipVotes.clear();
 }
 
-function isOriginAllowed(originHeader: string | undefined, hostHeader: string | undefined): boolean {
-  if (!originHeader) return true; // Non-browser clients / CLI tests
-  try {
-    const originHost = new URL(originHeader).host.toLowerCase();
-    const expectedHost = (hostHeader || '').split(',')[0].trim().toLowerCase();
-    if (!expectedHost) return true;
-    return originHost === expectedHost;
-  } catch {
-    return false;
+const MAX_WS_PER_IP = 15;
+const wsConnectionsPerIp = new Map<string, number>();
+const roomCreateLimiter = new SlidingWindowRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 12,
+});
+
+function extractUpgradeClientIp(req: IncomingMessage): string {
+  const remote = req.socket.remoteAddress || 'unknown';
+  const isLoopbackProxy = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  if (isLoopbackProxy && typeof req.headers['x-forwarded-for'] === 'string') {
+    const first = req.headers['x-forwarded-for'].split(',')[0]?.trim();
+    if (first) return first;
   }
+  return remote;
 }
 
 export function partyRoomExists(rawCode: string): boolean {
@@ -326,9 +337,20 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
     const reqPath = (req.url || '').split('?')[0];
     if (reqPath !== '/ws/party') return;
 
-    const hostHeader = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
-    if (!isOriginAllowed(req.headers.origin, hostHeader)) {
-      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    const trustedHost =
+      process.env.TRUST_PROXY_HOST === 'true' && typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host']
+        : req.headers.host;
+    if (!isSafeWebSocketOrigin(req.headers.origin, trustedHost)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const clientIp = extractUpgradeClientIp(req);
+    const activeForIp = wsConnectionsPerIp.get(clientIp) ?? 0;
+    if (activeForIp >= MAX_WS_PER_IP) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
@@ -382,14 +404,55 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
   }, 4000);
   syncInterval.unref?.();
 
+  // Periodic heartbeat sweep so dropped mobile/browser sockets don't hold room seats
+  let heartbeatTick = 0;
+  const heartbeatInterval = setInterval(() => {
+    heartbeatTick += 1;
+    if (heartbeatTick % 7 !== 0) return; // ~28s cadence alongside sync loop
+    for (const ws of wss.clients) {
+      const flagged = ws as WebSocket & { __vesperAlive?: boolean };
+      if (flagged.__vesperAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      flagged.__vesperAlive = false;
+      try {
+        ws.ping();
+      } catch {
+        ws.terminate();
+      }
+    }
+  }, 4000);
+  heartbeatInterval.unref?.();
+
   wss.on('close', () => {
     clearInterval(syncInterval);
+    clearInterval(heartbeatInterval);
   });
 
-  wss.on('connection', (ws: WebSocket) => {
+  wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
+    const clientIp = extractUpgradeClientIp(req);
+    wsConnectionsPerIp.set(clientIp, (wsConnectionsPerIp.get(clientIp) ?? 0) + 1);
+    let connectionReleased = false;
+    const releaseConnection = () => {
+      if (connectionReleased) return;
+      connectionReleased = true;
+      const count = wsConnectionsPerIp.get(clientIp) ?? 0;
+      if (count <= 1) wsConnectionsPerIp.delete(clientIp);
+      else wsConnectionsPerIp.set(clientIp, count - 1);
+    };
+
+    const flaggedWs = ws as WebSocket & { __vesperAlive?: boolean };
+    flaggedWs.__vesperAlive = true;
+    ws.on('pong', () => {
+      flaggedWs.__vesperAlive = true;
+    });
+
     const sock: ConnectedSocket = {
       ws,
       memberId: crypto.randomUUID(),
+      clientIp,
+      isAlive: true,
       roomCode: null,
       lastActionAt: 0,
       lastChatAt: 0,
@@ -397,6 +460,7 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
     };
 
     ws.on('message', (rawBuf) => {
+      flaggedWs.__vesperAlive = true;
       let msg: PartyClientEvent;
       try {
         msg = JSON.parse(rawBuf.toString('utf8')) as PartyClientEvent;
@@ -420,6 +484,14 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
       if (msg.type === 'party:create') {
         if (rooms.size >= MAX_ROOMS) {
           sendJson(ws, { type: 'party:error', message: 'Server party limit reached. Try again shortly.' });
+          return;
+        }
+        const createQuota = roomCreateLimiter.consume(sock.clientIp, now);
+        if (!createQuota.allowed) {
+          sendJson(ws, {
+            type: 'party:error',
+            message: `Too many parties created recently. Try again in ${createQuota.retryAfterSec}s.`,
+          });
           return;
         }
         detachMemberFromRoom(sock);
@@ -937,10 +1009,12 @@ export function attachPartyWebSocketServer(httpServer: HttpServer): WebSocketSer
     });
 
     ws.on('close', () => {
+      releaseConnection();
       detachMemberFromRoom(sock);
     });
 
     ws.on('error', () => {
+      releaseConnection();
       detachMemberFromRoom(sock);
     });
   });

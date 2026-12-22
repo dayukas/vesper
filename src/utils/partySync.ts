@@ -1,4 +1,5 @@
 import type { Track } from '../types/music';
+import { validatePublicHttpsUrlSyntax } from './serverSecurity';
 
 type TrackSource = Track['source'];
 
@@ -219,27 +220,20 @@ export function filterAppendablePartyTracks(
 export function sanitizePartyUrl(raw?: string): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed || trimmed.length > 1500 || /[\u0000-\u001f\u007f\\]/.test(trimmed)) {
+    return undefined;
+  }
   // Allow same-origin relative API proxy routes (e.g. /api/jamendo/stream/123 or /api/ccmixter/stream?...)
-  if (trimmed.startsWith('/api/') && !trimmed.includes('..') && !trimmed.includes('\\')) {
+  if (
+    trimmed.startsWith('/api/') &&
+    !trimmed.startsWith('//') &&
+    !trimmed.includes('..') &&
+    !/%2e/i.test(trimmed)
+  ) {
     return trimmed;
   }
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:') return undefined;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-    ) {
-      return undefined;
-    }
+    const parsed = validatePublicHttpsUrlSyntax(trimmed);
     return parsed.toString();
   } catch {
     return undefined;

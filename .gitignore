@@ -7,3 +7,7 @@ coverage/
 .env*
 !.env.example
 src-tauri/target/
+dev-dist/
+server.js
+.vesper-shared-*.json
+

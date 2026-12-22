@@ -22,6 +22,13 @@ import {
   matchesArtistName,
   pickMatchingAudioDbArtist,
 } from './src/utils/artistMatch.ts';
+import {
+  isIpLiteralAddress,
+  isPrivateOrReservedIp,
+  sanitizeMimeHeader,
+  SlidingWindowRateLimiter,
+  validatePublicHttpsUrlSyntax,
+} from './src/utils/serverSecurity.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1140,10 +1147,61 @@ async function createApp() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
-  // Security headers compatible with YouTube IFrame Player & iframe preview environments
-  app.use((_req, res, next) => {
+  const shareWriteLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 20 });
+  const audioDownloadLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 40 });
+  const audioStreamLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 120 });
+  const artworkProxyLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 300 });
+  const generalApiLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 240 });
+
+  // Global security headers compatible with YouTube IFrame Player, Google Auth popups, & preview iframes
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Origin-Agent-Cluster', '?1');
+    if (IS_PROD && (req.secure || req.headers['x-forwarded-proto'] === 'https')) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Per-IP sliding-window rate limiting for API routes
+  app.use('/api', (req, res, next) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const pathName = req.path;
+    let limiter = generalApiLimiter;
+    let bucketPrefix = 'gen';
+
+    if (req.method === 'POST' && (pathName === '/playlists/share' || pathName === '/tracks/share')) {
+      limiter = shareWriteLimiter;
+      bucketPrefix = 'share';
+    } else if (pathName === '/audio/download') {
+      limiter = audioDownloadLimiter;
+      bucketPrefix = 'dl';
+    } else if (
+      pathName === '/audio/stream' ||
+      pathName === '/ccmixter/stream' ||
+      pathName.startsWith('/jamendo/stream/')
+    ) {
+      limiter = audioStreamLimiter;
+      bucketPrefix = 'stream';
+    } else if (pathName === '/artwork/proxy') {
+      limiter = artworkProxyLimiter;
+      bucketPrefix = 'art';
+    }
+
+    const decision = limiter.consume(`${bucketPrefix}:${ip}`);
+    res.setHeader('X-RateLimit-Remaining', String(decision.remaining));
+    if (!decision.allowed) {
+      res.setHeader('Retry-After', String(decision.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(429).json({
+        error: `Rate limit exceeded. Please wait ${decision.retryAfterSec}s before retrying.`,
+      });
+      return;
+    }
     next();
   });
 
@@ -1494,13 +1552,16 @@ async function createApp() {
         return;
       }
       res.status(upstream.status);
-      const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
-      res.setHeader('Content-Type', contentType);
+      const rawContentType = upstream.headers.get('content-type') || 'audio/mpeg';
+      const contentType = sanitizeMimeHeader(rawContentType, 'audio/mpeg');
+      res.setHeader('Content-Type', contentType.startsWith('audio/') ? contentType : 'audio/mpeg');
       const contentLength = upstream.headers.get('content-length');
       if (contentLength) res.setHeader('Content-Length', contentLength);
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
       res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       res.setHeader('Pragma', 'no-cache');
 
@@ -2850,21 +2911,38 @@ async function createApp() {
     }
 
     try {
-      const upstream = await fetch(target.toString(), {
-        headers,
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!upstream.ok && upstream.status !== 206) {
-        res.status(upstream.status === 404 ? 404 : 502).end();
+      let currentTarget = await assertSafePublicHttpsUrl(target.toString());
+      let upstream: globalThis.Response | null = null;
+      for (let hop = 0; hop < 4; hop++) {
+        const resp = await fetch(currentTarget.toString(), {
+          redirect: 'manual',
+          headers,
+          signal: AbortSignal.timeout(15000),
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) break;
+          const next = new URL(loc, currentTarget);
+          currentTarget = await assertSafePublicHttpsUrl(next.toString());
+          continue;
+        }
+        upstream = resp;
+        break;
+      }
+      if (!upstream || (!upstream.ok && upstream.status !== 206)) {
+        res.status(upstream?.status === 404 ? 404 : 502).end();
         return;
       }
 
       res.status(upstream.status);
-      const ct = upstream.headers.get('content-type');
+      const ct = sanitizeMimeHeader(upstream.headers.get('content-type'), 'audio/mpeg');
+      const safeCt = ct.startsWith('audio/') ? ct : 'audio/mpeg';
       const cl = upstream.headers.get('content-length');
       const cr = upstream.headers.get('content-range');
-      res.setHeader('Content-Type', ct || 'audio/mpeg');
+      res.setHeader('Content-Type', safeCt);
       res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       if (cl) res.setHeader('Content-Length', cl);
       if (cr) res.setHeader('Content-Range', cr);
 
@@ -3709,51 +3787,17 @@ async function createApp() {
   });
 
   // ── 16. SSRF-safe audio download proxy for device file saves & IndexedDB offline caching ─
-  const isPrivateOrUnsafeIp = (ipRaw: string): boolean => {
-    const ip = ipRaw.trim().replace(/^\[|\]$/g, '').toLowerCase();
-    if (!ip) return true;
-    if (ip === '::1' || ip === '::' || ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) {
-      return true;
-    }
-    const v4 = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
-    const parts = v4.split('.').map((n) => Number(n));
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-      return !ip.includes(':'); // reject unknown IPv4, allow public IPv6 outsideULA/link-local
-    }
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
-    return false;
-  };
-
   const assertSafePublicHttpsUrl = async (rawUrl: string): Promise<URL> => {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') {
-      throw new Error('Only HTTPS audio URLs are permitted.');
-    }
-    if (parsed.username || parsed.password) {
-      throw new Error('Credentials in URL are not allowed.');
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (
-      !host ||
-      host === 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      /^[\d.]+$/.test(host) ||
-      host.includes(':')
-    ) {
-      if (isPrivateOrUnsafeIp(host)) {
-        throw new Error('Blocked private or loopback host.');
+    const parsed = validatePublicHttpsUrlSyntax(rawUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (isIpLiteralAddress(host)) {
+      if (isPrivateOrReservedIp(host)) {
+        throw new Error('Blocked private or reserved IP address.');
       }
+      return parsed;
     }
     const addrs = await dns.lookup(host, { all: true });
-    if (!addrs.length || addrs.some((a) => isPrivateOrUnsafeIp(a.address))) {
+    if (!addrs.length || addrs.some((a) => isPrivateOrReservedIp(a.address))) {
       throw new Error('Blocked resolved private IP address.');
     }
     return parsed;
@@ -3878,8 +3922,11 @@ async function createApp() {
           .trim() || 'vesper-track.mp3';
       const utf8Filename = encodeURIComponent(safeFilename);
 
-      res.setHeader('Content-Type', contentType || 'audio/mpeg');
+      const safeContentType = sanitizeMimeHeader(contentType, 'audio/mpeg');
+      res.setHeader('Content-Type', safeContentType);
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       res.setHeader(
         'Content-Disposition',
         `attachment; filename="${asciiFilename}"; filename*=UTF-8''${utf8Filename}`
@@ -3997,8 +4044,11 @@ async function createApp() {
       }
 
       res.status(upstream.status);
-      res.setHeader('Content-Type', contentType || 'audio/mpeg');
+      const safeStreamType = sanitizeMimeHeader(contentType, 'audio/mpeg');
+      res.setHeader('Content-Type', safeStreamType);
       res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       const cl = upstream.headers.get('content-length');
       const cr = upstream.headers.get('content-range');
       if (cl) res.setHeader('Content-Length', cl);
@@ -4193,7 +4243,7 @@ async function createApp() {
       }
 
       const resolvedContentType = ALLOWED_ARTWORK_MIME_RE.test(contentType)
-        ? contentType.split(';')[0]
+        ? sanitizeMimeHeader(contentType, 'image/jpeg')
         : 'image/jpeg';
       const entry = setCachedArtwork(startUrl, Buffer.concat(chunks), resolvedContentType);
       return { ok: true, entry };
@@ -4228,6 +4278,7 @@ async function createApp() {
         res.setHeader('Content-Length', String(cached.buffer.byteLength));
         res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
         res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         res.send(cached.buffer);
         return;
       }
@@ -4253,6 +4304,7 @@ async function createApp() {
     res.setHeader('Content-Length', String(result.entry.buffer.byteLength));
     res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.send(result.entry.buffer);
   });
 
@@ -4403,13 +4455,25 @@ async function createApp() {
           for (const mbid of candidateMbids) {
             const caaUrl = `https://coverartarchive.org/release/${encodeURIComponent(mbid)}/front-500`;
             try {
-              const head = await fetch(caaUrl, {
-                method: 'HEAD',
-                redirect: 'follow',
-                headers: { 'User-Agent': VESPER_USER_AGENT },
-                signal: AbortSignal.timeout(3500),
-              });
-              if (head.ok) {
+              let checkUrl = await assertSafePublicHttpsUrl(caaUrl);
+              let head: globalThis.Response | null = null;
+              for (let hop = 0; hop < 4; hop++) {
+                const resp = await fetch(checkUrl.toString(), {
+                  method: 'HEAD',
+                  redirect: 'manual',
+                  headers: { 'User-Agent': VESPER_USER_AGENT },
+                  signal: AbortSignal.timeout(3500),
+                });
+                if (resp.status >= 300 && resp.status < 400) {
+                  const loc = resp.headers.get('location');
+                  if (!loc) break;
+                  checkUrl = await assertSafePublicHttpsUrl(new URL(loc, checkUrl).toString());
+                  continue;
+                }
+                head = resp;
+                break;
+              }
+              if (head?.ok) {
                 artworkLookupCache.set(cacheKey, {
                   imageUrl: caaUrl,
                   provider: 'coverartarchive',
@@ -4450,13 +4514,25 @@ async function createApp() {
     // Non-fatal: start with an empty in-memory store if file is unreadable
   }
 
+  let shareWriteChain: Promise<void> = Promise.resolve();
+  const writeJsonAtomically = (filePath: string, data: unknown): void => {
+    const serialized = JSON.stringify(data);
+    const tmpPath = `${filePath}.${crypto.randomUUID()}.tmp`;
+    shareWriteChain = shareWriteChain
+      .then(async () => {
+        await fs.promises.writeFile(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
+        await fs.promises.rename(tmpPath, filePath);
+      })
+      .catch(async () => {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+      });
+  };
+
   const persistSharedPlaylistsToDisk = (): void => {
-    try {
-      const serialized = JSON.stringify(Array.from(sharedPlaylistsStore.values()).slice(-MAX_SHARED_PLAYLISTS));
-      fs.writeFile(SHARED_PLAYLISTS_FILE, serialized, 'utf8', () => {});
-    } catch {
-      // Ignore disk write errors
-    }
+    writeJsonAtomically(
+      SHARED_PLAYLISTS_FILE,
+      Array.from(sharedPlaylistsStore.values()).slice(-MAX_SHARED_PLAYLISTS)
+    );
   };
 
   app.post('/api/playlists/share', express.json({ limit: '512kb' }), (req: Request, res: Response) => {
@@ -4521,12 +4597,10 @@ async function createApp() {
   }
 
   const persistSharedTracksToDisk = (): void => {
-    try {
-      const serialized = JSON.stringify(Array.from(sharedTracksStore.values()).slice(-MAX_SHARED_TRACKS));
-      fs.writeFile(SHARED_TRACKS_FILE, serialized, 'utf8', () => {});
-    } catch {
-      // Ignore disk write errors
-    }
+    writeJsonAtomically(
+      SHARED_TRACKS_FILE,
+      Array.from(sharedTracksStore.values()).slice(-MAX_SHARED_TRACKS)
+    );
   };
 
   app.post('/api/tracks/share', express.json({ limit: '64kb' }), (req: Request, res: Response) => {
@@ -4576,12 +4650,28 @@ async function createApp() {
     res.json({ exists: partyRoomExists(code) });
   });
 
+  // Safe JSON error handler for malformed request bodies (never leaks stack traces)
+  app.use('/api', (err: unknown, _req: Request, res: Response, next: (err?: unknown) => void) => {
+    if (err && typeof err === 'object' && 'status' in err && Number((err as { status?: unknown }).status) === 400) {
+      res.status(400).json({ error: 'Invalid request payload.' });
+      return;
+    }
+    if (err) {
+      res.status(500).json({ error: 'Request could not be processed.' });
+      return;
+    }
+    next();
+  });
+
   // Return 404 JSON for unknown API routes
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API route not found.' });
   });
 
   const httpServer = http.createServer(app);
+  httpServer.requestTimeout = 35_000;
+  httpServer.headersTimeout = 15_000;
+  httpServer.keepAliveTimeout = 65_000;
   attachPartyWebSocketServer(httpServer);
 
   // Serve Vite dev middleware in development or built static dist/ in production

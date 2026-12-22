@@ -37,10 +37,22 @@ fn show_main_window(app: &AppHandle) {
 }
 
 #[cfg(desktop)]
+fn clean_tray_text(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string()
+    })
+    .filter(|s| !s.is_empty())
+}
+
+#[cfg(desktop)]
 fn build_tray_tooltip(is_playing: bool, track_title: Option<&str>, track_artist: Option<&str>) -> String {
-    let title = track_title.map(str::trim).filter(|s| !s.is_empty());
-    let artist = track_artist.map(str::trim).filter(|s| !s.is_empty());
-    let full = match (is_playing, title, artist) {
+    let title = clean_tray_text(track_title);
+    let artist = clean_tray_text(track_artist);
+    let full = match (is_playing, title.as_deref(), artist.as_deref()) {
         (true, Some(t), Some(a)) => format!("Vesper — {} · {}", t, a),
         (true, Some(t), None) => format!("Vesper — {}", t),
         _ => "Vesper".to_string(),

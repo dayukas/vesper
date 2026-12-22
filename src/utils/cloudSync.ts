@@ -173,11 +173,31 @@ function clampNum(val: number, min: number, max: number, fallback: number): numb
 export function sanitizeHttpUrlForCloud(url: string | undefined, maxLen: number): string {
   if (typeof url !== 'string') return '';
   const trimmed = url.trim();
-  if (!trimmed || trimmed.startsWith('blob:') || trimmed.startsWith('data:')) {
+  if (
+    !trimmed ||
+    trimmed.length > maxLen ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:') ||
+    /[\u0000-\u001f\u007f\\]/.test(trimmed)
+  ) {
     return '';
   }
-  if (trimmed.startsWith('/api/') || /^https?:\/\//i.test(trimmed)) {
-    return trimmed.slice(0, maxLen);
+  if (
+    trimmed.startsWith('/api/') &&
+    !trimmed.startsWith('//') &&
+    !trimmed.includes('..') &&
+    !/%2e/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) return '';
+      return parsed.toString().slice(0, maxLen);
+    } catch {
+      return '';
+    }
   }
   return '';
 }

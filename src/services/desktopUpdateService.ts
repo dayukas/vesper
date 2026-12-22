@@ -1,7 +1,9 @@
 import {
+  compareVersions,
   computeDownloadProgressPct,
   formatUpdateErrorMessage,
   isTauriDesktopRuntime,
+  isValidSemverVersion,
   type DesktopUpdateInfo,
 } from '../utils/desktopUpdater';
 
@@ -61,12 +63,25 @@ export async function checkForDesktopUpdate(): Promise<{
       return { currentVersion, update: null, error: null };
     }
 
+    const baseVersion = result.currentVersion || currentVersion || '0.0.0';
+    if (
+      !isValidSemverVersion(result.version) ||
+      (isValidSemverVersion(baseVersion) && compareVersions(result.version, baseVersion) <= 0)
+    ) {
+      try {
+        await result.close();
+      } catch {
+        // Ignore cleanup failure
+      }
+      return { currentVersion: baseVersion, update: null, error: null };
+    }
+
     pendingHandle = result as unknown as PendingUpdaterHandle;
     return {
-      currentVersion: result.currentVersion || currentVersion,
+      currentVersion: baseVersion,
       update: {
         version: result.version,
-        currentVersion: result.currentVersion || currentVersion || '0.0.0',
+        currentVersion: baseVersion,
         date: result.date,
         body: result.body,
       },
