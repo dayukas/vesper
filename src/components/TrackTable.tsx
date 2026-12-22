@@ -135,7 +135,7 @@ export function TrackTable({
   };
 
   const gridColsClass =
-    'grid-cols-[28px_minmax(0,1fr)_44px_104px] @xl:grid-cols-[28px_minmax(0,1fr)_50px_156px] @4xl:grid-cols-[32px_minmax(0,1fr)_54px_196px]';
+    'grid-cols-[24px_minmax(0,1fr)_40px_96px] @md:grid-cols-[28px_minmax(0,1fr)_44px_112px] @xl:grid-cols-[28px_minmax(0,1fr)_50px_156px] @4xl:grid-cols-[32px_minmax(0,1fr)_54px_196px]';
 
   return (
     <div className="@container w-full" role="table" aria-label="Track list">
@@ -349,16 +349,16 @@ export function TrackTable({
                 <div
                   className={
                     hasPlaylistOrderBar
-                      ? `absolute right-0 top-1/2 z-10 flex -translate-y-1/2 items-center gap-1 rounded-full border border-transparent transition-colors duration-150 group-hover:z-20 group-hover:border-white/[0.08] group-hover:px-1.5 group-hover:py-0.5 group-hover:shadow-xl group-focus-within:z-20 group-focus-within:border-white/[0.08] group-focus-within:px-1.5 group-focus-within:py-0.5 group-focus-within:shadow-xl ${
+                      ? `absolute right-0 top-1/2 z-10 flex -translate-y-1/2 items-center gap-1 rounded-full border border-transparent transition-colors duration-150 @xl:group-hover:z-20 @xl:group-hover:border-white/[0.08] @xl:group-hover:px-1.5 @xl:group-hover:py-0.5 @xl:group-hover:shadow-xl @xl:group-focus-within:z-20 @xl:group-focus-within:border-white/[0.08] @xl:group-focus-within:px-1.5 @xl:group-focus-within:py-0.5 @xl:group-focus-within:shadow-xl ${
                           isCurrent
-                            ? 'group-hover:bg-[#23151b] group-focus-within:bg-[#23151b]'
-                            : 'group-hover:bg-[#17171e] group-focus-within:bg-[#17171e]'
+                            ? '@xl:group-hover:bg-[#23151b] @xl:group-focus-within:bg-[#23151b]'
+                            : '@xl:group-hover:bg-[#17171e] @xl:group-focus-within:bg-[#17171e]'
                         }`
                       : 'flex shrink-0 items-center gap-1'
                   }
                 >
                   {hasPlaylistOrderBar && onMoveTrack && onRemoveTrack && (
-                    <div className="mr-0.5 hidden items-center gap-0.5 border-r border-white/[0.1] pr-1 group-hover:flex group-focus-within:flex">
+                    <div className="mr-0.5 hidden items-center gap-0.5 border-r border-white/[0.1] pr-1 @xl:group-hover:flex @xl:group-focus-within:flex">
                       <button
                         type="button"
                         disabled={index === 0}
@@ -436,7 +436,7 @@ export function TrackTable({
                         className={`rounded-full p-1.5 transition-colors ${
                           liked
                             ? 'text-[#F06078]'
-                            : 'text-[#707070] opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
+                            : 'text-[#8e8e9c] opacity-85 @xl:opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
                         }`}
                       >
                         <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
@@ -521,7 +521,7 @@ export function TrackTable({
                               className={`rounded-full p-1.5 transition-colors ${
                                 track.offlineCached
                                   ? 'text-[#70d69c]'
-                                  : 'text-[#707070] opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
+                                  : 'text-[#8e8e9c] opacity-85 @xl:opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]'
                               }`}
                             >
                               {isTrackDownloading(track.id) ? (
@@ -534,7 +534,7 @@ export function TrackTable({
                             </button>
                             {downloadMenuTrackId === track.id && (
                               <div
-                                className="absolute right-0 top-8 z-30 w-52 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
+                                className="absolute right-0 top-8 z-30 max-h-72 w-52 max-w-[calc(100vw-32px)] overflow-y-auto rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
                                 role="menu"
                               >
                                 {track.offlineCached ? (
@@ -598,13 +598,13 @@ export function TrackTable({
                           title="Add to playlist"
                           aria-label={`Add ${track.title} to playlist`}
                           aria-expanded={menuTrackId === track.id}
-                          className="rounded-full p-1.5 text-[#707070] opacity-40 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
+                          className="rounded-full p-1.5 text-[#8e8e9c] opacity-85 transition-colors @xl:opacity-40 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[#242428] hover:text-[#FCFCFC]"
                         >
                           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         {menuTrackId === track.id && (
                           <div
-                            className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
+                            className="absolute right-0 top-8 z-30 max-h-72 w-52 max-w-[calc(100vw-32px)] overflow-y-auto rounded-xl border border-[#28282C] bg-[#16161b] p-1.5 shadow-2xl"
                             role="menu"
                           >
                             {onMoreLikeThis && track.playable && !track.isLive && (
@@ -621,6 +621,18 @@ export function TrackTable({
                                 <span>More like this vibe</span>
                               </button>
                             )}
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                onPlayNext(track.id);
+                                setMenuTrackId(null);
+                              }}
+                              className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#242428] @4xl:hidden"
+                            >
+                              <ListPlus className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+                              <span>Play next</span>
+                            </button>
                             {onShareTrack && (
                               <button
                                 type="button"
@@ -634,6 +646,48 @@ export function TrackTable({
                                 <Share2 className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
                                 <span>Share song link</span>
                               </button>
+                            )}
+                            {hasPlaylistOrderBar && onMoveTrack && onRemoveTrack && (
+                              <div className="mb-1 border-b border-white/[0.06] pb-1 @xl:hidden">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={index === 0}
+                                  onClick={() => {
+                                    onMoveTrack(index, 'up');
+                                    setMenuTrackId(null);
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428] disabled:opacity-35"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5 shrink-0 text-[#9898a6]" aria-hidden="true" />
+                                  <span>Move up</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={index === tracks.length - 1}
+                                  onClick={() => {
+                                    onMoveTrack(index, 'down');
+                                    setMenuTrackId(null);
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428] disabled:opacity-35"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5 shrink-0 text-[#9898a6]" aria-hidden="true" />
+                                  <span>Move down</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    onRemoveTrack(track.id);
+                                    setMenuTrackId(null);
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#F85038] transition-colors hover:bg-[#242428]"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>Remove from playlist</span>
+                                </button>
+                              </div>
                             )}
                             <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">
                               Add to playlist

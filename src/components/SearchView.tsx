@@ -141,7 +141,7 @@ export function SearchView({
   // Empty-query Browse & Fresh Releases Hub
   if (!trimmedQuery) {
     return (
-      <div className="mx-auto max-w-[1220px] space-y-8 px-6 py-6 pb-14">
+      <div className="mx-auto max-w-[1220px] space-y-8 px-4 py-5 pb-12 sm:px-6 sm:py-6 sm:pb-14">
         <header>
           <h1 className="font-display text-[30px] font-bold tracking-tight text-[#FCFCFC]">
             Search
@@ -298,7 +298,7 @@ export function SearchView({
                 key={genre.label}
                 type="button"
                 onClick={() => onSelectQuery(genre.query)}
-                className={`group relative flex h-[92px] items-end overflow-hidden rounded-xl bg-gradient-to-br ${genre.gradient} p-4 text-left transition-transform duration-150 hover:scale-[1.015]`}
+                className={`group relative flex h-[80px] items-end overflow-hidden rounded-xl bg-gradient-to-br ${genre.gradient} p-3.5 text-left transition-transform duration-150 hover:scale-[1.015] sm:h-[92px] sm:p-4`}
               >
                 <span className="font-display text-[17px] font-bold tracking-tight text-[#FCFCFC]">
                   {genre.label}
@@ -475,7 +475,7 @@ export function SearchView({
   };
 
   return (
-    <div className="mx-auto max-w-[1220px] space-y-6 px-6 py-5 pb-14">
+    <div className="mx-auto max-w-[1220px] space-y-6 px-4 py-5 pb-12 sm:px-6 sm:pb-14">
       {/* Header + Subtle Live Stream Status */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
@@ -537,7 +537,7 @@ export function SearchView({
       {/* Single Clean Underline Tab Bar */}
       <nav
         aria-label="Search result categories"
-        className="flex items-center gap-6 overflow-x-auto border-b border-white/[0.06]"
+        className="no-scrollbar -mx-4 flex items-center gap-6 overflow-x-auto border-b border-white/[0.06] px-4 sm:mx-0 sm:px-0"
       >
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
@@ -725,38 +725,38 @@ export function SearchView({
                               </div>
 
                               <div className="relative z-20 flex shrink-0 items-center gap-1">
-                                {onShareTrack && (
+                                  {onShareTrack && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onShareTrack(track)}
+                                      aria-label={`Share ${track.title}`}
+                                      title="Share track"
+                                      className="hidden rounded-full p-1.5 text-[#808088] opacity-0 transition-opacity hover:text-[#F06078] sm:inline-flex md:group-hover:opacity-100 focus-visible:opacity-100"
+                                    >
+                                      <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => onShareTrack(track)}
-                                    aria-label={`Share ${track.title}`}
-                                    title="Share track"
-                                    className="rounded-full p-1.5 text-[#808088] opacity-0 transition-opacity hover:text-[#F06078] group-hover:opacity-100 focus-visible:opacity-100"
+                                    onClick={() => onToggleLike(track.id)}
+                                    aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
+                                    className={`rounded-full p-1.5 transition-opacity ${
+                                      liked
+                                        ? 'text-[#F06078] opacity-100'
+                                        : 'text-[#8e8e9c] opacity-85 hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100'
+                                    }`}
                                   >
-                                    <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => onToggleLike(track.id)}
-                                  aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
-                                  className={`rounded-full p-1.5 transition-opacity ${
-                                    liked
-                                      ? 'text-[#F06078] opacity-100'
-                                      : 'text-[#808088] opacity-0 hover:text-[#FCFCFC] group-hover:opacity-100 focus-visible:opacity-100'
-                                  }`}
-                                >
-                                  <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onPlayNext(track.id)}
-                                  aria-label={`Play ${track.title} next`}
-                                  title="Play next"
-                                  className="rounded-full p-1.5 text-[#808088] opacity-0 transition-opacity hover:text-[#FCFCFC] group-hover:opacity-100 focus-visible:opacity-100"
-                                >
-                                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onPlayNext(track.id)}
+                                    aria-label={`Play ${track.title} next`}
+                                    title="Play next"
+                                    className="rounded-full p-1.5 text-[#8e8e9c] opacity-85 transition-opacity hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
                                 <span className="pointer-events-none w-10 text-right font-mono text-[12px] text-[#808088] tabular-nums">
                                   {formatTime(track.durationSec)}
                                 </span>

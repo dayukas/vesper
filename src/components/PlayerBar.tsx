@@ -86,6 +86,8 @@ interface PlayerBarProps {
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
+  backgroundPlayback?: boolean;
+  onToggleBackgroundPlayback?: () => void;
 }
 
 export function PlayerBar({
@@ -137,6 +139,8 @@ export function PlayerBar({
   onRemoveOfflineTrack,
   onDownloadTrackFile,
   downloadingTrackId = null,
+  backgroundPlayback = true,
+  onToggleBackgroundPlayback,
 }: PlayerBarProps) {
   const [eqOpen, setEqOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -212,7 +216,7 @@ export function PlayerBar({
 
   return (
     <footer
-      className="vesper-ambient-bar relative z-30 flex h-[74px] shrink-0 items-center justify-between gap-2 border-t border-white/[0.06] px-3 backdrop-blur-md md:grid md:h-[80px] md:grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] md:gap-3 md:px-4 lg:gap-4 lg:px-5"
+      className="vesper-ambient-bar relative z-30 flex h-[58px] shrink-0 items-center justify-between gap-1.5 border-t border-white/[0.06] px-2.5 backdrop-blur-md md:grid md:h-[80px] md:grid-cols-[minmax(0,1fr)_minmax(260px,520px)_minmax(0,1fr)] md:gap-3 md:px-4 lg:gap-4 lg:px-5"
       aria-label="Audio transport controls"
     >
       {/* Slim mobile progress line */}
@@ -242,21 +246,21 @@ export function PlayerBar({
           aria-hidden="true"
         />
       )}
-      {/* Left: Now Playing Info */}
+      {/* Left: Now Playing Info (tappable track title/cover opens fullscreen mobile Now Playing) */}
       <div className="flex min-w-0 flex-1 items-center gap-2.5 md:flex-none md:gap-3.5">
         {currentTrack ? (
           <>
             <button
               type="button"
               onClick={() => onOpenFullscreenLyrics?.()}
-              aria-label="Open fullscreen lyrics"
+              aria-label="Open fullscreen now playing"
               title="Fullscreen Now Playing & Lyrics"
               className="group relative shrink-0 overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
             >
               <Artwork
                 artwork={currentTrack.artwork}
                 alt={`${currentTrack.album} cover`}
-                sizeClass="h-11 w-11 md:h-[52px] md:w-[52px]"
+                sizeClass="h-10 w-10 md:h-[52px] md:w-[52px]"
                 roundedClass="rounded-lg"
                 priority
                 targetPx={500}
@@ -270,7 +274,24 @@ export function PlayerBar({
                 </span>
               )}
             </button>
-            <div className="min-w-0">
+
+            {/* Mobile: tap title/artist strip directly opens Fullscreen Now Playing */}
+            <button
+              type="button"
+              onClick={() => onOpenFullscreenLyrics?.()}
+              aria-label={`Open now playing for ${formatDisplayTitle(currentTrack.title, currentTrack.artist)}`}
+              className="min-w-0 flex-1 text-left md:hidden"
+            >
+              <p className="truncate font-display text-[13.5px] font-semibold leading-tight text-[#FCFCFC]">
+                {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
+              </p>
+              <p className="truncate text-[11.5px] leading-tight text-[#B8B8C0]">
+                {formatDisplayArtist(currentTrack.artist)}
+              </p>
+            </button>
+
+            {/* Desktop: title + interactive artist links */}
+            <div className="hidden min-w-0 md:block">
               <div className="flex items-center gap-2">
                 <p className="truncate font-display text-[14px] font-semibold text-[#FCFCFC]">
                   {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
@@ -286,18 +307,19 @@ export function PlayerBar({
                 )}
               </div>
             </div>
+
             <button
               type="button"
               onClick={onToggleLike}
               aria-label={isLiked ? `Remove ${currentTrack.title} from Favorites` : `Add ${currentTrack.title} to Favorites`}
               aria-pressed={isLiked}
-              className={`ml-0.5 shrink-0 rounded-full p-1.5 transition-colors md:ml-1 md:p-2 ${
+              className={`ml-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors md:ml-1 md:h-auto md:w-auto md:p-2 ${
                 isLiked
                   ? 'text-[#F06078] hover:bg-[#242428]'
                   : 'text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]'
               }`}
             >
-              <Heart className={`h-4 w-4 ${isLiked ? 'fill-current' : ''}`} aria-hidden="true" />
+              <Heart className={`h-[18px] w-[18px] md:h-4 md:w-4 ${isLiked ? 'fill-current' : ''}`} aria-hidden="true" />
             </button>
             {onShareTrack && (
               <button
@@ -305,14 +327,14 @@ export function PlayerBar({
                 onClick={() => onShareTrack(currentTrack)}
                 title="Share song link"
                 aria-label={`Share ${currentTrack.title}`}
-                className="hidden shrink-0 rounded-full p-1.5 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#F06078] sm:inline-flex md:p-2"
+                className="hidden shrink-0 rounded-full p-1.5 text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#F06078] lg:inline-flex md:p-2"
               >
                 <Share2 className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
           </>
         ) : (
-          <p className="text-[13px] text-[#707070]">Select a track to start listening.</p>
+          <p className="truncate text-[13px] text-[#707070]">Select a track to start listening.</p>
         )}
       </div>
 
@@ -355,7 +377,7 @@ export function PlayerBar({
             onClick={onPrev}
             disabled={!currentTrack}
             aria-label="Previous track"
-            className="hidden rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35 sm:inline-flex"
+            className="hidden rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35 md:inline-flex"
           >
             <SkipBack className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
           </button>
@@ -365,7 +387,7 @@ export function PlayerBar({
             onClick={onTogglePlay}
             disabled={!currentTrack}
             aria-label={isPlaying ? 'Pause' : 'Play'}
-            className={`flex h-9 w-9 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 md:h-10 md:w-10`}
+            className={`flex h-10 w-10 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35`}
             style={
               isPlaying
                 ? { boxShadow: '0 0 20px rgba(var(--vesper-accent-rgb), 0.45)' }
@@ -384,7 +406,7 @@ export function PlayerBar({
             onClick={onNext}
             disabled={!currentTrack}
             aria-label="Next track"
-            className="rounded-full p-2 text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-[#242428] hover:text-[#FCFCFC] disabled:opacity-35 md:h-auto md:w-auto md:p-2"
           >
             <SkipForward className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
           </button>
@@ -493,7 +515,7 @@ export function PlayerBar({
       </div>
 
       {/* Right: Clean grouped controls — View panels | Tools & EQ | Volume */}
-      <div className="relative flex shrink-0 items-center justify-end gap-0.5 md:gap-1">
+      <div className="relative hidden shrink-0 items-center justify-end gap-0.5 md:flex md:gap-1">
         {/* Group 1: View Panels & Mini Player */}
         <div className="flex items-center gap-0.5" role="group" aria-label="Player panels">
           <button
@@ -545,7 +567,7 @@ export function PlayerBar({
               aria-label={miniPlayerOpen ? 'Close mini player' : 'Open mini player'}
               aria-pressed={miniPlayerOpen}
               title={miniPlayerOpen ? 'Close mini player' : 'Open mini player (lyrics & queue)'}
-              className={`relative hidden h-8 w-8 items-center justify-center rounded-full transition-colors sm:inline-flex ${
+              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
                 miniPlayerOpen
                   ? 'text-[#F06078] hover:bg-white/[0.06]'
                   : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
@@ -611,6 +633,8 @@ export function PlayerBar({
                     loopA={loopA}
                     loopB={loopB}
                     shuffleMode={shuffleMode}
+                    backgroundPlayback={backgroundPlayback}
+                    onToggleBackgroundPlayback={onToggleBackgroundPlayback}
                     onSetSleepMinutes={onSetSleepMinutes}
                     onSetSleepEndOfTrack={onSetSleepEndOfTrack}
                     onSetPlaybackRate={onSetPlaybackRate}

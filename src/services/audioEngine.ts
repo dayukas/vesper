@@ -1,5 +1,9 @@
 import type { EQSettings, LoudnessMode, Track } from '../types/music';
 import { resolveWebAudioStreamUrl, sweepValueToFilter } from '../utils/labsMixer';
+import {
+  buildSilentKeepAliveWavDataUri,
+  setNavigatorAudioSession,
+} from '../utils/backgroundAudio';
 
 export const LOUDNESS_GAIN_MULTIPLIER: Record<LoudnessMode, number> = {
   off: 1.0,
@@ -77,6 +81,9 @@ class VesperAudioEngine {
   private usingCorsBypass = false;
   private errorHandler: ((message: string) => void) | null = null;
   private endedHandler: (() => void) | null = null;
+  private backgroundEnabled = true;
+  private keepAliveAudio: HTMLAudioElement | null = null;
+  private visibilityBound = false;
 
   public setCallbacks(callbacks: {
     onError?: (message: string) => void;
@@ -84,6 +91,86 @@ class VesperAudioEngine {
   }) {
     this.errorHandler = callbacks.onError ?? null;
     this.endedHandler = callbacks.onEnded ?? null;
+  }
+
+  public setBackgroundPlaybackEnabled(enabled: boolean) {
+    this.backgroundEnabled = enabled;
+    setNavigatorAudioSession(enabled ? 'playback' : 'auto');
+    if (!enabled) {
+      this.stopKeepAliveSession();
+    } else if (this.isPlaying) {
+      this.bindBackgroundListeners();
+      this.ensureKeepAliveSession();
+    }
+  }
+
+  public holdBackgroundSessionForExternalResolve(hold: boolean) {
+    if (!this.backgroundEnabled) return;
+    if (hold) {
+      setNavigatorAudioSession('playback');
+      this.ensureKeepAliveSession();
+    } else if (!this.isPlaying) {
+      this.stopKeepAliveSession();
+    }
+  }
+
+  private configureAudioElementForMobile(audio: HTMLAudioElement) {
+    audio.preload = 'auto';
+    audio.setAttribute('playsinline', 'true');
+    audio.setAttribute('webkit-playsinline', 'true');
+    audio.setAttribute('x-webkit-airplay', 'allow');
+    try {
+      (audio as HTMLAudioElement & { disableRemotePlayback?: boolean }).disableRemotePlayback = false;
+    } catch {
+      // Ignore read-only environments
+    }
+  }
+
+  private ensureKeepAliveSession() {
+    if (typeof window === 'undefined' || !this.backgroundEnabled) return;
+    try {
+      if (!this.keepAliveAudio) {
+        const el = new Audio(buildSilentKeepAliveWavDataUri());
+        el.loop = true;
+        el.volume = 0.001;
+        this.configureAudioElementForMobile(el);
+        this.keepAliveAudio = el;
+      }
+      if (this.keepAliveAudio.paused) {
+        this.keepAliveAudio.play().catch(() => {});
+      }
+    } catch {
+      // Ignore keep-alive setup errors
+    }
+  }
+
+  private stopKeepAliveSession() {
+    if (this.keepAliveAudio) {
+      try {
+        this.keepAliveAudio.pause();
+      } catch {
+        // Ignore pause errors
+      }
+    }
+  }
+
+  private bindBackgroundListeners() {
+    if (typeof document === 'undefined' || this.visibilityBound) return;
+    this.visibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!this.backgroundEnabled || !this.isPlaying) return;
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (this.activeSourceUrl) {
+        const activeEl = this.usingCorsBypass
+          ? this.fallbackAudio
+          : this.slots[this.activeSlotIdx]?.audio;
+        if (activeEl && activeEl.paused && !activeEl.ended) {
+          activeEl.play().catch(() => {});
+        }
+      }
+    });
   }
 
   private ensureContext(): AudioContext | null {
@@ -215,6 +302,12 @@ class VesperAudioEngine {
       this.applyEq();
       this.applyLabNodes();
       this.applyLoudnessLimiter();
+
+      this.ctx.onstatechange = () => {
+        if (this.backgroundEnabled && this.isPlaying && this.ctx?.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+      };
       return this.ctx;
     } catch {
       return null;
@@ -227,7 +320,7 @@ class VesperAudioEngine {
     let slot = this.slots[idx];
     if (!slot) {
       const audio = new Audio();
-      audio.preload = 'auto';
+      this.configureAudioElementForMobile(audio);
       audio.crossOrigin = 'anonymous';
       audio.addEventListener('ended', () => {
         if (this.activeSlotIdx === idx && !this.usingCorsBypass && !this.currentTrack?.isLive) {
@@ -523,7 +616,7 @@ class VesperAudioEngine {
 
     if (!this.fallbackAudio) {
       this.fallbackAudio = new Audio();
-      this.fallbackAudio.preload = 'auto';
+      this.configureAudioElementForMobile(this.fallbackAudio);
       this.fallbackAudio.addEventListener('ended', () => {
         if (this.usingCorsBypass && !this.currentTrack?.isLive) {
           this.endedHandler?.();
@@ -573,6 +666,11 @@ class VesperAudioEngine {
     const wasPlaying = this.isPlaying;
     this.currentTrack = track;
     this.isPlaying = true;
+    if (this.backgroundEnabled) {
+      setNavigatorAudioSession('playback');
+      this.bindBackgroundListeners();
+      this.ensureKeepAliveSession();
+    }
     const rawMediaUrl = track.blobUrl || track.streamUrl || null;
     const mediaUrl = rawMediaUrl ? resolveWebAudioStreamUrl(rawMediaUrl) : null;
 
@@ -668,13 +766,14 @@ class VesperAudioEngine {
       const oldWasAudible = Boolean(
         wasPlaying && oldSlot && !oldSlot.audio.paused && oldSlot.url && !track.isLive
       );
+      const pageHidden = typeof document !== 'undefined' && document.hidden;
       const requestedFade =
         typeof options?.crossfadeDurationSec === 'number'
           ? options.crossfadeDurationSec
           : this.crossfadeSec;
       const fadeSec =
-        track.isLive
-          ? 0
+        track.isLive || pageHidden
+          ? 0.04
           : options?.crossfade && oldWasAudible
           ? Math.max(0.5, Math.min(12, requestedFade))
           : oldWasAudible
@@ -683,7 +782,7 @@ class VesperAudioEngine {
 
       const targetGain = this.muted ? 0 : this.getEffectiveGain();
 
-      if (oldWasAudible && oldSlot) {
+      if (oldWasAudible && oldSlot && !pageHidden) {
         const startOldGain = oldSlot.gain?.gain.value ?? targetGain;
         this.rampGainNode(oldSlot.gain, startOldGain, 0, fadeSec);
         this.slotPauseTimer = window.setTimeout(() => {
@@ -747,6 +846,7 @@ class VesperAudioEngine {
     this.slots[0]?.audio.pause();
     this.slots[1]?.audio.pause();
     if (this.fallbackAudio) this.fallbackAudio.pause();
+    this.stopKeepAliveSession();
   }
 
   /** Halt internal HTMLAudio/WebAudio playback when handing off to the official YouTube IFrame Player. */

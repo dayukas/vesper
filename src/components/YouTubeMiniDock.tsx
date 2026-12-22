@@ -244,6 +244,8 @@ export function YouTubeMiniDock({
     ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
     : 'https://www.youtube.com';
 
+  const mobileSafeBottom = PLAYER_BAR_HEIGHT_PX + 48;
+
   // Position styles: dragged coordinates vs snapped corner
   const positionedStyle: React.CSSProperties = !visible
     ? {
@@ -261,12 +263,18 @@ export function YouTubeMiniDock({
     : corner === 'bottom-left'
     ? {
         width: dims.width,
-        bottom: PLAYER_BAR_HEIGHT_PX + MINI_PLAYER_EDGE_GAP_PX,
+        bottom:
+          typeof window !== 'undefined' && window.innerWidth < 768
+            ? mobileSafeBottom
+            : PLAYER_BAR_HEIGHT_PX + MINI_PLAYER_EDGE_GAP_PX,
         left: undefined,
       }
     : {
         width: dims.width,
-        bottom: PLAYER_BAR_HEIGHT_PX + MINI_PLAYER_EDGE_GAP_PX,
+        bottom:
+          typeof window !== 'undefined' && window.innerWidth < 768
+            ? mobileSafeBottom
+            : PLAYER_BAR_HEIGHT_PX + MINI_PLAYER_EDGE_GAP_PX,
         right: undefined,
       };
 
@@ -274,9 +282,9 @@ export function YouTubeMiniDock({
     visible && !customPos
       ? corner === 'bottom-right'
         ? rightPanelOpen
-          ? 'right-4 xl:right-[366px]'
-          : 'right-4'
-        : 'left-[236px] xl:left-[248px]'
+          ? 'right-3 md:right-4 xl:right-[366px]'
+          : 'right-3 md:right-4'
+        : 'left-3 md:left-[236px] xl:left-[248px]'
       : '';
 
   return (
@@ -288,7 +296,7 @@ export function YouTubeMiniDock({
       aria-label="YouTube mini-player"
       aria-hidden={!visible}
       style={positionedStyle}
-      className={`fixed overflow-hidden ${snapCornerClass} ${
+      className={`fixed max-w-[calc(100vw-24px)] overflow-hidden ${snapCornerClass} ${
         visible
           ? `z-20 rounded-2xl border border-white/[0.12] bg-[#0b0b11]/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.92)] backdrop-blur-xl ${
               dragging ? 'select-none transition-none ring-1 ring-[#F06078]/40' : 'transition-[width,opacity,transform] duration-200 ease-out'

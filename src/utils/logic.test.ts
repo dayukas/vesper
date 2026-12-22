@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MOBILE_NAV_DESTINATIONS,
+  isMobileNavItemActive,
+  getRouteForMobileNavItem,
+  computeSwipeDismissState,
+  detectHorizontalSkipSwipe,
+  clampSeekDeltaSec,
+} from './mobileLayout';
+import {
+  buildSilentKeepAliveWavDataUri,
+  computeTrackProgressAfterHiddenGap,
+  isYouTubeBackgroundPause,
+} from './backgroundAudio';
+import {
   buildHomeRecentShortcuts,
   formatRecentCollectionMeta,
   getRecentGridLayout,
@@ -5139,6 +5152,95 @@ test('computeQueueTopUpCount keeps 20 upcoming on random tracks and appends cont
   assert.equal(computeQueueTopUpCount(11, 0, { hasContinuation: true }), 10);
 });
 
+test('mobileLayout helpers map bottom nav destinations, swipe gestures, and seek deltas safely', () => {
+  assert.deepEqual(
+    MOBILE_NAV_DESTINATIONS.map((d) => d.id),
+    ['home', 'search', 'explore', 'library', 'labs']
+  );
 
+  assert.equal(isMobileNavItemActive('home', { view: 'home' }), true);
+  assert.equal(isMobileNavItemActive('home', { view: 'playlist', playlistId: 'pl-1' }), false);
+  assert.deepEqual(getRouteForMobileNavItem('search'), { view: 'search', query: '' });
+  assert.deepEqual(getRouteForMobileNavItem('library'), { view: 'library', sourceFilter: 'recent' });
 
+  // Swipe-down dismiss rejects upward drag, requires threshold proportional to phone screen height
+  assert.deepEqual(computeSwipeDismissState(-24, 844), {
+    offsetPx: 0,
+    shouldDismiss: false,
+    opacity: 1,
+  });
+  const slightDrag = computeSwipeDismissState(48, 844);
+  assert.equal(slightDrag.shouldDismiss, false);
+  assert.equal(slightDrag.offsetPx, 48);
+  const fullDrag = computeSwipeDismissState(180, 844);
+  assert.equal(fullDrag.shouldDismiss, true);
+  assert.ok(fullDrag.opacity >= 0.55 && fullDrag.opacity < 1);
+
+  // Horizontal swipe skips only on clear horizontal intent
+  assert.equal(detectHorizontalSkipSwipe(-80, 10), 'next');
+  assert.equal(detectHorizontalSkipSwipe(80, -12), 'prev');
+  assert.equal(detectHorizontalSkipSwipe(70, 90), null);
+  assert.equal(detectHorizontalSkipSwipe(-20, 0), null);
+
+  // Seek clamping respects bounds
+  assert.equal(clampSeekDeltaSec(5, 200, -15), 0);
+  assert.equal(clampSeekDeltaSec(195, 200, 15), 200);
+  assert.equal(clampSeekDeltaSec(50, 200, 10), 60);
+});
+
+test('backgroundAudio helpers generate silent WAV anchor, detect involuntary background YT pauses, and compute hidden time', () => {
+  const wavUri = buildSilentKeepAliveWavDataUri();
+  assert.match(wavUri, /^data:audio\/wav;base64,UklGR/);
+
+  // Explicit recent manual pause must NOT trigger background recovery
+  assert.equal(
+    isYouTubeBackgroundPause({
+      isPlaying: true,
+      pageHidden: true,
+      hasExternalYouTube: true,
+      backgroundPlaybackEnabled: true,
+      lastUserPauseAtMs: 9500,
+      lastHiddenAtMs: 9800,
+      nowMs: 10000,
+    }),
+    false
+  );
+
+  // Involuntary pause right after screen lock / tab hide MUST trigger background recovery
+  assert.equal(
+    isYouTubeBackgroundPause({
+      isPlaying: true,
+      pageHidden: true,
+      hasExternalYouTube: true,
+      backgroundPlaybackEnabled: true,
+      lastUserPauseAtMs: 0,
+      lastHiddenAtMs: 9200,
+      nowMs: 10000,
+    }),
+    true
+  );
+
+  // Disabled backgroundPlayback stops recovery
+  assert.equal(
+    isYouTubeBackgroundPause({
+      isPlaying: true,
+      pageHidden: true,
+      hasExternalYouTube: true,
+      backgroundPlaybackEnabled: false,
+      lastUserPauseAtMs: 0,
+      lastHiddenAtMs: 9200,
+      nowMs: 10000,
+    }),
+    false
+  );
+
+  assert.deepEqual(computeTrackProgressAfterHiddenGap(30, 15000, 200, 1), {
+    positionSec: 45,
+    finishedInBackground: false,
+  });
+  assert.deepEqual(computeTrackProgressAfterHiddenGap(190, 15000, 200, 1), {
+    positionSec: 200,
+    finishedInBackground: true,
+  });
+});
 

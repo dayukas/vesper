@@ -298,14 +298,14 @@ export function RightPanel({
     setDropTargetIdx(null);
   };
 
-  const asideStyle: React.CSSProperties = {
-    width: `${layout.width}px`,
-  };
+  const asideStyle = {
+    '--right-panel-w': `${layout.width}px`,
+  } as React.CSSProperties;
 
   return (
     <aside
       style={asideStyle}
-      className={`fixed top-0 right-0 bottom-[84px] z-40 flex shrink-0 flex-col border-l border-white/[0.07] bg-[#09090E] shadow-2xl md:relative md:top-auto md:right-auto md:bottom-auto md:z-auto md:shadow-none ${
+      className={`vesper-safe-top vesper-safe-bottom fixed inset-0 z-50 flex w-full shrink-0 flex-col border-l border-white/[0.07] bg-[#09090E] shadow-2xl md:relative md:inset-auto md:z-auto md:pt-0 md:pb-0 md:w-[var(--right-panel-w)] md:shadow-none ${
         isResizing ? 'select-none' : ''
       }`}
       aria-label={
@@ -438,9 +438,9 @@ export function RightPanel({
             type="button"
             onClick={onClose}
             aria-label="Close side panel"
-            className="rounded-full p-1.5 text-[#707070] transition-colors hover:bg-[#1e1e26] hover:text-[#FCFCFC]"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-[#707070] transition-colors hover:bg-[#1e1e26] hover:text-[#FCFCFC] md:h-auto md:w-auto md:p-1.5"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <X className="h-5 w-5 md:h-4 md:w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -1060,9 +1060,9 @@ export function RightPanel({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-90 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
                       <span
-                        className="cursor-grab p-0.5 text-[#707070] active:cursor-grabbing"
+                        className="hidden cursor-grab p-0.5 text-[#707070] active:cursor-grabbing md:inline-flex"
                         title="Drag to reorder"
                         aria-hidden="true"
                       >
@@ -1073,26 +1073,26 @@ export function RightPanel({
                         disabled={idx === 0}
                         onClick={() => onMoveQueueItem(realIndex, 'up')}
                         aria-label={`Move ${track.title} up in queue`}
-                        className="rounded p-1 text-[#9898a2] hover:bg-[#24242d] hover:text-[#FCFCFC] disabled:opacity-25"
+                        className="flex h-8 w-8 items-center justify-center rounded text-[#9898a2] hover:bg-[#24242d] hover:text-[#FCFCFC] disabled:opacity-25 md:h-auto md:w-auto md:p-1"
                       >
-                        <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                        <ArrowUp className="h-3.5 w-3.5 md:h-3 md:w-3" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
                         disabled={idx === upNext.length - 1}
                         onClick={() => onMoveQueueItem(realIndex, 'down')}
                         aria-label={`Move ${track.title} down in queue`}
-                        className="rounded p-1 text-[#9898a2] hover:bg-[#24242d] hover:text-[#FCFCFC] disabled:opacity-25"
+                        className="flex h-8 w-8 items-center justify-center rounded text-[#9898a2] hover:bg-[#24242d] hover:text-[#FCFCFC] disabled:opacity-25 md:h-auto md:w-auto md:p-1"
                       >
-                        <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                        <ArrowDown className="h-3.5 w-3.5 md:h-3 md:w-3" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onRemoveQueueItem(realIndex)}
                         aria-label={`Remove ${track.title} from queue`}
-                        className="rounded p-1 text-[#9898a2] hover:bg-[#24242d] hover:text-[#F85038]"
+                        className="flex h-8 w-8 items-center justify-center rounded text-[#9898a2] hover:bg-[#24242d] hover:text-[#F85038] md:h-auto md:w-auto md:p-1"
                       >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        <Trash2 className="h-3.5 w-3.5 md:h-3 md:w-3" aria-hidden="true" />
                       </button>
                     </div>
                   </div>

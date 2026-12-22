@@ -263,9 +263,9 @@ export const ExploreView = memo(function ExploreView({
       : moodTracks[0]?.artwork?.imageUrl;
 
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-6 px-5 pb-14 xl:px-6">
+    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-6 px-4 pb-12 sm:px-5 sm:pb-14 xl:px-6">
       {/* Edge-to-Edge Atmospheric Stage Header */}
-      <header className="relative -mx-5 overflow-hidden px-5 pt-7 pb-6 xl:-mx-6 xl:px-6">
+      <header className="relative -mx-4 overflow-hidden px-4 pt-6 pb-6 sm:-mx-5 sm:px-5 sm:pt-7 xl:-mx-6 xl:px-6">
         {stageBackdropUrl && (
           <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-[0.18]" aria-hidden="true">
             <ResilientCoverImg
@@ -380,7 +380,7 @@ export const ExploreView = memo(function ExploreView({
       {/* Single Underline Tab Bar */}
       <nav
         aria-label="Explore sections"
-        className="no-scrollbar flex items-center gap-7 overflow-x-auto border-b border-white/[0.06]"
+        className="no-scrollbar -mx-4 flex items-center gap-7 overflow-x-auto border-b border-white/[0.06] px-4 sm:mx-0 sm:px-0"
       >
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
@@ -619,7 +619,7 @@ export const ExploreView = memo(function ExploreView({
                           onClick={() => onShareTrack(track)}
                           title="Share track"
                           aria-label={`Share ${displayTitle}`}
-                          className="rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#F06078]"
+                          className="hidden rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors hover:bg-white/[0.08] hover:text-[#F06078] sm:inline-flex md:group-hover:opacity-100 focus-visible:opacity-100"
                         >
                           <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -632,7 +632,7 @@ export const ExploreView = memo(function ExploreView({
                         className={`rounded-full p-1.5 transition-colors ${
                           liked
                             ? 'text-[#F06078]'
-                            : 'text-[#70707c] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#FCFCFC]'
+                            : 'text-[#8e8e9c] opacity-85 hover:bg-white/[0.08] hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100'
                         }`}
                       >
                         <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
@@ -642,7 +642,7 @@ export const ExploreView = memo(function ExploreView({
                         onClick={() => onPlayNext(track.id)}
                         title="Play next"
                         aria-label={`Play ${displayTitle} next`}
-                        className="hidden rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#FCFCFC] sm:inline-flex"
+                        className="rounded-full p-1.5 text-[#8e8e9c] opacity-85 transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
                       >
                         <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -863,7 +863,7 @@ export const ExploreView = memo(function ExploreView({
                             onClick={() => onShareTrack(track)}
                             title="Share track"
                             aria-label={`Share ${displayTitle}`}
-                            className="rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#F06078]"
+                            className="hidden rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors hover:bg-white/[0.08] hover:text-[#F06078] sm:inline-flex md:group-hover:opacity-100 focus-visible:opacity-100"
                           >
                             <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -876,7 +876,7 @@ export const ExploreView = memo(function ExploreView({
                           className={`rounded-full p-1.5 transition-colors ${
                             liked
                               ? 'text-[#F06078]'
-                              : 'text-[#70707c] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#FCFCFC]'
+                              : 'text-[#8e8e9c] opacity-85 hover:bg-white/[0.08] hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100'
                           }`}
                         >
                           <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
@@ -886,7 +886,7 @@ export const ExploreView = memo(function ExploreView({
                           onClick={() => onPlayNext(track.id)}
                           title="Play next"
                           aria-label={`Play ${displayTitle} next`}
-                          className="hidden rounded-full p-1.5 text-[#70707c] opacity-0 transition-colors group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.08] hover:text-[#FCFCFC] sm:inline-flex"
+                          className="rounded-full p-1.5 text-[#8e8e9c] opacity-85 transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
                         >
                           <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -945,7 +945,7 @@ export const ExploreView = memo(function ExploreView({
                               else onPlayTrack(first, plTracks, pl.name);
                             }}
                             aria-label={active ? `Pause ${pl.name}` : `Play ${pl.name}`}
-                            className="vesper-crimson-glow absolute right-3 bottom-3 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#F06078] hover:text-[#070709]"
+                            className="vesper-crimson-glow absolute right-3 bottom-3 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] opacity-90 transition-all hover:bg-[#F06078] hover:text-[#070709] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
                           >
                             {active ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
                           </button>

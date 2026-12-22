@@ -90,18 +90,28 @@ export const TopBar = memo(function TopBar({
   const effectivelyOffline = offlineMode || !isOnline;
 
   return (
-    <header className="relative z-20 flex h-[64px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.04] bg-[#070709]/88 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:gap-4 lg:px-5">
+    <header className="vesper-safe-top relative z-20 flex min-h-[58px] shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.04] bg-[#070709]/88 px-2.5 backdrop-blur-md sm:h-[64px] sm:gap-3 sm:px-4 md:min-h-[64px] lg:gap-4 lg:px-5">
       {/* Left: Mobile Menu + History Navigation */}
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {onOpenMobileMenu && (
           <button
             type="button"
             onClick={onOpenMobileMenu}
             aria-label="Open navigation menu"
             title="Menu"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] md:hidden"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#B8B8C0] transition-colors active:bg-white/[0.1] hover:bg-white/[0.08] hover:text-[#FCFCFC] md:hidden"
           >
-            <Menu className="h-4 w-4" aria-hidden="true" />
+            <Menu className="h-[19px] w-[19px]" aria-hidden="true" />
+          </button>
+        )}
+        {canGoBack && (
+          <button
+            type="button"
+            onClick={onGoBack}
+            aria-label="Go back"
+            className="flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-[#D0D0D8] transition-colors active:bg-white/[0.1] hover:bg-white/[0.08] hover:text-[#FCFCFC] sm:hidden"
+          >
+            <ChevronLeft className="h-[19px] w-[19px]" aria-hidden="true" />
           </button>
         )}
         <div className="hidden shrink-0 items-center gap-0.5 sm:flex">
@@ -126,7 +136,7 @@ export const TopBar = memo(function TopBar({
         </div>
       </div>
 
-      {/* Center: Home Button + Sleek Pill Search Bar */}
+      {/* Center: Home Button (Desktop) + Sleek Pill Search Bar */}
       <div className="flex min-w-0 flex-1 items-center justify-center gap-2 sm:px-2">
         {onGoHome && (
           <button
@@ -135,7 +145,7 @@ export const TopBar = memo(function TopBar({
             aria-label="Home"
             aria-current={isHomeActive ? 'page' : undefined}
             title="Home"
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 ${
+            className={`hidden h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 md:flex ${
               isHomeActive
                 ? 'bg-white/[0.12] text-[#FCFCFC]'
                 : 'bg-white/[0.05] text-[#9e9eac] hover:bg-white/[0.1] hover:text-[#FCFCFC]'
@@ -169,6 +179,7 @@ export const TopBar = memo(function TopBar({
             id="vesper-global-search"
             name="vesper-global-search"
             type="text"
+            enterKeyHint="search"
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="none"
@@ -176,15 +187,15 @@ export const TopBar = memo(function TopBar({
             value={searchQuery}
             onFocus={() => onSearchFocus?.()}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={effectivelyOffline ? 'Search offline...' : 'What do you want to play?'}
-            className="h-9 w-full min-w-0 rounded-full border border-white/[0.06] bg-[#14141a] pr-8 pl-9.5 text-[13px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[#1a1a22] focus:border-white/[0.22] focus:bg-[#1c1c24] focus:text-[#FCFCFC] focus:outline-none sm:pl-10 sm:text-[13.5px] lg:pr-14"
+            placeholder={effectivelyOffline ? 'Search offline...' : 'Search music...'}
+            className="h-10 w-full min-w-0 rounded-full border border-white/[0.06] bg-[#14141a] pr-9 pl-9 text-[16px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[#1a1a22] focus:border-white/[0.22] focus:bg-[#1c1c24] focus:text-[#FCFCFC] focus:outline-none sm:h-9 sm:pl-10 sm:text-[13.5px] lg:pr-14"
           />
           {searchQuery ? (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-[#828290] hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+              className="absolute top-1/2 right-1.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-[#828290] hover:bg-white/[0.1] hover:text-[#FCFCFC] sm:right-2"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -200,7 +211,7 @@ export const TopBar = memo(function TopBar({
       </div>
 
       {/* Right: Quiet utility controls + Account */}
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         <PWAInstallButton compact />
 
         {onToggleOfflineMode && (
@@ -216,10 +227,10 @@ export const TopBar = memo(function TopBar({
                 ? 'Browser is offline'
                 : 'Switch to Offline Mode'
             }
-            className={`hidden h-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium transition-colors whitespace-nowrap sm:inline-flex ${
+            className={`inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium transition-colors whitespace-nowrap sm:h-9 ${
               effectivelyOffline
                 ? 'bg-[#D01840]/20 px-2.5 text-[#F06078] ring-1 ring-[#F06078]/40 hover:bg-[#D01840]/30 2xl:px-3'
-                : 'w-9 text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC] 2xl:w-auto 2xl:px-3'
+                : 'w-9 text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC] sm:w-9 2xl:w-auto 2xl:px-3'
             }`}
           >
             <WifiOff className="h-[16px] w-[16px] shrink-0" aria-hidden="true" />
@@ -233,7 +244,7 @@ export const TopBar = memo(function TopBar({
             onClick={onToggleParty}
             aria-label={partyActive ? `Listening Party (${partyMemberCount} listening)` : 'Listen together with friends'}
             title={partyActive ? `Listening Party (${partyMemberCount} listening)` : 'Listen together with friends'}
-            className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium transition-colors whitespace-nowrap sm:h-9 ${
               partyActive
                 ? 'bg-[#D01840]/20 px-2.5 text-[#FCFCFC] ring-1 ring-[#F06078]/40 hover:bg-[#D01840]/30 2xl:px-3'
                 : 'w-9 text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC] 2xl:w-auto 2xl:px-3'
@@ -267,7 +278,7 @@ export const TopBar = memo(function TopBar({
             onClick={onOpenAccount}
             aria-label={`Account & sync (${user.displayName})`}
             title={`Signed in as ${user.displayName}${cloudSyncing ? ' (syncing...)' : ''}`}
-            className="ml-1 inline-flex h-8.5 shrink-0 items-center gap-2 rounded-full bg-white/[0.06] pr-3 pl-1 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.11] whitespace-nowrap"
+            className="ml-0.5 inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-white/[0.06] p-1 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.11] whitespace-nowrap sm:ml-1 sm:h-8.5 sm:pr-3"
           >
             {user.photoUrl && !avatarFailed ? (
               <img
@@ -275,10 +286,10 @@ export const TopBar = memo(function TopBar({
                 alt={user.displayName}
                 referrerPolicy="no-referrer"
                 onError={() => setAvatarFailed(true)}
-                className="h-6 w-6 rounded-full object-cover"
+                className="h-7 w-7 rounded-full object-cover sm:h-6 sm:w-6"
               />
             ) : (
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#D01840] text-[11px] font-bold text-[#FCFCFC]">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#D01840] text-[11px] font-bold text-[#FCFCFC] sm:h-6 sm:w-6">
                 {user.displayName.slice(0, 1).toUpperCase()}
               </span>
             )}
@@ -293,7 +304,7 @@ export const TopBar = memo(function TopBar({
             aria-label="Sign in with Google"
             title="Sign in with Google"
             data-testid="google-signin-btn"
-            className="ml-1 inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15] disabled:opacity-55 whitespace-nowrap"
+            className="ml-0.5 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-2.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15] disabled:opacity-55 whitespace-nowrap sm:ml-1 sm:h-8.5 sm:px-3.5"
           >
             {authBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

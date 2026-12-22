@@ -457,7 +457,7 @@ export function ArtistView({
           </>
         )}
 
-        <div className="relative z-10 mx-auto flex min-h-[268px] max-w-[1220px] flex-col justify-between px-5 pt-4 pb-7 xl:px-6">
+        <div className="relative z-10 mx-auto flex min-h-[220px] max-w-[1220px] flex-col justify-between px-4 pt-4 pb-6 sm:min-h-[268px] sm:px-5 sm:pb-7 xl:px-6">
           <div className="flex items-center">
             <button
               type="button"
@@ -469,10 +469,10 @@ export function ArtistView({
             </button>
           </div>
 
-          <div className="mt-8 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-            <div className="flex items-end gap-5 sm:gap-6">
+          <div className="mt-5 flex flex-col gap-5 sm:mt-8 sm:gap-6 lg:flex-row lg:items-end lg:justify-between">
+            <div className="flex items-center gap-3.5 sm:items-end sm:gap-6">
               {heroArt && (
-                <div className="relative h-[116px] w-[116px] shrink-0 overflow-hidden rounded-full bg-[#181820] shadow-[0_20px_54px_rgba(0,0,0,0.65)] ring-1 ring-white/[0.14] sm:h-[156px] sm:w-[156px]">
+                <div className="relative h-[88px] w-[88px] shrink-0 overflow-hidden rounded-full bg-[#181820] shadow-[0_20px_54px_rgba(0,0,0,0.65)] ring-1 ring-white/[0.14] sm:h-[156px] sm:w-[156px]">
                   <ResilientCoverImg
                     src={heroArt}
                     alt={artistName}
@@ -500,7 +500,7 @@ export function ArtistView({
                     <h1 className="sr-only">{artistName}</h1>
                   </div>
                 ) : (
-                  <h1 className="text-balance font-display text-[clamp(2.35rem,5vw,4.15rem)] leading-[1.02] font-bold tracking-tight text-[#FCFCFC]">
+                  <h1 className="text-balance font-display text-[clamp(1.85rem,6vw,4.15rem)] leading-[1.02] font-bold tracking-tight text-[#FCFCFC]">
                     {artistName}
                   </h1>
                 )}
@@ -555,7 +555,7 @@ export function ArtistView({
         </div>
       </section>
 
-      <div className="mx-auto max-w-[1220px] space-y-10 px-5 pt-5 xl:px-6">
+      <div className="mx-auto max-w-[1220px] space-y-10 px-4 pt-5 sm:px-5 xl:px-6">
         {/* Action Bar (Play / Shuffle / Follow / All Music quick switch) */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
@@ -870,7 +870,7 @@ export function ArtistView({
                                 onClick={() => onShareTrack(track)}
                                 aria-label={`Share ${track.title}`}
                                 title="Share track"
-                                className="p-1 text-[#80808a] opacity-0 transition-opacity hover:text-[#F06078] group-hover:opacity-100 focus-visible:opacity-100"
+                                className="hidden p-1 text-[#80808a] opacity-0 transition-opacity hover:text-[#F06078] sm:inline-flex md:group-hover:opacity-100 focus-visible:opacity-100"
                               >
                                 <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
@@ -884,7 +884,7 @@ export function ArtistView({
                               className={`p-1 transition-opacity ${
                                 liked
                                   ? 'text-[#F06078] opacity-100'
-                                  : 'text-[#80808a] opacity-0 hover:text-[#FCFCFC] group-hover:opacity-100 focus-visible:opacity-100'
+                                  : 'text-[#8e8e9c] opacity-85 hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100'
                               }`}
                             >
                               <Heart className={`h-4 w-4 ${liked ? 'fill-current' : ''}`} aria-hidden="true" />
@@ -905,14 +905,14 @@ export function ArtistView({
                                 type="button"
                                 onClick={() => setMenuTrackId(menuTrackId === track.id ? null : track.id)}
                                 aria-label={`More options for ${track.title}`}
-                                className="p-1 text-[#80808a] opacity-0 transition-opacity hover:text-[#FCFCFC] group-hover:opacity-100 focus-visible:opacity-100"
+                                className="p-1 text-[#8e8e9c] opacity-85 transition-opacity hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
                               >
                                 <Plus className="h-4 w-4" aria-hidden="true" />
                               </button>
                               {menuTrackId === track.id && (
                                 <div
                                   role="menu"
-                                  className="absolute top-8 right-0 z-30 w-48 rounded-xl border border-white/[0.08] bg-[#14141a] p-1.5 shadow-2xl"
+                                  className="absolute top-8 right-0 z-30 max-h-72 w-48 max-w-[calc(100vw-32px)] overflow-y-auto rounded-xl border border-white/[0.08] bg-[#14141a] p-1.5 shadow-2xl"
                                 >
                                   <button
                                     type="button"
@@ -1107,7 +1107,7 @@ export function ArtistView({
 
                 <div
                   ref={releasesRailRef}
-                  className="no-scrollbar flex gap-4 overflow-x-auto pb-2"
+                  className="no-scrollbar -mx-4 flex gap-3.5 overflow-x-auto px-4 pb-2 sm:mx-0 sm:gap-4 sm:px-0"
                 >
                   {filteredAlbums.map((alb) => {
                     const isSelected = selectedAlbum?.id === alb.id;

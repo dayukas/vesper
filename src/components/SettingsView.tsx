@@ -9,6 +9,7 @@ import {
   Globe,
   HardDrive,
   HardDriveDownload,
+  Headphones,
   Infinity as InfinityIcon,
   Loader2,
   LogIn,
@@ -178,13 +179,13 @@ export function SettingsView({
   );
 
   return (
-    <div className="mx-auto max-w-[920px] space-y-6 px-6 py-6 pb-14">
+    <div className="mx-auto max-w-[920px] space-y-5 px-4 py-5 pb-12 sm:space-y-6 sm:px-6 md:py-6 md:pb-14">
       {/* Header */}
       <div className="border-b border-[#202024] pb-4">
-        <h1 className="font-display text-[28px] font-bold tracking-tight text-[#FCFCFC]">
+        <h1 className="font-display text-[24px] font-bold tracking-tight text-[#FCFCFC] sm:text-[28px]">
           Settings
         </h1>
-        <p className="mt-1 text-[13.5px] text-[#707070]">
+        <p className="mt-1 text-[13.5px] text-[#9696a4]">
           Configure local library folders, cache limits, online streaming sources, audio output routing, and shuffle behavior.
         </p>
       </div>
@@ -212,7 +213,7 @@ export function SettingsView({
                 >
                   Appearance &amp; Theme
                 </h2>
-                <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
                   Keep the classic Obsidian dark theme or switch to the frosted Glassy edition with custom accent colors.
                 </p>
               </div>
@@ -464,7 +465,7 @@ export function SettingsView({
               >
                 Account &amp; Cloud Sync
               </h2>
-              <p className="mt-0.5 text-[12.5px] text-[#707070]">
+              <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
                 Sign in with Google to save and sync your playlists, Favorites, listening history, EQ, and settings across devices. Guest listening stays local without login.
               </p>
             </div>
@@ -497,7 +498,7 @@ export function SettingsView({
                       Cloud connected
                     </span>
                   </div>
-                  <p className="truncate text-[12px] text-[#707070]">{user.email}</p>
+                  <p className="truncate text-[12px] text-[#9696a4]">{user.email}</p>
                   {lastCloudSyncedAt && (
                     <p className="mt-0.5 text-[11px] text-[#666670]">
                       Last synced {lastCloudSyncedAt}
@@ -538,7 +539,7 @@ export function SettingsView({
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <p className="text-[13.5px] font-medium text-[#FCFCFC]">Not signed in</p>
-                <p className="mt-0.5 text-[12px] text-[#707070]">
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">
                   Sign in with Google to back up your Vesper library to Firebase Cloud Firestore.
                 </p>
               </div>
@@ -580,7 +581,7 @@ export function SettingsView({
               >
                 Offline Mode &amp; Saved Music
               </h2>
-              <p className="mt-0.5 text-[12.5px] text-[#707070]">
+              <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
                 Save songs inside Vesper for airplane or zero-signal playback, or download audio files straight to your device.
               </p>
             </div>
@@ -606,7 +607,7 @@ export function SettingsView({
                 <p className="text-[13.5px] font-medium text-[#FCFCFC]">
                   Offline Mode
                 </p>
-                <p className="mt-0.5 text-[12px] text-[#707070]">
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">
                   {isOnline
                     ? 'Pauses online streaming queries and plays only saved offline and local songs.'
                     : 'Your browser is currently offline — Vesper is running in offline mode automatically.'}
@@ -642,7 +643,7 @@ export function SettingsView({
             </div>
 
             {offlineTracks.length === 0 ? (
-              <p className="mt-2 text-[12px] text-[#707070]">
+              <p className="mt-2 text-[12px] text-[#9696a4]">
                 No downloaded songs inside Vesper yet. Click the download button on any track in Library, Playlists, or the Player Bar to save it offline.
               </p>
             ) : (
@@ -654,7 +655,7 @@ export function SettingsView({
                   >
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13px] font-medium text-[#FCFCFC]">{t.title}</p>
-                      <p className="truncate text-[11.5px] text-[#707070]">
+                      <p className="truncate text-[11.5px] text-[#9696a4]">
                         {t.artist} · {formatBytes(t.offlineSizeBytes ?? 0)}
                       </p>
                     </div>
@@ -675,7 +676,7 @@ export function SettingsView({
                           type="button"
                           onClick={() => onRemoveOfflineTrack(t.id)}
                           aria-label={`Remove offline copy of ${t.title}`}
-                          className="flex h-7.5 w-7.5 items-center justify-center rounded-full text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
+                          className="flex h-7.5 w-7.5 items-center justify-center rounded-full text-[#9696a4] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -706,7 +707,7 @@ export function SettingsView({
               >
                 Local Music Folders
               </h2>
-              <p className="mt-0.5 text-[12.5px] text-[#707070]">
+              <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
                 Directories watched for FLAC, WAV, ALAC, MP3, and M4A tracks.
               </p>
             </div>
@@ -715,7 +716,7 @@ export function SettingsView({
 
         <div className="mt-4 space-y-2">
           {settings.localFolders.length === 0 ? (
-            <p className="rounded-xl border border-[#1d1d24] bg-[#121216] px-4 py-3 text-[12.5px] text-[#707070]">
+            <p className="rounded-xl border border-[#1d1d24] bg-[#121216] px-4 py-3 text-[12.5px] text-[#9696a4]">
               No folders configured yet. Add a local path below to begin indexing.
             </p>
           ) : (
@@ -740,7 +741,7 @@ export function SettingsView({
                     type="button"
                     onClick={() => handleRemoveFolder(folder)}
                     aria-label={`Remove folder ${folder}`}
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-[#9696a4] transition-colors hover:bg-[#242428] hover:text-[#F85038]"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -763,7 +764,7 @@ export function SettingsView({
               if (folderError) setFolderError(null);
             }}
             placeholder="e.g., ~/Music/HiRes or D:\Lossless"
-            className="h-9.5 min-w-[220px] flex-1 rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 font-mono text-[12.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+            className="h-10 min-w-[200px] flex-1 rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 font-mono text-[16px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none sm:text-[12.5px]"
           />
           <button
             type="submit"
@@ -797,7 +798,7 @@ export function SettingsView({
               >
                 Disk Cache Limit
               </h2>
-              <p className="mt-0.5 text-[12.5px] text-[#707070]">
+              <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
                 Storage cap for cached stream metadata, artwork thumbnails, and lyric files.
               </p>
             </div>
@@ -867,7 +868,7 @@ export function SettingsView({
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#202024] pt-4">
             <div className="min-w-0">
               <p className="text-[13.5px] font-medium text-[#FCFCFC]">Library Backup (.json)</p>
-              <p className="mt-0.5 text-[12px] text-[#707070]">
+              <p className="mt-0.5 text-[12px] text-[#9696a4]">
                 Save or restore your playlists, likes, listening history, followed artists, and settings locally.
               </p>
             </div>
@@ -922,7 +923,7 @@ export function SettingsView({
             >
               Audio Output
             </h2>
-            <p className="mt-0.5 text-[12.5px] text-[#707070]">
+            <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
               Device routing and exclusive mode options for lossless desktop playback.
             </p>
           </div>
@@ -940,7 +941,7 @@ export function SettingsView({
               id="settings-audio-device"
               value={settings.audioOutputDevice}
               onChange={(e) => onUpdateSettings({ audioOutputDevice: e.target.value })}
-              className="h-10 w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 text-[13px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none"
+              className="h-10 w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 text-[16px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none sm:text-[13px]"
             >
               {AUDIO_OUTPUT_DEVICES.map((device) => (
                 <option key={device} value={device} className="bg-[#16161b] text-[#FCFCFC]">
@@ -953,7 +954,7 @@ export function SettingsView({
           <div className="flex items-center justify-between gap-4 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
             <div className="min-w-0">
               <p className="text-[13.5px] font-medium text-[#FCFCFC]">WASAPI Exclusive Mode</p>
-              <p className="mt-0.5 text-[12px] text-[#707070]">
+              <p className="mt-0.5 text-[12px] text-[#9696a4]">
                 Bypass the Windows mixer for bit-perfect FLAC/WAV output when connected to your desktop audio engine.
               </p>
             </div>
@@ -993,13 +994,47 @@ export function SettingsView({
             >
               Playback &amp; Smart Shuffle
             </h2>
-            <p className="mt-0.5 text-[12.5px] text-[#707070]">
+            <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
               Tune transitions between tracks and how aggressively Smart Shuffle spaces out artists.
             </p>
           </div>
         </div>
 
         <div className="mt-4 space-y-4">
+          {/* Background Music Playback Toggle */}
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-[#202024] bg-[#131318] px-4 py-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <Headphones className="mt-0.5 h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium text-[#FCFCFC]">
+                  Background Playback
+                </p>
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">
+                  Keep music playing with your screen locked or while using other apps, enable lock-screen controls, and switch mobile video streams cleanly to audio in the background.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              data-testid="settings-background-playback-switch"
+              aria-checked={settings.backgroundPlayback !== false}
+              aria-label="Toggle Background Playback"
+              onClick={() =>
+                onUpdateSettings({ backgroundPlayback: !(settings.backgroundPlayback !== false) })
+              }
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-150 ${
+                settings.backgroundPlayback !== false ? 'bg-[#D01840]' : 'bg-[#242428]'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-[#FCFCFC] transition-transform duration-150 ${
+                  settings.backgroundPlayback !== false ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
           {/* Crossfade slider */}
           <div className="rounded-xl border border-[#202024] bg-[#131318] px-4 py-3.5">
             <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -1035,7 +1070,7 @@ export function SettingsView({
                 className="vesper-range absolute inset-0 h-full w-full"
               />
             </div>
-            <div className="mt-1 flex justify-between font-mono text-[10.5px] text-[#707070] tabular-nums">
+            <div className="mt-1 flex justify-between font-mono text-[10.5px] text-[#9696a4] tabular-nums">
               <span>0s (Gapless)</span>
               <span>6s</span>
               <span>12s</span>
@@ -1050,7 +1085,7 @@ export function SettingsView({
                 <p className="text-[13.5px] font-medium text-[#FCFCFC]">
                   Fewer Repeats (Smart Shuffle)
                 </p>
-                <p className="mt-0.5 text-[12px] text-[#707070]">
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">
                   Widens artist and track spacing across shuffled queues for fresher sessions.
                 </p>
               </div>
@@ -1080,7 +1115,7 @@ export function SettingsView({
                 <p className="text-[13.5px] font-medium text-[#FCFCFC]">
                   Shuffle Algorithm
                 </p>
-                <p className="mt-0.5 text-[12px] text-[#707070]">
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">
                   Choose Smart Shuffle for artist spacing or True Random for an unbiased Fisher-Yates order.
                 </p>
               </div>
@@ -1122,7 +1157,7 @@ export function SettingsView({
                 <p className="text-[13.5px] font-medium text-[#FCFCFC]">
                   Start Screen
                 </p>
-                <p className="mt-0.5 text-[12px] text-[#707070]">
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">
                   Choose which page opens first when you launch Vesper.
                 </p>
               </div>
@@ -1167,7 +1202,7 @@ export function SettingsView({
                 <p className="text-[13.5px] font-medium text-[#FCFCFC]">
                   Infinite Autoplay
                 </p>
-                <p className="mt-0.5 text-[12px] text-[#707070]">
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">
                   Automatically plays similar songs when your queue reaches the end.
                 </p>
               </div>
@@ -1198,7 +1233,7 @@ export function SettingsView({
                 <p className="text-[13.5px] font-medium text-[#FCFCFC]">
                   Imported Playlist Auto-Recheck
                 </p>
-                <p className="mt-0.5 text-[12px] text-[#707070]">
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">
                   Automatically checks imported Spotify links for new songs and adds them to your playlist.
                 </p>
               </div>
@@ -1244,7 +1279,7 @@ export function SettingsView({
                   <p className="text-[13.5px] font-medium text-[#FCFCFC]">
                     YouTube Video Mini-Player
                   </p>
-                  <p className="mt-0.5 text-[12px] text-[#707070]">
+                  <p className="mt-0.5 text-[12px] text-[#9696a4]">
                     Play YouTube Music cleanly as audio-only, or float a draggable video window right here in Settings.
                   </p>
                 </div>
@@ -1326,7 +1361,7 @@ export function SettingsView({
               >
                 Online Streaming Sources
               </h2>
-              <p className="mt-0.5 text-[12.5px] text-[#707070]">
+              <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
                 All streaming and metadata catalogs are built in and enabled for every listener — no API keys or setup needed.
               </p>
             </div>
@@ -1431,16 +1466,16 @@ export function SettingsView({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <p className="text-[13.5px] font-medium text-[#FCFCFC]">{provider.name}</p>
-                  <span className="font-mono text-[10px] text-[#707070]">{provider.role}</span>
+                  <span className="font-mono text-[10px] text-[#9696a4]">{provider.role}</span>
                   <span
                     className={`text-[10.5px] font-medium ${
-                      provider.active ? 'text-[#F06078]' : 'text-[#707070]'
+                      provider.active ? 'text-[#F06078]' : 'text-[#9696a4]'
                     }`}
                   >
                     {provider.badge}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[12px] text-[#707070]">{provider.desc}</p>
+                <p className="mt-0.5 text-[12px] text-[#9696a4]">{provider.desc}</p>
               </div>
               <Check
                 className={`mt-0.5 h-4 w-4 shrink-0 ${
@@ -1452,7 +1487,7 @@ export function SettingsView({
           ))}
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[#202024] pt-4 text-[12px] text-[#707070]">
+        <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[#202024] pt-4 text-[12px] text-[#9696a4]">
           <span className="font-medium text-[#B8B8C0]">Shortcuts</span>
           <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">Space</kbd> Play/Pause</span>
           <span><kbd className="rounded bg-[#1a1a21] px-1.5 py-0.5 font-mono text-[11px] text-[#FCFCFC]">← / →</kbd> Seek 5s</span>
@@ -1482,7 +1517,7 @@ export function SettingsView({
                 >
                   Hidden Tracks &amp; Artists
                 </h2>
-                <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
                   Blocked from Home, Mixes, and Infinite Autoplay. Restore anything anytime.
                 </p>
               </div>
@@ -1504,14 +1539,14 @@ export function SettingsView({
 
           <div className="mt-4 space-y-4">
             {blockedTracks.length === 0 && blockedArtists.length === 0 ? (
-              <p className="rounded-xl border border-[#1d1d24] bg-[#121216] px-4 py-3 text-[12.5px] text-[#707070]">
+              <p className="rounded-xl border border-[#1d1d24] bg-[#121216] px-4 py-3 text-[12.5px] text-[#9696a4]">
                 Nothing hidden yet. Open Playback Tools in the player bar to hide a song or an entire artist permanently.
               </p>
             ) : (
               <>
                 {blockedArtists.length > 0 && onUnblockArtist && (
                   <div className="space-y-2">
-                    <p className="text-[11.5px] font-semibold uppercase tracking-wide text-[#707070]">
+                    <p className="text-[11.5px] font-semibold uppercase tracking-wide text-[#9696a4]">
                       Hidden Artists ({blockedArtists.length})
                     </p>
                     <div className="flex flex-wrap gap-2">
@@ -1524,7 +1559,7 @@ export function SettingsView({
                           className="inline-flex items-center gap-1.5 rounded-full border border-[#28282C] bg-[#131318] px-3 py-1.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/45 hover:text-[#F06078]"
                         >
                           <span>{artist}</span>
-                          <RotateCcw className="h-3 w-3 text-[#707070]" aria-hidden="true" />
+                          <RotateCcw className="h-3 w-3 text-[#9696a4]" aria-hidden="true" />
                         </button>
                       ))}
                     </div>
@@ -1533,7 +1568,7 @@ export function SettingsView({
 
                 {blockedTracks.length > 0 && (
                   <div className="space-y-2">
-                    <p className="text-[11.5px] font-semibold uppercase tracking-wide text-[#707070]">
+                    <p className="text-[11.5px] font-semibold uppercase tracking-wide text-[#9696a4]">
                       Hidden Songs ({blockedTracks.length})
                     </p>
                     {blockedTracks.map((entry) => (
@@ -1543,7 +1578,7 @@ export function SettingsView({
                       >
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[13.5px] font-medium text-[#FCFCFC]">{entry.title}</p>
-                          <p className="truncate text-[12px] text-[#707070]">{entry.artist}</p>
+                          <p className="truncate text-[12px] text-[#9696a4]">{entry.artist}</p>
                         </div>
                         <button
                           type="button"

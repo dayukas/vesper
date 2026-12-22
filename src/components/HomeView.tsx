@@ -1011,7 +1011,7 @@ export const HomeView = memo(function HomeView({
   }, [activeSpotlightPlaylist, trackById]);
 
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-6 overflow-x-clip px-5 pb-10 xl:px-6">
+    <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-6 overflow-x-clip px-4 pb-8 sm:px-5 sm:pb-10 xl:px-6">
       {/* 1. Atmospheric Stage Hero (Unboxed, integrated into canvas; 1 playlist = clean static, 2+ = corner switcher) */}
       {activeSpotlightPlaylist ? (
         <section
@@ -1021,7 +1021,7 @@ export const HomeView = memo(function HomeView({
           onMouseLeave={() => setHeroPaused(false)}
           onFocusCapture={() => setHeroPaused(true)}
           onBlurCapture={() => setHeroPaused(false)}
-          className="group relative -mx-5 cursor-pointer overflow-hidden px-5 pt-5 pb-6 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
+          className="group relative -mx-4 cursor-pointer overflow-hidden px-4 pt-5 pb-6 sm:-mx-5 sm:px-5 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
         >
           {/* Soft atmospheric wash from playlist cover bleeding cleanly into #070709 */}
           {activeSpotlightCoverUrl && (
@@ -1279,7 +1279,7 @@ export const HomeView = memo(function HomeView({
       ) : (
         <section
           aria-label="Welcome"
-          className="relative -mx-5 overflow-hidden px-5 pt-5 pb-6 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
+          className="relative -mx-4 overflow-hidden px-4 pt-5 pb-6 sm:-mx-5 sm:px-5 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
         >
           <div
             className="pointer-events-none absolute inset-0"
@@ -1473,7 +1473,7 @@ export const HomeView = memo(function HomeView({
                       onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, trendingTracks, 'Trending Now'))}
                       aria-label={active ? `Pause ${displayTitle}` : `Play ${displayTitle}`}
                       className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
-                        active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                        active ? 'opacity-100' : 'opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100'
                       }`}
                     >
                       {active ? (
@@ -1513,7 +1513,7 @@ export const HomeView = memo(function HomeView({
           <h2 id="heading-mood-browse" className="pb-2 font-display text-[18.5px] font-bold tracking-tight text-[#FCFCFC]">
             Moods
           </h2>
-          <div className="no-scrollbar flex items-center gap-5 overflow-x-auto" role="tablist" aria-label="Filter tracks by mood">
+          <div className="no-scrollbar -mx-4 flex items-center gap-5 overflow-x-auto px-4 sm:mx-0 sm:px-0" role="tablist" aria-label="Filter tracks by mood">
             {MOOD_TABS.map((mood) => {
               const active = selectedMood === mood.id;
               return (
@@ -1565,7 +1565,7 @@ export const HomeView = memo(function HomeView({
                     className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
                       active
                         ? 'opacity-100'
-                        : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                        : 'opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100'
                     }`}
                   >
                     {active ? (

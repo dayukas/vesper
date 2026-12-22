@@ -79,6 +79,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME_MODE,
   glassAccent: DEFAULT_GLASS_ACCENT,
   miniPlayerTheme: DEFAULT_MINI_PLAYER_THEME,
+  backgroundPlayback: true,
 };
 
 /**
@@ -188,6 +189,10 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
     theme: normalizeThemeMode(saved?.theme),
     glassAccent: normalizeGlassAccent(saved?.glassAccent),
     miniPlayerTheme: normalizeMiniPlayerTheme(saved?.miniPlayerTheme),
+    backgroundPlayback:
+      typeof saved?.backgroundPlayback === 'boolean'
+        ? saved.backgroundPlayback
+        : DEFAULT_SETTINGS.backgroundPlayback,
   };
 }
 

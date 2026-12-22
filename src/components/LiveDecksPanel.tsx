@@ -1800,7 +1800,7 @@ export function LiveDecksPanel({
               id="automix-source"
               value={autoMixSourceId}
               onChange={(e) => setAutoMixSourceId(e.target.value)}
-              className="h-8.5 w-full rounded-lg bg-[#101016] px-2.5 text-[12.5px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none"
+              className="h-8.5 w-full rounded-lg bg-[#101016] px-2.5 text-[16px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none sm:text-[12.5px]"
             >
               {autoMixSources.map((src) => (
                 <option key={src.id} value={src.id}>

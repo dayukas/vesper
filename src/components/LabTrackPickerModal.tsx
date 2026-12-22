@@ -148,14 +148,14 @@ export function LabTrackPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onClick={onClose}
     >
       <div
-        className="flex max-h-[82vh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl bg-[#0B0B10] shadow-[0_24px_80px_rgba(0,0,0,0.85)] ring-1 ring-white/[0.1]"
+        className="flex max-h-[90dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl bg-[#0B0B10] shadow-[0_24px_80px_rgba(0,0,0,0.85)] ring-1 ring-white/[0.1]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -224,7 +224,7 @@ export function LabTrackPickerModal({
                   ? 'Search song or artist to mix…'
                   : 'Filter your library…'
               }
-              className="h-10 w-full rounded-lg bg-[#14141c] pr-9 pl-9 text-[13px] text-[#FCFCFC] placeholder-[#727282] ring-1 ring-white/[0.08] focus:ring-[#F06078]/60 focus:outline-none"
+              className="h-10 w-full rounded-lg bg-[#14141c] pr-9 pl-9 text-[16px] text-[#FCFCFC] placeholder-[#727282] ring-1 ring-white/[0.08] focus:ring-[#F06078]/60 focus:outline-none sm:text-[13px]"
             />
             {query && (
               <button
@@ -239,7 +239,7 @@ export function LabTrackPickerModal({
           </div>
 
           {tab === 'library' && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {(
                 [
                   { id: 'all', label: 'All' },
@@ -282,7 +282,7 @@ export function LabTrackPickerModal({
         </div>
 
         {/* Results */}
-        <div className="min-h-[240px] flex-1 overflow-y-auto px-3 py-2">
+        <div className="min-h-[180px] flex-1 overflow-y-auto px-3 py-2 sm:min-h-[240px]">
           {tab === 'search' && searching && (
             <div className="flex items-center justify-center gap-2 py-12 text-[13px] text-[#9c9cac]">
               <Loader2 className="h-4 w-4 animate-spin text-[#F06078]" aria-hidden="true" />

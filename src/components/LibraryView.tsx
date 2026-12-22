@@ -378,9 +378,9 @@ export const LibraryView = memo(function LibraryView({
   ]);
 
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-6 px-5 pb-14 xl:px-6">
+    <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-6 px-4 pb-12 sm:px-5 sm:pb-14 xl:px-6">
       {/* Edge-to-Edge Atmospheric Stage Header */}
-      <header className="relative -mx-5 overflow-hidden px-5 pt-7 pb-6 xl:-mx-6 xl:px-6">
+      <header className="relative -mx-4 overflow-hidden px-4 pt-6 pb-6 sm:-mx-5 sm:px-5 sm:pt-7 xl:-mx-6 xl:px-6">
         {headerBackdropUrl && (
           <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-[0.16]" aria-hidden="true">
             <ResilientCoverImg
@@ -489,7 +489,7 @@ export const LibraryView = memo(function LibraryView({
                 <div
                   role="menu"
                   aria-label="Add or import music"
-                  className="absolute top-11 right-0 z-30 w-[212px] rounded-xl border border-white/[0.08] bg-[#121218] p-1.5 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85)]"
+                  className="absolute top-11 left-0 z-30 w-[212px] max-w-[calc(100vw-32px)] rounded-xl border border-white/[0.08] bg-[#121218] p-1.5 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85)] sm:left-auto sm:right-0"
                 >
                   <button
                     type="button"
@@ -578,7 +578,7 @@ export const LibraryView = memo(function LibraryView({
                   ? 'Filter offline music...'
                   : 'Filter unmatched tracks...'
               }
-              className="h-9 w-full rounded-full border border-transparent bg-white/[0.05] pr-8 pl-9 text-[12.5px] text-[#FCFCFC] placeholder-[#7a7a88] transition-colors hover:bg-white/[0.075] focus:border-white/[0.16] focus:bg-white/[0.085] focus:outline-none"
+              className="h-9 w-full rounded-full border border-transparent bg-white/[0.05] pr-8 pl-9 text-[16px] text-[#FCFCFC] placeholder-[#7a7a88] transition-colors hover:bg-white/[0.075] focus:border-white/[0.16] focus:bg-white/[0.085] focus:outline-none sm:text-[12.5px]"
             />
             {localFilter && (
               <button

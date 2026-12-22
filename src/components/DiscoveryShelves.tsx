@@ -175,10 +175,10 @@ function FloatingPlayButton({
         onClick();
       }}
       aria-label={label}
-      className={`absolute right-2.5 bottom-2.5 z-20 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-all duration-150 ${colorClasses} ${
+      className={`absolute top-2 right-2 z-20 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all duration-150 md:top-auto md:right-2.5 md:bottom-2.5 md:h-9 md:w-9 ${colorClasses} ${
         active || loading
           ? 'translate-y-0 opacity-100'
-          : 'translate-y-1.5 opacity-0 group-hover:translate-y-0 group-hover:opacity-100 focus-visible:opacity-100'
+          : 'translate-y-0 opacity-90 md:translate-y-1.5 md:opacity-0 md:group-hover:translate-y-0 md:group-hover:opacity-100 focus-visible:opacity-100'
       }`}
     >
       {loading ? (
@@ -388,7 +388,7 @@ export function MadeForShelf({
         className={
           expanded
             ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
-            : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
+            : 'no-scrollbar vesper-rail-fade -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pr-6'
         }
       >
         {mixes.map((mix, idx) => {
@@ -419,7 +419,7 @@ export function MadeForShelf({
             <div
               key={mix.id}
               className={`group flex min-w-0 flex-col transition-transform duration-200 ${
-                expanded ? 'w-full' : 'w-[152px] shrink-0 sm:w-[160px]'
+                expanded ? 'w-full' : 'w-[144px] shrink-0 sm:w-[160px]'
               }`}
             >
               <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
@@ -565,7 +565,7 @@ export function RecommendedStationsShelf({
         className={
           expanded
             ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6'
-            : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
+            : 'no-scrollbar vesper-rail-fade -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pr-6'
         }
       >
         {mixes.map((mix) => {
@@ -590,7 +590,7 @@ export function RecommendedStationsShelf({
             <div
               key={mix.id}
               className={`group flex min-w-0 flex-col ${
-                expanded ? 'w-full' : 'w-[152px] shrink-0 sm:w-[160px]'
+                expanded ? 'w-full' : 'w-[144px] shrink-0 sm:w-[160px]'
               }`}
             >
               <div
@@ -762,7 +762,7 @@ export function TopMixesShelf({
         className={
           expanded
             ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6'
-            : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
+            : 'no-scrollbar vesper-rail-fade -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pr-6'
         }
       >
         {mixes.map((mix) => {
@@ -780,7 +780,7 @@ export function TopMixesShelf({
             <div
               key={mix.id}
               className={`group flex min-w-0 flex-col ${
-                expanded ? 'w-full' : 'w-[152px] shrink-0 sm:w-[160px]'
+                expanded ? 'w-full' : 'w-[144px] shrink-0 sm:w-[160px]'
               }`}
             >
               <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
@@ -1003,11 +1003,11 @@ export function MoreLikeArtistShelfSection({
         className={
           expanded
             ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
-            : 'no-scrollbar vesper-rail-fade flex gap-3 overflow-x-auto pb-1 pr-6'
+            : 'no-scrollbar vesper-rail-fade -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pr-6'
         }
       >
         {shelf.items.map((item) => {
-          const widthClass = expanded ? 'w-full' : 'w-[152px] shrink-0 sm:w-[160px]';
+          const widthClass = expanded ? 'w-full' : 'w-[144px] shrink-0 sm:w-[160px]';
 
           if (item.kind === 'track') {
             const isCurrent = currentTrackId === item.track.id;

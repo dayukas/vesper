@@ -1250,6 +1250,8 @@ export function MiniPlayer({
         top: `${state.y}px`,
         width: `${state.width}px`,
         height: `${state.height}px`,
+        maxWidth: 'calc(100vw - 16px)',
+        maxHeight: 'calc(100dvh - 128px)',
         willChange: isInteracting ? 'left, top, width, height' : 'auto',
         ...shellSurfaceStyle,
       }}

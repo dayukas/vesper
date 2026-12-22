@@ -504,7 +504,7 @@ export function LabsView({
   };
 
   return (
-    <div className="vesper-view-enter mx-auto max-w-[1180px] min-w-0 space-y-5 px-5 pt-5 pb-12 xl:px-6">
+    <div className="vesper-view-enter mx-auto max-w-[1180px] min-w-0 space-y-5 px-4 pt-4 pb-10 sm:px-5 sm:pt-5 sm:pb-12 xl:px-6">
       {/* Compact Header */}
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06] pb-3.5">
         <div className="min-w-0">
@@ -523,7 +523,7 @@ export function LabsView({
         </div>
 
         {/* Underline mode tabs */}
-        <div className="flex items-center gap-5" role="tablist" aria-label="Labs tools">
+        <div className="no-scrollbar flex w-full items-center gap-5 overflow-x-auto sm:w-auto sm:overflow-visible" role="tablist" aria-label="Labs tools">
           {(
             [
               { id: 'decks', label: 'Live Decks', icon: Disc3 },
@@ -540,7 +540,7 @@ export function LabsView({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative flex items-center gap-1.5 pb-1.5 text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`relative flex shrink-0 items-center gap-1.5 pb-1.5 text-[13px] font-semibold transition-colors whitespace-nowrap ${
                   active ? 'text-[#FCFCFC]' : 'text-[#848494] hover:text-[#FCFCFC]'
                 }`}
               >
@@ -548,7 +548,7 @@ export function LabsView({
                 <span>{tab.label}</span>
                 {active && (
                   <span
-                    className="absolute right-0 -bottom-[15px] left-0 h-[2px] rounded-full bg-[#D01840]"
+                    className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[#D01840] sm:-bottom-[15px]"
                     aria-hidden="true"
                   />
                 )}
@@ -676,7 +676,7 @@ export function LabsView({
               </div>
 
               {/* Quick 1-click FX macros */}
-              <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <div className="no-scrollbar mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5">
                 {quickMacros.map((macro) => {
                   const active = labEffects.presetId === macro.id;
                   return (
@@ -909,7 +909,7 @@ export function LabsView({
                         placeholder="Preset name…"
                         maxLength={28}
                         autoFocus
-                        className="h-8 min-w-0 flex-1 rounded-md bg-white/[0.06] px-2.5 text-[12.5px] text-[#FCFCFC] placeholder-[#727280] ring-1 ring-white/[0.08] focus:ring-[#F06078]/60 focus:outline-none"
+                        className="h-8 min-w-0 flex-1 rounded-md bg-white/[0.06] px-2.5 text-[16px] text-[#FCFCFC] placeholder-[#727280] ring-1 ring-white/[0.08] focus:ring-[#F06078]/60 focus:outline-none sm:text-[12.5px]"
                       />
                       <button
                         type="submit"
@@ -1024,7 +1024,7 @@ export function LabsView({
                   id="mix-deck-a"
                   value={deckAId}
                   onChange={(e) => setDeckAId(e.target.value)}
-                  className="h-9 w-full rounded-lg bg-[#111116] px-2.5 text-[13px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none"
+                  className="h-9 w-full rounded-lg bg-[#111116] px-2.5 text-[16px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none sm:text-[13px]"
                 >
                   {deckAOptions.map((opt) => (
                     <option key={`a-${opt.id}`} value={opt.id}>
@@ -1084,7 +1084,7 @@ export function LabsView({
                   id="mix-deck-b"
                   value={deckBId}
                   onChange={(e) => setDeckBId(e.target.value)}
-                  className="h-9 w-full rounded-lg bg-[#111116] px-2.5 text-[13px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none"
+                  className="h-9 w-full rounded-lg bg-[#111116] px-2.5 text-[16px] text-[#FCFCFC] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none sm:text-[13px]"
                 >
                   {deckBOptions.map((opt) => (
                     <option key={`b-${opt.id}`} value={opt.id}>
@@ -1178,7 +1178,7 @@ export function LabsView({
                 onChange={(e) => setMixName(e.target.value)}
                 placeholder={defaultMixName}
                 maxLength={48}
-                className="h-9 w-full rounded-lg bg-[#111116] px-2.5 text-[13px] text-[#FCFCFC] placeholder-[#727280] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none"
+                className="h-9 w-full rounded-lg bg-[#111116] px-2.5 text-[16px] text-[#FCFCFC] placeholder-[#727280] ring-1 ring-white/[0.1] focus:ring-[#F06078]/60 focus:outline-none sm:text-[13px]"
               />
             </div>
 

@@ -331,7 +331,7 @@ export function PartyDrawer({
       <aside
         role="dialog"
         aria-label="Listening Party"
-        className="relative z-10 flex h-full w-full max-w-[380px] flex-col border-l border-white/[0.07] bg-[#0a0a0f] text-[#FCFCFC] shadow-[-16px_0_40px_rgba(0,0,0,0.68)]"
+        className="vesper-safe-top vesper-safe-bottom relative z-10 flex h-full w-full max-w-full flex-col border-l border-white/[0.07] bg-[#0a0a0f] text-[#FCFCFC] shadow-[-16px_0_40px_rgba(0,0,0,0.68)] sm:max-w-[390px]"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
@@ -345,7 +345,7 @@ export function PartyDrawer({
                   maxLength={40}
                   autoFocus
                   aria-label="Party room name"
-                  className="h-8 min-w-0 flex-1 rounded-lg border border-[#F06078]/60 bg-[#14141c] px-2.5 text-[14px] font-semibold text-[#FCFCFC] focus:outline-none"
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-[#F06078]/60 bg-[#14141c] px-2.5 text-[16px] font-semibold text-[#FCFCFC] focus:outline-none sm:text-[14px]"
                 />
                 <button
                   type="submit"
@@ -572,7 +572,7 @@ export function PartyDrawer({
                   value={displayName}
                   onChange={(e) => onDisplayNameChange(e.target.value)}
                   placeholder="Alex"
-                  className="h-10 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3.5 text-[13.5px] text-[#FCFCFC] placeholder-[#5c5c68] transition-colors focus:border-white/30 focus:outline-none"
+                  className="h-10 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3.5 text-[16px] text-[#FCFCFC] placeholder-[#5c5c68] transition-colors focus:border-white/30 focus:outline-none sm:text-[13.5px]"
                 />
               </div>
 
@@ -592,7 +592,7 @@ export function PartyDrawer({
                       value={roomNameDraft}
                       onChange={(e) => setRoomNameDraft(e.target.value)}
                       placeholder="Late night mix"
-                      className="h-10 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3.5 text-[13.5px] text-[#FCFCFC] placeholder-[#5c5c68] transition-colors focus:border-white/30 focus:outline-none"
+                      className="h-10 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3.5 text-[16px] text-[#FCFCFC] placeholder-[#5c5c68] transition-colors focus:border-white/30 focus:outline-none sm:text-[13.5px]"
                     />
                   </div>
 
@@ -644,7 +644,7 @@ export function PartyDrawer({
                             aria-label="Choose a Vesper playlist for the party"
                             value={effectiveLobbyPlaylistId}
                             onChange={(e) => setLobbyPlaylistId(e.target.value)}
-                            className="h-10 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3 text-[13px] text-[#FCFCFC] focus:border-white/30 focus:outline-none"
+                            className="h-10 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3 text-[16px] text-[#FCFCFC] focus:border-white/30 focus:outline-none sm:text-[13px]"
                           >
                             {nonEmptyPlaylists.map((pl) => (
                               <option key={pl.id} value={pl.id}>
@@ -663,7 +663,7 @@ export function PartyDrawer({
                         value={lobbyPlaylistUrl}
                         onChange={(e) => setLobbyPlaylistUrl(e.target.value)}
                         placeholder="Paste Vesper or Spotify playlist link"
-                        className="mt-2.5 h-10 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3.5 text-[12.5px] text-[#FCFCFC] placeholder-[#5c5c68] focus:border-white/30 focus:outline-none"
+                        className="mt-2.5 h-10 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3.5 text-[16px] text-[#FCFCFC] placeholder-[#5c5c68] focus:border-white/30 focus:outline-none sm:text-[12.5px]"
                       />
                     )}
                   </div>
@@ -749,7 +749,7 @@ export function PartyDrawer({
                       placeholder="K7M9P2"
                       maxLength={8}
                       autoFocus
-                      className="h-11 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3.5 font-mono text-[15px] tracking-[0.2em] text-[#FCFCFC] uppercase placeholder-[#5c5c68] transition-colors focus:border-white/30 focus:outline-none"
+                      className="h-11 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-3.5 font-mono text-[16px] tracking-[0.2em] text-[#FCFCFC] uppercase placeholder-[#5c5c68] transition-colors focus:border-white/30 focus:outline-none sm:text-[15px]"
                     />
                   </div>
 
@@ -1017,7 +1017,7 @@ export function PartyDrawer({
                     onChange={(e) => setChatText(e.target.value)}
                     maxLength={240}
                     placeholder="Write a message..."
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#13131a] px-3 text-[13px] text-[#FCFCFC] placeholder-[#5c5c68] focus:border-white/30 focus:outline-none"
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#13131a] px-3 text-[16px] text-[#FCFCFC] placeholder-[#5c5c68] focus:border-white/30 focus:outline-none sm:text-[13px]"
                   />
                   <button
                     type="submit"
@@ -1045,7 +1045,7 @@ export function PartyDrawer({
                         onChange={(e) => setQueueSearchQuery(e.target.value)}
                         placeholder="Search to add a song..."
                         aria-label="Search tracks to add to party queue"
-                        className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#13131a] pr-8 pl-8.5 text-[12.5px] text-[#FCFCFC] placeholder-[#5c5c68] focus:border-white/30 focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#13131a] pr-8 pl-8.5 text-[16px] text-[#FCFCFC] placeholder-[#5c5c68] focus:border-white/30 focus:outline-none sm:text-[12.5px]"
                       />
                       {queueSearching ? (
                         <Loader2
@@ -1208,7 +1208,7 @@ export function PartyDrawer({
                           aria-label="Select one of your playlists"
                           value={effectiveQueuePlaylistId}
                           onChange={(e) => setQueuePlaylistId(e.target.value)}
-                          className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-2.5 text-[12px] text-[#FCFCFC] focus:border-[#F06078]/60 focus:outline-none"
+                          className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-2.5 text-[16px] text-[#FCFCFC] focus:border-[#F06078]/60 focus:outline-none sm:text-[12px]"
                         >
                           {nonEmptyPlaylists.map((pl) => (
                             <option key={pl.id} value={pl.id}>
@@ -1224,7 +1224,7 @@ export function PartyDrawer({
                         value={queuePlaylistUrl}
                         onChange={(e) => setQueuePlaylistUrl(e.target.value)}
                         placeholder="Paste Vesper or Spotify playlist URL"
-                        className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-2.5 text-[12px] text-[#FCFCFC] placeholder-[#5c5c68] focus:border-[#F06078]/60 focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#13131a] px-2.5 text-[16px] text-[#FCFCFC] placeholder-[#5c5c68] focus:border-[#F06078]/60 focus:outline-none sm:text-[12px]"
                       />
                     )}
 
@@ -1357,7 +1357,7 @@ export function PartyDrawer({
                                     ? 'bg-[#D01840]/20 text-[#ff9bb0] opacity-100'
                                     : votes > 0
                                     ? 'text-[#9898a2] opacity-100 hover:bg-white/[0.07] hover:text-[#FCFCFC]'
-                                    : 'text-[#787886] opacity-0 group-hover:opacity-100 focus-within:opacity-100 focus:opacity-100 hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+                                    : 'text-[#787886] opacity-85 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 focus:opacity-100 hover:bg-white/[0.07] hover:text-[#FCFCFC]'
                                 }`}
                               >
                                 <ThumbsUp className="h-3 w-3" aria-hidden="true" />
@@ -1366,7 +1366,7 @@ export function PartyDrawer({
                             )}
 
                             {canControl && onQueueMove && (
-                              <div className="flex items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                              <div className="flex items-center opacity-85 transition-opacity md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100">
                                 <button
                                   type="button"
                                   disabled={idx === 0}
@@ -1393,7 +1393,7 @@ export function PartyDrawer({
                                 type="button"
                                 onClick={() => onRemoveQueueItem(idx)}
                                 aria-label={`Remove ${pt.title} from party queue`}
-                                className="flex h-7 w-7 items-center justify-center rounded-md text-[#787886] opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:bg-white/[0.07] hover:text-[#F06078]"
+                                className="flex h-7 w-7 items-center justify-center rounded-md text-[#787886] opacity-85 transition-opacity md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 hover:bg-white/[0.07] hover:text-[#F06078]"
                               >
                                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>

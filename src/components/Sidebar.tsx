@@ -204,7 +204,7 @@ export const Sidebar = memo(function Sidebar({
         style={{ '--sidebar-w': `${appliedWidth}px` } as React.CSSProperties}
         className={`${
           mobileOpen
-            ? 'fixed inset-y-0 left-0 z-50 flex w-[272px] shadow-2xl md:relative md:inset-auto md:z-auto md:w-[var(--sidebar-w)] md:shadow-none'
+            ? 'vesper-safe-top vesper-safe-bottom fixed inset-y-0 left-0 z-50 flex w-[280px] max-w-[85vw] shadow-2xl md:relative md:inset-auto md:z-auto md:w-[var(--sidebar-w)] md:pt-0 md:pb-0 md:shadow-none'
             : 'relative hidden md:flex md:w-[var(--sidebar-w)]'
         } min-h-0 shrink-0 flex-col border-r border-white/[0.06] bg-[#08080c] select-none ${
           dragging ? '' : 'transition-[width] duration-200 ease-out'
@@ -247,9 +247,9 @@ export const Sidebar = memo(function Sidebar({
               type="button"
               onClick={onCloseMobile}
               aria-label="Close navigation menu"
-              className="flex h-8 w-8 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC] md:hidden"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-[#9A9AA6] transition-colors active:bg-white/[0.12] hover:bg-white/[0.07] hover:text-[#FCFCFC] md:hidden"
             >
-              <X className="h-4 w-4" aria-hidden="true" />
+              <X className="h-4.5 w-4.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -510,7 +510,7 @@ export const Sidebar = memo(function Sidebar({
                           ? 'justify-center p-1'
                           : `w-full gap-3 py-1.5 pl-2 text-left ${
                               onDeletePlaylist
-                                ? 'pr-2 group-hover/pl:pr-8 group-focus-within/pl:pr-8'
+                                ? 'pr-9 md:pr-2 md:group-hover/pl:pr-8 md:group-focus-within/pl:pr-8'
                                 : 'pr-2'
                             }`
                       } ${
@@ -613,7 +613,7 @@ export const Sidebar = memo(function Sidebar({
                         }}
                         title={`Remove ${pl.name}`}
                         aria-label={`Remove playlist ${pl.name}`}
-                        className="absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[#787884] opacity-0 transition-all duration-150 hover:bg-[#F85038]/15 hover:text-[#F85038] focus-visible:opacity-100 group-hover/pl:opacity-100 group-focus-within/pl:opacity-100"
+                        className="absolute top-1/2 right-1 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[#787884] opacity-75 transition-all duration-150 hover:bg-[#F85038]/15 hover:text-[#F85038] focus-visible:opacity-100 md:right-1.5 md:h-6 md:w-6 md:opacity-0 md:group-hover/pl:opacity-100 md:group-focus-within/pl:opacity-100"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -670,7 +670,7 @@ export const Sidebar = memo(function Sidebar({
               type="button"
               onClick={onOpenPasteSpotifyLink}
               title="Paste a public Spotify link"
-              className="flex h-8.5 items-center justify-center gap-1.5 rounded-lg bg-white/[0.045] px-2 text-[11.5px] font-medium text-[#b0b0be] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap"
+              className="flex h-10 items-center justify-center gap-1.5 rounded-lg bg-white/[0.045] px-2 text-[11.5px] font-medium text-[#b0b0be] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap md:h-8.5"
             >
               <Link2 className="h-3.5 w-3.5 shrink-0 text-[#868696]" aria-hidden="true" />
               <span>Paste Link</span>
@@ -680,7 +680,7 @@ export const Sidebar = memo(function Sidebar({
               type="button"
               onClick={onOpenImportCsv}
               title="Import Exportify CSV"
-              className="flex h-8.5 items-center justify-center gap-1.5 rounded-lg bg-white/[0.045] px-2 text-[11.5px] font-medium text-[#b0b0be] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap"
+              className="flex h-10 items-center justify-center gap-1.5 rounded-lg bg-white/[0.045] px-2 text-[11.5px] font-medium text-[#b0b0be] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap md:h-8.5"
             >
               <FileUp className="h-3.5 w-3.5 shrink-0 text-[#868696]" aria-hidden="true" />
               <span>Import CSV</span>

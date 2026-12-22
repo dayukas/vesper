@@ -330,7 +330,7 @@ export function OfflineLibrarySection({
                 onChange={(e) => setFinderQuery(e.target.value)}
                 placeholder="Search song, artist, classical piece, live set, lofi..."
                 aria-label="Search downloadable tracks"
-                className="h-10 w-full rounded-full border border-white/[0.1] bg-[#070709] pr-9 pl-10 text-[13px] text-[#FCFCFC] placeholder-[#707078] transition-colors focus:border-white/30 focus:outline-none"
+                className="h-10 w-full rounded-full border border-white/[0.1] bg-[#070709] pr-9 pl-10 text-[16px] text-[#FCFCFC] placeholder-[#707078] transition-colors focus:border-white/30 focus:outline-none sm:text-[13px]"
               />
               {finderQuery && (
                 <button
@@ -419,7 +419,7 @@ export function OfflineLibrarySection({
                               sizeClass="h-10 w-10"
                               roundedClass="rounded-md"
                             />
-                            <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
+                            <span className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity md:group-hover:opacity-100">
                               <Play className="h-3.5 w-3.5 fill-current text-white" aria-hidden="true" />
                             </span>
                           </button>
@@ -557,7 +557,7 @@ export function OfflineLibrarySection({
       {/* Organized Offline Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
-          className="flex items-center gap-5 border-b border-white/[0.06]"
+          className="no-scrollbar flex max-w-full items-center gap-5 overflow-x-auto border-b border-white/[0.06]"
           role="tablist"
           aria-label="Organize offline music"
         >
@@ -624,7 +624,7 @@ export function OfflineLibrarySection({
               id="offline-sort-select"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as OfflineSortBy)}
-              className="h-8 rounded-full border border-white/[0.08] bg-[#111116] px-3 text-[12px] text-[#C8C8D2] focus:border-white/30 focus:outline-none"
+              className="h-8 rounded-full border border-white/[0.08] bg-[#111116] px-3 text-[16px] text-[#C8C8D2] focus:border-white/30 focus:outline-none sm:text-[12px]"
             >
               <option value="recent">Sort: Recent</option>
               <option value="title">Sort: Title</option>

@@ -245,9 +245,9 @@ export function PlaylistView({
     Boolean(playlist.sourceUrl?.includes('/playlist/'));
 
   return (
-    <div className="mx-auto max-w-[1220px] space-y-5 px-6 pb-12">
+    <div className="mx-auto max-w-[1220px] space-y-5 px-4 pb-12 sm:px-6">
       {/* Canvas-integrated Editorial Header */}
-      <div className="relative -mx-6 overflow-visible px-6 pt-7 pb-5">
+      <div className="relative -mx-4 overflow-visible px-4 pt-5 pb-5 sm:-mx-6 sm:px-6 sm:pt-7">
         <div
           className="pointer-events-none absolute inset-0 overflow-hidden"
           style={{
@@ -256,10 +256,10 @@ export function PlaylistView({
           }}
           aria-hidden="true"
         />
-        <div className="relative z-10 flex flex-wrap items-end gap-6">
+        <div className="relative z-10 flex flex-wrap items-end gap-4 sm:gap-6">
           {/* Cover Artwork or 2x2 Mosaic Collage */}
           {collageUrls.length >= 2 ? (
-            <div className="grid h-[144px] w-[144px] shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-xl bg-[#121218] ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)] sm:h-[164px] sm:w-[164px]">
+            <div className="grid h-[124px] w-[124px] shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-xl bg-[#121218] ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)] sm:h-[164px] sm:w-[164px]">
               {[0, 1, 2, 3].map((slot) => {
                 const url = collageUrls[slot % collageUrls.length];
                 return (
@@ -285,7 +285,7 @@ export function PlaylistView({
             <Artwork
               artwork={playlist.artwork}
               alt={playlist.name}
-              sizeClass="w-[144px] h-[144px] sm:w-[164px] sm:h-[164px] shrink-0"
+              sizeClass="w-[124px] h-[124px] sm:w-[164px] sm:h-[164px] shrink-0"
               roundedClass="rounded-xl"
               priority
               targetPx={544}
@@ -359,7 +359,7 @@ export function PlaylistView({
                   onChange={(e) => setDraftDesc(e.target.value)}
                   aria-label="Playlist notes and description"
                   placeholder="Add notes, mood, or session details..."
-                  className="w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 py-2 text-[13.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+                  className="w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 py-2 text-[16px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none sm:text-[13.5px]"
                 />
                 <div className="flex items-center gap-2">
                   <button
@@ -555,11 +555,17 @@ export function PlaylistView({
                   </button>
 
                   {moreMenuOpen && (
-                    <div
-                      role="menu"
-                      aria-label="Playlist options"
-                      className="absolute left-0 top-11 z-40 w-56 rounded-xl border border-white/[0.1] bg-[#131319] p-1.5 shadow-2xl sm:right-0 sm:left-auto"
-                    >
+                    <>
+                      <div
+                        onClick={() => setMoreMenuOpen(false)}
+                        aria-hidden="true"
+                        className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[2px] sm:hidden"
+                      />
+                      <div
+                        role="menu"
+                        aria-label="Playlist options"
+                        className="fixed inset-x-4 bottom-[calc(env(safe-area-inset-bottom,0px)+84px)] z-50 max-h-[65dvh] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#131319] p-1.5 shadow-2xl sm:absolute sm:inset-x-auto sm:top-11 sm:right-0 sm:bottom-auto sm:z-40 sm:w-56 sm:rounded-xl sm:border-white/[0.1]"
+                      >
                       {onUpdatePlaylist && !isEditing && (
                         <button
                           type="button"
@@ -687,7 +693,8 @@ export function PlaylistView({
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Delete playlist</span>
                       </button>
-                    </div>
+                      </div>
+                    </>
                   )}
                 </div>
               )}
@@ -699,8 +706,8 @@ export function PlaylistView({
       {/* Persistent Track Filter & Match Bar */}
       {orderedTracks.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex items-center">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="relative flex w-full items-center sm:w-auto">
               <Search
                 className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#70707c]"
                 aria-hidden="true"
@@ -712,7 +719,7 @@ export function PlaylistView({
                 onChange={(e) => setTrackFilterQuery(e.target.value)}
                 placeholder="Filter tracks, artists…"
                 aria-label="Filter songs in playlist"
-                className="h-8.5 w-[210px] rounded-lg bg-white/[0.04] pr-8 pl-8.5 text-[12.5px] text-[#FCFCFC] placeholder-[#70707c] ring-1 ring-white/[0.07] transition-all focus:w-[260px] focus:ring-[#F06078]/60 focus:outline-none sm:w-[240px]"
+                className="h-9.5 w-full rounded-lg bg-white/[0.04] pr-8 pl-8.5 text-[16px] text-[#FCFCFC] placeholder-[#70707c] ring-1 ring-white/[0.07] transition-all focus:ring-[#F06078]/60 focus:outline-none sm:h-8.5 sm:w-[240px] sm:text-[12.5px] sm:focus:w-[260px]"
               />
               {trackFilterQuery && (
                 <button

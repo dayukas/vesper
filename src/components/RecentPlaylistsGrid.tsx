@@ -254,7 +254,7 @@ function getLayoutClasses(layout: RecentGridLayout): {
   }
   if (layout === 'pair') {
     return {
-      gridClass: 'grid grid-cols-1 gap-2 sm:grid-cols-2',
+      gridClass: 'grid grid-cols-2 gap-2',
       tileHeight: 'h-[52px]',
       coverSize: 'h-[52px] w-[52px]',
       titleSize: 'text-[13px]',
@@ -271,7 +271,7 @@ function getLayoutClasses(layout: RecentGridLayout): {
     };
   }
   return {
-    gridClass: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4',
+    gridClass: 'grid grid-cols-2 gap-2 lg:grid-cols-4',
     tileHeight: 'h-[48px]',
     coverSize: 'h-[48px] w-[48px]',
     titleSize: 'text-[12.5px]',
@@ -359,7 +359,7 @@ export function RecentPlaylistsGrid({
 
               <div
                 className={`pointer-events-none relative flex min-w-0 flex-1 flex-col justify-center pl-2.5 ${
-                  active || loading || isCompactSingle ? 'pr-10' : 'pr-3 group-hover:pr-10'
+                  active || loading || isCompactSingle ? 'pr-10' : 'pr-10 md:pr-3 md:group-hover:pr-10'
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -389,7 +389,7 @@ export function RecentPlaylistsGrid({
                 className={`vesper-crimson-glow absolute right-2 z-20 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#070709] focus-visible:opacity-100 ${
                   active || loading || isCompactSingle
                     ? 'scale-100 opacity-100'
-                    : 'scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100'
+                    : 'scale-95 opacity-85 md:scale-90 md:opacity-0 md:group-hover:scale-100 md:group-hover:opacity-100'
                 }`}
               >
                 {loading ? (

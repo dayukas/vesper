@@ -126,6 +126,7 @@ export interface AppSettings {
   theme?: ThemeMode;
   glassAccent?: GlassAccentId;
   miniPlayerTheme?: MiniPlayerThemeId;
+  backgroundPlayback?: boolean;
 }
 
 export type UnmatchedLinkPayload =

@@ -38,10 +38,13 @@
   body,
   #root {
     height: 100%;
+    height: 100dvh;
     background-color: #070709;
     color: #fcfcfc;
     font-family: var(--font-sans);
     letter-spacing: 0.005em;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1,
@@ -49,6 +52,14 @@
   h3,
   h4 {
     font-family: var(--font-display);
+  }
+
+  button,
+  [role="button"],
+  a,
+  input,
+  select {
+    touch-action: manipulation;
   }
 
   button,
@@ -181,6 +192,26 @@ input[type="range"].vesper-range.vesper-range-visible::-moz-range-thumb {
   background: #fcfcfc;
 }
 
+@media (pointer: coarse), (max-width: 767px) {
+  input[type="range"].vesper-range::-webkit-slider-thumb,
+  input[type="range"].vesper-range.vesper-range-visible::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+    margin-top: -7px;
+  }
+  input[type="range"].vesper-range::-moz-range-thumb,
+  input[type="range"].vesper-range.vesper-range-visible::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+  }
+  input[type="range"].vesper-range.vesper-range-touch-visible::-webkit-slider-thumb {
+    opacity: 1;
+  }
+  input[type="range"].vesper-range.vesper-range-touch-visible::-moz-range-thumb {
+    opacity: 1;
+  }
+}
+
 /* Equalizer playing bar animation (compositor transform only) */
 @keyframes vesper-eq-bar {
   0%,
@@ -307,6 +338,21 @@ input[type="range"].vesper-range.vesper-range-visible::-moz-range-thumb {
   mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 44px), transparent 100%);
 }
 
+@media (max-width: 639px) {
+  .vesper-rail-fade {
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+  }
+}
+
+.vesper-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.vesper-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 .vesper-card-lift {
   transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
     border-color 200ms ease,
@@ -398,7 +444,8 @@ html[data-theme="glassy"] aside {
     inset 1px 0 0 rgba(255, 255, 255, 0.08);
 }
 
-html[data-theme="glassy"] .vesper-ambient-bar {
+html[data-theme="glassy"] .vesper-ambient-bar,
+html[data-theme="glassy"] .vesper-mobile-nav {
   background: linear-gradient(
     90deg,
     rgba(var(--vesper-glass-rgb), 0.22) 0%,

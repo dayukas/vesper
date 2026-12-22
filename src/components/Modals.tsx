@@ -339,14 +339,14 @@ export function ImportCsvModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="import-modal-title"
     >
-      <div className="flex max-h-[86vh] w-full max-w-[660px] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0e0e13] shadow-2xl">
+      <div className="flex max-h-[90dvh] w-full max-w-[660px] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0e0e13] shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-3">
+        <div className="flex items-start justify-between gap-4 px-4 pt-4 pb-3 sm:px-6 sm:pt-5">
           <div className="min-w-0">
             <h2 id="import-modal-title" className="font-display text-[19px] font-bold tracking-tight text-[#FCFCFC]">
               Import from Spotify
@@ -367,7 +367,7 @@ export function ImportCsvModal({
 
         {/* Clean Underline Tab Switcher */}
         <div
-          className="flex items-center gap-6 border-b border-white/[0.07] px-6"
+          className="no-scrollbar flex items-center gap-6 overflow-x-auto border-b border-white/[0.07] px-4 sm:px-6"
           role="tablist"
           aria-label="Spotify import method"
         >
@@ -405,7 +405,7 @@ export function ImportCsvModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {activeTab === 'link' ? (
             <>
               <form onSubmit={handleFetchSpotifyLink} className="space-y-2.5">
@@ -425,7 +425,7 @@ export function ImportCsvModal({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <div className="relative flex-1">
                     <Link2
                       className="pointer-events-none absolute top-1/2 left-3.5 h-3.5 w-3.5 -translate-y-1/2 text-[#707070]"
@@ -441,7 +441,7 @@ export function ImportCsvModal({
                         if (linkError) setLinkError(null);
                       }}
                       placeholder="https://open.spotify.com/track/... or /album/... or /playlist/..."
-                      className="h-10 w-full rounded-md border border-white/[0.1] bg-[#15151b] pr-20 pl-9.5 text-[13px] text-[#FCFCFC] placeholder-[#6B6B76] transition-colors focus:border-[#D01840] focus:outline-none"
+                      className="h-10 w-full rounded-md border border-white/[0.1] bg-[#15151b] pr-20 pl-9.5 text-[16px] text-[#FCFCFC] placeholder-[#6B6B76] transition-colors focus:border-[#D01840] focus:outline-none sm:text-[13px]"
                     />
                     <div className="absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-1">
                       {spotifyUrl ? (
@@ -735,7 +735,7 @@ export function ImportCsvModal({
                   value={playlistName}
                   onChange={(e) => setPlaylistName(e.target.value)}
                   placeholder="e.g., Night Drive 2026"
-                  className="h-10 w-full rounded-md border border-white/[0.1] bg-[#15151b] px-3.5 text-[13.5px] text-[#FCFCFC] placeholder-[#6B6B76] focus:border-[#D01840] focus:outline-none"
+                  className="h-10 w-full rounded-md border border-white/[0.1] bg-[#15151b] px-3.5 text-[16px] text-[#FCFCFC] placeholder-[#6B6B76] focus:border-[#D01840] focus:outline-none sm:text-[13.5px]"
                 />
               </div>
 
@@ -762,7 +762,7 @@ export function ImportCsvModal({
                   value={csvText}
                   onChange={(e) => setCsvText(e.target.value)}
                   placeholder="Track URI,Track Name,Artist Name(s),Album Name,Duration (ms)..."
-                  className="w-full rounded-md border border-white/[0.1] bg-[#15151b] p-3 font-mono text-[11.5px] text-[#FCFCFC] placeholder-[#6B6B76] focus:border-[#D01840] focus:outline-none"
+                  className="w-full rounded-md border border-white/[0.1] bg-[#15151b] p-3 font-mono text-[16px] text-[#FCFCFC] placeholder-[#6B6B76] focus:border-[#D01840] focus:outline-none sm:text-[11.5px]"
                 />
               </div>
 
@@ -955,7 +955,7 @@ export function CreatePlaylistModal({ onCreate, onClose }: CreatePlaylistModalPr
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-pl-title"
@@ -993,7 +993,7 @@ export function CreatePlaylistModal({ onCreate, onClose }: CreatePlaylistModalPr
                 if (error) setError(null);
               }}
               placeholder="e.g., Late Studio Vinyl"
-              className="h-10 w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 text-[13.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+              className="h-10 w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 text-[16px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none sm:text-[13.5px]"
             />
           </div>
           <div>
@@ -1006,7 +1006,7 @@ export function CreatePlaylistModal({ onCreate, onClose }: CreatePlaylistModalPr
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Mood, source mix, or session notes..."
-              className="w-full rounded-xl border border-[#28282C] bg-[#16161b] p-3 text-[13px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+              className="w-full rounded-xl border border-[#28282C] bg-[#16161b] p-3 text-[16px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none sm:text-[13px]"
             />
           </div>
           {error && (
@@ -1089,7 +1089,7 @@ export function AddLocalFilesModal({ onAddTracks, onClose }: AddLocalFilesModalP
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-local-title"
@@ -1177,7 +1177,7 @@ export function SpotifyHandoffModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="spotify-handoff-title"
@@ -1343,13 +1343,13 @@ export function LinkUnmatchedModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="link-unmatched-title"
     >
-      <div className="flex max-h-[85vh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#202024] px-6 py-4">
+      <div className="flex max-h-[90dvh] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[#202024] px-4 py-4 sm:px-6">
           <div className="min-w-0">
             <h2 id="link-unmatched-title" className="font-display text-[17px] font-bold text-[#FCFCFC]">
               Link Local File / Match on Audius
@@ -1369,7 +1369,7 @@ export function LinkUnmatchedModal({
         </div>
 
         {/* Mode Switcher */}
-        <div className="flex items-center gap-2 border-b border-[#202024] px-6 py-3">
+        <div className="no-scrollbar flex items-center gap-2 overflow-x-auto border-b border-[#202024] px-4 py-3 sm:px-6">
           <div className="flex items-center gap-1 rounded-full border border-[#242428] bg-[#141418] p-1" role="tablist">
             <button
               type="button"
@@ -1402,7 +1402,7 @@ export function LinkUnmatchedModal({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-4">
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
           {mode === 'audius' ? (
             <div className="space-y-3">
               <form
@@ -1410,7 +1410,7 @@ export function LinkUnmatchedModal({
                   e.preventDefault();
                   void handleLiveAudiusSearch();
                 }}
-                className="flex items-center gap-2"
+                className="flex flex-col gap-2 sm:flex-row sm:items-center"
               >
                 <div className="relative flex-1">
                   <label htmlFor="audius-match-search" className="sr-only">
@@ -1426,7 +1426,7 @@ export function LinkUnmatchedModal({
                     value={audiusQuery}
                     onChange={(e) => setAudiusQuery(e.target.value)}
                     placeholder={`Search Audius (default: ${track.artist} ${track.title})`}
-                    className="h-9.5 w-full rounded-xl border border-[#28282C] bg-[#16161b] pr-3 pl-9.5 text-[12.5px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none"
+                    className="h-9.5 w-full rounded-xl border border-[#28282C] bg-[#16161b] pr-3 pl-9.5 text-[16px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none sm:text-[12.5px]"
                   />
                 </div>
                 <button
@@ -1600,7 +1600,7 @@ export function DeletePlaylistModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="delete-playlist-title"
@@ -1691,7 +1691,7 @@ export function ClearOfflineModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="clear-offline-title"
@@ -1815,7 +1815,7 @@ export function SharePlaylistModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 sm:p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-playlist-title"
@@ -1823,7 +1823,7 @@ export function SharePlaylistModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[480px] overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+      <div className="max-h-[90dvh] w-full max-w-[480px] overflow-y-auto rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D01840]/20 text-[#F06078]">
@@ -1874,7 +1874,7 @@ export function SharePlaylistModal({
             <label htmlFor="share-playlist-author" className="mb-1.5 block text-[12px] font-medium text-[#B8B8C0]">
               Shared by (optional)
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 id="share-playlist-author"
                 type="text"
@@ -1882,7 +1882,7 @@ export function SharePlaylistModal({
                 value={sharedBy}
                 onChange={(e) => onSharedByChange(e.target.value)}
                 placeholder="Your name"
-                className="h-9.5 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#16161f] px-3 text-[13px] text-[#FCFCFC] placeholder-[#686872] focus:border-[#F06078] focus:outline-none"
+                className="h-9.5 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#16161f] px-3 text-[16px] text-[#FCFCFC] placeholder-[#686872] focus:border-[#F06078] focus:outline-none sm:text-[13px]"
               />
               <button
                 type="button"
@@ -1911,14 +1911,14 @@ export function SharePlaylistModal({
                 <span>Creating share link…</span>
               </div>
             ) : shareUrl ? (
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   id="share-playlist-url"
                   type="text"
                   readOnly
                   value={shareUrl}
                   onFocus={(e) => e.target.select()}
-                  className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[12px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none"
+                  className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[16px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none sm:text-[12px]"
                 />
                 <button
                   type="button"
@@ -2007,7 +2007,7 @@ export function SharedPlaylistPreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 sm:p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="shared-preview-title"
@@ -2015,7 +2015,7 @@ export function SharedPlaylistPreviewModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[86vh] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+      <div className="flex max-h-[90dvh] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D01840]/20 text-[#F06078]">
@@ -2189,7 +2189,7 @@ export function ShareTrackModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 sm:p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-track-title"
@@ -2197,7 +2197,7 @@ export function ShareTrackModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+      <div className="max-h-[90dvh] w-full max-w-[460px] overflow-y-auto rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D01840]/20 text-[#F06078]">
@@ -2253,7 +2253,7 @@ export function ShareTrackModal({
             <label htmlFor="share-track-author" className="mb-1.5 block text-[12px] font-medium text-[#B8B8C0]">
               Shared by (optional)
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 id="share-track-author"
                 type="text"
@@ -2261,7 +2261,7 @@ export function ShareTrackModal({
                 value={sharedBy}
                 onChange={(e) => onSharedByChange(e.target.value)}
                 placeholder="Your name"
-                className="h-9.5 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#16161f] px-3 text-[13px] text-[#FCFCFC] placeholder-[#686872] focus:border-[#F06078] focus:outline-none"
+                className="h-9.5 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#16161f] px-3 text-[16px] text-[#FCFCFC] placeholder-[#686872] focus:border-[#F06078] focus:outline-none sm:text-[13px]"
               />
               <button
                 type="button"
@@ -2290,14 +2290,14 @@ export function ShareTrackModal({
                 <span>Creating share link…</span>
               </div>
             ) : shareUrl ? (
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   id="share-track-url"
                   type="text"
                   readOnly
                   value={shareUrl}
                   onFocus={(e) => e.target.select()}
-                  className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[12px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none"
+                  className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[16px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none sm:text-[12px]"
                 />
                 <button
                   type="button"
@@ -2387,7 +2387,7 @@ export function SharedTrackPreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 sm:p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="shared-track-preview-title"
@@ -2395,7 +2395,7 @@ export function SharedTrackPreviewModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-[490px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
+      <div className="flex max-h-[90dvh] w-full max-w-[490px] flex-col overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D01840]/20 text-[#F06078]">
@@ -2458,7 +2458,7 @@ export function SharedTrackPreviewModal({
                   <label htmlFor="shared-track-playlist" className="mb-1.5 block text-[11.5px] font-medium text-[#9e9eae]">
                     Save to a playlist
                   </label>
-                  <div className="flex gap-2">
+                  <div className="flex flex-col gap-2 sm:flex-row">
                     <select
                       id="shared-track-playlist"
                       value={selectedPlaylistId}
@@ -2466,7 +2466,7 @@ export function SharedTrackPreviewModal({
                         setSelectedPlaylistId(e.target.value);
                         setAddedToPlaylistName(null);
                       }}
-                      className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#16161f] px-2.5 text-[12.5px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none"
+                      className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#16161f] px-2.5 text-[16px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none sm:text-[12.5px]"
                     >
                       {playlists.map((pl) => (
                         <option key={pl.id} value={pl.id}>
