@@ -107,12 +107,18 @@ export function formatCount(count: number): string {
  * Upgrade small CDN thumbnail URLs (YouTube Music, iTunes, Deezer) to crisp square covers.
  * Preserves the original URL if it does not match a known safe CDN pattern.
  */
-export function upgradeArtworkUrl(rawUrl?: string, targetPx = 544): string | undefined {
+export function upgradeArtworkUrl(rawUrl?: string, targetPx = 500): string | undefined {
   if (!rawUrl || typeof rawUrl !== 'string') return undefined;
   const trimmed = rawUrl.trim();
   if (!trimmed.startsWith('https://')) return trimmed;
 
-  const size = Math.min(1000, Math.max(120, Math.round(targetPx)));
+  // Canonical 3-bucket sizing (like Spotify/Apple Music) so the exact same URL
+  // is shared across browser HTTP cache and Service Worker cache everywhere:
+  //   <= 300px -> 250 (rows, mini avatars, side circles)
+  //   <= 700px -> 500 (cards, player bar, right panel, heroes)
+  //   >  700px -> 1000 (full-bleed artist banners)
+  const requested = Math.max(120, Math.round(targetPx));
+  const size = requested > 700 ? 1000 : requested > 300 ? 500 : 250;
 
   // YouTube Music / Google user content square thumbnails (=w60-h60, =w120-h120, =s120)
   if (/^https:\/\/(?:yt3|lh3)\.googleusercontent\.com\//i.test(trimmed)) {
@@ -124,15 +130,14 @@ export function upgradeArtworkUrl(rawUrl?: string, targetPx = 544): string | und
     }
   }
 
-  // Apple / iTunes album art (60x60bb / 100x100bb -> 500x500bb)
+  // Apple / iTunes album art (60x60bb / 100x100bb -> canonical 250/500/1000)
   if (/^https:\/\/is\d+-ssl\.mzstatic\.com\//i.test(trimmed)) {
     return trimmed.replace(/\/\d+x\d+bb(\.[a-z]+)$/i, `/${size}x${size}bb$1`);
   }
 
   // Deezer CDN covers & artist portraits only serve fixed dimensions (250, 500, 1000)
   if (/^https:\/\/(?:e-cdns-images|cdn-images)\.dzcdn\.net\//i.test(trimmed)) {
-    const dzSize = size >= 750 ? 1000 : size >= 375 ? 500 : 250;
-    return trimmed.replace(/\/\d+x\d+-000000-/i, `/${dzSize}x${dzSize}-000000-`);
+    return trimmed.replace(/\/\d+x\d+-000000-/i, `/${size}x${size}-000000-`);
   }
 
   // YouTube video thumbnails: avoid tiny default.jpg

@@ -408,8 +408,13 @@ export function isJunkHomeTrack(track: Track): boolean {
   if (SPAM_TAG_RE.test(title)) return true;
   if ((title.match(/#/g) || []).length >= 2) return true;
   if (title.trim().length > 85) return true;
-  if (track.durationSec > 0 && track.durationSec < 45) return true;
-  if (track.durationSec > 900) return true; // >15 min mixes/podcasts
+  const effectiveDuration =
+    track.isPreview && track.fullDurationSec && track.fullDurationSec > 0
+      ? track.fullDurationSec
+      : track.durationSec;
+  if (!track.isPreview && effectiveDuration > 0 && effectiveDuration < 45) return true;
+  if (track.isPreview && track.fullDurationSec && track.fullDurationSec > 0 && track.fullDurationSec < 45) return true;
+  if (effectiveDuration > 900) return true; // >15 min mixes/podcasts
   return false;
 }
 

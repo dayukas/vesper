@@ -2,8 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ArtworkVariant } from '../types/music';
 import {
   buildArtworkCandidateChain,
+  isArtworkUrlLoaded,
   isYouTubePlaceholderImage,
   markArtworkUrlFailed,
+  markArtworkUrlLoaded,
   VESPER_RELOAD_COVERS_EVENT,
 } from '../utils/artworkCandidates';
 
@@ -15,7 +17,7 @@ interface ArtworkProps {
   className?: string;
   /** Load immediately with high fetch priority (use for hero, player bar, and above-the-fold cards). */
   priority?: boolean;
-  /** Target CDN cover dimension in px (defaults to 544 for sharp square sleeves). */
+  /** Target CDN cover dimension in px (canonically snapped to 250 / 500 / 1000 for cache sharing). */
   targetPx?: number;
   /** Optional secondary image URL if the primary cover fails (e.g. YouTube hqdefault thumbnail). */
   fallbackImageUrl?: string;
@@ -31,13 +33,14 @@ function isLetterboxedYouTubeThumb(url?: string): boolean {
 }
 
 const DEFAULT_FALLBACK_PALETTE: [string, string, string] = ['#14141a', '#24242f', '#e5e7eb'];
-const RETRY_DELAYS_MS = [1200, 3400];
+const RETRY_DELAYS_MS = [1200, 3200, 7500];
 
 /**
- * Resilient, auto-reloading album cover component.
- * Renders the styled obsidian geometric sleeve instantly underneath, tries direct
- * and same-origin proxy candidates, automatically retries transient CDN/429 hiccups,
- * and listens for network recovery and manual cover refresh events.
+ * Zero-flicker, double-buffered album cover component (Spotify / Apple Music pattern):
+ * - Shares an in-memory loaded URL registry so remounts paint instantly with zero flash.
+ * - Keeps the previously decoded cover visible underneath while an upgraded/new cover downloads.
+ * - Snaps sizes to canonical cache buckets (250 / 500 / 1000) via buildArtworkCandidateChain.
+ * - Auto-recovers from transient CDN errors, YouTube 120x90 placeholders, offline reconnects, and tab refocus.
  */
 export function Artwork({
   artwork,
@@ -46,7 +49,7 @@ export function Artwork({
   roundedClass = 'rounded-lg',
   className = '',
   priority = false,
-  targetPx = 544,
+  targetPx = 500,
   fallbackImageUrl,
   onPrimaryFailed,
   onImageExhausted,
@@ -55,20 +58,28 @@ export function Artwork({
   const retryTimerRef = useRef<number | null>(null);
   const exhaustedNotifiedUrlRef = useRef<string | undefined>(undefined);
   const primaryFailedNotifiedUrlRef = useRef<string | undefined>(undefined);
-
   const loadedRef = useRef(false);
-  const lastIdentityRef = useRef('');
-
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const [autoRetryCount, setAutoRetryCount] = useState(0);
-  const [candidateIdx, setCandidateIdx] = useState(0);
-  const [loaded, setLoaded] = useState(false);
 
   const rawPalette = artwork?.palette;
   const c1 = rawPalette?.[0] || DEFAULT_FALLBACK_PALETTE[0];
   const c2 = rawPalette?.[1] || DEFAULT_FALLBACK_PALETTE[1];
   const c3 = rawPalette?.[2] || DEFAULT_FALLBACK_PALETTE[2];
   const imageUrl = artwork?.imageUrl;
+
+  const initialPrimary = useMemo(
+    () => buildArtworkCandidateChain(imageUrl, targetPx, fallbackImageUrl, 0)[0],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [autoRetryCount, setAutoRetryCount] = useState(0);
+  const [candidateIdx, setCandidateIdx] = useState(0);
+  const [loaded, setLoaded] = useState(() => Boolean(initialPrimary && isArtworkUrlLoaded(initialPrimary)));
+  // Double-buffer layer: holds the last successfully decoded cover so upgrades never blink blank
+  const [displayedSrc, setDisplayedSrc] = useState<string | null>(() =>
+    initialPrimary && isArtworkUrlLoaded(initialPrimary) ? initialPrimary : null
+  );
 
   loadedRef.current = loaded;
 
@@ -81,8 +92,8 @@ export function Artwork({
     [imageUrl, targetPx, reloadNonce]
   );
   const sourceIdentity = `${imageUrl ?? ''}|${targetPx}|${fallbackImageUrl ?? ''}`;
+  const lastIdentityRef = useRef(sourceIdentity);
 
-  // Reset retry state cleanly whenever the track's cover URL changes (before paint to prevent flashing)
   useLayoutEffect(() => {
     if (lastIdentityRef.current === sourceIdentity) return;
     lastIdentityRef.current = sourceIdentity;
@@ -95,29 +106,49 @@ export function Artwork({
     setReloadNonce(0);
     setAutoRetryCount(0);
     setCandidateIdx(0);
-    setLoaded(false);
-  }, [sourceIdentity]);
 
-  // Listen for global cover reload requests or online reconnection once (never churn on loaded flips)
+    const nextFirst = buildArtworkCandidateChain(imageUrl, targetPx, fallbackImageUrl, 0)[0];
+    if (!imageUrl && !fallbackImageUrl) {
+      setDisplayedSrc(null);
+      setLoaded(false);
+    } else if (nextFirst && isArtworkUrlLoaded(nextFirst)) {
+      setDisplayedSrc(nextFirst);
+      setLoaded(true);
+    } else {
+      // Keep displayedSrc visible underneath while incoming URL downloads!
+      setLoaded(false);
+    }
+  }, [sourceIdentity, imageUrl, targetPx, fallbackImageUrl]);
+
+  // Listen for global cover reload requests, online reconnection, or tab refocus once
   useEffect(() => {
     const handleReload = () => {
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
       }
+      exhaustedNotifiedUrlRef.current = undefined;
+      primaryFailedNotifiedUrlRef.current = undefined;
       setAutoRetryCount(0);
       setCandidateIdx(0);
-      setLoaded(false);
+      if (!loadedRef.current) setLoaded(false);
       setReloadNonce((n) => n + 1);
     };
     const handleOnline = () => {
       if (!loadedRef.current) handleReload();
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && !loadedRef.current) {
+        handleReload();
+      }
+    };
     window.addEventListener(VESPER_RELOAD_COVERS_EVENT, handleReload);
     window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener(VESPER_RELOAD_COVERS_EVENT, handleReload);
       window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -132,22 +163,14 @@ export function Artwork({
 
   const activeSrc = candidates[candidateIdx];
 
-  // Immediately reveal images that were already decoded/cached before paint (zero flash)
-  useLayoutEffect(() => {
-    const img = imgRef.current;
-    if (!img || !activeSrc || !img.complete) return;
-    if (img.naturalWidth > 0) {
-      if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
-        markArtworkUrlFailed(activeSrc);
-        handleImageError();
-        return;
-      }
-      setLoaded(true);
-    }
-  }, [activeSrc]);
+  const markSuccess = (url: string) => {
+    markArtworkUrlLoaded(url);
+    setDisplayedSrc(url);
+    setLoaded(true);
+  };
 
-  const handleImageError = () => {
-    if (activeSrc) markArtworkUrlFailed(activeSrc);
+  const handleImageError = (permanent = false) => {
+    if (activeSrc) markArtworkUrlFailed(activeSrc, { permanent });
     const nextIdx = candidateIdx + 1;
     if (
       onPrimaryFailed &&
@@ -179,7 +202,6 @@ export function Artwork({
       onImageExhausted(exhaustedTarget);
     }
 
-    // Schedule bounded automatic retry with fresh proxy cache-buster for transient CDN/429 glitches
     if (autoRetryCount < RETRY_DELAYS_MS.length && (imageUrl || fallbackImageUrl)) {
       const delay = RETRY_DELAYS_MS[autoRetryCount];
       if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
@@ -192,18 +214,40 @@ export function Artwork({
     }
   };
 
+  // Immediately reveal cached images OR immediately advance past synchronously failed images
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!img || !activeSrc) return;
+    if (isArtworkUrlLoaded(activeSrc)) {
+      markSuccess(activeSrc);
+      return;
+    }
+    if (!img.complete) return;
+    if (img.getAttribute('src') !== activeSrc) return;
+    if (img.naturalWidth > 0) {
+      if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
+        handleImageError(true);
+        return;
+      }
+      markSuccess(activeSrc);
+    } else {
+      handleImageError(false);
+    }
+  }, [activeSrc, sourceIdentity, reloadNonce]);
+
   const monogram = (artwork?.monogram || alt.trim().charAt(0) || 'V').slice(0, 2).toUpperCase();
+  const hasVisibleImage = Boolean(displayedSrc || (loaded && activeSrc));
 
   return (
     <div
       className={`relative shrink-0 overflow-hidden bg-[#09090d] ${sizeClass} ${roundedClass} ${className}`}
-      role={activeSrc ? undefined : 'img'}
-      aria-label={activeSrc ? undefined : alt}
+      role={activeSrc || displayedSrc ? undefined : 'img'}
+      aria-label={activeSrc || displayedSrc ? undefined : alt}
     >
-      {/* Minimal obsidian fallback sleeve (quiet, non-distracting while loading or when art is absent) */}
+      {/* Quiet obsidian fallback sleeve shown only when no image has decoded yet */}
       <div
         className={`flex h-full w-full items-center justify-center transition-opacity duration-200 ${
-          loaded ? 'opacity-0' : 'opacity-100'
+          hasVisibleImage ? 'opacity-0' : 'opacity-100'
         }`}
         style={{
           background: `radial-gradient(circle at 32% 28%, ${c2} 0%, ${c1} 68%, #09090d 100%)`,
@@ -221,7 +265,7 @@ export function Artwork({
         </svg>
       </div>
 
-      {!loaded && !activeSrc && (
+      {!hasVisibleImage && !activeSrc && (
         <span
           className="pointer-events-none absolute inset-0 flex items-center justify-center font-display text-[clamp(11px,28%,22px)] font-semibold tracking-wide text-[#FCFCFC]/65"
           aria-hidden="true"
@@ -230,27 +274,45 @@ export function Artwork({
         </span>
       )}
 
+      {/* Double-buffer base layer: keeps previous decoded cover visible during upgrades/switches */}
+      {displayedSrc && displayedSrc !== activeSrc && (
+        <img
+          src={displayedSrc}
+          alt={alt}
+          aria-hidden={loaded && Boolean(activeSrc) ? true : undefined}
+          referrerPolicy="no-referrer"
+          decoding="async"
+          className={`absolute inset-0 h-full w-full object-cover ${
+            isLetterboxedYouTubeThumb(displayedSrc) ? 'scale-[1.38]' : ''
+          }`}
+        />
+      )}
+
       {activeSrc && (
         <img
           ref={imgRef}
           src={activeSrc}
           alt={alt}
           referrerPolicy="no-referrer"
-          loading={priority ? 'eager' : 'lazy'}
+          loading={priority || isArtworkUrlLoaded(activeSrc) ? 'eager' : 'lazy'}
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
           onLoad={(e) => {
             const img = e.currentTarget;
             if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
-              handleImageError();
+              handleImageError(true);
               return;
             }
-            setLoaded(true);
+            markSuccess(activeSrc);
           }}
-          onError={handleImageError}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
+          onError={() => handleImageError(false)}
+          className={`absolute inset-0 h-full w-full object-cover ${
             isLetterboxedYouTubeThumb(activeSrc) ? 'scale-[1.38]' : ''
-          } ${loaded ? 'opacity-100' : 'opacity-0'}`}
+          } ${
+            loaded || displayedSrc === activeSrc
+              ? 'opacity-100'
+              : 'opacity-0 transition-opacity duration-200'
+          }`}
         />
       )}
     </div>

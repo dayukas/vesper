@@ -25,6 +25,7 @@
 }
 
 :root {
+  color-scheme: dark;
   --vesper-accent: #f06078;
   --vesper-accent-deep: #d01840;
   --vesper-accent-soft: #fda4af;
@@ -72,6 +73,18 @@ input[type="search"]::-webkit-search-results-decoration {
   -webkit-appearance: none;
   appearance: none;
   display: none;
+}
+
+/* Keep browser autofill/history suggestions dark instead of flashing stark white */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+input:autofill {
+  -webkit-text-fill-color: #fcfcfc !important;
+  caret-color: #fcfcfc !important;
+  box-shadow: 0 0 0 1000px #15151b inset !important;
+  transition: background-color 99999s ease-in-out 0s;
 }
 
 /* Custom sleek obsidian scrollbars */

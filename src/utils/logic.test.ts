@@ -23,11 +23,13 @@ import {
   buildEnhancedVibeQueries,
   buildForwardQueueIds,
   buildPlaylistTasteCentroid,
+  computeQueueTopUpCount,
   createEmptySkipFeedback,
   pickDiverseAnchorSeeds,
   recordEarlySkipFeedback,
   rerankWithMMRAndDiversity,
   scoreCandidateForCentroid,
+  TARGET_QUEUE_UP_NEXT,
 } from './vibeQueue';
 import {
   clampMiniPlayerRect,
@@ -78,7 +80,7 @@ import {
   shouldTriggerAutoMix,
   sweepValueToFilter,
 } from './labsMixer';
-import { formatTime, formatTotalDuration, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl, normalizeText } from './formatters';
+import { formatTime, formatTotalDuration, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl, normalizeText, upgradeArtworkUrl } from './formatters';
 import { parseCsvLine, parseExportifyCsv, serializeTracksToCsv } from './exportifyParser';
 import { buildImportPreview, computeDiceSimilarity, foldStylizedText, matchRowToCatalog } from './trackMatcher';
 import { computeSmartShuffleOrder } from './smartShuffle';
@@ -116,10 +118,13 @@ import {
   buildArtworkProxyUrl,
   buildArtworkCandidateChain,
   clearArtworkFailureCache,
+  clearArtworkLoadedCache,
   getTrackFallbackArtworkUrl,
   isArtworkUrlKnownBad,
+  isArtworkUrlLoaded,
   isYouTubePlaceholderImage,
   markArtworkUrlFailed,
+  markArtworkUrlLoaded,
 } from './artworkCandidates';
 import { selectNextOfficialCoverBatch, trackNeedsOfficialCover } from './officialArtwork';
 import { buildAutoplaySeedQuery, pickNextAutoplayTrack } from './autoplay';
@@ -160,6 +165,8 @@ import {
   matchesArtistName,
   parseArtistCreditParts,
   pickMatchingAudioDbArtist,
+  scoreArtistCatalogOverlap,
+  sortArtistTracksByMode,
   splitArtistCredits,
 } from './artistMatch';
 import {
@@ -2236,10 +2243,21 @@ test('Home hygiene helpers filter junk uploads, detect demo tracks, and deduplic
     source: 'youtube',
   });
 
+  const previewSong = makeTrack({
+    id: 'itv-12345',
+    title: 'KILOWAT',
+    artist: 'Stormy',
+    durationSec: 30,
+    fullDurationSec: 164,
+    isPreview: true,
+    source: 'preview',
+  });
+
   assert.equal(isJunkHomeTrack(voicemail), true);
   assert.equal(isJunkHomeTrack(shortClip), true);
   assert.equal(isJunkHomeTrack(spamPlaylist), true);
   assert.equal(isJunkHomeTrack(cleanSong), false);
+  assert.equal(isJunkHomeTrack(previewSong), false);
   assert.equal(getCoreTrackKey(cleanSong), getCoreTrackKey(remixSong));
   assert.equal(isDemoSeedTrack(demoTrack), true);
   assert.equal(isDemoSeedTrack(cleanSong), false);
@@ -3219,6 +3237,99 @@ test('dedupeAndRankArtistTracks excludes unrelated tracks and merges official co
   );
   assert.equal(albums.length, 1);
   assert.equal(albums[0].title, 'ICEBERG');
+});
+
+test('dedupeAndRankArtistTracks preserves release year and sortArtistTracksByMode orders recent to oldest', () => {
+  const merged = dedupeAndRankArtistTracks(
+    [
+      makeTrack({
+        id: 'yt-new',
+        title: 'ICEBERG',
+        artist: 'Stormy',
+        source: 'youtube',
+        youtubeVideoId: 'ice123',
+        plays: 1000,
+      }),
+      makeTrack({
+        id: 'dz-new',
+        title: 'ICEBERG',
+        artist: 'Stormy',
+        source: 'deezer',
+        isPreview: true,
+        year: 2024,
+        plays: 2500,
+      }),
+      makeTrack({
+        id: 'yt-mid',
+        title: 'Track 2021',
+        artist: 'Stormy',
+        source: 'youtube',
+        year: 2021,
+        plays: 5000,
+      }),
+      makeTrack({
+        id: 'yt-old',
+        title: 'Track 2018',
+        artist: 'Stormy',
+        source: 'youtube',
+        year: 2018,
+        plays: 9000,
+      }),
+      makeTrack({
+        id: 'yt-undated',
+        title: 'Undated Track',
+        artist: 'Stormy',
+        source: 'youtube',
+        plays: 500,
+        addedAt: '2026-01-01',
+      }),
+    ],
+    'Stormy'
+  );
+
+  const iceberg = merged.find((t) => t.title === 'ICEBERG');
+  assert.equal(iceberg?.year, 2024);
+
+  const recent = sortArtistTracksByMode(merged, 'recent');
+  assert.deepEqual(
+    recent.map((t) => t.title),
+    ['ICEBERG', 'Track 2021', 'Track 2018', 'Undated Track']
+  );
+
+  const oldest = sortArtistTracksByMode(merged, 'oldest');
+  assert.deepEqual(
+    oldest.map((t) => t.title),
+    ['Track 2018', 'Track 2021', 'ICEBERG', 'Undated Track']
+  );
+
+  // Exact ISO releaseDate sorts within the same year (e.g. DESPERADO 2026-05-22 > PER LA VITA 2026-05-08)
+  const sameYearSorted = sortArtistTracksByMode(
+    [
+      makeTrack({ id: 'a', title: 'PER LA VITA', artist: 'Stormy', year: 2026, releaseDate: '2026-05-08' }),
+      makeTrack({ id: 'b', title: 'KILOWAT', artist: 'Stormy', year: 2026, releaseDate: '2026-05-22' }),
+      makeTrack({ id: 'c', title: 'Bali maak', artist: 'Stormy', year: 2025, releaseDate: '2025-10-24' }),
+    ],
+    'recent'
+  );
+  assert.deepEqual(
+    sameYearSorted.map((t) => t.title),
+    ['KILOWAT', 'PER LA VITA', 'Bali maak']
+  );
+
+  // Homonym overlap scoring favors Moroccan rapper Stormy over unrelated artists
+  assert.ok(
+    scoreArtistCatalogOverlap(
+      [
+        { title: 'KILOWAT', album: 'DESPERADO' },
+        { title: 'MARADONA', album: 'ICEBERG' },
+      ],
+      ['KILOWAT', 'SATA 9TTALA', 'ICEBERG']
+    ) >
+      scoreArtistCatalogOverlap(
+        [{ title: 'Stormy Weather', album: 'Classics' }],
+        ['KILOWAT', 'SATA 9TTALA', 'ICEBERG']
+      )
+  );
 });
 
 test('pickMatchingAudioDbArtist selects exact match and rejects unrelated homonyms', () => {
@@ -4320,6 +4431,7 @@ test('artwork candidate chain and proxy URL builder build resilient URLs', () =>
     0
   );
   assert.ok(chain.length >= 3);
+  assert.ok(chain[0].includes('hqdefault.jpg'));
   assert.ok(chain.some((u) => u.includes('maxresdefault.jpg')));
   assert.ok(chain.some((u) => u.includes('coverartarchive.org')));
 
@@ -4481,16 +4593,60 @@ test('artworkCandidates detects YouTube 120x90 placeholders, skips known-bad URL
     assert.equal(skippedChain.some((u) => u.includes('maxresdefault.jpg')), false);
     assert.ok(skippedChain[0].includes('hqdefault.jpg'));
 
-    // Google CDN =s96 profile/cover URL gets a proxied =s240 fallback
+    // Google CDN =s96 profile/cover URL gets a canonical =s250 fallback (direct + proxied)
     const googleChain = buildArtworkCandidateChain(
       'https://lh3.googleusercontent.com/a/test-photo=s96-c',
       544,
       undefined,
       0
     );
-    assert.ok(googleChain.some((u) => u.includes(encodeURIComponent('=s240-c'))));
+    assert.ok(googleChain.some((u) => u.includes('=s250-c')));
+    assert.ok(googleChain.some((u) => u.includes(encodeURIComponent('=s250-c'))));
+
+    // Proxy nonce replacement prevents duplicate _vr= parameters on repeated retries
+    const onceNonce = buildArtworkProxyUrl('https://archive.org/download/a.jpg', 1);
+    assert.equal(buildArtworkProxyUrl(onceNonce, 2), '/api/artwork/proxy?url=https%3A%2F%2Farchive.org%2Fdownload%2Fa.jpg&_vr=2');
+
+    // reloadNonce > 0 bypasses cached transient failures; reliable CDNs stay direct-first
+    // with a cache-busted proxy fallback, while CORS-prone hosts stay proxy-first.
+    const flaky = 'https://cdn-images.dzcdn.net/images/cover/abc/500x500-000000-80-0-0.jpg';
+    markArtworkUrlFailed(flaky, { permanent: false });
+    const reloadedChain = buildArtworkCandidateChain(flaky, 544, undefined, 2);
+    assert.equal(reloadedChain[0], flaky);
+    assert.ok(reloadedChain.some((u) => u.startsWith('/api/artwork/proxy?') && u.includes('&_vr=2')));
+
+    const corsProneChain = buildArtworkCandidateChain('https://archive.org/download/cover.jpg', 544, undefined, 2);
+    assert.ok(corsProneChain[0].startsWith('/api/artwork/proxy?'));
+    assert.ok(corsProneChain[0].includes('&_vr=2'));
+
+    // Permanent placeholder flag still marks URL bad immediately
+    markArtworkUrlFailed('https://i.ytimg.com/vi/permBad/maxresdefault.jpg', { permanent: true });
+    assert.equal(isArtworkUrlKnownBad('https://i.ytimg.com/vi/permBad/maxresdefault.jpg'), true);
+
+    // Canonical 3-bucket sizing (250 / 500 / 1000) maximizes shared HTTP & SW cache hits
+    assert.equal(
+      upgradeArtworkUrl('https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg', 160),
+      'https://is1-ssl.mzstatic.com/image/thumb/Music/250x250bb.jpg'
+    );
+    assert.equal(
+      upgradeArtworkUrl('https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg', 544),
+      'https://is1-ssl.mzstatic.com/image/thumb/Music/500x500bb.jpg'
+    );
+    assert.equal(
+      upgradeArtworkUrl('https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg', 1200),
+      'https://is1-ssl.mzstatic.com/image/thumb/Music/1000x1000bb.jpg'
+    );
+
+    // Shared in-memory loaded URL registry eliminates blank remount flashes
+    clearArtworkLoadedCache();
+    assert.equal(isArtworkUrlLoaded(flaky), false);
+    markArtworkUrlLoaded(flaky);
+    assert.equal(isArtworkUrlLoaded(flaky), true);
+    clearArtworkLoadedCache();
+    assert.equal(isArtworkUrlLoaded(flaky), false);
   } finally {
     clearArtworkFailureCache();
+    clearArtworkLoadedCache();
   }
 });
 
@@ -4966,6 +5122,23 @@ test('artwork recovery builds YouTube fallback URLs, keeps real imports eligible
   });
   assert.equal(batch3.length, 3);
 });
+
+test('computeQueueTopUpCount keeps 20 upcoming on random tracks and appends continuation after playlists', () => {
+  assert.equal(TARGET_QUEUE_UP_NEXT, 20);
+  // Single/random track playing (1 track total, index 0) -> fetch 20 tracks
+  assert.equal(computeQueueTopUpCount(1, 0, { hasContinuation: false }), 20);
+  // Short playlist (6 tracks, playing index 0 -> 5 remaining) -> fetch 15 continuation tracks
+  assert.equal(computeQueueTopUpCount(6, 0, { hasContinuation: false }), 15);
+  // Medium playlist (14 tracks, playing index 0 -> 13 remaining) -> fetch 7 continuation tracks immediately
+  assert.equal(computeQueueTopUpCount(14, 0, { hasContinuation: false }), 7);
+  // Large playlist (40 tracks, playing index 0 -> 39 remaining) -> no fetch needed yet
+  assert.equal(computeQueueTopUpCount(40, 0, { hasContinuation: false }), 0);
+  // Already has continuation queued with 14 remaining (> threshold 10) -> wait before refilling
+  assert.equal(computeQueueTopUpCount(15, 0, { hasContinuation: true }), 0);
+  // Already has continuation queued and down to 10 remaining (<= threshold 10) -> top up by 10 back to 20
+  assert.equal(computeQueueTopUpCount(11, 0, { hasContinuation: true }), 10);
+});
+
 
 
 

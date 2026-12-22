@@ -19,7 +19,6 @@ import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/a
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
-import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
 
 type SearchTab = 'all' | 'songs' | 'artists' | 'playlists';
@@ -391,7 +390,9 @@ export function SearchView({
             </h3>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#9b9ba6]">
               <span className="whitespace-nowrap font-medium text-[#d4d4dc]">Artist</span>
-              {artist.genre && <span className="whitespace-nowrap">· {artist.genre}</span>}
+              {artist.genre && !/^(youtube music|youtube|deezer|audius|jamendo|itunes|internet archive|openverse|ccmixter)$/i.test(artist.genre.trim()) && (
+                <span className="whitespace-nowrap">· {artist.genre}</span>
+              )}
               {artist.country && <span className="whitespace-nowrap">· {artist.country}</span>}
             </p>
           </div>
@@ -721,10 +722,6 @@ export function SearchView({
                                     </span>
                                   )}
                                 </div>
-                              </div>
-
-                              <div className="pointer-events-none relative z-10 hidden items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 sm:flex">
-                                <SourceTag source={track.source} playable={track.playable} className="mr-3 text-[11px]" />
                               </div>
 
                               <div className="relative z-20 flex shrink-0 items-center gap-1">

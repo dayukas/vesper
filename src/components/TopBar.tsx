@@ -167,12 +167,17 @@ export const TopBar = memo(function TopBar({
           <input
             ref={inputRef}
             id="vesper-global-search"
+            name="vesper-global-search"
             type="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
             value={searchQuery}
             onFocus={() => onSearchFocus?.()}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={effectivelyOffline ? 'Search offline...' : 'What do you want to play?'}
-            className="h-9 w-full min-w-0 rounded-full border border-transparent bg-white/[0.055] pr-8 pl-9.5 text-[13px] text-[#FCFCFC] placeholder-[#7e7e8c] transition-colors duration-150 hover:bg-white/[0.08] focus:border-white/[0.16] focus:bg-white/[0.09] focus:outline-none sm:pl-10 sm:text-[13.5px] lg:pr-14"
+            className="h-9 w-full min-w-0 rounded-full border border-white/[0.06] bg-[#14141a] pr-8 pl-9.5 text-[13px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[#1a1a22] focus:border-white/[0.22] focus:bg-[#1c1c24] focus:text-[#FCFCFC] focus:outline-none sm:pl-10 sm:text-[13.5px] lg:pr-14"
           />
           {searchQuery ? (
             <button

@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   buildArtworkCandidateChain,
+  isArtworkUrlLoaded,
   isYouTubePlaceholderImage,
   markArtworkUrlFailed,
+  markArtworkUrlLoaded,
   VESPER_RELOAD_COVERS_EVENT,
 } from '../utils/artworkCandidates';
 
@@ -19,20 +21,20 @@ interface ResilientCoverImgProps {
   onLoaded?: () => void;
 }
 
-const RETRY_DELAYS_MS = [1500, 4000];
+const RETRY_DELAYS_MS = [1500, 3500, 7500];
 
 /**
- * Drop-in replacement for raw `<img>` cover slots (collages, artist portraits, heroes, backdrops).
- * - Detects cached images synchronously in useLayoutEffect (zero flash).
- * - Detects YouTube's 120x90 gray placeholder image (which doesn't fire onError) and skips to hqdefault.
- * - Falls back through URL variants & `/api/artwork/proxy` with bounded backoff retries.
- * - Never overrides caller opacity classes once loaded (only hides with `opacity-0` while loading).
+ * Zero-flicker, double-buffered cover image for full-bleed slots (heroes, portraits, Daily/Top Mix cards).
+ * - Shares an in-memory loaded URL registry so remounts render immediately at full opacity.
+ * - Keeps the last decoded image visible while an upgraded URL downloads (no blank flash on artist portrait swaps).
+ * - Detects synchronously failed images (`complete && naturalWidth === 0`) and YouTube 120x90 placeholders.
+ * - Auto-recovers on global reload, network reconnect, and tab refocus.
  */
 export function ResilientCoverImg({
   src,
   fallbackSrc,
   alt,
-  targetPx = 544,
+  targetPx = 500,
   className = '',
   priority = false,
   decorative = false,
@@ -44,16 +46,25 @@ export function ResilientCoverImg({
   const retryTimerRef = useRef<number | null>(null);
   const notifiedFailRef = useRef(false);
   const loadedRef = useRef(false);
-  const lastIdentityRef = useRef('');
+
+  const initialPrimary = useMemo(
+    () => buildArtworkCandidateChain(src, targetPx, fallbackSrc, 0)[0],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
 
   const [reloadNonce, setReloadNonce] = useState(0);
   const [autoRetryCount, setAutoRetryCount] = useState(0);
   const [candidateIdx, setCandidateIdx] = useState(0);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(() => Boolean(initialPrimary && isArtworkUrlLoaded(initialPrimary)));
+  const [displayedSrc, setDisplayedSrc] = useState<string | null>(() =>
+    initialPrimary && isArtworkUrlLoaded(initialPrimary) ? initialPrimary : null
+  );
 
   loadedRef.current = loaded;
 
   const sourceIdentity = `${src ?? ''}|${targetPx}|${fallbackSrc ?? ''}`;
+  const lastIdentityRef = useRef(sourceIdentity);
   const candidates = useMemo(
     () => buildArtworkCandidateChain(src, targetPx, fallbackSrc, reloadNonce),
     [src, targetPx, fallbackSrc, reloadNonce]
@@ -70,20 +81,21 @@ export function ResilientCoverImg({
     setReloadNonce(0);
     setAutoRetryCount(0);
     setCandidateIdx(0);
-    // Keep loaded state smooth if the incoming element is already decoded in browser cache
-    const img = imgRef.current;
-    const isAlreadyDecoded = Boolean(
-      img &&
-        img.complete &&
-        img.naturalWidth > 0 &&
-        !isYouTubePlaceholderImage(img.currentSrc || img.src, img.naturalWidth, img.naturalHeight)
-    );
-    if (!isAlreadyDecoded) {
+
+    const nextFirst = buildArtworkCandidateChain(src, targetPx, fallbackSrc, 0)[0];
+    if (!src && !fallbackSrc) {
+      setDisplayedSrc(null);
+      setLoaded(false);
+    } else if (nextFirst && isArtworkUrlLoaded(nextFirst)) {
+      setDisplayedSrc(nextFirst);
+      setLoaded(true);
+    } else {
+      // Keep displayedSrc visible while incoming cover downloads
       setLoaded(false);
     }
-  }, [sourceIdentity]);
+  }, [sourceIdentity, src, targetPx, fallbackSrc]);
 
-  // Register global reload & reconnect listeners ONCE (never churn on loaded flips)
+  // Register global reload, reconnect & tab refocus listeners ONCE
   useEffect(() => {
     const handleReload = () => {
       if (retryTimerRef.current !== null) {
@@ -93,17 +105,24 @@ export function ResilientCoverImg({
       notifiedFailRef.current = false;
       setAutoRetryCount(0);
       setCandidateIdx(0);
-      setLoaded(false);
+      if (!loadedRef.current) setLoaded(false);
       setReloadNonce((n) => n + 1);
     };
     const handleOnline = () => {
       if (!loadedRef.current) handleReload();
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && !loadedRef.current) {
+        handleReload();
+      }
+    };
     window.addEventListener(VESPER_RELOAD_COVERS_EVENT, handleReload);
     window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener(VESPER_RELOAD_COVERS_EVENT, handleReload);
       window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -118,8 +137,15 @@ export function ResilientCoverImg({
 
   const activeSrc = candidates[candidateIdx];
 
-  const advanceOrRetry = (failedUrl?: string) => {
-    if (failedUrl) markArtworkUrlFailed(failedUrl);
+  const markSuccess = (url: string) => {
+    markArtworkUrlLoaded(url);
+    setDisplayedSrc(url);
+    setLoaded(true);
+    onLoaded?.();
+  };
+
+  const advanceOrRetry = (failedUrl?: string, permanent = false) => {
+    if (failedUrl) markArtworkUrlFailed(failedUrl, { permanent });
     if (candidateIdx + 1 < candidates.length) {
       setLoaded(false);
       setCandidateIdx((prev) => prev + 1);
@@ -144,45 +170,94 @@ export function ResilientCoverImg({
     }
   };
 
-  // Detect cached images synchronously before paint (zero flash) & reject YouTube 120x90 placeholders
+  // Detect cached images synchronously before paint OR immediately recover from failed loads
   useLayoutEffect(() => {
     const img = imgRef.current;
-    if (!img || !activeSrc || !img.complete) return;
+    if (!img || !activeSrc) return;
+    if (isArtworkUrlLoaded(activeSrc)) {
+      markSuccess(activeSrc);
+      return;
+    }
+    if (!img.complete) return;
+    if (img.getAttribute('src') !== activeSrc) return;
     if (img.naturalWidth > 0) {
       if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
-        advanceOrRetry(activeSrc);
+        advanceOrRetry(activeSrc, true);
         return;
       }
-      setLoaded(true);
-      onLoaded?.();
+      markSuccess(activeSrc);
+    } else {
+      advanceOrRetry(activeSrc, false);
     }
-  }, [activeSrc]);
+  }, [activeSrc, sourceIdentity, reloadNonce]);
 
-  if (!activeSrc) {
+  if (!activeSrc && !displayedSrc) {
     return <>{fallback}</>;
   }
+
+  // If we have a previously decoded cover being replaced by a new URL, keep it visible underneath
+  if (displayedSrc && activeSrc && displayedSrc !== activeSrc) {
+    return (
+      <>
+        <img
+          src={displayedSrc}
+          alt={decorative ? '' : alt}
+          aria-hidden={decorative ? true : undefined}
+          referrerPolicy="no-referrer"
+          decoding="async"
+          className={className}
+        />
+        <img
+          ref={imgRef}
+          src={activeSrc}
+          alt=""
+          aria-hidden
+          referrerPolicy="no-referrer"
+          loading={priority || isArtworkUrlLoaded(activeSrc) ? 'eager' : 'lazy'}
+          decoding="async"
+          fetchPriority={priority ? 'high' : 'auto'}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
+              advanceOrRetry(activeSrc, true);
+              return;
+            }
+            markSuccess(activeSrc);
+          }}
+          onError={() => advanceOrRetry(activeSrc, false)}
+          className={`absolute inset-0 ${className} transition-opacity duration-200 ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      </>
+    );
+  }
+
+  const singleSrc = activeSrc ?? displayedSrc!;
+  const showImmediately = loaded || singleSrc === displayedSrc || isArtworkUrlLoaded(singleSrc);
 
   return (
     <img
       ref={imgRef}
-      src={activeSrc}
+      src={singleSrc}
       alt={decorative ? '' : alt}
       aria-hidden={decorative ? true : undefined}
       referrerPolicy="no-referrer"
-      loading={priority ? 'eager' : 'lazy'}
+      loading={priority || showImmediately ? 'eager' : 'lazy'}
       decoding="async"
       fetchPriority={priority ? 'high' : 'auto'}
       onLoad={(e) => {
         const img = e.currentTarget;
-        if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
-          advanceOrRetry(activeSrc);
+        if (isYouTubePlaceholderImage(singleSrc, img.naturalWidth, img.naturalHeight)) {
+          advanceOrRetry(singleSrc, true);
           return;
         }
-        setLoaded(true);
-        onLoaded?.();
+        markSuccess(singleSrc);
       }}
-      onError={() => advanceOrRetry(activeSrc)}
-      className={`${className} transition-opacity duration-200 ${loaded ? '' : 'opacity-0'}`}
+      onError={() => advanceOrRetry(singleSrc, false)}
+      className={`${className} ${
+        showImmediately ? '' : 'opacity-0 transition-opacity duration-200'
+      }`}
     />
   );
 }

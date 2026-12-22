@@ -144,7 +144,7 @@ export function subscribeAuthState(
   });
 }
 
-export async function signInWithGoogle(): Promise<CloudUserInfo> {
+export async function signInWithGoogle(): Promise<CloudUserInfo | null> {
   try {
     const cred = await signInWithPopup(auth, googleProvider);
     const info = toCloudUserInfo(cred.user);
@@ -153,16 +153,18 @@ export async function signInWithGoogle(): Promise<CloudUserInfo> {
     }
     await ensureUserRootDocuments(info);
     return info;
-  } catch (error: any) {
-    const code = error?.code || error?.message || 'unknown';
+  } catch (error: unknown) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : error instanceof Error
+        ? error.message
+        : 'unknown';
     console.error('Google sign-in error code:', code, error);
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/popup-closed-by-user' ||
-      code === 'auth/cancelled-popup-request'
-    ) {
-      console.log('Popup blocked or closed, falling back to signInWithRedirect...');
+    if (code === 'auth/popup-blocked') {
+      console.log('Popup blocked, falling back to signInWithRedirect...');
       await signInWithRedirect(auth, googleProvider);
+      return null;
     }
     throw error;
   }

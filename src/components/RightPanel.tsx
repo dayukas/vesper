@@ -942,9 +942,16 @@ export function RightPanel({
 
           {/* Next from: {context} */}
           <div className="mb-2 flex items-center justify-between gap-2 px-1.5">
-            <p className="truncate text-[13.5px] font-bold text-[#FCFCFC]">
-              {queueContextLabel ? `Next from: ${queueContextLabel}` : 'Next in queue'}
-            </p>
+            <div className="flex min-w-0 items-baseline gap-1.5">
+              <p className="truncate text-[13.5px] font-bold text-[#FCFCFC]">
+                {queueContextLabel ? `Next from: ${queueContextLabel}` : 'Next in queue'}
+              </p>
+              {upNext.length > 0 && (
+                <span className="shrink-0 font-mono text-[11.5px] font-normal text-[#7e7e88] tabular-nums">
+                  {upNext.length}
+                </span>
+              )}
+            </div>
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"

@@ -25,7 +25,6 @@ import { formatBytes, isPreviewOnlyTrack } from '../utils/offline';
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
-import { SourceTag } from './SourceTag';
 
 interface TrackTableProps {
   tracks: Track[];
@@ -136,7 +135,7 @@ export function TrackTable({
   };
 
   const gridColsClass =
-    'grid-cols-[28px_minmax(0,1fr)_40px_104px] @xl:grid-cols-[28px_minmax(0,1fr)_116px_46px_156px] @4xl:grid-cols-[32px_minmax(0,2.6fr)_116px_50px_196px]';
+    'grid-cols-[28px_minmax(0,1fr)_44px_104px] @xl:grid-cols-[28px_minmax(0,1fr)_50px_156px] @4xl:grid-cols-[32px_minmax(0,1fr)_54px_196px]';
 
   return (
     <div className="@container w-full" role="table" aria-label="Track list">
@@ -147,7 +146,6 @@ export function TrackTable({
       >
         <div role="columnheader" className="text-center">#</div>
         <div role="columnheader" className="min-w-0 overflow-hidden">{renderSortButton('Title', 'title')}</div>
-        <div role="columnheader" className="hidden min-w-0 overflow-hidden @xl:block">{renderSortButton('Source', 'source')}</div>
         <div role="columnheader" className="min-w-0 text-right">{renderSortButton('Time', 'duration', true)}</div>
         <div role="columnheader" className="min-w-0 pr-1 text-right">Actions</div>
       </div>
@@ -332,16 +330,6 @@ export function TrackTable({
                     )}
                   </div>
                 </div>
-              </div>
-
-              {/* Source (understated at rest, full contrast on hover) */}
-              <div
-                role="cell"
-                className={`hidden min-w-0 overflow-hidden transition-opacity duration-150 @xl:block ${
-                  isUnmatched ? 'opacity-100' : 'opacity-75 group-hover:opacity-100 focus-within:opacity-100'
-                }`}
-              >
-                <SourceTag source={track.source} playable={track.playable} />
               </div>
 
               {/* Duration */}

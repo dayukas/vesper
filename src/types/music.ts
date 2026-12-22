@@ -56,6 +56,7 @@ export interface AlbumSummary {
   title: string;
   artist: string;
   year?: number;
+  releaseDate?: string;
   coverUrl?: string;
   palette: [string, string, string];
   motif: ArtworkVariant['motif'];
@@ -207,6 +208,7 @@ export interface Track {
   country?: string;
   tags?: string[];
   year?: number;
+  releaseDate?: string;
   bpm?: number;
   energy?: number; // 0..1 used by smart shuffle
   plays: number;

@@ -1174,7 +1174,7 @@ async function createApp() {
   // 2. YouTube Music & Video 3-tier search (quota-free Innertube first, Data API v3 fallback, cached 6h)
   app.get('/api/youtube/search', async (req: Request, res: Response) => {
     const q = sanitizeQuery(req.query.q);
-    const limit = clampLimit(req.query.limit, 12, 20);
+    const limit = clampLimit(req.query.limit, 12, 40);
     if (!q) {
       res.json({ tracks: [], configured: true, online: true, cached: false });
       return;
@@ -4079,7 +4079,7 @@ async function createApp() {
   // ── 16b. Safe Artwork Proxy & Multi-Provider Cover Lookup (LRU cache + dedupe + retry) ─
   const ALLOWED_ARTWORK_MIME_RE =
     /^image\/(jpeg|jpg|png|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)\b/i;
-  const artworkLookupCache = new Map<string, { imageUrl: string; provider: 'deezer' | 'itunes'; expiresAt: number }>();
+  const artworkLookupCache = new Map<string, { imageUrl: string; provider: 'deezer' | 'itunes' | 'coverartarchive'; expiresAt: number }>();
 
   interface CachedArtworkEntry {
     buffer: Buffer;
@@ -4171,6 +4171,7 @@ async function createApp() {
       if (!upstream) return { ok: false, status: 502 };
       if (!upstream.ok) {
         const retryable =
+          upstream.status === 408 ||
           upstream.status === 429 ||
           upstream.status === 502 ||
           upstream.status === 503 ||
@@ -4266,7 +4267,7 @@ async function createApp() {
       if (cached) {
         res.setHeader('Content-Type', cached.contentType);
         res.setHeader('Content-Length', String(cached.buffer.byteLength));
-        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.send(cached.buffer);
         return;
@@ -4291,7 +4292,7 @@ async function createApp() {
 
     res.setHeader('Content-Type', result.entry.contentType);
     res.setHeader('Content-Length', String(result.entry.buffer.byteLength));
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(result.entry.buffer);
   });
@@ -4344,7 +4345,7 @@ async function createApp() {
     };
 
     try {
-      // 1. Try Deezer official track art
+      // 1. Try Deezer official square track art (500px / 1000px CDN)
       const deezerQuery =
         cleanArtist && cleanTitle ? `artist:"${cleanArtist}" track:"${cleanTitle}"` : query;
       const deezerResp = await fetchDeezerJson(
@@ -4413,6 +4414,55 @@ async function createApp() {
           });
           res.json({ imageUrl, provider: 'itunes' });
           return;
+        }
+      }
+
+      // 3. Archival fallback: MusicBrainz release lookup -> Cover Art Archive front-500
+      if (cleanArtist && cleanTitle) {
+        const mbQuery = `artist:"${cleanArtist.replace(/"/g, '')}" AND recording:"${cleanTitle.replace(/"/g, '')}"`;
+        const mbResp = await fetchMusicBrainzJson(
+          `${MUSICBRAINZ_API_BASE}/recording/?query=${encodeURIComponent(mbQuery)}&limit=3&fmt=json`
+        );
+        if (mbResp.ok) {
+          const recs =
+            ((mbResp.data as {
+              recordings?: Array<{
+                title?: string;
+                releases?: Array<{ id?: string; title?: string }>;
+              }>;
+            })?.recordings ?? []);
+          const candidateMbids = new Set<string>();
+          for (const rec of recs) {
+            for (const rel of rec.releases ?? []) {
+              if (rel.id && /^[0-9a-f-]{36}$/i.test(rel.id)) {
+                candidateMbids.add(rel.id);
+                if (candidateMbids.size >= 3) break;
+              }
+            }
+            if (candidateMbids.size >= 3) break;
+          }
+          for (const mbid of candidateMbids) {
+            const caaUrl = `https://coverartarchive.org/release/${encodeURIComponent(mbid)}/front-500`;
+            try {
+              const head = await fetch(caaUrl, {
+                method: 'HEAD',
+                redirect: 'follow',
+                headers: { 'User-Agent': VESPER_USER_AGENT },
+                signal: AbortSignal.timeout(3500),
+              });
+              if (head.ok) {
+                artworkLookupCache.set(cacheKey, {
+                  imageUrl: caaUrl,
+                  provider: 'coverartarchive',
+                  expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+                });
+                res.json({ imageUrl: caaUrl, provider: 'coverartarchive' });
+                return;
+              }
+            } catch {
+              // Try next candidate MBID
+            }
+          }
         }
       }
     } catch {

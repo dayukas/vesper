@@ -34,7 +34,6 @@ import {
 } from '../utils/playbackTools';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
-import { SourceTag } from './SourceTag';
 import { EqualizerPopover } from './EqualizerPopover';
 import { PlaybackToolsPopover } from './PlaybackToolsPopover';
 
@@ -285,21 +284,6 @@ export function PlayerBar({
                 ) : (
                   <span className="truncate">{formatDisplayArtist(currentTrack.artist)}</span>
                 )}
-              </div>
-              <div className="mt-0.5 hidden min-w-0 items-center gap-1.5 text-[11px] text-[#707070] sm:flex">
-                <SourceTag source={currentTrack.source} playable={currentTrack.playable} className="shrink-0" />
-                {currentTrack.formatLabel && (() => {
-                  const cleanedFormat = currentTrack.formatLabel
-                    .replace(/^(?:YouTube|Deezer|Audius|Jamendo|Openverse|ccMixter|Internet Archive|Preview)\s*[·-]\s*/i, '')
-                    .trim();
-                  if (!cleanedFormat) return null;
-                  return (
-                    <>
-                      <span className="hidden text-[#52525c] lg:inline" aria-hidden="true">·</span>
-                      <span className="hidden truncate lg:inline">{cleanedFormat}</span>
-                    </>
-                  );
-                })()}
               </div>
             </div>
             <button

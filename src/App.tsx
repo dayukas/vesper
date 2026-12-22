@@ -49,6 +49,7 @@ import {
   saveFollowedArtistsToStorage,
 } from './utils/backup';
 import {
+  clearOfficialCoverNegativeCache,
   fetchOfficialCoverForTrack,
   getCoreTrackKey,
   invalidateOfficialCoverCacheForTrack,
@@ -58,6 +59,8 @@ import {
 } from './utils/officialArtwork';
 import {
   getTrackFallbackArtworkUrl,
+  preloadArtworkUrls,
+  triggerGlobalCoverReload,
   VESPER_BROKEN_TRACK_ARTWORK_EVENT,
   type BrokenTrackArtworkDetail,
 } from './utils/artworkCandidates';
@@ -113,10 +116,13 @@ import {
   buildEnhancedVibeQueries,
   buildForwardQueueIds,
   buildPlaylistTasteCentroid,
+  computeQueueTopUpCount,
   createEmptySkipFeedback,
   pickDiverseAnchorSeeds,
+  QUEUE_REFILL_THRESHOLD,
   recordEarlySkipFeedback,
   rerankWithMMRAndDiversity,
+  TARGET_QUEUE_UP_NEXT,
   type SkipFeedbackState,
 } from './utils/vibeQueue';
 import { ExploreView } from './components/ExploreView';
@@ -274,7 +280,12 @@ export default function App() {
     return [{ view: 'home' }];
   });
   const [historyIndex, setHistoryIndex] = useState(0);
-  const currentRoute = history[historyIndex];
+  const historyRef = useRef<NavRoute[]>(history);
+  historyRef.current = history;
+  const historyIndexRef = useRef(0);
+  historyIndexRef.current = historyIndex;
+  const currentRoute: NavRoute =
+    history[Math.max(0, Math.min(historyIndex, history.length - 1))] ?? { view: 'home' };
   const [searchQuery, setSearchQuery] = useState('');
 
   // Live expansion state for curated Home mixes (Discover Weekly, Daily Mix, Radio, Top Mixes)
@@ -655,7 +666,8 @@ export default function App() {
   // Quietly upgrade YouTube 16:9 video stills, missing covers & broken URLs to official square studio artwork
   const attemptedOfficialCoverIdsRef = useRef<Set<string>>(new Set());
   const brokenCoverIdsRef = useRef<Set<string>>(new Set());
-  const repairedBrokenCoverIdsRef = useRef<Set<string>>(new Set());
+  const brokenCoverAttemptsRef = useRef<Map<string, { count: number; lastAt: number }>>(new Map());
+  const lastHiddenAtRef = useRef<number>(0);
   const coverHydrationRunningRef = useRef(false);
   const coverHydrationPendingRef = useRef(false);
   const coverHydrationMountedRef = useRef(true);
@@ -693,17 +705,47 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const MAX_REPAIR_ATTEMPTS = 3;
+    const REPAIR_COOLDOWN_MS = 30_000;
     const handleBrokenTrackArtwork = (ev: Event) => {
       const detail = (ev as CustomEvent<BrokenTrackArtworkDetail>).detail;
       const trackId = detail?.trackId;
-      if (!trackId || repairedBrokenCoverIdsRef.current.has(trackId)) return;
+      if (!trackId) return;
+      const prev = brokenCoverAttemptsRef.current.get(trackId);
+      const now = Date.now();
+      if (prev && prev.count >= MAX_REPAIR_ATTEMPTS) return;
+      if (prev && now - prev.lastAt < REPAIR_COOLDOWN_MS) return;
       if (brokenCoverIdsRef.current.has(trackId)) return;
+      brokenCoverAttemptsRef.current.set(trackId, { count: (prev?.count ?? 0) + 1, lastAt: now });
       brokenCoverIdsRef.current.add(trackId);
       setCoverHydrationNonce((n) => n + 1);
     };
+    const handleRecoverCovers = () => {
+      if (effectiveOfflineRef.current) return;
+      brokenCoverAttemptsRef.current.clear();
+      clearOfficialCoverNegativeCache();
+      triggerGlobalCoverReload();
+      setCoverHydrationNonce((n) => n + 1);
+    };
+    const handleVisibilityRecovery = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAtRef.current = Date.now();
+      } else if (
+        document.visibilityState === 'visible' &&
+        lastHiddenAtRef.current > 0 &&
+        Date.now() - lastHiddenAtRef.current > 20_000
+      ) {
+        lastHiddenAtRef.current = 0;
+        handleRecoverCovers();
+      }
+    };
     window.addEventListener(VESPER_BROKEN_TRACK_ARTWORK_EVENT, handleBrokenTrackArtwork);
+    window.addEventListener('online', handleRecoverCovers);
+    document.addEventListener('visibilitychange', handleVisibilityRecovery);
     return () => {
       window.removeEventListener(VESPER_BROKEN_TRACK_ARTWORK_EVENT, handleBrokenTrackArtwork);
+      window.removeEventListener('online', handleRecoverCovers);
+      document.removeEventListener('visibilitychange', handleVisibilityRecovery);
     };
   }, []);
 
@@ -734,7 +776,6 @@ export default function App() {
           brokenFlags.set(t.id, wasBroken);
           if (wasBroken) {
             brokenCoverIdsRef.current.delete(t.id);
-            repairedBrokenCoverIdsRef.current.add(t.id);
             invalidateOfficialCoverCacheForTrack(t);
           }
         });
@@ -1023,6 +1064,27 @@ export default function App() {
     return () => controller.abort();
   }, [currentTrack?.id, currentTrack?.artwork?.imageUrl, currentTrack?.artwork]);
 
+  // Look-ahead preload covers for the next 4 upcoming tracks in the queue
+  useEffect(() => {
+    if (effectiveOffline || queueIds.length === 0) return;
+    const currentIdx = currentTrackId ? queueIds.indexOf(currentTrackId) : -1;
+    const upcomingIds =
+      currentIdx >= 0
+        ? queueIds.slice(currentIdx + 1, currentIdx + 5)
+        : queueIds.slice(0, 4);
+    if (upcomingIds.length === 0) return;
+    const trackMap = new Map<string, Track>();
+    for (const t of tracks) {
+      trackMap.set(t.id, t);
+    }
+    const upcomingUrls = upcomingIds
+      .map((id) => trackMap.get(id)?.artwork?.imageUrl)
+      .filter((u): u is string => Boolean(u));
+    if (upcomingUrls.length > 0) {
+      preloadArtworkUrls(upcomingUrls, 500);
+    }
+  }, [currentTrackId, queueIds, tracks, effectiveOffline]);
+
   // Fetch real synced lyrics from LRCLIB when playing a track without seeded lyrics
   useEffect(() => {
     if (!currentTrack || currentTrack.isLive || effectiveOffline) return;
@@ -1170,11 +1232,24 @@ export default function App() {
   // Navigation helpers
   const navigate = useCallback((nextRoute: NavRoute) => {
     setMobileSidebarOpen(false);
-    setHistory((prev) => {
-      const sliced = prev.slice(0, historyIndex + 1);
-      return [...sliced, nextRoute];
-    });
-    setHistoryIndex((i) => i + 1);
+    const prev = historyRef.current;
+    const safeIdx = Math.max(0, Math.min(historyIndexRef.current, prev.length - 1));
+    const current = prev[safeIdx];
+    let next: NavRoute[];
+    let nextIdx: number;
+    // Replace current search entry in place so rapid focus + type + submit never stacks/overflows history
+    if (current?.view === 'search' && nextRoute.view === 'search') {
+      next = [...prev];
+      next[safeIdx] = nextRoute;
+      nextIdx = safeIdx;
+    } else {
+      next = [...prev.slice(0, safeIdx + 1), nextRoute];
+      nextIdx = next.length - 1;
+    }
+    historyRef.current = next;
+    historyIndexRef.current = nextIdx;
+    setHistory(next);
+    setHistoryIndex(nextIdx);
     if (nextRoute.view === 'search') {
       setSearchQuery(nextRoute.query);
     }
@@ -1191,14 +1266,22 @@ export default function App() {
         });
       }
     }
-  }, [historyIndex, recordCollection]);
+  }, [recordCollection]);
 
   const goBack = () => {
-    if (historyIndex > 0) setHistoryIndex((i) => i - 1);
+    const nextIdx = Math.max(0, historyIndexRef.current - 1);
+    if (nextIdx !== historyIndexRef.current) {
+      historyIndexRef.current = nextIdx;
+      setHistoryIndex(nextIdx);
+    }
   };
 
   const goForward = () => {
-    if (historyIndex < history.length - 1) setHistoryIndex((i) => i + 1);
+    const nextIdx = Math.min(history.length - 1, historyIndexRef.current + 1);
+    if (nextIdx !== historyIndexRef.current) {
+      historyIndexRef.current = nextIdx;
+      setHistoryIndex(nextIdx);
+    }
   };
 
   const crossfadeTriggeredIdRef = useRef<string | null>(null);
@@ -1702,9 +1785,10 @@ export default function App() {
         (mode === 'continuation' && sourceList.length >= 2);
 
       if (needMore && queries.length > 0) {
+        const searchLimit = maxCount >= 14 ? 15 : 10;
         const searchResults = await Promise.allSettled([
-          ...queries.map((q) => youtubeService.searchTracks(q, 10)),
-          onlineStreamingService.searchAudiusTracks(queries[0], 8),
+          ...queries.map((q) => youtubeService.searchTracks(q, searchLimit)),
+          onlineStreamingService.searchAudiusTracks(queries[0], maxCount >= 14 ? 12 : 8),
         ]);
         for (const r of searchResults) {
           if (r.status === 'fulfilled' && r.value.tracks.length > 0) {
@@ -1737,7 +1821,7 @@ export default function App() {
         maxCount,
         lambda: mode === 'vibe' ? 0.78 : 0.7,
         artistCooldown: 2,
-        maxPerArtist: 2,
+        maxPerArtist: maxCount >= 14 ? 3 : 2,
       });
 
       if (ranked.length > 0) return ranked;
@@ -1755,22 +1839,26 @@ export default function App() {
           maxCount,
           lambda: 0.72,
           artistCooldown: 2,
-          maxPerArtist: 2,
+          maxPerArtist: maxCount >= 14 ? 3 : 2,
         }
       );
     },
     [blockedTrackIdSet, blockedArtistKeySet, likedTrackIds, tracks]
   );
 
-  // Seamless playlist-aware prefetch: when Autoplay is on and ≤2 tracks remain in the queue,
-  // quietly queue same-taste continuation tracks derived from the entire playlist centroid so
-  // playback flows effortlessly past the final song without replaying earlier tracks.
+  // Seamless playlist-aware prefetch: keep random/single queues stocked at 20 upcoming tracks,
+  // and for playlists keep every remaining playlist track FIRST then append matching continuation
+  // tracks right below it so the full 20-track horizon is visible right away.
   useEffect(() => {
     if (!settings.autoplay || !currentTrack || currentTrack.isLive || effectiveOffline) return;
     if (repeatMode === 'one' || repeatMode === 'all') return;
     const idx = currentTrackId ? queueIds.indexOf(currentTrackId) : -1;
-    const remainingAfter = idx >= 0 ? queueIds.length - 1 - idx : 0;
-    if (remainingAfter > 2) return;
+    const topUpCount = computeQueueTopUpCount(queueIds.length, idx, {
+      targetUpNext: TARGET_QUEUE_UP_NEXT,
+      refillThreshold: QUEUE_REFILL_THRESHOLD,
+      hasContinuation: Boolean(continuationState.startTrackId),
+    });
+    if (topUpCount <= 0) return;
     if (autoplayBusyRef.current) return;
 
     const tailId = queueIds[queueIds.length - 1] ?? currentTrack.id;
@@ -1795,41 +1883,50 @@ export default function App() {
       ...sourceTracks.map((t) => t.id),
       tailTrack.id,
     ]);
-    let cancelled = false;
-
-    fetchSimilarForAutoplay(tailTrack, existingIds, 8, {
+    fetchSimilarForAutoplay(tailTrack, existingIds, topUpCount, {
       contextTracks: sourceTracks,
       contextLabel: sourceLabel,
-      mode: 'continuation',
-    }).then((picks) => {
-      if (cancelled || picks.length === 0) return;
-      handleAddOnlineTracks(picks);
-      picks.forEach((p) => continuationTrackIdsRef.current.add(p.id));
-      setQueueIds((prev) => {
-        const additions = picks.map((t) => t.id).filter((id) => !prev.includes(id));
-        return additions.length > 0 ? [...prev, ...additions] : prev;
+      mode: sourceTracks.length >= 2 ? 'continuation' : 'vibe',
+    })
+      .then((picks) => {
+        // Ignore stale results if user switched playlists, cleared queue, or replaced the tail
+        const liveQueue = queueIdsRef.current;
+        if (playlistContextLabelRef.current !== sourceLabel) return;
+        if (liveQueue.length > 0 && liveQueue[liveQueue.length - 1] !== tailId) return;
+        if (picks.length === 0) return;
+        handleAddOnlineTracks(picks);
+        picks.forEach((p) => continuationTrackIdsRef.current.add(p.id));
+        setQueueIds((prev) => {
+          const additions = picks.map((t) => t.id).filter((id) => !prev.includes(id));
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+        const anchorTitle = currentTrack.title;
+        setContinuationState((prev) =>
+          prev.startTrackId
+            ? prev
+            : {
+                startTrackId: picks[0].id,
+                label: sourceLabel
+                  ? `Continuing from ${sourceLabel}`
+                  : anchorTitle
+                  ? `Similar to ${anchorTitle}`
+                  : 'Continuing with the same vibe',
+              }
+        );
+      })
+      .catch(() => {
+        if (prefetchedContextKeyRef.current === prefetchKey) {
+          prefetchedContextKeyRef.current = '';
+        }
+        prefetchedSeedIdsRef.current.delete(prefetchKey);
       });
-      setContinuationState((prev) =>
-        prev.startTrackId
-          ? prev
-          : {
-              startTrackId: picks[0].id,
-              label: sourceLabel
-                ? `Continuing from ${sourceLabel}`
-                : 'Continuing with the same vibe',
-            }
-      );
-    });
-
-    return () => {
-      cancelled = true;
-    };
   }, [
     settings.autoplay,
     repeatMode,
     currentTrack,
     currentTrackId,
     queueIds,
+    continuationState.startTrackId,
     recentIds,
     trackById,
     fetchSimilarForAutoplay,
@@ -1952,7 +2049,7 @@ export default function App() {
           ...(seedTrack ? [seedTrack.id] : []),
         ]);
 
-        fetchSimilarForAutoplay(seedTrack, existingIds, 8, {
+        fetchSimilarForAutoplay(seedTrack, existingIds, TARGET_QUEUE_UP_NEXT, {
           contextTracks: sourceTracks,
           contextLabel: sourceLabel,
           mode: 'continuation',
@@ -3431,7 +3528,7 @@ export default function App() {
 
       const existingIds = new Set([...recentIds, ...queueIds, track.id]);
       try {
-        const picks = await fetchSimilarForAutoplay(track, existingIds, 12, {
+        const picks = await fetchSimilarForAutoplay(track, existingIds, TARGET_QUEUE_UP_NEXT, {
           contextTracks: [track],
           contextLabel: track.title,
           mode: 'vibe',
@@ -3536,6 +3633,11 @@ export default function App() {
   };
 
   const handleClearQueue = () => {
+    if (currentTrackId) {
+      prefetchedContextKeyRef.current = `${currentTrackId}|${playlistContextLabelRef.current}`;
+    }
+    continuationTrackIdsRef.current = new Set();
+    setContinuationState({ startTrackId: null, label: null });
     setQueueIds(currentTrackId ? [currentTrackId] : []);
   };
 
@@ -5256,9 +5358,18 @@ export default function App() {
     setAuthBusy(true);
     try {
       const signedIn = await signInWithGoogle();
+      if (!signedIn) {
+        showToast('Popup blocked — redirecting to Google Sign-In...');
+        return;
+      }
       showToast(`Signed in as ${signedIn.displayName} — syncing cloud library.`);
-    } catch (error: any) {
-      const errorCode = error?.code || error?.message || 'unknown';
+    } catch (error: unknown) {
+      const errorCode =
+        typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+          ? error.code
+          : error instanceof Error
+          ? error.message
+          : 'unknown';
       console.error('Google sign-in handler error:', errorCode, error);
       showToast(`Google sign-in failed (${errorCode}).`);
     } finally {

@@ -222,8 +222,8 @@ export function createDeezerService(): DeezerService {
       if (!clean) return { tracks: [], albums: [], online: true };
 
       const [tracksRes, albumsRes] = await Promise.all([
-        this.searchTracks(clean, 14, signal),
-        this.searchAlbums(clean, 10, signal),
+        this.searchTracks(clean, 25, signal),
+        this.searchAlbums(clean, 16, signal),
       ]);
       const filteredTracks = tracksRes.tracks.filter((t) => matchesArtistName(t.artist, clean));
       const filteredAlbums = albumsRes.albums.filter((a) => matchesArtistName(a.artist, clean));

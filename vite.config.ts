@@ -84,6 +84,38 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern:
+                /^https:\/\/(?:cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net|is\d+-ssl\.mzstatic\.com|i\.ytimg\.com|yt3\.googleusercontent\.com|lh3\.googleusercontent\.com|i\.scdn\.co|mosaic\.scdn\.co|coverartarchive\.org)\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'vesper-artwork-cdn-v1',
+                expiration: {
+                  maxEntries: 600,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                  purgeOnQuotaError: true,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url }) =>
+                url.pathname === '/api/artwork/proxy' && !url.searchParams.has('_vr'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'vesper-artwork-proxy-v1',
+                expiration: {
+                  maxEntries: 400,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                  purgeOnQuotaError: true,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
           ],
         },
         devOptions: {

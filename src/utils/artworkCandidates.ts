@@ -29,7 +29,8 @@ export function reportBrokenTrackArtwork(trackId?: string, failedUrl?: string): 
   );
 }
 
-const FAILED_URL_TTL_MS = 10 * 60 * 1000;
+const TRANSIENT_FAILED_URL_TTL_MS = 30 * 1000;
+const PERMANENT_FAILED_URL_TTL_MS = 30 * 60 * 1000;
 const FAILED_URL_MAX_ENTRIES = 400;
 const failedUrlUntil = new Map<string, number>();
 
@@ -48,17 +49,22 @@ function extractInnerArtworkUrl(rawUrl?: string): string {
 }
 
 /**
- * Remembers URLs that returned a definitive error or YouTube 120x90 placeholder
- * so scrolling or switching views never re-flashes the same broken URL.
+ * Remembers URLs that returned an error or YouTube 120x90 placeholder.
+ * Transient network/CDN failures expire after 30s so scrolling or revisiting views
+ * always self-heals, while confirmed placeholder URLs stay skipped for 30 minutes.
  */
-export function markArtworkUrlFailed(rawUrl?: string): void {
+export function markArtworkUrlFailed(
+  rawUrl?: string,
+  options?: { permanent?: boolean }
+): void {
   const key = extractInnerArtworkUrl(rawUrl);
   if (!key) return;
   if (failedUrlUntil.size >= FAILED_URL_MAX_ENTRIES) {
     const oldestKey = failedUrlUntil.keys().next().value;
     if (oldestKey) failedUrlUntil.delete(oldestKey);
   }
-  failedUrlUntil.set(key, Date.now() + FAILED_URL_TTL_MS);
+  const ttl = options?.permanent ? PERMANENT_FAILED_URL_TTL_MS : TRANSIENT_FAILED_URL_TTL_MS;
+  failedUrlUntil.set(key, Date.now() + ttl);
 }
 
 export function isArtworkUrlKnownBad(rawUrl?: string): boolean {
@@ -101,14 +107,73 @@ export function buildArtworkProxyUrl(rawUrl: string, reloadNonce = 0): string {
   const clean = rawUrl?.trim();
   if (!clean) return '';
   if (clean.startsWith('/api/artwork/proxy?')) {
-    if (reloadNonce > 0 && !/[?&]_vr=/.test(clean)) {
-      return `${clean}&_vr=${reloadNonce}`;
+    const stripped = clean.replace(/([?&])_vr=\d+&?/g, '$1').replace(/[?&]$/, '');
+    if (reloadNonce > 0) {
+      const sep = stripped.includes('?') ? '&' : '?';
+      return `${stripped}${sep}_vr=${reloadNonce}`;
     }
-    return clean;
+    return stripped;
   }
   if (!/^https:\/\//i.test(clean)) return clean;
   const nonceSuffix = reloadNonce > 0 ? `&_vr=${reloadNonce}` : '';
   return `/api/artwork/proxy?url=${encodeURIComponent(clean)}${nonceSuffix}`;
+}
+
+const LOADED_URL_MAX_ENTRIES = 800;
+const loadedArtworkUrls = new Set<string>();
+const preloadingArtworkUrls = new Set<string>();
+
+export function markArtworkUrlLoaded(rawUrl?: string): void {
+  const key = rawUrl?.trim();
+  if (!key) return;
+  if (loadedArtworkUrls.has(key)) {
+    loadedArtworkUrls.delete(key);
+  } else if (loadedArtworkUrls.size >= LOADED_URL_MAX_ENTRIES) {
+    const oldest = loadedArtworkUrls.values().next().value;
+    if (oldest) loadedArtworkUrls.delete(oldest);
+  }
+  loadedArtworkUrls.add(key);
+}
+
+export function isArtworkUrlLoaded(rawUrl?: string): boolean {
+  const key = rawUrl?.trim();
+  if (!key) return false;
+  return loadedArtworkUrls.has(key);
+}
+
+export function clearArtworkLoadedCache(): void {
+  loadedArtworkUrls.clear();
+}
+
+/**
+ * Warms the browser HTTP/SW cache and shared loaded-URL registry for upcoming covers
+ * (like the next queue items) without blocking the UI thread or wasting mobile data.
+ */
+export function preloadArtworkUrls(urls: Array<string | undefined>, targetPx = 500): void {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  if (conn?.saveData) return;
+
+  for (const raw of urls) {
+    const chain = buildArtworkCandidateChain(raw, targetPx, undefined, 0);
+    const primary = chain[0];
+    if (!primary || loadedArtworkUrls.has(primary) || preloadingArtworkUrls.has(primary)) continue;
+    preloadingArtworkUrls.add(primary);
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.decoding = 'async';
+    img.onload = () => {
+      preloadingArtworkUrls.delete(primary);
+      if (!isYouTubePlaceholderImage(primary, img.naturalWidth, img.naturalHeight)) {
+        markArtworkUrlLoaded(primary);
+      }
+    };
+    img.onerror = () => {
+      preloadingArtworkUrls.delete(primary);
+    };
+    img.src = primary;
+  }
 }
 
 export function isCorsProneArtworkHost(rawUrl?: string): boolean {
@@ -118,9 +183,11 @@ export function isCorsProneArtworkHost(rawUrl?: string): boolean {
 
 /**
  * Builds an ordered list of image URLs to try for a single cover slot:
- * 1. Upgraded HD URL + raw URL (with proxy first when host blocks direct hotlinking/CORS)
- * 2. Google CDN / YouTube thumbnail resolution variants (preferring crisp hqdefault over blurry mqdefault)
- * 3. Same-origin `/api/artwork/proxy` fallback for HTTPS URLs
+ * 1. Canonical bucketed HD URL (250 / 500 / 1000) + raw URL
+ * 2. Fast YouTube resolution ordering: hqdefault.jpg (guaranteed 100% present) first
+ *    unless the incoming URL itself requested maxresdefault.jpg
+ * 3. Same-origin `/api/artwork/proxy` first ONLY for CORS-prone hosts; reliable direct
+ *    CDNs stay direct-first even on retries so static/Cloudflare Pages hosts stay instant
  * 4. Optional secondary fallback URL + its proxied fallback
  *
  * Skips URLs recently recorded as broken/placeholders (unless `reloadNonce > 0`
@@ -128,7 +195,7 @@ export function isCorsProneArtworkHost(rawUrl?: string): boolean {
  */
 export function buildArtworkCandidateChain(
   rawUrl: string | undefined,
-  targetPx = 544,
+  targetPx = 500,
   fallbackImageUrl?: string,
   reloadNonce = 0
 ): string[] {
@@ -147,7 +214,7 @@ export function buildArtworkCandidateChain(
       return;
     }
     const proxied = buildArtworkProxyUrl(clean, reloadNonce);
-    if (preferProxy || reloadNonce > 0) {
+    if (preferProxy) {
       push(proxied);
       push(clean);
     } else {
@@ -160,20 +227,22 @@ export function buildArtworkCandidateChain(
     const raw = rawUrl.trim();
     const preferProxy = isCorsProneArtworkHost(raw);
     const ytMatch = raw.match(
-      /^(https:\/\/i\.ytimg\.com\/vi\/[^/]+)\/(?:maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg/i
+      /^(https:\/\/i\.ytimg\.com\/vi\/[^/]+)\/(maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg/i
     );
 
     if (ytMatch) {
-      // Check known-bad placeholders (e.g. 120x90 maxresdefault.jpg) and fall back
-      // to guaranteed crisp hqdefault.jpg (480x360) before mqdefault.jpg (320x180).
+      const requestedQuality = ytMatch[2].toLowerCase();
       const maxResUrl = `${ytMatch[1]}/maxresdefault.jpg`;
       const hqUrl = `${ytMatch[1]}/hqdefault.jpg`;
       const mqUrl = `${ytMatch[1]}/mqdefault.jpg`;
-      const variants = isArtworkUrlKnownBad(maxResUrl)
-        ? [hqUrl, mqUrl, raw]
-        : [maxResUrl, hqUrl, mqUrl, raw];
+      // Avoid wasted 404 / 120x90 placeholder round-trips: use guaranteed hqdefault first
+      // unless the caller explicitly passed a maxresdefault URL (and it isn't known bad).
+      const preferMaxRes = requestedQuality === 'maxresdefault' && !isArtworkUrlKnownBad(maxResUrl);
+      const variants = preferMaxRes
+        ? [maxResUrl, hqUrl, mqUrl, raw]
+        : [hqUrl, maxResUrl, mqUrl, raw];
       for (const v of variants) {
-        addWithProxyFallback(v, reloadNonce > 0);
+        addWithProxyFallback(v, false);
       }
     } else {
       const upgraded = upgradeArtworkUrl(raw, targetPx);
@@ -184,10 +253,12 @@ export function buildArtworkCandidateChain(
 
       if (upgraded && /^https:\/\/(?:yt3|lh3)\.googleusercontent\.com\//i.test(upgraded)) {
         if (/=w\d+-h\d+/i.test(upgraded)) {
-          const smaller = upgraded.replace(/=w\d+-h\d+([^&]*)$/i, '=w240-h240$1');
+          const smaller = upgraded.replace(/=w\d+-h\d+([^&]*)$/i, '=w250-h250$1');
+          push(smaller);
           push(buildArtworkProxyUrl(smaller, reloadNonce));
         } else if (/=s\d+/i.test(upgraded)) {
-          const smaller = upgraded.replace(/=s\d+([^&]*)$/i, '=s240$1');
+          const smaller = upgraded.replace(/=s\d+([^&]*)$/i, '=s250$1');
+          push(smaller);
           push(buildArtworkProxyUrl(smaller, reloadNonce));
         }
       }
@@ -196,7 +267,7 @@ export function buildArtworkCandidateChain(
 
   if (fallbackImageUrl && fallbackImageUrl.trim()) {
     const fb = fallbackImageUrl.trim();
-    addWithProxyFallback(fb, isCorsProneArtworkHost(fb) || reloadNonce > 0);
+    addWithProxyFallback(fb, isCorsProneArtworkHost(fb));
   }
 
   // Filter out URLs known to be broken/120x90 placeholders unless retrying or none remain

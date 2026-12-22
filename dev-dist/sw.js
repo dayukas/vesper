@@ -67,7 +67,7 @@ if (!self.define) {
     });
   };
 }
-define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
+define(['./workbox-b1bafff1'], (function (workbox) { 'use strict';
 
   self.skipWaiting();
   workbox.clientsClaim();
@@ -81,7 +81,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "3ca0b8505b4bec776b69afdba2768812"
   }, {
     "url": "index.html",
-    "revision": "0.0v2c3kgigkg"
+    "revision": "0.ktkb7drkbe"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
@@ -104,6 +104,28 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
       maxAgeSeconds: 31536000
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
+    })]
+  }), 'GET');
+  workbox.registerRoute(/^https:\/\/(?:cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net|is\d+-ssl\.mzstatic\.com|i\.ytimg\.com|yt3\.googleusercontent\.com|lh3\.googleusercontent\.com|i\.scdn\.co|mosaic\.scdn\.co|coverartarchive\.org)\/.*/i, new workbox.CacheFirst({
+    "cacheName": "vesper-artwork-cdn-v1",
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 600,
+      maxAgeSeconds: 1209600,
+      purgeOnQuotaError: true
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
+  workbox.registerRoute(({
+    url
+  }) => url.pathname === "/api/artwork/proxy" && !url.searchParams.has("_vr"), new workbox.StaleWhileRevalidate({
+    "cacheName": "vesper-artwork-proxy-v1",
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 400,
+      maxAgeSeconds: 604800,
+      purgeOnQuotaError: true
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [200]
     })]
   }), 'GET');
 

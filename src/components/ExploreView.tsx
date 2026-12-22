@@ -26,7 +26,6 @@ import {
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
-import { SourceTag } from './SourceTag';
 import { TrackTable } from './TrackTable';
 
 type ExploreTab = 'for-you' | 'charts' | 'moods';
@@ -855,10 +854,6 @@ export const ExploreView = memo(function ExploreView({
                         <div className="pointer-events-auto relative z-20 truncate text-[12px] text-[#858590]">
                           <ArtistLinks artist={track.artist} onOpenArtist={openArtist} />
                         </div>
-                      </div>
-
-                      <div className="pointer-events-none relative z-10 hidden items-center opacity-0 transition-opacity group-hover:opacity-100 lg:flex">
-                        <SourceTag source={track.source} playable={track.playable} className="mr-2 text-[11px]" />
                       </div>
 
                       <div className="relative z-20 flex shrink-0 items-center gap-0.5">

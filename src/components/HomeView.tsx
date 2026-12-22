@@ -50,6 +50,7 @@ import {
 } from './DiscoveryShelves';
 import { RecentPlaylistsGrid } from './RecentPlaylistsGrid';
 import { ResilientCoverImg } from './ResilientCoverImg';
+import { VESPER_RELOAD_COVERS_EVENT } from '../utils/artworkCandidates';
 import {
   buildHomeRecentShortcuts,
   type RecentCollectionEntry,
@@ -170,12 +171,34 @@ export const HomeView = memo(function HomeView({
   const [heroPaused, setHeroPaused] = useState(false);
   const [loadingLocalMixId, setLoadingLocalMixId] = useState<string | null>(null);
   const [curatedCacheVersion, setCuratedCacheVersion] = useState(0);
+  const [portraitReloadNonce, setPortraitReloadNonce] = useState(0);
   const artistImagesRef = useRef<Record<string, string>>(artistImages);
   artistImagesRef.current = artistImages;
   const failedArtistImagesRef = useRef<Record<string, boolean>>(failedArtistImages);
   failedArtistImagesRef.current = failedArtistImages;
+  const tracksRef = useRef<Track[]>(tracks);
+  tracksRef.current = tracks;
   const relatedAttemptedRef = useRef<Set<string>>(new Set());
   const portraitAttemptedRef = useRef<Set<string>>(new Set());
+  const portraitAbortRef = useRef<AbortController | null>(null);
+  if (!portraitAbortRef.current) {
+    portraitAbortRef.current = new AbortController();
+  }
+
+  useEffect(() => {
+    const handleReloadCovers = () => {
+      portraitAbortRef.current?.abort();
+      portraitAbortRef.current = new AbortController();
+      portraitAttemptedRef.current.clear();
+      setFailedArtistImages({});
+      setPortraitReloadNonce((n) => n + 1);
+    };
+    window.addEventListener(VESPER_RELOAD_COVERS_EVENT, handleReloadCovers);
+    return () => {
+      window.removeEventListener(VESPER_RELOAD_COVERS_EVENT, handleReloadCovers);
+      portraitAbortRef.current?.abort();
+    };
+  }, []);
 
   const showcasePlaylists = useMemo(
     () => getUserShowcasePlaylists(playlists),
@@ -224,8 +247,8 @@ export const HomeView = memo(function HomeView({
   }, [tasteProfile, blockedArtistKeys]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const activePortraits = new Set<string>();
+    const signal = portraitAbortRef.current?.signal;
+    if (!signal || signal.aborted) return;
     personalizedArtists.forEach((name) => {
       if (
         artistImagesRef.current[name] ||
@@ -235,34 +258,31 @@ export const HomeView = memo(function HomeView({
         return;
       }
       portraitAttemptedRef.current.add(name);
-      activePortraits.add(name);
       const norm = normalizeText(name);
       // 1. Official Deezer artist portrait (highest hit rate for real global artists)
       fetchArtistPortrait(name)
         .then((deezerUrl) => {
-          if (controller.signal.aborted) {
+          if (signal.aborted) {
             portraitAttemptedRef.current.delete(name);
             return;
           }
           if (deezerUrl) {
-            activePortraits.delete(name);
             setArtistImages((prev) => (prev[name] === deezerUrl ? prev : { ...prev, [name]: deezerUrl }));
             return;
           }
           // 2. Fallback to TheAudioDB
-          return theAudioDbService.fetchArtistProfile(name, controller.signal).then(({ artist }) => {
-            if (controller.signal.aborted) {
+          return theAudioDbService.fetchArtistProfile(name, signal).then(({ artist }) => {
+            if (signal.aborted) {
               portraitAttemptedRef.current.delete(name);
               return;
             }
-            activePortraits.delete(name);
             const url = artist?.thumbUrl || artist?.fanartUrl;
             if (url) {
               setArtistImages((prev) => (prev[name] === url ? prev : { ...prev, [name]: url }));
               return;
             }
             // 3. Fallback to official square cover from one of the artist's own tracks
-            const trackMatch = tracks.find(
+            const trackMatch = tracksRef.current.find(
               (t) =>
                 t.artwork?.imageUrl &&
                 !isVideoThumbnailUrl(t.artwork.imageUrl) &&
@@ -279,15 +299,10 @@ export const HomeView = memo(function HomeView({
           });
         })
         .catch(() => {
-          activePortraits.delete(name);
           portraitAttemptedRef.current.delete(name);
         });
     });
-    return () => {
-      controller.abort();
-      activePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
-    };
-  }, [personalizedArtists, tracks]);
+  }, [personalizedArtists, portraitReloadNonce]);
 
   const trackFallbackArtMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -583,8 +598,8 @@ export const HomeView = memo(function HomeView({
   // Prefetch artist portraits for all curated shelf cards (Made For, Recommended Stations, Top Mixes)
   useEffect(() => {
     if (effectiveOffline) return;
-    const controller = new AbortController();
-    const activePortraits = new Set<string>();
+    const signal = portraitAbortRef.current?.signal;
+    if (!signal || signal.aborted) return;
     const names = new Set<string>();
     const allCards = [
       ...curatedShelves.madeFor,
@@ -606,24 +621,21 @@ export const HomeView = memo(function HomeView({
         return;
       }
       portraitAttemptedRef.current.add(artistName);
-      activePortraits.add(artistName);
       fetchArtistPortrait(artistName)
         .then((url) => {
-          if (controller.signal.aborted) {
+          if (signal.aborted) {
             portraitAttemptedRef.current.delete(artistName);
             return;
           }
           if (url) {
-            activePortraits.delete(artistName);
             setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: url }));
             return;
           }
-          return theAudioDbService.fetchArtistProfile(artistName, controller.signal).then(({ artist }) => {
-            if (controller.signal.aborted) {
+          return theAudioDbService.fetchArtistProfile(artistName, signal).then(({ artist }) => {
+            if (signal.aborted) {
               portraitAttemptedRef.current.delete(artistName);
               return;
             }
-            activePortraits.delete(artistName);
             const adbUrl = artist?.thumbUrl || artist?.fanartUrl;
             if (adbUrl) {
               setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: adbUrl }));
@@ -631,16 +643,10 @@ export const HomeView = memo(function HomeView({
           });
         })
         .catch(() => {
-          activePortraits.delete(artistName);
           portraitAttemptedRef.current.delete(artistName);
         });
     });
-
-    return () => {
-      controller.abort();
-      activePortraits.forEach((n) => portraitAttemptedRef.current.delete(n));
-    };
-  }, [curatedShelves, effectiveOffline]);
+  }, [curatedShelves, effectiveOffline, portraitReloadNonce]);
 
   const handleOpenCuratedCard = useCallback(
     (mix: CuratedMixCard) => {
@@ -736,12 +742,12 @@ export const HomeView = memo(function HomeView({
   );
   const handleArtistImageError = useCallback((name: string, failedUrl?: string) => {
     setFailedArtistImages((prev) => {
-      if (prev[name] && (!failedUrl || prev[failedUrl])) return prev;
-      return {
-        ...prev,
-        [name]: true,
-        ...(failedUrl ? { [failedUrl]: true } : {}),
-      };
+      if (failedUrl) {
+        if (prev[failedUrl]) return prev;
+        return { ...prev, [failedUrl]: true };
+      }
+      if (prev[name]) return prev;
+      return { ...prev, [name]: true };
     });
   }, []);
 
@@ -1353,12 +1359,41 @@ export const HomeView = memo(function HomeView({
         onClear={onClearRecentCollections}
       />
 
-      {/* 3. Curated Discovery Shelves (Made For, Recommended Stations, Your top mixes) */}
+      {/* 3. Curated Discovery Shelves (Made For -> Your top mixes -> Recommended Stations -> More like ...) */}
       <MadeForShelf
         id="heading-made-for"
         eyebrow="Made For"
         title={userName || 'You'}
         mixes={curatedShelves.madeFor}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
+        loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
+        getArtistImage={getArtistImageForShelf}
+        onArtistImageError={handleArtistImageError}
+        onOpenMix={handleOpenCuratedCard}
+        onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
+        onOpenArtist={openArtist}
+      />
+
+      <TopMixesShelf
+        id="heading-top-mixes"
+        title="Your top mixes"
+        mixes={curatedShelves.topMixes}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
+        loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
+        getArtistImage={getArtistImageForShelf}
+        onArtistImageError={handleArtistImageError}
+        onOpenMix={handleOpenCuratedCard}
+        onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
+        onOpenArtist={openArtist}
+      />
+
+      <RecommendedStationsShelf
+        id="heading-recommended-stations"
+        eyebrow="Non-stop music based on your favorite songs and artists."
+        title="Recommended Stations"
+        mixes={curatedShelves.stations}
         currentTrackId={currentTrackId}
         isPlaying={isPlaying}
         loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
@@ -1388,35 +1423,6 @@ export const HomeView = memo(function HomeView({
           onOpenArtist={openArtist}
         />
       ))}
-
-      <RecommendedStationsShelf
-        id="heading-recommended-stations"
-        eyebrow="Non-stop music based on your favorite songs and artists."
-        title="Recommended Stations"
-        mixes={curatedShelves.stations}
-        currentTrackId={currentTrackId}
-        isPlaying={isPlaying}
-        loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
-        getArtistImage={getArtistImageForShelf}
-        onArtistImageError={handleArtistImageError}
-        onOpenMix={handleOpenCuratedCard}
-        onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
-        onOpenArtist={openArtist}
-      />
-
-      <TopMixesShelf
-        id="heading-top-mixes"
-        title="Your top mixes"
-        mixes={curatedShelves.topMixes}
-        currentTrackId={currentTrackId}
-        isPlaying={isPlaying}
-        loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
-        getArtistImage={getArtistImageForShelf}
-        onArtistImageError={handleArtistImageError}
-        onOpenMix={handleOpenCuratedCard}
-        onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
-        onOpenArtist={openArtist}
-      />
 
       {/* 5. Trending Now (Clean 2-column compact numbered rows to break card-grid fatigue) */}
       {trendingTracks.length > 0 && (

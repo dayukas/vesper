@@ -1,6 +1,6 @@
 import type { AlbumSummary, AlbumTrackItem, ArtworkVariant, Track } from '../types/music';
 import { normalizeText } from '../utils/formatters';
-import { matchesArtistName } from '../utils/artistMatch';
+import { matchesArtistName, scoreArtistCatalogOverlap } from '../utils/artistMatch';
 import { deezerService } from './deezerService';
 
 const ITUNES_BASE = 'https://itunes.apple.com';
@@ -64,7 +64,7 @@ function deterministicMotif(seed: string): ArtworkVariant['motif'] {
 
 function upgradeArtworkUrl(url?: string): string | undefined {
   if (!url) return undefined;
-  return url.replace(/\/\d+x\d+bb\./, '/600x600bb.');
+  return url.replace(/\/\d+x\d+bb\./, '/500x500bb.');
 }
 
 interface ItunesSongRaw {
@@ -93,11 +93,19 @@ interface ItunesAlbumRaw {
 }
 
 function mapItunesSong(raw: ItunesSongRaw): Track {
+  const isoDate =
+    raw.releaseDate && /^\d{4}-\d{2}-\d{2}/.test(raw.releaseDate)
+      ? raw.releaseDate.slice(0, 10)
+      : undefined;
   const yearMatch = raw.releaseDate?.match(/\d{4}/);
   const title = raw.trackName?.trim() || 'Untitled';
   const artist = raw.artistName?.trim() || 'Unknown Artist';
   const cover = upgradeArtworkUrl(raw.artworkUrl100 || raw.artworkUrl60);
   const now = new Date().toISOString().slice(0, 10);
+  const fullDurSec =
+    typeof raw.trackTimeMillis === 'number' && raw.trackTimeMillis > 0
+      ? Math.round(raw.trackTimeMillis / 1000)
+      : undefined;
 
   return {
     id: `itv-${raw.trackId}`,
@@ -106,6 +114,7 @@ function mapItunesSong(raw: ItunesSongRaw): Track {
     album: raw.collectionName?.trim() || 'Single',
     // Official iTunes previews are ~30 seconds; matching duration keeps progress bar & seek accurate.
     durationSec: 30,
+    fullDurationSec: fullDurSec,
     source: 'preview',
     playable: Boolean(raw.previewUrl),
     isPreview: true,
@@ -113,13 +122,14 @@ function mapItunesSong(raw: ItunesSongRaw): Track {
     formatLabel: 'Preview · 30s',
     genre: raw.primaryGenreName || 'Pop',
     year: yearMatch ? Number(yearMatch[0]) : undefined,
+    releaseDate: isoDate,
     energy: 0.62,
     plays: 0,
     addedAt: now,
     synthRootHz: 146.83,
-    subtitle: raw.trackTimeMillis
-      ? `Official 30s preview (full length ${Math.floor(raw.trackTimeMillis / 60000)}:${String(
-          Math.floor((raw.trackTimeMillis % 60000) / 1000)
+    subtitle: fullDurSec
+      ? `Official 30s preview (full length ${Math.floor(fullDurSec / 60)}:${String(
+          fullDurSec % 60
         ).padStart(2, '0')})`
       : 'Official 30s preview',
     artwork: {
@@ -132,6 +142,10 @@ function mapItunesSong(raw: ItunesSongRaw): Track {
 }
 
 function mapItunesAlbum(raw: ItunesAlbumRaw): AlbumSummary {
+  const isoDate =
+    raw.releaseDate && /^\d{4}-\d{2}-\d{2}/.test(raw.releaseDate)
+      ? raw.releaseDate.slice(0, 10)
+      : undefined;
   const yearMatch = raw.releaseDate?.match(/\d{4}/);
   const title = raw.collectionName?.trim() || 'Untitled Album';
   const artist = raw.artistName?.trim() || 'Unknown Artist';
@@ -142,6 +156,7 @@ function mapItunesAlbum(raw: ItunesAlbumRaw): AlbumSummary {
     title,
     artist,
     year: yearMatch ? Number(yearMatch[0]) : undefined,
+    releaseDate: isoDate,
     coverUrl: cover,
     palette: ['#140a10', '#3a1624', '#f06078'],
     motif: deterministicMotif(String(raw.collectionId)),
@@ -159,7 +174,8 @@ export interface CatalogSearchService {
   searchAlbums(query: string, limit?: number, signal?: AbortSignal): Promise<{ albums: AlbumSummary[]; online: boolean }>;
   fetchArtistCatalog(
     artistName: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: { seedTitles?: string[] }
   ): Promise<{ tracks: Track[]; albums: AlbumSummary[]; online: boolean }>;
   fetchItunesAlbumTracks(
     collectionId: string,
@@ -319,27 +335,142 @@ export function createCatalogSearchService(): CatalogSearchService {
       }
     },
 
-    async fetchArtistCatalog(artistName: string, signal?: AbortSignal) {
+    async fetchArtistCatalog(
+      artistName: string,
+      signal?: AbortSignal,
+      options?: { seedTitles?: string[] }
+    ) {
       const clean = artistName.trim();
       if (!clean) return { tracks: [], albums: [], online: true };
 
-      const cacheKey = `artist_v2:${normalizeText(clean)}`;
+      const seedTitles = (options?.seedTitles ?? []).filter(Boolean);
+      const cacheKey = `artist_v3:${normalizeText(clean)}`;
       const cached = readCache<{ tracks: Track[]; albums: AlbumSummary[] }>(cacheKey);
-      if (cached) return { ...cached, online: true };
-
-      const [tracksRes, albumsRes] = await Promise.all([
-        this.searchTracks(clean, 15, signal),
-        this.searchAlbums(clean, 10, signal),
-      ]);
-
-      const finalTracks = tracksRes.tracks.filter((t) => matchesArtistName(t.artist, clean));
-      const finalAlbums = albumsRes.albums.filter((a) => matchesArtistName(a.artist, clean));
-
-      const online = tracksRes.online || albumsRes.online;
-      if (online && (finalTracks.length > 0 || finalAlbums.length > 0)) {
-        writeCache(cacheKey, { tracks: finalTracks, albums: finalAlbums });
+      if (
+        cached &&
+        cached.tracks.length >= 15 &&
+        (seedTitles.length === 0 ||
+          scoreArtistCatalogOverlap(cached.tracks, seedTitles) > 0 ||
+          cached.tracks.length >= 40)
+      ) {
+        return { ...cached, online: true };
       }
-      return { tracks: finalTracks, albums: finalAlbums, online };
+
+      // 1. Resolve real iTunes musicArtist IDs (disambiguates homonyms cleanly)
+      let artistTracks: Track[] = [];
+      let artistAlbums: AlbumSummary[] = [];
+      let online = false;
+
+      try {
+        const params = new URLSearchParams({
+          term: clean,
+          entity: 'musicArtist',
+          limit: '10',
+        });
+        const res = await fetch(`${ITUNES_BASE}/search?${params.toString()}`, {
+          signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (res.ok) {
+          online = true;
+          const json = (await res.json()) as {
+            results?: Array<{ artistId?: number; artistName?: string }>;
+          };
+          const normTarget = normalizeText(clean);
+          const exactCandidates = (json.results ?? [])
+            .filter(
+              (a) =>
+                a?.artistId &&
+                a?.artistName &&
+                normalizeText(a.artistName) === normTarget
+            )
+            .slice(0, 4);
+
+          if (exactCandidates.length > 0) {
+            // Fetch songs (up to 200 each) for top exact-name candidates in parallel so homonyms
+            // like Moroccan rapper "Stormy" always beat unrelated artists sharing the same name.
+            const candidateResults = await Promise.all(
+              exactCandidates.map(async (cand) => {
+                try {
+                  const songRes = await fetch(
+                    `${ITUNES_BASE}/lookup?id=${encodeURIComponent(String(cand.artistId))}&entity=song&limit=200`,
+                    { signal, headers: { Accept: 'application/json' } }
+                  );
+                  if (!songRes.ok) return { artistId: cand.artistId!, tracks: [] as Track[] };
+                  const songJson = (await songRes.json()) as {
+                    results?: Array<ItunesSongRaw & { wrapperType?: string }>;
+                  };
+                  const tracks = (songJson.results ?? [])
+                    .filter((r) => r?.wrapperType === 'track' && r.trackId && r.trackName && r.previewUrl)
+                    .map(mapItunesSong)
+                    .filter((t) => matchesArtistName(t.artist, clean));
+                  return { artistId: cand.artistId!, tracks };
+                } catch {
+                  return { artistId: cand.artistId!, tracks: [] as Track[] };
+                }
+              })
+            );
+
+            // Pick best candidate: highest seed-title overlap first, then largest catalog, then newest release
+            let best = candidateResults[0];
+            let bestScore = -1;
+            for (const cand of candidateResults) {
+              const overlap = scoreArtistCatalogOverlap(cand.tracks, seedTitles);
+              const newestDate = cand.tracks.reduce(
+                (max, t) => (t.releaseDate && t.releaseDate > max ? t.releaseDate : max),
+                ''
+              );
+              const recencyBonus = newestDate.startsWith('202') ? 5 : 0;
+              const totalScore = overlap * 100 + cand.tracks.length + recencyBonus;
+              if (totalScore > bestScore) {
+                bestScore = totalScore;
+                best = cand;
+              }
+            }
+
+            if (best && best.tracks.length > 0) {
+              artistTracks = best.tracks;
+              try {
+                const albRes = await fetch(
+                  `${ITUNES_BASE}/lookup?id=${encodeURIComponent(String(best.artistId))}&entity=album&limit=100`,
+                  { signal, headers: { Accept: 'application/json' } }
+                );
+                if (albRes.ok) {
+                  const albJson = (await albRes.json()) as {
+                    results?: Array<ItunesAlbumRaw & { wrapperType?: string }>;
+                  };
+                  artistAlbums = (albJson.results ?? [])
+                    .filter((r) => r?.wrapperType === 'collection' && r.collectionId && r.collectionName)
+                    .map(mapItunesAlbum)
+                    .filter((a) => matchesArtistName(a.artist, clean));
+                }
+              } catch {
+                // Keep songs even if album lookup fails
+              }
+            }
+          }
+        }
+      } catch {
+        // Fall through to generic search fallback below
+      }
+
+      // 2. Fallback to broad keyword search if musicArtist lookup yielded too little
+      if (artistTracks.length < 5) {
+        const [tracksRes, albumsRes] = await Promise.all([
+          this.searchTracks(clean, 50, signal),
+          this.searchAlbums(clean, 25, signal),
+        ]);
+        online = online || tracksRes.online || albumsRes.online;
+        const extraTracks = tracksRes.tracks.filter((t) => matchesArtistName(t.artist, clean));
+        const extraAlbums = albumsRes.albums.filter((a) => matchesArtistName(a.artist, clean));
+        if (extraTracks.length > artistTracks.length) artistTracks = extraTracks;
+        if (extraAlbums.length > artistAlbums.length) artistAlbums = extraAlbums;
+      }
+
+      if (online && (artistTracks.length > 0 || artistAlbums.length > 0)) {
+        writeCache(cacheKey, { tracks: artistTracks, albums: artistAlbums });
+      }
+      return { tracks: artistTracks, albums: artistAlbums, online };
     },
 
     async fetchItunesAlbumTracks(collectionId: string, signal?: AbortSignal) {

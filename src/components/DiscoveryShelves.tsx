@@ -477,24 +477,31 @@ export function MadeForShelf({
                       <VesperGlyph color="#FCFCFC" size={12} />
                     </span>
 
-                    {/* Editorial Daily Mix lockup (zero sticker box clutter) */}
-                    <div className="pointer-events-none absolute inset-x-3.5 bottom-3 flex items-end justify-between gap-2">
-                      <div className="min-w-0">
-                        <span className="block text-[9.5px] font-semibold tracking-[0.14em] text-white/80 uppercase">
-                          Daily Mix
-                        </span>
-                      </div>
-                      <span className="font-display text-[28px] leading-[0.9] font-extrabold tracking-[-0.04em] text-[#FCFCFC] tabular-nums drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)]">
-                        {mix.shortNumber}
-                      </span>
-                    </div>
-                    <span
-                      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2.5px]"
-                      style={{
-                        background: `linear-gradient(90deg, ${mix.accentColor} 0%, transparent 90%)`,
-                      }}
-                      aria-hidden="true"
-                    />
+                    {/* Bold Daily Mix bottom strip + high-contrast numeric tile */}
+                    {(() => {
+                      const hex = mix.accentColor.replace('#', '');
+                      const r = parseInt(hex.slice(0, 2), 16) || 0;
+                      const g = parseInt(hex.slice(2, 4), 16) || 0;
+                      const b = parseInt(hex.slice(4, 6), 16) || 0;
+                      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+                      const badgeInk = lum < 0.52 ? '#FCFCFC' : '#09090d';
+                      return (
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-stretch justify-between">
+                          <span
+                            className="mb-2.5 ml-2.5 inline-flex items-center px-1.5 py-0.5 font-display text-[11px] leading-none font-extrabold tracking-[-0.01em] shadow-sm"
+                            style={{ backgroundColor: mix.accentColor, color: badgeInk }}
+                          >
+                            Daily Mix
+                          </span>
+                          <span
+                            className="flex min-w-[38px] items-center justify-center px-2 py-1 font-display text-[20px] leading-none font-black tracking-[-0.04em] tabular-nums"
+                            style={{ backgroundColor: mix.accentColor, color: badgeInk }}
+                          >
+                            {mix.shortNumber}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -834,16 +841,23 @@ export function TopMixesShelf({
                   <VesperGlyph color="#FCFCFC" size={12} />
                 </span>
 
-                {/* Editorial Top Mix bottom vignette + thin accent bar */}
-                <div className="pointer-events-none absolute inset-x-3.5 bottom-3.5 flex flex-col items-start gap-1.5">
+                {/* High-contrast white label ribbon with colored edge bar */}
+                <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-col">
+                  <div className="flex items-stretch bg-[#FCFCFC]/95 shadow-[0_6px_18px_-6px_rgba(0,0,0,0.75)]">
+                    <span
+                      className="w-1.5 shrink-0"
+                      style={{ backgroundColor: mix.accentColor }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate px-2.5 py-1.5 font-display text-[13.5px] leading-tight font-extrabold tracking-[-0.02em] text-[#09090d]">
+                      {mix.title}
+                    </span>
+                  </div>
                   <span
-                    className="h-[2.5px] w-6 rounded-full"
+                    className="h-[3px] w-full"
                     style={{ backgroundColor: mix.accentColor }}
                     aria-hidden="true"
                   />
-                  <span className="max-w-full truncate font-display text-[17px] leading-tight font-extrabold tracking-[-0.025em] text-[#FCFCFC] drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)]">
-                    {mix.title}
-                  </span>
                 </div>
 
                 <FloatingPlayButton

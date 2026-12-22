@@ -373,6 +373,8 @@ export function dedupeAndRankArtistTracks(tracks: Track[], targetArtist: string)
         isrc: track.isrc || existing.isrc,
         fullDurationSec: track.fullDurationSec || existing.fullDurationSec,
         plays: Math.max(track.plays || 0, existing.plays || 0),
+        year: track.year ?? existing.year,
+        releaseDate: track.releaseDate || existing.releaseDate,
         album:
           track.album && !/^youtube music$/i.test(track.album)
             ? track.album
@@ -385,6 +387,8 @@ export function dedupeAndRankArtistTracks(tracks: Track[], targetArtist: string)
         isrc: existing.isrc || track.isrc,
         fullDurationSec: existing.fullDurationSec || track.fullDurationSec,
         plays: Math.max(existing.plays || 0, track.plays || 0),
+        year: existing.year ?? track.year,
+        releaseDate: existing.releaseDate || track.releaseDate,
         album:
           existing.album && !/^youtube music$/i.test(existing.album)
             ? existing.album
@@ -434,9 +438,99 @@ export function filterAndDedupeArtistAlbums(
         ...alb,
         coverUrl: alb.coverUrl || existing.coverUrl,
         year: alb.year || existing.year,
+        releaseDate: alb.releaseDate || existing.releaseDate,
         trackCount: Math.max(alb.trackCount ?? 0, existing.trackCount ?? 0) || undefined,
       });
     }
   }
-  return Array.from(byTitle.values()).sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+  return Array.from(byTitle.values()).sort((a, b) => {
+    const aDate = a.releaseDate || (a.year ? `${a.year}-01-01` : '');
+    const bDate = b.releaseDate || (b.year ? `${b.year}-01-01` : '');
+    if (aDate !== bDate) return bDate.localeCompare(aDate);
+    return (b.year ?? 0) - (a.year ?? 0);
+  });
 }
+
+export type ArtistTrackSortMode = 'popular' | 'recent' | 'oldest';
+
+/**
+ * Scores how strongly an artist's candidate discography overlaps known seed track/album titles
+ * (used to disambiguate homonyms such as Moroccan rapper "Stormy" vs unrelated artists named "Stormy").
+ */
+export function scoreArtistCatalogOverlap(
+  items: Array<{ title?: string; album?: string }>,
+  seedTitles: string[]
+): number {
+  if (!items.length || !seedTitles.length) return 0;
+  const seedKeys = new Set(
+    seedTitles
+      .map((s) => normalizeText(s))
+      .filter((k) => k.length >= 2)
+  );
+  if (seedKeys.size === 0) return 0;
+  let score = 0;
+  const matched = new Set<string>();
+  for (const item of items) {
+    const tk = item.title ? normalizeText(item.title) : '';
+    const ak = item.album ? normalizeText(item.album) : '';
+    if (tk && seedKeys.has(tk) && !matched.has(`t:${tk}`)) {
+      matched.add(`t:${tk}`);
+      score += 10;
+    }
+    if (ak && seedKeys.has(ak) && !matched.has(`a:${ak}`)) {
+      matched.add(`a:${ak}`);
+      score += 6;
+    }
+  }
+  return score;
+}
+
+/**
+ * Sorts an artist's tracks for display:
+ * - 'popular': preserves the ranked popularity order returned by dedupeAndRankArtistTracks
+ * - 'recent': newest releases first (by exact releaseDate YYYY-MM-DD, then year, then addedAt, then plays)
+ * - 'oldest': oldest releases first (dated tracks ascending, undated tracks after)
+ */
+export function sortArtistTracksByMode(
+  tracks: Track[],
+  mode: ArtistTrackSortMode
+): Track[] {
+  if (mode === 'popular') return tracks;
+
+  const getDateKey = (t: Track): string => {
+    if (t.releaseDate && /^\d{4}-\d{2}-\d{2}/.test(t.releaseDate)) {
+      return t.releaseDate.slice(0, 10);
+    }
+    if (typeof t.year === 'number' && t.year > 1900) {
+      return `${String(t.year).padStart(4, '0')}-01-01`;
+    }
+    return '';
+  };
+
+  const copy = [...tracks];
+  copy.sort((a, b) => {
+    const aDate = getDateKey(a);
+    const bDate = getDateKey(b);
+
+    if (mode === 'recent') {
+      if (aDate && bDate && aDate !== bDate) return bDate.localeCompare(aDate);
+      if (aDate && !bDate) return -1;
+      if (!aDate && bDate) return 1;
+      if (a.addedAt && b.addedAt && a.addedAt !== b.addedAt) {
+        return b.addedAt.localeCompare(a.addedAt);
+      }
+      return (b.plays || 0) - (a.plays || 0);
+    }
+
+    // 'oldest': dated tracks ascending, undated tracks after
+    if (aDate && bDate && aDate !== bDate) return aDate.localeCompare(bDate);
+    if (aDate && !bDate) return -1;
+    if (!aDate && bDate) return 1;
+    if (a.addedAt && b.addedAt && a.addedAt !== b.addedAt) {
+      return a.addedAt.localeCompare(b.addedAt);
+    }
+    return (b.plays || 0) - (a.plays || 0);
+  });
+  return copy;
+}
+

@@ -1,11 +1,11 @@
 import type { Track } from '../types/music';
 import { splitArtistCredits } from './artistMatch';
 import { normalizeText } from './formatters';
-import { getCoreTrackKey } from './officialArtwork';
+import { getCoreTrackKey, isJunkHomeTrack } from './officialArtwork';
 import { isArtistBlocked } from './playbackTools';
 
 const NOISE_VERSION_RE =
-  /\b(karaoke|8d\s*audio|nightcore|backing\s*track|tribute|piano\s*tutorial|guitar\s*lesson|drum\s*cover|reaction|lyrics?\s*tutorial)\b/i;
+  /\b(karaoke|8d\s*audio|nightcore|backing\s*track|tribute|piano\s*tutorial|guitar\s*lesson|drum\s*cover|reaction|lyrics?\s*tutorial|type\s+(?:[\w-]+\s+){0,3}beat)\b/i;
 
 const EDIT_VIBE_RE = /\b(slowed|reverb|sped\s*up|speed\s*up|nightcore|bass\s*boosted|phonk|lofi|lo-fi|acoustic|live|unplugged|instrumental|remix|extended|club\s*mix|dub\s*mix|radio\s*edit)\b/gi;
 
@@ -199,6 +199,40 @@ export function buildForwardQueueIds(
     headId,
     ...playableContext.filter((t) => t.id !== clickedTrackId && t.id !== headId).map((t) => t.id),
   ];
+}
+
+export const TARGET_QUEUE_UP_NEXT = 20;
+export const QUEUE_REFILL_THRESHOLD = 10;
+
+/**
+ * Computes how many continuation/recommended tracks to fetch so the upcoming queue
+ * stays stocked at `targetUpNext` (default 20):
+ * - Random/single playback immediately tops up to 20 upcoming tracks.
+ * - Short/medium playlists keep all remaining playlist tracks FIRST, then immediately
+ *   append recommended continuation tracks right underneath to reach 20 upcoming.
+ * - Large playlists (20+ remaining) wait until winding down (<= threshold) to avoid
+ *   unnecessary requests, then refill back up to 20 in one batch.
+ */
+export function computeQueueTopUpCount(
+  queueLength: number,
+  currentIdx: number,
+  options?: {
+    targetUpNext?: number;
+    refillThreshold?: number;
+    hasContinuation?: boolean;
+  }
+): number {
+  const target = Math.max(1, options?.targetUpNext ?? TARGET_QUEUE_UP_NEXT);
+  const threshold = Math.max(0, options?.refillThreshold ?? QUEUE_REFILL_THRESHOLD);
+  const hasContinuation = Boolean(options?.hasContinuation);
+  const safeQueueLen = Math.max(0, queueLength);
+  const remainingAfter =
+    currentIdx >= 0 ? Math.max(0, safeQueueLen - 1 - currentIdx) : safeQueueLen;
+
+  if (remainingAfter >= target) return 0;
+  if (!hasContinuation) return target - remainingAfter;
+  if (remainingAfter <= threshold) return target - remainingAfter;
+  return 0;
 }
 
 /**
@@ -659,6 +693,7 @@ export function rerankWithMMRAndDiversity(
 
   for (const track of candidates) {
     if (!track || !track.playable || track.source === 'radio' || track.isLive) continue;
+    if (isJunkHomeTrack(track)) continue;
     if (excludedIds.has(track.id) || seenPoolIds.has(track.id)) continue;
     if (options.blockedArtistKeys && options.blockedArtistKeys.size > 0) {
       if (isArtistBlocked(track.artist, options.blockedArtistKeys)) continue;
