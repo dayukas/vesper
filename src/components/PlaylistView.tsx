@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   Download,
   HardDriveDownload,
+  ImagePlus,
+  ListMusic,
   Loader2,
   MoreHorizontal,
   Pencil,
@@ -17,7 +19,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { Playlist, Track } from '../types/music';
+import type { ArtworkVariant, Playlist, Track } from '../types/music';
 import { formatTotalDuration, normalizeText } from '../utils/formatters';
 import {
   formatBytes,
@@ -28,6 +30,7 @@ import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
 import { findDuplicateTrackIndices } from '../utils/playbackTools';
 import { formatLastSyncedLabel } from '../utils/playlistSync';
 import { Artwork } from './Artwork';
+import { PlaylistBuilderModal, type PlaylistPickerTab } from './PlaylistBuilderModal';
 import { ResilientCoverImg } from './ResilientCoverImg';
 import { TrackTable } from './TrackTable';
 
@@ -49,7 +52,16 @@ interface PlaylistViewProps {
   onLinkTrack: (track: Track) => void;
   onMoveTrack: (playlistId: string, index: number, direction: 'up' | 'down') => void;
   onReorderTrack?: (playlistId: string, fromIndex: number, toIndex: number) => void;
-  onUpdatePlaylist?: (playlistId: string, patch: { name: string; description: string }) => void;
+  onUpdatePlaylist?: (
+    playlistId: string,
+    patch: {
+      name: string;
+      description: string;
+      artwork?: ArtworkVariant;
+      useAutoCollage?: boolean;
+    }
+  ) => void;
+  onAddTracksToPlaylist?: (playlistId: string, incomingTracks: Track[]) => void;
   onRemoveTrack: (playlistId: string, trackId: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onExportCsv: (playlist: Playlist) => void;
@@ -96,6 +108,7 @@ export function PlaylistView({
   onMoveTrack,
   onReorderTrack,
   onUpdatePlaylist,
+  onAddTracksToPlaylist,
   onRemoveTrack,
   onDeletePlaylist,
   onExportCsv,
@@ -124,16 +137,16 @@ export function PlaylistView({
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
   const [trackFilterQuery, setTrackFilterQuery] = useState('');
-  const [isEditing, setIsEditing] = useState(false);
-  const [draftName, setDraftName] = useState(playlist.name);
-  const [draftDesc, setDraftDesc] = useState(playlist.description);
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [addTracksModalTab, setAddTracksModalTab] = useState<PlaylistPickerTab | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setFilterMode('all');
     setTrackFilterQuery('');
-    setIsEditing(false);
+    setEditModalOpen(false);
+    setAddTracksModalTab(null);
     setMoreMenuOpen(false);
   }, [playlist.id]);
 
@@ -156,21 +169,8 @@ export function PlaylistView({
   }, [moreMenuOpen]);
 
   const openEditor = () => {
-    setDraftName(playlist.name);
-    setDraftDesc(playlist.description);
-    setIsEditing(true);
+    setEditModalOpen(true);
     setMoreMenuOpen(false);
-  };
-
-  const handleSaveDetails = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = draftName.trim();
-    if (!cleanName) return;
-    onUpdatePlaylist?.(playlist.id, {
-      name: cleanName,
-      description: draftDesc.trim() || 'Playlist edited in Vesper.',
-    });
-    setIsEditing(false);
   };
 
   const trackById = useMemo(() => {
@@ -193,6 +193,7 @@ export function PlaylistView({
 
   const collageUrls = useMemo(() => {
     if (playlist.artwork.imageUrl) return [];
+    if (playlist.useAutoCollage === false) return [];
     const urls: string[] = [];
     const seen = new Set<string>();
     for (const t of orderedTracks) {
@@ -204,7 +205,7 @@ export function PlaylistView({
       }
     }
     return urls.length >= 2 ? urls : [];
-  }, [playlist.artwork.imageUrl, orderedTracks]);
+  }, [playlist.artwork.imageUrl, playlist.useAutoCollage, orderedTracks]);
 
   const playableTracks = useMemo(() => orderedTracks.filter((t) => t.playable), [orderedTracks]);
   const unmatchedTracks = useMemo(() => orderedTracks.filter((t) => !t.playable), [orderedTracks]);
@@ -257,41 +258,54 @@ export function PlaylistView({
           aria-hidden="true"
         />
         <div className="relative z-10 flex flex-wrap items-end gap-4 sm:gap-6">
-          {/* Cover Artwork or 2x2 Mosaic Collage */}
-          {collageUrls.length >= 2 ? (
-            <div className="grid h-[124px] w-[124px] shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-xl bg-[#121218] ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)] sm:h-[164px] sm:w-[164px]">
-              {[0, 1, 2, 3].map((slot) => {
-                const url = collageUrls[slot % collageUrls.length];
-                return (
-                  <ResilientCoverImg
-                    key={`collage-${slot}`}
-                    src={url}
-                    alt=""
-                    decorative
-                    priority
-                    targetPx={280}
-                    className="h-full w-full object-cover"
-                    fallback={
-                      <div
-                        className="h-full w-full bg-gradient-to-br from-[#231420] to-[#101016]"
-                        aria-hidden="true"
-                      />
-                    }
-                  />
-                );
-              })}
-            </div>
-          ) : (
-            <Artwork
-              artwork={playlist.artwork}
-              alt={playlist.name}
-              sizeClass="w-[124px] h-[124px] sm:w-[164px] sm:h-[164px] shrink-0"
-              roundedClass="rounded-xl"
-              priority
-              targetPx={544}
-              className="ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)]"
-            />
-          )}
+          {/* Cover Artwork or 2x2 Mosaic Collage (clickable to change cover when editable) */}
+          <div className="group relative shrink-0">
+            {collageUrls.length >= 2 ? (
+              <div className="grid h-[124px] w-[124px] shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-xl bg-[#121218] ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)] sm:h-[164px] sm:w-[164px]">
+                {[0, 1, 2, 3].map((slot) => {
+                  const url = collageUrls[slot % collageUrls.length];
+                  return (
+                    <ResilientCoverImg
+                      key={`collage-${slot}`}
+                      src={url}
+                      alt=""
+                      decorative
+                      priority
+                      targetPx={280}
+                      className="h-full w-full object-cover"
+                      fallback={
+                        <div
+                          className="h-full w-full bg-gradient-to-br from-[#231420] to-[#101016]"
+                          aria-hidden="true"
+                        />
+                      }
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              <Artwork
+                artwork={playlist.artwork}
+                alt={playlist.name}
+                sizeClass="w-[124px] h-[124px] sm:w-[164px] sm:h-[164px] shrink-0"
+                roundedClass="rounded-xl"
+                priority
+                targetPx={544}
+                className="ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)]"
+              />
+            )}
+            {!isEphemeralMix && onUpdatePlaylist && (
+              <button
+                type="button"
+                onClick={openEditor}
+                aria-label="Change playlist cover and details"
+                className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-xl bg-black/55 text-[#FCFCFC] opacity-0 backdrop-blur-[2px] transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+              >
+                <ImagePlus className="h-5 w-5" aria-hidden="true" />
+                <span className="text-[11.5px] font-semibold">Change cover</span>
+              </button>
+            )}
+          </div>
 
           <div className="min-w-0 flex-1 pb-0.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-[#B8B8C0]">
@@ -342,62 +356,21 @@ export function PlaylistView({
               )}
             </div>
 
-            {isEditing ? (
-              <form onSubmit={handleSaveDetails} className="mt-2 max-w-xl space-y-2.5">
-                <input
-                  type="text"
-                  autoFocus
-                  value={draftName}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  aria-label="Playlist name"
-                  placeholder="Playlist name"
-                  className="h-10 w-full rounded-xl border border-[#34343c] bg-[#16161b] px-3.5 font-display text-[18px] font-bold text-[#FCFCFC] focus:border-[#F06078] focus:outline-none"
-                />
-                <textarea
-                  rows={2}
-                  value={draftDesc}
-                  onChange={(e) => setDraftDesc(e.target.value)}
-                  aria-label="Playlist notes and description"
-                  placeholder="Add notes, mood, or session details..."
-                  className="w-full rounded-xl border border-[#28282C] bg-[#16161b] px-3.5 py-2 text-[16px] text-[#FCFCFC] placeholder-[#707070] focus:border-[#F06078] focus:outline-none sm:text-[13.5px]"
-                />
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]"
-                  >
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Save</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsEditing(false)}
-                    className="inline-flex h-8.5 items-center gap-1 rounded-full bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] hover:bg-white/[0.12] hover:text-[#FCFCFC]"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Cancel</span>
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <>
-                <h1 className="mt-1.5 text-balance font-display text-[clamp(1.75rem,3vw,2.5rem)] leading-[1.08] font-bold tracking-[-0.03em] text-[#FCFCFC]">
-                  {playlist.name}
-                </h1>
-                {(() => {
-                  const cleanDesc = formatPlaylistSpotlightSubtitle(
-                    playlist,
-                    orderedTracks.length,
-                    playableTracks.length
-                  );
-                  return cleanDesc ? (
-                    <p className="mt-2 max-w-[54ch] text-[14px] leading-relaxed text-[#9c9ca8]">
-                      {cleanDesc}
-                    </p>
-                  ) : null;
-                })()}
-              </>
-            )}
+            <h1 className="mt-1.5 text-balance font-display text-[clamp(1.75rem,3vw,2.5rem)] leading-[1.08] font-bold tracking-[-0.03em] text-[#FCFCFC]">
+              {playlist.name}
+            </h1>
+            {(() => {
+              const cleanDesc = formatPlaylistSpotlightSubtitle(
+                playlist,
+                orderedTracks.length,
+                playableTracks.length
+              );
+              return cleanDesc ? (
+                <p className="mt-2 max-w-[54ch] text-[14px] leading-relaxed text-[#9c9ca8]">
+                  {cleanDesc}
+                </p>
+              ) : null;
+            })()}
 
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12.5px] text-[#7c7c88] tabular-nums">
               <span>{orderedTracks.length} {orderedTracks.length === 1 ? 'track' : 'tracks'}</span>
@@ -439,6 +412,17 @@ export function PlaylistView({
                 <Shuffle className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                 <span>Shuffle</span>
               </button>
+
+              {!isEphemeralMix && onAddTracksToPlaylist && (
+                <button
+                  type="button"
+                  onClick={() => setAddTracksModalTab('search')}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  <span>Add songs</span>
+                </button>
+              )}
 
               {unmatchedTracks.length > 0 && onAutoMatchTracks ? (
                 <button
@@ -566,7 +550,7 @@ export function PlaylistView({
                         aria-label="Playlist options"
                         className="fixed inset-x-4 bottom-[calc(env(safe-area-inset-bottom,0px)+84px)] z-50 max-h-[65dvh] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#131319] p-1.5 shadow-2xl sm:absolute sm:inset-x-auto sm:top-11 sm:right-0 sm:bottom-auto sm:z-40 sm:w-56 sm:rounded-xl sm:border-white/[0.1]"
                       >
-                      {onUpdatePlaylist && !isEditing && (
+                      {onUpdatePlaylist && (
                         <button
                           type="button"
                           role="menuitem"
@@ -574,7 +558,7 @@ export function PlaylistView({
                           className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
                         >
                           <Pencil className="h-3.5 w-3.5 text-[#9898a6]" aria-hidden="true" />
-                          <span>Edit details</span>
+                          <span>Edit cover &amp; details</span>
                         </button>
                       )}
 
@@ -770,41 +754,98 @@ export function PlaylistView({
         </div>
       )}
 
-      {/* Tracks */}
-      <TrackTable
-        tracks={visibleTracks}
-        currentTrackId={currentTrackId}
-        isPlaying={isPlaying}
-        likedTrackIds={likedTrackIds}
-        playlists={playlists}
-        onPlayTrack={(track, ctx) => onPlayTrack(track, ctx, playlist.name)}
-        onTogglePlay={onTogglePlay}
-        onToggleLike={onToggleLike}
-        onPlayNext={onPlayNext}
-        onAddToPlaylist={onAddToPlaylist}
-        onMoreLikeThis={onMoreLikeThis}
-        onShareTrack={onShareTrack}
-        onOpenSpotify={onOpenSpotify}
-        onLinkTrack={onLinkTrack}
-        showPlaylistOrderControls={!isEphemeralMix && !isFiltering}
-        onMoveTrack={isEphemeralMix ? undefined : (idx, dir) => onMoveTrack(playlist.id, idx, dir)}
-        onReorderTrack={
-          !isEphemeralMix && !isFiltering && onReorderTrack
-            ? (fromIdx, toIdx) => onReorderTrack(playlist.id, fromIdx, toIdx)
-            : undefined
-        }
-        onRemoveTrack={isEphemeralMix ? undefined : (trackId) => onRemoveTrack(playlist.id, trackId)}
-        onSaveTrackOffline={onSaveTrackOffline}
-        onRemoveOfflineTrack={onRemoveOfflineTrack}
-        onDownloadTrackFile={onDownloadTrackFile}
-        downloadingTrackId={downloadingTrackId}
-        onOpenArtist={onOpenArtist}
-        emptyMessage={
-          trackFilterQuery.trim()
-            ? 'No tracks in this playlist match your search.'
-            : 'This playlist is empty. Add tracks from your Library or import an Exportify CSV.'
-        }
-      />
+      {/* Tracks or Rich Empty-State CTA */}
+      {orderedTracks.length === 0 && !isEphemeralMix && onAddTracksToPlaylist ? (
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.07] bg-white/[0.02] px-6 py-12 text-center">
+          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.06] text-[#F06078]">
+            <ListMusic className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <h2 className="font-display text-[17px] font-bold text-[#FCFCFC]">
+            Start building this playlist
+          </h2>
+          <p className="mt-1 max-w-[40ch] text-[13px] text-[#8E8E9E]">
+            Search songs online, browse your library, or pull tracks straight from your other playlists.
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setAddTracksModalTab('search')}
+              className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#D01840] px-5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>Add songs</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAddTracksModalTab('playlists')}
+              className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-4.5 text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14]"
+            >
+              <ListMusic className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
+              <span>From other playlists</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <TrackTable
+          tracks={visibleTracks}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
+          likedTrackIds={likedTrackIds}
+          playlists={playlists}
+          onPlayTrack={(track, ctx) => onPlayTrack(track, ctx, playlist.name)}
+          onTogglePlay={onTogglePlay}
+          onToggleLike={onToggleLike}
+          onPlayNext={onPlayNext}
+          onAddToPlaylist={onAddToPlaylist}
+          onMoreLikeThis={onMoreLikeThis}
+          onShareTrack={onShareTrack}
+          onOpenSpotify={onOpenSpotify}
+          onLinkTrack={onLinkTrack}
+          showPlaylistOrderControls={!isEphemeralMix && !isFiltering}
+          onMoveTrack={isEphemeralMix ? undefined : (idx, dir) => onMoveTrack(playlist.id, idx, dir)}
+          onReorderTrack={
+            !isEphemeralMix && !isFiltering && onReorderTrack
+              ? (fromIdx, toIdx) => onReorderTrack(playlist.id, fromIdx, toIdx)
+              : undefined
+          }
+          onRemoveTrack={isEphemeralMix ? undefined : (trackId) => onRemoveTrack(playlist.id, trackId)}
+          onSaveTrackOffline={onSaveTrackOffline}
+          onRemoveOfflineTrack={onRemoveOfflineTrack}
+          onDownloadTrackFile={onDownloadTrackFile}
+          downloadingTrackId={downloadingTrackId}
+          onOpenArtist={onOpenArtist}
+          emptyMessage={
+            trackFilterQuery.trim()
+              ? 'No tracks in this playlist match your search.'
+              : 'This playlist is empty. Add songs to start listening.'
+          }
+        />
+      )}
+
+      {editModalOpen && onUpdatePlaylist && (
+        <PlaylistBuilderModal
+          mode="edit"
+          initialPlaylist={playlist}
+          allTracks={allTracks}
+          playlists={playlists}
+          likedTrackIds={likedTrackIds}
+          onSubmitEdit={onUpdatePlaylist}
+          onClose={() => setEditModalOpen(false)}
+        />
+      )}
+
+      {addTracksModalTab && onAddTracksToPlaylist && (
+        <PlaylistBuilderModal
+          mode="add-tracks"
+          initialPlaylist={playlist}
+          initialPickerTab={addTracksModalTab}
+          allTracks={allTracks}
+          playlists={playlists}
+          likedTrackIds={likedTrackIds}
+          onSubmitAddTracks={onAddTracksToPlaylist}
+          onClose={() => setAddTracksModalTab(null)}
+        />
+      )}
     </div>
   );
 }

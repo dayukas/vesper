@@ -235,39 +235,86 @@ export function Artwork({
     }
   }, [activeSrc, sourceIdentity, reloadNonce]);
 
-  const monogram = (artwork?.monogram || alt.trim().charAt(0) || 'V').slice(0, 2).toUpperCase();
+  const monogram = Array.from((artwork?.monogram || alt.trim().charAt(0) || 'V').trim())
+    .slice(0, 3)
+    .join('')
+    .toUpperCase();
+  const motif = artwork?.motif || 'rings';
   const hasVisibleImage = Boolean(displayedSrc || (loaded && activeSrc));
 
   return (
     <div
-      className={`relative shrink-0 overflow-hidden bg-[#09090d] ${sizeClass} ${roundedClass} ${className}`}
+      className={`@container relative shrink-0 overflow-hidden bg-[#09090d] ${sizeClass} ${roundedClass} ${className}`}
       role={activeSrc || displayedSrc ? undefined : 'img'}
       aria-label={activeSrc || displayedSrc ? undefined : alt}
     >
-      {/* Quiet obsidian fallback sleeve shown only when no image has decoded yet */}
+      {/* Obsidian editorial geometric cover shown when no image has decoded yet */}
       <div
         className={`flex h-full w-full items-center justify-center transition-opacity duration-200 ${
           hasVisibleImage ? 'opacity-0' : 'opacity-100'
         }`}
         style={{
-          background: `radial-gradient(circle at 32% 28%, ${c2} 0%, ${c1} 68%, #09090d 100%)`,
+          background: `radial-gradient(circle at 30% 24%, ${c2} 0%, ${c1} 68%, #09090d 100%)`,
         }}
         aria-hidden="true"
       >
         <svg
           viewBox="0 0 100 100"
-          className="h-full w-full opacity-45"
+          className="h-full w-full opacity-75"
           preserveAspectRatio="xMidYMid slice"
         >
-          <circle cx="50" cy="50" r="36" fill="none" stroke={c3} strokeOpacity="0.18" strokeWidth="1" />
-          <circle cx="50" cy="50" r="24" fill="none" stroke={c3} strokeOpacity="0.14" strokeWidth="1" />
-          <circle cx="50" cy="50" r="10" fill={c3} fillOpacity="0.08" />
+          {motif === 'waves' && (
+            <>
+              <path d="M-8 66 Q 22 44, 50 62 T 108 56" fill="none" stroke={c3} strokeOpacity="0.28" strokeWidth="1.5" />
+              <path d="M-8 78 Q 25 56, 54 74 T 108 68" fill="none" stroke={c3} strokeOpacity="0.2" strokeWidth="1.2" />
+              <path d="M-8 36 Q 28 20, 58 34 T 108 26" fill="none" stroke={c3} strokeOpacity="0.16" strokeWidth="1" />
+            </>
+          )}
+          {motif === 'bars' && (
+            <>
+              <rect x="16" y="54" width="6" height="32" rx="3" fill={c3} fillOpacity="0.2" />
+              <rect x="28" y="34" width="6" height="52" rx="3" fill={c3} fillOpacity="0.28" />
+              <rect x="40" y="44" width="6" height="42" rx="3" fill={c3} fillOpacity="0.22" />
+              <rect x="52" y="24" width="6" height="62" rx="3" fill={c3} fillOpacity="0.3" />
+              <rect x="64" y="40" width="6" height="46" rx="3" fill={c3} fillOpacity="0.22" />
+              <rect x="76" y="56" width="6" height="30" rx="3" fill={c3} fillOpacity="0.18" />
+            </>
+          )}
+          {motif === 'prism' && (
+            <>
+              <polygon points="50,12 88,78 12,78" fill={c3} fillOpacity="0.06" stroke={c3} strokeOpacity="0.28" strokeWidth="1.2" />
+              <polygon points="50,24 76,72 24,72" fill="none" stroke={c3} strokeOpacity="0.18" strokeWidth="1" />
+              <line x1="50" y1="12" x2="50" y2="86" stroke={c3} strokeOpacity="0.14" strokeWidth="1" />
+            </>
+          )}
+          {motif === 'horizon' && (
+            <>
+              <circle cx="50" cy="48" r="22" fill={c3} fillOpacity="0.12" stroke={c3} strokeOpacity="0.28" strokeWidth="1.2" />
+              <line x1="8" y1="62" x2="92" y2="62" stroke={c3} strokeOpacity="0.32" strokeWidth="1.4" />
+              <line x1="18" y1="71" x2="82" y2="71" stroke={c3} strokeOpacity="0.2" strokeWidth="1" />
+              <line x1="30" y1="80" x2="70" y2="80" stroke={c3} strokeOpacity="0.14" strokeWidth="1" />
+            </>
+          )}
+          {motif === 'grid' && (
+            <>
+              <path d="M25 0 V100 M50 0 V100 M75 0 V100 M0 25 H100 M0 50 H100 M0 75 H100" stroke={c3} strokeOpacity="0.16" strokeWidth="1" />
+              <rect x="25" y="25" width="50" height="50" fill={c3} fillOpacity="0.06" stroke={c3} strokeOpacity="0.26" strokeWidth="1.2" />
+              <circle cx="50" cy="50" r="14" fill="none" stroke={c3} strokeOpacity="0.22" strokeWidth="1" />
+            </>
+          )}
+          {motif === 'rings' && (
+            <>
+              <circle cx="50" cy="50" r="36" fill="none" stroke={c3} strokeOpacity="0.24" strokeWidth="1.2" />
+              <circle cx="50" cy="50" r="24" fill="none" stroke={c3} strokeOpacity="0.18" strokeWidth="1" />
+              <circle cx="50" cy="50" r="10" fill={c3} fillOpacity="0.12" />
+            </>
+          )}
         </svg>
       </div>
 
       {!hasVisibleImage && !activeSrc && (
         <span
-          className="pointer-events-none absolute inset-0 flex items-center justify-center font-display text-[clamp(11px,28%,22px)] font-semibold tracking-wide text-[#FCFCFC]/65"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center font-display text-[clamp(12px,30cqw,52px)] leading-none font-bold tracking-wide text-[#FCFCFC]/92 drop-shadow-[0_2px_12px_rgba(0,0,0,0.45)]"
           aria-hidden="true"
         >
           {monogram}

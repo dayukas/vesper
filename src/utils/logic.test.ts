@@ -9,6 +9,19 @@ import {
   clampSeekDeltaSec,
 } from './mobileLayout';
 import {
+  buildPlaylistDraftResult,
+  computePlaylistDraftStats,
+  decodeArtworkMotifFromCloud,
+  deriveAutoMonogram,
+  encodeArtworkMotifForCloud,
+  getOtherPlaylistSources,
+  getSmartTrackSuggestions,
+  isCloudSyncableCoverUrl,
+  mergeUniqueTrackIds,
+  sanitizePlaylistMonogram,
+  validateCoverImageUrl,
+} from './playlistBuilder';
+import {
   buildSilentKeepAliveWavDataUri,
   computeTrackProgressAfterHiddenGap,
   isYouTubeBackgroundPause,
@@ -6064,5 +6077,121 @@ test('resolveFullTrack does not permanently cache misses when a provider throws'
   assert.equal(calls, 2);
   clearFullTrackResolverCache();
 });
+
+test('playlistBuilder encodes/decodes pinned motifs, validates cover URLs, and derives monograms cleanly', () => {
+  assert.equal(deriveAutoMonogram('Late Night Drive'), 'LN');
+  assert.equal(deriveAutoMonogram('Pulse'), 'PU');
+  assert.equal(deriveAutoMonogram('   '), 'VP');
+  assert.equal(sanitizePlaylistMonogram('♪', 'Night'), '♪');
+  assert.equal(sanitizePlaylistMonogram('abcd', 'Night'), 'abc');
+  assert.equal(sanitizePlaylistMonogram('   ', 'Bass Tape'), 'BT');
+
+  const encodedPinned = encodeArtworkMotifForCloud('horizon', false);
+  assert.equal(encodedPinned, 'horizon:pin');
+  assert.deepEqual(decodeArtworkMotifFromCloud(encodedPinned), {
+    motif: 'horizon',
+    useAutoCollage: false,
+  });
+  assert.deepEqual(decodeArtworkMotifFromCloud('bars'), { motif: 'bars' });
+  assert.deepEqual(decodeArtworkMotifFromCloud('invalid:pin'), {
+    motif: 'rings',
+    useAutoCollage: false,
+  });
+
+  // Cloud playlist payload round-trip preserves pinned custom cover mode inside <=24 chars
+  const pl = buildPlaylistDraftResult({
+    name: '  Midnight Synth  ',
+    description: '  Driving beats  ',
+    palette: ['#09111c', '#142a44', '#69b8ff'],
+    motif: 'waves',
+    monogram: 'MS',
+    useAutoCollage: false,
+    trackIds: ['t-1', 't-2'],
+  });
+  const cloudPl = buildCloudPlaylistPayload('user-1', {
+    id: 'pl-test',
+    createdAt: '2026-12-22',
+    updatedAt: '2026-12-22',
+    origin: 'user',
+    ...pl,
+  });
+  assert.equal(cloudPl.artworkMotif, 'waves:pin');
+  assert.equal(cloudPl.artworkMotif.length <= 24, true);
+  const restored = cloudPlaylistToPlaylist(cloudPl);
+  assert.equal(restored.artwork.motif, 'waves');
+  assert.equal(restored.useAutoCollage, false);
+
+  // URL validation: allows HTTPS & safe JPEG data URLs locally, rejects javascript:/credentials
+  assert.equal(validateCoverImageUrl('https://example.com/art.jpg').valid, true);
+  assert.equal(isCloudSyncableCoverUrl('https://example.com/art.jpg'), true);
+  assert.equal(validateCoverImageUrl('javascript:alert(1)').valid, false);
+  assert.equal(validateCoverImageUrl('https://user:pass@example.com/art.jpg').valid, false);
+  const smallDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+  assert.equal(validateCoverImageUrl(smallDataUrl).valid, true);
+  assert.equal(validateCoverImageUrl(smallDataUrl).isLocalDataUrl, true);
+  assert.equal(isCloudSyncableCoverUrl(smallDataUrl), false);
+});
+
+test('playlistBuilder merges tracks without duplicates, resolves other playlists, and computes smart suggestions', () => {
+  const t1 = makeTrack({ id: 't1', title: 'Nightcall', artist: 'Kavinsky', genre: 'Synthwave', bpm: 91, durationSec: 258, plays: 500 });
+  const t2 = makeTrack({ id: 't2', title: 'Nightcall (Remastered)', artist: 'Kavinsky', genre: 'Synthwave', bpm: 91, durationSec: 258, source: 'deezer' });
+  const t3 = makeTrack({ id: 't3', title: 'Midnight City', artist: 'M83', genre: 'Synthwave', bpm: 105, durationSec: 244, plays: 800 });
+  const t4 = makeTrack({ id: 't4', title: 'Resonance', artist: 'HOME', genre: 'Synthwave', bpm: 100, durationSec: 212, plays: 400 });
+  const t5 = makeTrack({ id: 't5', title: 'Smooth Jazz', artist: 'Miles', genre: 'Jazz', bpm: 140, durationSec: 300, plays: 10 });
+  const map = new Map([t1, t2, t3, t4, t5].map((t) => [t.id, t]));
+
+  // Deduplicates exact ID and same normalized (title, artist) across sources
+  const merged = mergeUniqueTrackIds(['t1'], ['t1', 't2', 't3'], map);
+  assert.deepEqual(merged.mergedIds, ['t1', 't3']);
+  assert.deepEqual(merged.addedIds, ['t3']);
+  assert.equal(merged.skippedCount, 2);
+
+  const sources = getOtherPlaylistSources(
+    [
+      {
+        id: 'pl-self',
+        name: 'Current',
+        description: '',
+        trackIds: ['t1'],
+        createdAt: '2026-12-22',
+        updatedAt: '2026-12-22',
+        origin: 'user',
+        artwork: { palette: ['#000', '#111', '#222'], motif: 'rings' },
+      },
+      {
+        id: 'pl-other',
+        name: 'Night Vibes',
+        description: '',
+        trackIds: ['t3', 't4'],
+        createdAt: '2026-12-22',
+        updatedAt: '2026-12-22',
+        origin: 'user',
+        artwork: { palette: ['#000', '#111', '#222'], motif: 'waves' },
+      },
+    ],
+    'pl-self',
+    map,
+    new Set(['t4'])
+  );
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].name, 'Liked Songs');
+  assert.equal(sources[1].name, 'Night Vibes');
+
+  const suggestions = getSmartTrackSuggestions({
+    selectedIds: ['t1'],
+    allTracks: [t1, t2, t3, t4, t5],
+    trackById: map,
+    likedTrackIds: new Set(['t4']),
+    limit: 5,
+  });
+  assert.ok(!suggestions.some((t) => t.id === 't1'));
+  assert.equal(suggestions[0].genre, 'Synthwave');
+
+  const stats = computePlaylistDraftStats(['t1', 't3'], map);
+  assert.equal(stats.count, 2);
+  assert.equal(stats.totalDurationSec, 502);
+  assert.equal(stats.artistCount, 2);
+});
+
 
 

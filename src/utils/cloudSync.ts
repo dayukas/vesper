@@ -1,6 +1,11 @@
 import type { EQSettings, Playlist, RepeatMode, Track } from '../types/music';
 import type { StartScreen } from '../utils/playbackTools';
 import { normalizePlaylistSyncInterval } from '../utils/playlistSync';
+import {
+  decodeArtworkMotifFromCloud,
+  encodeArtworkMotifForCloud,
+  VALID_ARTWORK_MOTIFS,
+} from '../utils/playlistBuilder';
 
 // Blueprint-synchronized constants (must mirror firebase-blueprint.json & firestore.rules)
 export const BLUEPRINT_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
@@ -313,7 +318,7 @@ export function buildCloudPlaylistPayload(uid: string, playlist: Playlist): Seri
       BLUEPRINT_LIMITS.artworkImageUrlMax
     ),
     artworkPalette: sanitizePalette(playlist.artwork?.palette),
-    artworkMotif: truncateStr(playlist.artwork?.motif || 'waves', BLUEPRINT_LIMITS.artworkMotifMax),
+    artworkMotif: encodeArtworkMotifForCloud(playlist.artwork?.motif, playlist.useAutoCollage),
     artworkMonogram: truncateStr(
       playlist.artwork?.monogram || playlist.name.slice(0, 2).toUpperCase(),
       BLUEPRINT_LIMITS.artworkMonogramMax
@@ -358,12 +363,8 @@ export function buildCloudTrackPayload(uid: string, track: Track): SerializedClo
   };
 }
 
-const VALID_MOTIFS = new Set(['rings', 'waves', 'grid', 'horizon', 'bars', 'prism']);
-
 export function cloudPlaylistToPlaylist(doc: SerializedCloudPlaylist): Playlist {
-  const motif = VALID_MOTIFS.has(doc.artworkMotif)
-    ? (doc.artworkMotif as Playlist['artwork']['motif'])
-    : 'rings';
+  const { motif, useAutoCollage } = decodeArtworkMotifFromCloud(doc.artworkMotif);
   return {
     id: doc.playlistId,
     name: doc.name,
@@ -378,6 +379,7 @@ export function cloudPlaylistToPlaylist(doc: SerializedCloudPlaylist): Playlist 
       motif,
       monogram: doc.artworkMonogram || doc.name.slice(0, 2).toUpperCase(),
     },
+    ...(useAutoCollage === false ? { useAutoCollage: false } : {}),
     sourceUrl: doc.sourceUrl || undefined,
     autoSync: doc.sourceUrl ? Boolean(doc.autoSync) : undefined,
     lastSyncedAt: doc.lastSyncedAt || undefined,
@@ -385,7 +387,7 @@ export function cloudPlaylistToPlaylist(doc: SerializedCloudPlaylist): Playlist 
 }
 
 export function cloudTrackToTrack(doc: SerializedCloudTrack): Track {
-  const motif = VALID_MOTIFS.has(doc.artworkMotif)
+  const motif = VALID_ARTWORK_MOTIFS.has(doc.artworkMotif as Track['artwork']['motif'])
     ? (doc.artworkMotif as Track['artwork']['motif'])
     : 'waves';
   const source = (doc.source || 'imported') as Track['source'];

@@ -141,6 +141,11 @@ import { LabsView } from './components/LabsView';
 import { LibraryView } from './components/LibraryView';
 import { ArtistView } from './components/ArtistView';
 import { PlaylistView } from './components/PlaylistView';
+import {
+  PlaylistBuilderModal,
+  type PlaylistBuilderSubmitPayload,
+} from './components/PlaylistBuilderModal';
+import { mergeUniqueTrackIds } from './utils/playlistBuilder';
 import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
 import {
@@ -153,7 +158,6 @@ import {
   AddLocalFilesModal,
   ClearOfflineModal,
   type ClearOfflineConfirmTarget,
-  CreatePlaylistModal,
   DeletePlaylistModal,
   ImportCsvModal,
   LinkUnmatchedModal,
@@ -4024,26 +4028,30 @@ export default function App() {
   };
 
   // Playlist operations
-  const handleCreatePlaylist = (name: string, description: string) => {
+  const handleCreatePlaylist = (payload: PlaylistBuilderSubmitPayload) => {
+    if (payload.newTracks.length > 0) {
+      handleAddOnlineTracks(payload.newTracks);
+    }
     const now = new Date().toISOString().slice(0, 10);
     const pl: Playlist = {
       id: `pl-${Date.now().toString(36)}`,
-      name,
-      description,
-      trackIds: [],
+      name: payload.name,
+      description: payload.description,
+      trackIds: payload.trackIds,
       createdAt: now,
       updatedAt: now,
       origin: 'user',
-      artwork: {
-        palette: ['#18080e', '#381321', '#f06078'],
-        motif: 'prism',
-        monogram: name.slice(0, 2).toUpperCase(),
-      },
+      artwork: payload.artwork,
+      useAutoCollage: payload.useAutoCollage,
     };
     setPlaylists((prev) => [pl, ...prev]);
     setCreatePlaylistOpen(false);
     navigate({ view: 'playlist', playlistId: pl.id });
-    showToast(`Created playlist "${name}".`);
+    showToast(
+      payload.trackIds.length > 0
+        ? `Created "${payload.name}" with ${payload.trackIds.length} ${payload.trackIds.length === 1 ? 'song' : 'songs'}.`
+        : `Created playlist "${payload.name}".`
+    );
   };
 
   const handleSaveLabMixPlaylist = useCallback(
@@ -4335,16 +4343,82 @@ export default function App() {
     );
   };
 
-  const handleUpdatePlaylist = (playlistId: string, patch: { name: string; description: string }) => {
+  const handleUpdatePlaylist = (
+    playlistId: string,
+    patch: {
+      name: string;
+      description: string;
+      artwork?: Playlist['artwork'];
+      useAutoCollage?: boolean;
+    }
+  ) => {
     setPlaylists((prev) =>
       prev.map((pl) =>
         pl.id === playlistId
-          ? { ...pl, name: patch.name, description: patch.description, updatedAt: new Date().toISOString().slice(0, 10) }
+          ? {
+              ...pl,
+              name: patch.name,
+              description: patch.description,
+              ...(patch.artwork ? { artwork: patch.artwork } : {}),
+              ...(typeof patch.useAutoCollage === 'boolean'
+                ? { useAutoCollage: patch.useAutoCollage }
+                : {}),
+              updatedAt: new Date().toISOString().slice(0, 10),
+            }
           : pl
       )
     );
     showToast(`Saved changes to "${patch.name}".`);
   };
+
+  const handleAddTracksToPlaylist = useCallback(
+    (playlistId: string, incomingTracks: Track[]) => {
+      if (incomingTracks.length === 0) return;
+      handleAddOnlineTracks(incomingTracks);
+
+      const lookup = new Map<string, Track>(trackById);
+      for (const t of incomingTracks) {
+        if (!lookup.has(t.id)) lookup.set(t.id, t);
+      }
+
+      let addedCount = 0;
+      let skippedCount = 0;
+      let targetName = 'playlist';
+
+      setPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          targetName = pl.name;
+          const merged = mergeUniqueTrackIds(
+            pl.trackIds,
+            incomingTracks.map((t) => t.id),
+            lookup
+          );
+          addedCount = merged.addedIds.length;
+          skippedCount = merged.skippedCount;
+          if (addedCount === 0) return pl;
+          return {
+            ...pl,
+            trackIds: merged.mergedIds,
+            updatedAt: new Date().toISOString().slice(0, 10),
+          };
+        })
+      );
+
+      if (addedCount === 0) {
+        showToast(`All selected songs are already in ${targetName}.`);
+      } else if (skippedCount > 0) {
+        showToast(
+          `Added ${addedCount} ${addedCount === 1 ? 'song' : 'songs'} to ${targetName} (${skippedCount} skipped as duplicates).`
+        );
+      } else {
+        showToast(
+          `Added ${addedCount} ${addedCount === 1 ? 'song' : 'songs'} to ${targetName}.`
+        );
+      }
+    },
+    [handleAddOnlineTracks, trackById, showToast]
+  );
 
   const handleRemovePlaylistTrack = (playlistId: string, trackId: string) => {
     setPlaylists((prev) =>
@@ -6519,6 +6593,7 @@ export default function App() {
                   onMoveTrack={handleMovePlaylistTrack}
                   onReorderTrack={handleReorderPlaylistTrack}
                   onUpdatePlaylist={handleUpdatePlaylist}
+                  onAddTracksToPlaylist={handleAddTracksToPlaylist}
                   onRemoveTrack={handleRemovePlaylistTrack}
                   onDeletePlaylist={requestDeletePlaylist}
                   onExportCsv={handleExportCsv}
@@ -7075,8 +7150,12 @@ export default function App() {
       )}
 
       {createPlaylistOpen && (
-        <CreatePlaylistModal
-          onCreate={handleCreatePlaylist}
+        <PlaylistBuilderModal
+          mode="create"
+          allTracks={tracks}
+          playlists={playlists}
+          likedTrackIds={likedTrackIds}
+          onSubmitCreate={handleCreatePlaylist}
           onClose={() => setCreatePlaylistOpen(false)}
         />
       )}

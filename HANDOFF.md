@@ -104,6 +104,20 @@ Last updated: 2026-12-22
       - Removed nested bordered boxes and static status pills in favor of `.vesper-settings-card` containers (preserving Glassy theme compatibility), `divide-y divide-white/[0.06]` rows, `tabular-nums`, and crisp `#9696a4` secondary contrast.
       - Preserved all existing callbacks, accessibility attributes, `data-testid` hooks, `<PWAInstallButton />`, desktop-only tray/update sections, and `Waiting for browser…` sign-in recovery behavior.
 
+13. **Enhanced Playlist Creator, Cover/Logo Studio & Cross-Playlist Track Picker**
+    - Upgraded playlist creation, cover editing, and song management without adding npm/Rust dependencies or modifying `firestore.rules`.
+    - Added pure logic module `src/utils/playlistBuilder.ts` (unit-tested in `src/utils/logic.test.ts`):
+      - Curated cover presets (`PLAYLIST_COVER_PRESETS`), all 6 distinct geometric motifs (`PLAYLIST_MOTIF_OPTIONS`), emblem/logo marks (`PLAYLIST_LOGO_MARKS`), auto-initials derivation (`deriveAutoMonogram`), monogram sanitization (`sanitizePlaylistMonogram`), cover image URL validation (`validateCoverImageUrl`, `isCloudSyncableCoverUrl`), client-side square JPEG downscaling (`resizeCoverImageFile` capped at `180 KB` for safe local storage), recording-level deduplicating merges (`mergeUniqueTrackIds`), other-playlist + Liked Songs source summaries (`getOtherPlaylistSources`), smart artist/genre/BPM recommendations (`getSmartTrackSuggestions`), and draft stats (`computePlaylistDraftStats`).
+      - Added `:pin` motif encoding (`encodeArtworkMotifForCloud` / `decodeArtworkMotifFromCloud`) wired into `src/utils/cloudSync.ts` and optional `useAutoCollage?: boolean` on `Playlist` (`src/types/music.ts`) so custom cover/logo presets stay displayed even after adding 2+ songs and sync across devices within Firestore's existing `artworkMotif` (`<= 24` chars) rule.
+    - Upgraded `src/components/Artwork.tsx` to render distinct SVG patterns for all 6 motifs (`rings`, `waves`, `bars`, `prism`, `horizon`, `grid`) and up to 3-character/symbol monograms.
+    - Created `src/components/PlaylistBuilderModal.tsx` supporting three modes:
+      - `create`: Two-column desktop studio (Cover & Logo editor with **Style**, **Upload**, **Link**, and **Collage** tabs + live preview + Name/Description) alongside a 4-tab music picker (**Playlists** with one-click `"Add all"` or per-track picking from other playlists and Liked Songs, live online **Search** via `unifiedSearchService`, **Library** with `All`/`Liked`/`Offline` filters, and **Suggested** vibe/artist/BPM matches) plus a **Selected** review pane.
+      - `edit`: Focused cover/logo + name/description editor for existing playlists (note: uploaded device photos stay local on-device, while Style presets and HTTPS links sync across signed-in devices).
+      - `add-tracks`: Quick 4-tab song picker to drop online tracks or songs from other playlists into any existing playlist with duplicate skipping.
+    - Upgraded `src/components/PlaylistView.tsx` and `src/App.tsx`:
+      - Clickable `"Change cover"` hover/focus overlay on editable playlist covers, `"Edit cover & details"` in the overflow menu, `"Add songs"` button in the header action bar, and empty-playlist CTAs (`"Add songs"` and `"From other playlists"`).
+      - Wired `handleCreatePlaylist`, `handleUpdatePlaylist`, and `handleAddTracksToPlaylist` to persist newly found online tracks into library state, preserve custom covers, and toast exact added/duplicate-skipped counts.
+
 ## Manual Steps Required
 
 1. **Rebuild Windows Installer (Required for Native Rust & `tauri.conf.json` Changes)**:

@@ -251,6 +251,7 @@ export interface Playlist {
   updatedAt: string;
   origin: 'curated' | 'user' | 'exportify' | 'spotify_link';
   artwork: ArtworkVariant;
+  useAutoCollage?: boolean;
   pinned?: boolean;
   sourceUrl?: string;
   autoSync?: boolean;
