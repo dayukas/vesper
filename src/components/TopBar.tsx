@@ -188,7 +188,9 @@ export const TopBar = memo(function TopBar({
             onFocus={() => onSearchFocus?.()}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={effectivelyOffline ? 'Search offline...' : 'Search music...'}
-            className="h-10 w-full min-w-0 rounded-full border border-white/[0.06] bg-[#14141a] pr-9 pl-9 text-[16px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[#1a1a22] focus:border-white/[0.22] focus:bg-[#1c1c24] focus:text-[#FCFCFC] focus:outline-none sm:h-9 sm:pl-10 sm:text-[13.5px] lg:pr-14"
+            className={`h-10 w-full min-w-0 rounded-full border border-white/[0.06] bg-[#14141a] pl-9 text-[16px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[#1a1a22] focus:border-white/[0.22] focus:bg-[#1c1c24] focus:text-[#FCFCFC] focus:outline-none sm:h-9 sm:pl-10 sm:text-[13.5px] ${
+              searchQuery ? 'pr-9 lg:pr-14' : 'pr-3 lg:pr-14'
+            }`}
           />
           {searchQuery ? (
             <button

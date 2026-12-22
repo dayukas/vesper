@@ -213,9 +213,10 @@ export interface DownloadableSearchResult {
 }
 
 /**
- * Searches all legal, direct-downloadable audio providers (Audius, HearThis.at, Jamendo,
+ * Searches all legal, direct-downloadable audio providers (Audius, HearThis.at,
  * Internet Archive, Free Music Archive, Openverse, ccMixter, Wikimedia Commons, Phish.in,
  * iTunes/Deezer previews) via the unified server resolver, with direct client-side fallback.
+ * Jamendo is strictly stream-only and excluded.
  */
 export async function searchDownloadableTracks(
   query: string,
@@ -240,13 +241,11 @@ export async function searchDownloadableTracks(
         online?: boolean;
       };
       if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-        const filtered =
-          disabledSet.size > 0
-            ? data.tracks.filter((t) => {
-                const pk = getTrackProviderKey(t);
-                return !disabledSet.has(pk) && !disabledSet.has(t.source);
-              })
-            : data.tracks;
+        const filtered = data.tracks.filter((t) => {
+          if (t.source === 'jamendo') return false;
+          const pk = getTrackProviderKey(t);
+          return !disabledSet.has(pk) && !disabledSet.has(t.source);
+        });
         return {
           tracks: filtered,
           providers: data.providers ?? {},
@@ -259,10 +258,10 @@ export async function searchDownloadableTracks(
   }
 
   // Fallback fan-out if unified endpoint failed or returned empty (Best First -> Fallbacks -> Previews)
-  const [aud, ht, jam, fma, arc, phish, ov, ccm, wiki, itv] = await Promise.allSettled([
+  // Jamendo is strictly stream-only and never included in offline downloads/caching.
+  const [aud, ht, fma, arc, phish, ov, ccm, wiki, itv] = await Promise.allSettled([
     searchAudiusViaServer(clean, 8),
     searchHearThisViaServer(clean, 8),
-    onlineStreamingService.searchJamendoTracks(clean, 6),
     searchFmaViaServer(clean, 6),
     internetArchiveService.searchTracks(clean, 6),
     searchPhishinViaServer(clean, 4),
@@ -278,7 +277,6 @@ export async function searchDownloadableTracks(
   const buckets = {
     audius: pull(aud),
     hearthis: pull(ht),
-    jamendo: pull(jam),
     fma: pull(fma),
     archive: pull(arc),
     phishin: pull(phish),
@@ -293,7 +291,6 @@ export async function searchDownloadableTracks(
   for (const key of [
     'audius',
     'hearthis',
-    'jamendo',
     'fma',
     'archive',
     'phishin',
@@ -402,8 +399,9 @@ export async function searchOfflineCandidatesForTrack(
 
 /**
  * Resolves ranked downloadable audio candidates (full open sources first: Audius, HearThis.at,
- * Jamendo, Internet Archive, Free Music Archive, Openverse, ccMixter, Wikimedia Commons,
+ * Internet Archive, Free Music Archive, Openverse, ccMixter, Wikimedia Commons,
  * Phish.in; then optional official 30s iTunes/Deezer fallback) and tries them in order.
+ * Jamendo is strictly stream-only and excluded.
  */
 async function resolveAudioBlobForTrack(
   track: Track,
@@ -423,6 +421,9 @@ async function resolveAudioBlobForTrack(
     !options.overrideCandidate;
 
   if (options.overrideCandidate?.streamUrl) {
+    if (options.overrideCandidate.source === 'jamendo') {
+      throw new Error('Jamendo tracks are stream-only and cannot be cached or downloaded offline.');
+    }
     const ext = inferAudioExtension(options.overrideCandidate.streamUrl);
     const fetchUrl = buildProxyDownloadUrl(
       options.overrideCandidate.streamUrl,
@@ -724,6 +725,9 @@ export async function saveTrackOffline(
   track: Track,
   options: OfflineDownloadOptions = {}
 ): Promise<Track> {
+  if (track.source === 'jamendo' && !options.overrideCandidate) {
+    throw new Error('Jamendo tracks are stream-only and cannot be saved offline.');
+  }
   const existingRecord = await getOfflineRecord(track.id);
   const existingBlob = existingRecord?.audioBlob ?? null;
   const existingIsPreview = existingRecord
@@ -855,6 +859,9 @@ export async function downloadTrackFileToDevice(
   track: Track,
   options: OfflineDownloadOptions = {}
 ): Promise<{ filename: string; bytes: number; isPreview: boolean }> {
+  if (track.source === 'jamendo' && !options.overrideCandidate) {
+    throw new Error('Jamendo tracks are stream-only and cannot be downloaded offline.');
+  }
   let blob = options.overrideCandidate ? null : await getOfflineAudioBlob(track.id);
   let resolvedHint = options.overrideCandidate?.streamUrl || track.streamUrl || track.filePath || '';
   let resolvedIsPreview = isPreviewOnlyTrack(track);

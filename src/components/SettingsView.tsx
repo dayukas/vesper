@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
   Ban,
   Check,
   Cloud,
@@ -14,6 +15,7 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Minimize2,
   MonitorPlay,
   Palette,
   RefreshCw,
@@ -38,6 +40,7 @@ import { AUDIO_OUTPUT_DEVICES } from '../services/musicService';
 import { formatCacheSize } from '../utils/cacheSharding';
 import type { CloudUserInfo } from '../utils/cloudSync';
 import { formatBytes } from '../utils/offline';
+import type { DesktopUpdateState } from '../utils/desktopUpdater';
 import type { BlockedTrackEntry, ShuffleMode, StartScreen } from '../utils/playbackTools';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
@@ -82,6 +85,12 @@ interface SettingsViewProps {
   onDownloadTrackFile?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onClearOfflineTracks?: () => void;
+  isDesktopRuntime?: boolean;
+  closeToTray?: boolean;
+  onToggleCloseToTray?: (enabled: boolean) => void;
+  desktopUpdateState?: DesktopUpdateState;
+  onCheckForDesktopUpdates?: () => void;
+  onInstallDesktopUpdate?: () => void;
 }
 
 const CACHE_LIMIT_OPTIONS: Array<{ value: DiskCacheLimitMb; label: string }> = [
@@ -133,6 +142,12 @@ export function SettingsView({
   onDownloadTrackFile,
   onRemoveOfflineTrack,
   onClearOfflineTracks,
+  isDesktopRuntime = false,
+  closeToTray = true,
+  onToggleCloseToTray,
+  desktopUpdateState,
+  onCheckForDesktopUpdates,
+  onInstallDesktopUpdate,
 }: SettingsViewProps) {
   const [newFolderPath, setNewFolderPath] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -1593,6 +1608,157 @@ export function SettingsView({
                   </div>
                 )}
               </>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Desktop System Tray Behavior (strictly Tauri v2 runtime only — hidden on web/Cloudflare) */}
+      {isDesktopRuntime && onToggleCloseToTray && (
+        <section
+          aria-labelledby="settings-desktop-tray-heading"
+          className="rounded-2xl border border-[#202024] bg-[#16161b] p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1f1318] text-[#F06078]">
+                <Minimize2 className="h-4.5 w-4.5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2
+                  id="settings-desktop-tray-heading"
+                  className="font-display text-[16px] font-semibold text-[#FCFCFC]"
+                >
+                  Close to System Tray
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                  Keep music playing in the background when you close the window. Right-click the Vesper tray icon for quick controls or to quit.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={closeToTray}
+              aria-label="Close to System Tray"
+              onClick={() => onToggleCloseToTray(!closeToTray)}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                closeToTray
+                  ? 'border-[#F06078]/40 bg-[#D01840]'
+                  : 'border-[#303038] bg-[#202028]'
+              }`}
+            >
+              <span
+                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-[#FCFCFC] shadow transition-transform ${
+                  closeToTray ? 'translate-x-[22px]' : 'translate-x-[2px]'
+                }`}
+              />
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Desktop App Updates (strictly Tauri v2 runtime only — hidden on web/Cloudflare) */}
+      {isDesktopRuntime && desktopUpdateState && (
+        <section
+          aria-labelledby="settings-updates-heading"
+          className="rounded-2xl border border-[#202024] bg-[#16161b] p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1f1318] text-[#F06078]">
+                <ArrowDownToLine className="h-4.5 w-4.5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2
+                  id="settings-updates-heading"
+                  className="font-display text-[16px] font-semibold text-[#FCFCFC]"
+                >
+                  Desktop Updates
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[#707070]">
+                  {desktopUpdateState.currentVersion
+                    ? `Vesper v${desktopUpdateState.currentVersion} · Signed releases from GitHub`
+                    : 'Signed updates from GitHub Releases'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {desktopUpdateState.status === 'available' && desktopUpdateState.availableUpdate && onInstallDesktopUpdate && (
+                <button
+                  type="button"
+                  onClick={onInstallDesktopUpdate}
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e11d48]"
+                >
+                  <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Update to v{desktopUpdateState.availableUpdate.version}</span>
+                </button>
+              )}
+
+              {onCheckForDesktopUpdates && (
+                <button
+                  type="button"
+                  onClick={onCheckForDesktopUpdates}
+                  disabled={
+                    desktopUpdateState.status === 'checking' ||
+                    desktopUpdateState.status === 'downloading' ||
+                    desktopUpdateState.status === 'installing'
+                  }
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-[#28282C] bg-[#1b1b22] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/40 hover:text-[#F06078] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {desktopUpdateState.status === 'checking' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {desktopUpdateState.status === 'checking' ? 'Checking…' : 'Check for Updates'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-3.5 rounded-xl border border-[#202024] bg-[#131318] px-3.5 py-2.5 text-[12.5px]">
+            {desktopUpdateState.status === 'up-to-date' && (
+              <p className="text-[#90d8ab]">You&apos;re running the latest version of Vesper.</p>
+            )}
+            {desktopUpdateState.status === 'available' && desktopUpdateState.availableUpdate && (
+              <p className="text-[#F06078]">
+                Version {desktopUpdateState.availableUpdate.version} is ready to install.
+              </p>
+            )}
+            {desktopUpdateState.status === 'downloading' && desktopUpdateState.availableUpdate && (
+              <div className="space-y-2">
+                <p className="text-[#FCFCFC]">
+                  Downloading v{desktopUpdateState.availableUpdate.version}
+                  {desktopUpdateState.progressPct !== null ? ` · ${desktopUpdateState.progressPct}%` : '…'}
+                </p>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#D01840] to-[#F06078] transition-[width] duration-200"
+                    style={{ width: `${desktopUpdateState.progressPct ?? 30}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {desktopUpdateState.status === 'installing' && (
+              <p className="text-[#FCFCFC]">Installing update and restarting Vesper…</p>
+            )}
+            {desktopUpdateState.status === 'error' && (
+              <p className="text-[#e0a870]">
+                {desktopUpdateState.errorMessage || 'Could not check for updates right now.'}
+              </p>
+            )}
+            {desktopUpdateState.status === 'checking' && (
+              <p className="text-[#9898A2]">Checking GitHub Releases for a newer signed build…</p>
+            )}
+            {desktopUpdateState.status === 'idle' && (
+              <p className="text-[#707070]">
+                Vesper checks automatically for signed updates while you&apos;re online.
+              </p>
             )}
           </div>
         </section>

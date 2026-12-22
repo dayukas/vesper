@@ -168,6 +168,28 @@ import { YouTubeMiniDock } from './components/YouTubeMiniDock';
 import { applyThemeToDocument, DEFAULT_GLASS_ACCENT, DEFAULT_THEME_MODE } from './utils/theme';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import type { FailedDownloadItem } from './components/OfflineLibrarySection';
+import { UpdatePrompt } from './components/UpdatePrompt';
+import {
+  checkForDesktopUpdate,
+  getDesktopAppVersion,
+  installDesktopUpdate,
+} from './services/desktopUpdateService';
+import {
+  createInitialDesktopUpdateState,
+  isTauriDesktopRuntime,
+  shouldAutoCheckForUpdates,
+  UPDATE_CHECK_STORAGE_KEY,
+  type DesktopUpdateState,
+} from './utils/desktopUpdater';
+import {
+  loadCloseToTrayPreference,
+  saveCloseToTrayPreference,
+} from './utils/desktopShell';
+import {
+  subscribeToTrayActions,
+  syncCloseToTraySetting,
+  syncTrayPlaybackState,
+} from './services/desktopShellService';
 import {
   PartyDrawer,
   type PartyCreateSourceOptions,
@@ -466,6 +488,15 @@ export default function App() {
   const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
+  const isDesktopRuntime = useMemo(() => isTauriDesktopRuntime(), []);
+  const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdateState>(
+    createInitialDesktopUpdateState
+  );
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
+  const updateAutoCheckDoneRef = useRef(false);
+  const [closeToTray, setCloseToTray] = useState<boolean>(() =>
+    isDesktopRuntime ? loadCloseToTrayPreference() : false
+  );
 
   useEffect(() => {
     try {
@@ -523,6 +554,146 @@ export default function App() {
     },
     []
   );
+
+  const handleToggleCloseToTray = useCallback(
+    (enabled: boolean) => {
+      if (!isDesktopRuntime) return;
+      setCloseToTray(enabled);
+      saveCloseToTrayPreference(enabled);
+      void syncCloseToTraySetting(enabled);
+    },
+    [isDesktopRuntime]
+  );
+
+  const handleCheckDesktopUpdates = useCallback(
+    async (options?: { manual?: boolean }) => {
+      if (!isDesktopRuntime) return;
+      const manual = Boolean(options?.manual);
+      setDesktopUpdateState((prev) => ({
+        ...prev,
+        status: 'checking',
+        errorMessage: null,
+      }));
+      const res = await checkForDesktopUpdate();
+      const checkedAt = Date.now();
+      try {
+        localStorage.setItem(UPDATE_CHECK_STORAGE_KEY, String(checkedAt));
+      } catch {
+        // Ignore storage quota errors
+      }
+      if (res.update) {
+        if (manual) setDismissedUpdateVersion(null);
+        setDesktopUpdateState((prev) => ({
+          ...prev,
+          status: 'available',
+          currentVersion: res.currentVersion ?? prev.currentVersion,
+          availableUpdate: res.update,
+          errorMessage: null,
+          lastCheckedAt: checkedAt,
+        }));
+        return;
+      }
+      if (res.error) {
+        setDesktopUpdateState((prev) => ({
+          ...prev,
+          status: manual ? 'error' : 'idle',
+          currentVersion: res.currentVersion ?? prev.currentVersion,
+          availableUpdate: null,
+          errorMessage: manual ? res.error : null,
+          lastCheckedAt: checkedAt,
+        }));
+        return;
+      }
+      setDesktopUpdateState((prev) => ({
+        ...prev,
+        status: 'up-to-date',
+        currentVersion: res.currentVersion ?? prev.currentVersion,
+        availableUpdate: null,
+        errorMessage: null,
+        lastCheckedAt: checkedAt,
+      }));
+    },
+    [isDesktopRuntime]
+  );
+
+  const handleInstallDesktopUpdate = useCallback(async () => {
+    if (!isDesktopRuntime) return;
+    setDesktopUpdateState((prev) => ({
+      ...prev,
+      status: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: null,
+      progressPct: 0,
+      errorMessage: null,
+    }));
+    const res = await installDesktopUpdate({
+      onProgress: (downloadedBytes, totalBytes, progressPct) => {
+        setDesktopUpdateState((prev) => ({
+          ...prev,
+          status: 'downloading',
+          downloadedBytes,
+          totalBytes,
+          progressPct,
+        }));
+      },
+      onInstalling: () => {
+        setDesktopUpdateState((prev) => ({
+          ...prev,
+          status: 'installing',
+          progressPct: 100,
+        }));
+      },
+    });
+    if (!res.ok) {
+      setDesktopUpdateState((prev) => ({
+        ...prev,
+        status: 'error',
+        errorMessage: res.error || 'Update failed to install.',
+      }));
+      showToast(res.error || 'Update failed to install.');
+    }
+  }, [isDesktopRuntime, showToast]);
+
+  // Read installed version & run a quiet throttled update check strictly inside Tauri desktop
+  useEffect(() => {
+    if (!isDesktopRuntime) return;
+    let cancelled = false;
+    void getDesktopAppVersion().then((ver) => {
+      if (!cancelled && ver) {
+        setDesktopUpdateState((prev) => ({ ...prev, currentVersion: ver }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktopRuntime]);
+
+  useEffect(() => {
+    if (!isDesktopRuntime || !hydrated || updateAutoCheckDoneRef.current) return;
+    let lastCheckedAt: number | null = null;
+    try {
+      const raw = localStorage.getItem(UPDATE_CHECK_STORAGE_KEY);
+      const parsed = raw ? Number(raw) : NaN;
+      if (Number.isFinite(parsed) && parsed > 0) lastCheckedAt = parsed;
+    } catch {
+      lastCheckedAt = null;
+    }
+    if (
+      !shouldAutoCheckForUpdates({
+        isDesktop: isDesktopRuntime,
+        isOnline,
+        offlineMode: settings.offlineMode,
+        lastCheckedAt,
+      })
+    ) {
+      return;
+    }
+    updateAutoCheckDoneRef.current = true;
+    const timer = window.setTimeout(() => {
+      void handleCheckDesktopUpdates({ manual: false });
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [isDesktopRuntime, hydrated, isOnline, settings.offlineMode, handleCheckDesktopUpdates]);
 
   // Load initial state from MusicService and hydrate IndexedDB offline-cached tracks
   useEffect(() => {
@@ -2245,6 +2416,44 @@ export default function App() {
   useEffect(() => {
     handleNextRef.current = handleNext;
   }, [handleNext]);
+
+  const handleTogglePlayRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    handleTogglePlayRef.current = handleTogglePlay;
+  }, [handleTogglePlay]);
+
+  // Sync Windows system tray state & listen to tray menu actions strictly inside Tauri desktop
+  useEffect(() => {
+    if (!isDesktopRuntime) return;
+    void syncCloseToTraySetting(closeToTray);
+  }, [isDesktopRuntime, closeToTray]);
+
+  useEffect(() => {
+    if (!isDesktopRuntime) return;
+    void syncTrayPlaybackState({
+      isPlaying,
+      trackTitle: currentTrack?.title ?? null,
+      trackArtist: currentTrack?.artist ?? null,
+    });
+  }, [isDesktopRuntime, isPlaying, currentTrack?.title, currentTrack?.artist]);
+
+  useEffect(() => {
+    if (!isDesktopRuntime) return;
+    let active = true;
+    let cleanup: (() => void) | null = null;
+    void subscribeToTrayActions((action) => {
+      if (!active) return;
+      if (action === 'toggle_play') handleTogglePlayRef.current();
+      else if (action === 'next') handleNextRef.current();
+    }).then((unlisten) => {
+      if (active) cleanup = unlisten;
+      else unlisten();
+    });
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, [isDesktopRuntime]);
 
   const handleTrackEndedRef = useRef<() => void>(() => {});
   useEffect(() => {
@@ -6060,6 +6269,12 @@ export default function App() {
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onClearOfflineTracks={requestClearAllOfflineTracks}
+                isDesktopRuntime={isDesktopRuntime}
+                closeToTray={closeToTray}
+                onToggleCloseToTray={handleToggleCloseToTray}
+                desktopUpdateState={desktopUpdateState}
+                onCheckForDesktopUpdates={() => void handleCheckDesktopUpdates({ manual: true })}
+                onInstallDesktopUpdate={() => void handleInstallDesktopUpdate()}
               />
             )}
           </main>
@@ -6602,6 +6817,15 @@ export default function App() {
             </button>
           )}
         </div>
+      )}
+      {/* Subtle desktop-only auto-update prompt (never rendered on web/Cloudflare) */}
+      {isDesktopRuntime && (
+        <UpdatePrompt
+          state={desktopUpdateState}
+          dismissedVersion={dismissedUpdateVersion}
+          onInstall={() => void handleInstallDesktopUpdate()}
+          onDismiss={(ver) => setDismissedUpdateVersion(ver)}
+        />
       )}
     </div>
   );

@@ -72,7 +72,7 @@ interface OfflineLibrarySectionProps {
 
 const PROVIDER_LABELS: Record<string, string> = {
   audius: 'Audius',
-  jamendo: 'Jamendo',
+  hearthis: 'HearThis.at',
   archive: 'Internet Archive',
   openverse: 'Openverse',
   ccmixter: 'ccMixter',
@@ -303,7 +303,7 @@ export function OfflineLibrarySection({
                 Find &amp; Download Music
               </h2>
               <p className="mt-0.5 text-[12.5px] text-[#8e8e98]">
-                Search Audius, Jamendo, Internet Archive, Openverse, ccMixter, Wikimedia Commons, and Phish.in for direct offline downloads.
+                Search Audius, HearThis.at, Free Music Archive, Internet Archive, Openverse, ccMixter, Wikimedia Commons, and Phish.in for direct offline downloads.
               </p>
             </div>
             <button

@@ -31,6 +31,8 @@ export async function fetchProviderStatus(signal?: AbortSignal): Promise<Provide
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) return DEFAULT_STATUS;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return DEFAULT_STATUS;
     const data = (await res.json()) as Partial<ProviderStatus>;
     return {
       youtube: Boolean(data.youtube),

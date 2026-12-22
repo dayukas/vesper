@@ -1501,6 +1501,8 @@ async function createApp() {
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
       res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
 
       if (!upstream.body) {
         res.end();
@@ -3584,51 +3586,6 @@ async function createApp() {
         .filter(Boolean) as Array<Record<string, unknown>>;
     };
 
-    const searchJamendo = async () => {
-      const clientId = process.env.JAMENDO_CLIENT_ID;
-      if (!clientId) return [] as Array<Record<string, unknown>>;
-      const resp = await fetchJsonWithTimeout(
-        `${JAMENDO_API_BASE}/tracks/?client_id=${encodeURIComponent(clientId)}&format=json&limit=${perProvider}&search=${encodeURIComponent(q)}&audioformat=mp32`,
-        5500
-      );
-      if (!resp.ok) return [] as Array<Record<string, unknown>>;
-      const items = ((resp.data as { results?: Array<{
-        id?: string;
-        name?: string;
-        artist_name?: string;
-        album_name?: string;
-        duration?: number;
-        audio?: string;
-        image?: string;
-      }> })?.results ?? []);
-      return items
-        .map((item) => {
-          const url = safeHttpsUrl(item.audio);
-          if (!url || !item.id || !item.name) return null;
-          return {
-            id: `jam-${item.id}`,
-            title: item.name.trim(),
-            artist: String(item.artist_name || 'Jamendo Artist').trim(),
-            album: String(item.album_name || 'Jamendo').trim(),
-            durationSec: Number(item.duration || 180),
-            source: 'jamendo',
-            playable: true,
-            streamUrl: url,
-            formatLabel: 'Jamendo · MP3',
-            genre: 'Creative Commons',
-            plays: 0,
-            addedAt: today,
-            artwork: {
-              imageUrl: safeHttpsUrl(item.image),
-              palette: ['#18121c', '#6a1b3a', '#F06078'] as [string, string, string],
-              motif: deterministicMotif(item.id),
-              monogram: item.name.slice(0, 2).toUpperCase(),
-            },
-          };
-        })
-        .filter(Boolean) as Array<Record<string, unknown>>;
-    };
-
     const searchDeezer = async () => {
       if (!includePreviews || Date.now() < deezerCooldownUntil) return [] as Array<Record<string, unknown>>;
       const resp = await fetchDeezerJson(
@@ -3639,10 +3596,10 @@ async function createApp() {
       return data.map(mapDeezerTrack).filter(Boolean) as Array<Record<string, unknown>>;
     };
 
-    const [audRes, htRes, jamRes, arcRes, fmaRes, ovRes, ccmRes, wikiRes, itvRes, dzRes] = await Promise.allSettled([
+    // Jamendo is strictly stream-only (never returned by the offline download resolver).
+    const [audRes, htRes, arcRes, fmaRes, ovRes, ccmRes, wikiRes, itvRes, dzRes] = await Promise.allSettled([
       fetchAudiusTracksServer(q, perProvider),
       fetchHearThisTracksServer(q, perProvider),
-      searchJamendo(),
       searchArchive(),
       fetchFmaArchiveTracksServer(q, Math.max(3, Math.ceil(perProvider / 2))),
       searchOpenverse(),
@@ -3687,7 +3644,6 @@ async function createApp() {
     const buckets = {
       audius: sortBucket(unwrap(audRes)),
       hearthis: sortBucket(unwrap(htRes)),
-      jamendo: sortBucket(unwrap(jamRes)),
       fma: sortBucket(unwrap(fmaRes)),
       archive: sortBucket(unwrap(arcRes)),
       openverse: sortBucket(unwrap(ovRes)),
@@ -3702,7 +3658,6 @@ async function createApp() {
     const orderedKeys = [
       'audius',
       'hearthis',
-      'jamendo',
       'fma',
       'archive',
       'openverse',
@@ -3741,7 +3696,6 @@ async function createApp() {
     const providers = {
       audius: buckets.audius.length,
       hearthis: buckets.hearthis.length,
-      jamendo: buckets.jamendo.length,
       fma: buckets.fma.length,
       archive: buckets.archive.length,
       openverse: buckets.openverse.length,
@@ -3830,6 +3784,11 @@ async function createApp() {
 
     if (!rawUrl || rawUrl.length > 1500) {
       res.status(400).json({ error: 'Invalid audio download URL.' });
+      return;
+    }
+
+    if (isAllowedJamendoMediaHost(rawUrl) || rawUrl.startsWith('/api/jamendo/')) {
+      res.status(403).json({ error: 'Jamendo tracks are stream-only and cannot be downloaded or cached offline.' });
       return;
     }
 

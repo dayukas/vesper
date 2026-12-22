@@ -6,11 +6,14 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const isTauri = Boolean(process.env.TAURI_ENV_PLATFORM);
   return {
     plugins: [
       react(),
       tailwindcss(),
-      VitePWA({
+      ...(!isTauri
+        ? [
+            VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
           'favicon.ico',
@@ -118,11 +121,13 @@ export default defineConfig(() => {
             },
           ],
         },
-        devOptions: {
-          enabled: true,
-          type: 'module',
-        },
-      }),
+              devOptions: {
+                enabled: true,
+                type: 'module',
+              },
+            }),
+          ]
+        : []),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

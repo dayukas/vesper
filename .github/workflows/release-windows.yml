@@ -1,0 +1,233 @@
+name: Build Windows Installer (Tauri v2)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Also publish installers to a GitHub Release'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Release tag (only used when creating a release, e.g. v0.1.0)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Windows x64 (.exe & .msi)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install JavaScript dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Resolve installer version, release tag & signing readiness
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const confPath = "src-tauri/tauri.conf.json";
+            const cargoPath = "src-tauri/Cargo.toml";
+            const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
+            const eventName = process.env.EVENT_NAME || "";
+            const refName = process.env.REF_NAME || "";
+            const inputTag = (process.env.INPUT_TAG || "").trim();
+            const createRelease = process.env.CREATE_RELEASE === "true";
+            const hasKey = process.env.HAS_SIGNING_KEY === "true";
+            const hasPubkey = Boolean(conf.plugins?.updater?.pubkey && String(conf.plugins.updater.pubkey).trim());
+
+            const tag = eventName === "push"
+              ? refName
+              : (inputTag || `v${conf.version}`);
+            const cleanVer = tag.replace(/^v/, "");
+            if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(cleanVer)) {
+              console.error(`Invalid semantic version tag "${tag}". Expected format like v0.1.0.`);
+              process.exit(1);
+            }
+
+            if (conf.version !== cleanVer) {
+              conf.version = cleanVer;
+              fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n", "utf8");
+              const cargo = fs.readFileSync(cargoPath, "utf8");
+              const updatedCargo = cargo.replace(/^version\s*=\s*"[^"]+"/m, `version = "${cleanVer}"`);
+              fs.writeFileSync(cargoPath, updatedCargo, "utf8");
+            }
+
+            const shouldRelease = eventName === "push" || createRelease;
+            const signingEnabled = hasKey && hasPubkey;
+            if (!signingEnabled) {
+              const reason = !hasKey
+                ? "TAURI_SIGNING_PRIVATE_KEY secret is not configured"
+                : "src-tauri/tauri.conf.json plugins.updater.pubkey is empty";
+              console.log(`::warning::Building unsigned installers (${reason}). See README.md to enable signed auto-updates.`);
+            }
+
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `tag=${tag}\nversion=${cleanVer}\nshould_release=${shouldRelease}\nsigning_enabled=${signingEnabled}\n`);
+            console.log(`Building Vesper ${cleanVer} (tag: ${tag}, release: ${shouldRelease}, signed_updater: ${signingEnabled})`);
+          '
+
+      - name: Build signed Windows installers & updater artifacts
+        if: steps.meta.outputs.signing_enabled == 'true'
+        shell: bash
+        env:
+          TAURI_ENV_PLATFORM: windows
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":true}}' > src-tauri/tauri.updater.tmp.json
+          trap 'rm -f src-tauri/tauri.updater.tmp.json' EXIT
+          bun run tauri build --bundles nsis,msi --config src-tauri/tauri.updater.tmp.json
+
+      - name: Build unsigned Windows installers (signing not yet configured)
+        if: steps.meta.outputs.signing_enabled != 'true'
+        env:
+          TAURI_ENV_PLATFORM: windows
+        run: bun run tauri build --bundles nsis,msi
+
+      - name: Generate latest.json for Tauri auto-updater
+        if: steps.meta.outputs.signing_enabled == 'true'
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            const findSignedArtifact = (dir, ext) => {
+              if (!fs.existsSync(dir)) return null;
+              const files = fs.readdirSync(dir);
+              const match = files.find(
+                (f) => f.toLowerCase().endsWith(ext) && fs.existsSync(path.join(dir, `${f}.sig`))
+              );
+              return match ? path.join(dir, match) : null;
+            };
+
+            const repo = process.env.REPO;
+            const tag = process.env.TAG;
+            const version = process.env.VERSION;
+            const baseUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}`;
+
+            const nsisDir = "src-tauri/target/release/bundle/nsis";
+            const msiDir = "src-tauri/target/release/bundle/msi";
+            const nsisExe = findSignedArtifact(nsisDir, ".exe");
+            const nsisSig = nsisExe ? fs.readFileSync(`${nsisExe}.sig`, "utf8").trim() : null;
+            const msiPkg = findSignedArtifact(msiDir, ".msi");
+            const msiSig = msiPkg ? fs.readFileSync(`${msiPkg}.sig`, "utf8").trim() : null;
+
+            const platforms = {};
+            if (nsisExe && nsisSig) {
+              const entry = {
+                signature: nsisSig,
+                url: `${baseUrl}/${encodeURIComponent(path.basename(nsisExe).replace(/\s+/g, "."))}`,
+              };
+              platforms["windows-x86_64"] = entry;
+              platforms["windows-x86_64-nsis"] = entry;
+            }
+            if (msiPkg && msiSig) {
+              const msiEntry = {
+                signature: msiSig,
+                url: `${baseUrl}/${encodeURIComponent(path.basename(msiPkg).replace(/\s+/g, "."))}`,
+              };
+              if (!platforms["windows-x86_64"]) {
+                platforms["windows-x86_64"] = msiEntry;
+              }
+              platforms["windows-x86_64-msi"] = msiEntry;
+            }
+
+            if (Object.keys(platforms).length === 0) {
+              console.error("No signed Windows updater artifacts (.sig) were found.");
+              process.exit(1);
+            }
+
+            const manifest = {
+              version,
+              notes: `Vesper ${tag} — see GitHub Release notes for full details.`,
+              pub_date: new Date().toISOString(),
+              platforms,
+            };
+
+            fs.mkdirSync("src-tauri/target/release/bundle/updater", { recursive: true });
+            fs.writeFileSync("src-tauri/target/release/bundle/updater/latest.json", JSON.stringify(manifest, null, 2) + "\n", "utf8");
+            console.log("Generated latest.json:", JSON.stringify({ version, platforms: Object.keys(platforms) }));
+          '
+
+      - name: Upload Windows installers as Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vesper-Windows-${{ steps.meta.outputs.version }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.sig
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.sig
+            src-tauri/target/release/bundle/updater/latest.json
+
+      - name: Publish signed GitHub Release (with latest.json)
+        if: steps.meta.outputs.should_release == 'true' && steps.meta.outputs.signing_enabled == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Vesper ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          draft: false
+          fail_on_unmatched_files: true
+          files: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.sig
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.sig
+            src-tauri/target/release/bundle/updater/latest.json
+
+      - name: Publish GitHub Release (unsigned installers)
+        if: steps.meta.outputs.should_release == 'true' && steps.meta.outputs.signing_enabled != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Vesper ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          draft: false
+          fail_on_unmatched_files: true
+          files: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi

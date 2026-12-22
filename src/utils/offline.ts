@@ -58,7 +58,6 @@ export interface OfflineProviderOption {
 export const OFFLINE_PROVIDER_OPTIONS: OfflineProviderOption[] = [
   { id: 'audius', label: 'Audius', kind: 'full', tier: 1 },
   { id: 'hearthis', label: 'HearThis.at', kind: 'full', tier: 1 },
-  { id: 'jamendo', label: 'Jamendo', kind: 'full', tier: 1 },
   { id: 'fma', label: 'Free Music Archive', kind: 'full', tier: 2 },
   { id: 'archive', label: 'Internet Archive', kind: 'full', tier: 2 },
   { id: 'phishin', label: 'Phish.in', kind: 'full', tier: 2 },
@@ -193,10 +192,10 @@ export function isDirectDownloadableTrack(
 ): boolean {
   if (track.blobUrl || track.offlineCached) return true;
   if (!track.playable || !track.streamUrl) return false;
+  if (track.source === 'jamendo') return false;
   return (
     track.source === 'audius' ||
     track.source === 'hearthis' ||
-    track.source === 'jamendo' ||
     track.source === 'archive' ||
     track.source === 'fma' ||
     track.source === 'openverse' ||
@@ -350,7 +349,6 @@ export function getPlaylistOfflineSummary(
 const OFFLINE_SOURCE_BONUS: Record<string, number> = {
   audius: 42,
   hearthis: 38,
-  jamendo: 36,
   fma: 24,
   archive: 20,
   phishin: 18,

@@ -213,7 +213,7 @@ export function SearchView({
               <button
                 type="button"
                 onClick={() => onSelectQuery('global hits')}
-                className="text-[12.5px] font-medium text-[#8a8a94] transition-colors hover:text-[#FCFCFC]"
+                className="shrink-0 whitespace-nowrap text-[12.5px] font-medium text-[#8a8a94] transition-colors hover:text-[#FCFCFC]"
               >
                 See chart
               </button>

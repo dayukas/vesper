@@ -14,6 +14,23 @@ import {
   isYouTubeBackgroundPause,
 } from './backgroundAudio';
 import {
+  compareVersions,
+  computeDownloadProgressPct,
+  formatUpdateErrorMessage,
+  formatUpdateNotesPreview,
+  isTauriDesktopRuntime,
+  isValidSemverVersion,
+  shouldAutoCheckForUpdates,
+} from './desktopUpdater';
+import {
+  DEFAULT_CLOSE_TO_TRAY,
+  formatTrayTooltip,
+  getTrayPlayPauseLabel,
+  isValidTrayAction,
+  loadCloseToTrayPreference,
+  saveCloseToTrayPreference,
+} from './desktopShell';
+import {
   buildHomeRecentShortcuts,
   formatRecentCollectionMeta,
   getRecentGridLayout,
@@ -287,6 +304,7 @@ import {
   isTrackAvailableOffline,
   isValidAudioContentType,
   looksLikeNonAudioPayloadStart,
+  OFFLINE_PROVIDER_OPTIONS,
   pickAdjacentOfflinePlayableTrack,
   rankOfflineAudioCandidates,
   shouldPlayOfflineBlob,
@@ -5244,3 +5262,107 @@ test('backgroundAudio helpers generate silent WAV anchor, detect involuntary bac
   });
 });
 
+test('desktopUpdater gates update checks to Tauri desktop runtime and compares semver cleanly', () => {
+  assert.equal(isTauriDesktopRuntime(null), false);
+  assert.equal(isTauriDesktopRuntime({}), false);
+  assert.equal(isTauriDesktopRuntime({ __TAURI_INTERNALS__: {} }), true);
+
+  assert.equal(isValidSemverVersion('1.2.3'), true);
+  assert.equal(isValidSemverVersion('v1.2.3-beta.1'), true);
+  assert.equal(isValidSemverVersion('not-a-version'), false);
+
+  assert.equal(compareVersions('1.2.0', '1.1.9'), 1);
+  assert.equal(compareVersions('v1.0.0', '1.0.0'), 0);
+  assert.equal(compareVersions('1.0.0-beta.1', '1.0.0'), -1);
+
+  assert.equal(
+    shouldAutoCheckForUpdates({ isDesktop: false, isOnline: true, offlineMode: false, lastCheckedAt: null }),
+    false
+  );
+  assert.equal(
+    shouldAutoCheckForUpdates({ isDesktop: true, isOnline: false, offlineMode: false, lastCheckedAt: null }),
+    false
+  );
+  assert.equal(
+    shouldAutoCheckForUpdates({ isDesktop: true, isOnline: true, offlineMode: false, lastCheckedAt: 1000, now: 5000 }),
+    false
+  );
+  assert.equal(
+    shouldAutoCheckForUpdates({
+      isDesktop: true,
+      isOnline: true,
+      offlineMode: false,
+      lastCheckedAt: 0,
+      now: 1000,
+    }),
+    true
+  );
+
+  assert.equal(computeDownloadProgressPct(50, 200), 25);
+  assert.equal(computeDownloadProgressPct(300, 200), 100);
+  assert.equal(computeDownloadProgressPct(50, null), null);
+
+  assert.match(formatUpdateErrorMessage('Invalid signature'), /signature/i);
+  assert.match(formatUpdateErrorMessage('404 latest.json not found'), /no signed desktop release/i);
+  assert.equal(formatUpdateNotesPreview('## Highlights\n- **Faster** startup'), 'Highlights - Faster startup');
+});
+
+test('desktopShell persists close-to-tray preference, validates tray actions, and formats tooltip', () => {
+  const mem = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+
+  assert.equal(loadCloseToTrayPreference(store), DEFAULT_CLOSE_TO_TRAY);
+  saveCloseToTrayPreference(false, store);
+  assert.equal(loadCloseToTrayPreference(store), false);
+  saveCloseToTrayPreference(true, store);
+  assert.equal(loadCloseToTrayPreference(store), true);
+
+  assert.equal(isValidTrayAction('show'), true);
+  assert.equal(isValidTrayAction('toggle_play'), true);
+  assert.equal(isValidTrayAction('next'), true);
+  assert.equal(isValidTrayAction('quit_now'), false);
+
+  assert.equal(getTrayPlayPauseLabel(true), 'Pause');
+  assert.equal(getTrayPlayPauseLabel(false), 'Play');
+
+  assert.equal(formatTrayTooltip({ isPlaying: false, trackTitle: 'Song', trackArtist: 'Artist' }), 'Vesper');
+  assert.equal(
+    formatTrayTooltip({ isPlaying: true, trackTitle: 'Midnight', trackArtist: 'Echo' }),
+    'Vesper — Midnight · Echo'
+  );
+  const longTooltip = formatTrayTooltip({
+    isPlaying: true,
+    trackTitle: 'A'.repeat(120),
+    trackArtist: 'B'.repeat(40),
+  });
+  assert.equal(longTooltip.length <= 120, true);
+  assert.equal(longTooltip.endsWith('…'), true);
+});
+
+test('Jamendo remains strictly stream-only and excluded from offline providers and direct downloads', () => {
+  assert.equal(
+    OFFLINE_PROVIDER_OPTIONS.some((p) => p.id === 'jamendo'),
+    false
+  );
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'jamendo',
+      playable: true,
+      streamUrl: 'https://prod-1.storage.jamendo.com/?trackid=123',
+    }),
+    false
+  );
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'audius',
+      playable: true,
+      streamUrl: 'https://creatornode.audius.co/tracks/stream/1',
+    }),
+    true
+  );
+});
