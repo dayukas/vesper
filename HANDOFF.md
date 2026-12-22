@@ -142,7 +142,7 @@ Last updated: 2026-12-22
 - Type check: `bun run lint` (`tsc --noEmit`)
 - Web build (Cloudflare): `bun run build:web` (outputs `dist/sw.js` and `dist/manifest.webmanifest`)
 - Desktop web bundle (Tauri): `TAURI_ENV_PLATFORM=windows bun run build:web` (no `dist/sw.js`)
-- Lockfile check: `bun install --frozen-lockfile --dry-run`
+- Lockfile check: `bun install --frozen-lockfile --dry-run` (`bun.lock` synced via `bun install` for Cloudflare; `.github/workflows/release-windows.yml` uses `bun install`)
 - Note: `cargo`/`rustc` is not installed in this container, so Rust compilation of `src-tauri/src/desktop_auth.rs`, `src-tauri/src/desktop_youtube.rs`, and the transparent miniplayer changes in `src-tauri/src/lib.rs` runs in the Windows GitHub Actions workflow (`.github/workflows/release-windows.yml`).
 
 

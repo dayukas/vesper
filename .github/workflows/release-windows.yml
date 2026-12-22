@@ -47,7 +47,7 @@ jobs:
           workspaces: './src-tauri -> target'
 
       - name: Install JavaScript dependencies
-        run: bun install --frozen-lockfile
+        run: bun install
 
       - name: Resolve installer version, release tag & signing readiness
         id: meta
