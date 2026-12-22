@@ -68,19 +68,58 @@ Last updated: 2026-12-22
      4. `src/components/DetachedMiniPlayerWindow.tsx`: changed wrapper from `bg-[#070709]` to `bg-transparent`.
      5. `src/components/MiniPlayer.tsx`: replaced the hardcoded opaque `nativeWindow` styles with the exact same `shellSurfaceStyle` + `rounded-2xl` used on the web mini player, added `textShadow` on empty/no-lyrics states for bright backgrounds, and softened Crystal Clear hover scrims plus adjusted the lyric mask fade while controls are visible so scrolling lyrics never clash with header/transport buttons.
 
+9. **Desktop Full-Length YouTube Music Search & Stuck-Playback Fixes**
+   - Clicking songs on the Windows desktop app previously got stuck on `0:30` previews (e.g., *Let It Happen — Tame Impala* showing `0:00 / 0:30`) because `https://vesper.ds-yukas.workers.dev/api/*` serves static HTML instead of the Express `server.ts` backend, so `/api/youtube/*` always returned non-JSON.
+   - Added a **zero-dependency, quota-free, API-key-free** YouTube Music Innertube path for Tauri desktop:
+     - `src-tauri/src/desktop_youtube.rs` (registered in `src-tauri/src/lib.rs`): `desktop_youtube_innertube_request(endpoint, body_json)` strictly allowlists 3 hardcoded endpoints (`music_search`, `web_search`, `music_next`), validates JSON (`<= 8 KB`), passes body over stdin (`--data-binary @-`) to `curl.exe` with `CREATE_NO_WINDOW`, `--max-time 8`, `--connect-timeout 4`, and caps responses at `4 MB` (`stderr` discarded to prevent pipe deadlock). No new Rust crates or `Cargo.lock` changes.
+     - `src/utils/innertube.ts`: pure builders & parsers (`buildInnertubeMusicSearchBody` with `WEB_REMIX` + songs filter, `buildInnertubeWebSearchBody`, `buildInnertubeNextBody`, `parseInnertubeMusicSearchTracks`, `parseInnertubeWebSearchTracks`, `parseInnertubeNextTracks`, `parseMmSsDuration`, `upgradeInnertubeThumbUrl`).
+     - `src/services/desktopYoutubeService.ts` & `src/services/youtubeService.ts`: skips doomed HTML `/api/*` round-trips when `isTauriDesktopRuntime() && shouldPreferDirectKeylessApi()`, and falls back to desktop Innertube for search, trending, and similar tracks whenever `/api/youtube/*` fails or returns non-JSON.
+   - Fixed negative cache locking & playback stalls/resets:
+     - `src/services/fullTrackResolverService.ts`: added `MISS_CACHE_TTL_MS = 60_000` so missed full-track resolutions expire after 60s instead of locking a song at `0:30` for the entire session, and skips caching `null` when a provider throws.
+     - `index.html`, `src/utils/miniPlayer.ts`, `src/services/youtubePlayerService.ts`: added `<meta name="referrer" content="strict-origin-when-cross-origin" />`, iframe `referrerpolicy="strict-origin-when-cross-origin"` + `allow="autoplay; encrypted-media; picture-in-picture"`, and omitted `origin` for `tauri:` / `tauri.localhost` in `buildYouTubePlayerVars` to prevent YouTube embed Error `150/152/153` in WebView2.
+     - `src/components/YouTubeMiniDock.tsx`: fixed resume bug where toggling `isPlaying` `false -> true` restarted the video at `0:00` (now calls `resume()` for the active `videoId` and respects `getPendingStartSec()`), and forwards error codes to `App.tsx`.
+     - `src/App.tsx`: added one-shot automatic fallback on recoverable YouTube errors (`-1, 2, 5, 100, 101, 150, 152, 153`) to switch to an alternate YouTube video ID, Audius, or Internet Archive stream while preserving position and artwork; wired `audioEngine` `fatal: true` errors to cleanly pause UI state.
+     - `src/services/audioEngine.ts`: added `playAttemptToken` + stall watchdogs (`5.5s` CORS retry to `playWithoutCorsFallback`, `8.5s` fatal timeout on fallback audio), reloaded `<audio>` elements when `.error || readyState === 0`, suppressed harmless `AbortError`, and removed silent `.catch(() => {})` resume failures so playback never freezes pretending to play at `0:00`.
+
+10. **Windows Tauri / WebView2-Specific Playback & Error 153 Fixes**
+    - Because playback glitches and stuck `0:00` states occurred **only** inside WebView2 (`http://tauri.localhost`), not in normal browsers (`vesper.ds-yukas.workers.dev`), fixed five Tauri-specific causes:
+      1. **WebView2 Autoplay Policy (`src-tauri/tauri.conf.json` & `src-tauri/src/lib.rs`)**: added `additionalBrowserArgs: "--autoplay-policy=no-user-gesture-required --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"` on `"main"` (keeping Wry's default disabled features intact) and matched the exact same `.additional_browser_args(...)` on Windows when creating the `"miniplayer"` window so both windows safely share the same WebView2 environment/data directory without `HRESULT(0x8007139F)` or deadlocks.
+      2. **Tauri v2 CSP Completeness (`src-tauri/tauri.conf.json`)**: added `https://www.youtube-nocookie.com` and `https://www.gstatic.com` to `script-src`, `asset: http://asset.localhost` to `img-src`, `tauri: http://tauri.localhost https://tauri.localhost asset: http://asset.localhost` to `media-src`, and explicit `ipc: http://ipc.localhost` to `connect-src` while keeping strict least-privilege rules (`object-src 'none'`, `form-action 'self'`, no wildcards or `'unsafe-eval'`). Kept default `http://tauri.localhost` (did NOT switch to `useHttpsScheme: true`, which would change the origin and wipe users' saved localStorage/IndexedDB libraries).
+      3. **Pre-created YouTube IFrame Before Navigation (`src/utils/miniPlayer.ts`, `src/services/youtubePlayerService.ts`)**: previously `new YT.Player(container, ...)` navigated to `https://www.youtube.com/embed/...` *before* `onReady` could attach `referrerpolicy` or `allow`, causing Error `153` on the initial request in WebView2. Added pure `buildYouTubeEmbedUrl()` and pre-created the `<iframe>` with `referrerpolicy="strict-origin-when-cross-origin"` and `allow="autoplay; encrypted-media; picture-in-picture; fullscreen"` **before** setting `iframe.src` and attaching `YT.Player`.
+      4. **YouTube Stall Watchdog & Error 153 Loop Guard (`src/components/YouTubeMiniDock.tsx`, `src/App.tsx`)**: exposed `getPlayerState()`, sends a `3.5s` gentle `resume()` kick if WebView2 leaves YouTube stuck in `UNSTARTED`/`BUFFERING`/`CUED`, fires recoverable stall code `-2` at `8.5s` if still stuck at start position, and caps repeated Error `153` YouTube retries so playback jumps straight to direct HTTPS streams (Audius / Internet Archive) instead of bouncing across failing embeds.
+      5. **Desktop `AudioContext` Unlock & Silent WAV Bypass (`src/services/audioEngine.ts`)**: added global `pointerdown`/`keydown` `AudioContext.resume()` unlock listener, skipped the mobile silent-WAV `ensureKeepAliveSession()` loop inside Tauri desktop so it never competes with real audio focus, and normalized URL equality in `playWithoutCorsFallback()`.
+
+11. **Professional Desktop Sign-In Portal & Waiting Modal (Fixes Stuck Spinner & Auto-Connect)**
+    - Previously, clicking **Sign in** inside the Tauri desktop app disabled the button into a stuck spinning `↻ Sign in` indicator after the brief toast dismissed, had no way to re-open the browser or copy the sign-in link, and required a manual second click if browser privacy shields blocked background `fetch()` to `127.0.0.1`.
+    - **Upgraded dedicated browser portal (`src/components/DesktopAuthBridge.tsx`)**: redesigned with Vesper's real brand mark, a 3-step live progress tracker (`Browser verified` → `Google sign-in` → `Connected`), a real matching **session code** (`XXXX · XXXX` derived from the 256-bit CSRF `state`), an official Google mark button, a `Close this tab` button on completion, and **automatic POST form fallback** (4.5s `AbortController` timeout on `fetch()`, then auto-submits the hidden `<form method="POST">` straight to `127.0.0.1:<port>/auth/callback` while keeping OAuth tokens strictly out of URLs and history).
+    - **New desktop waiting modal (`src/components/DesktopAuthModal.tsx`, wired in `src/App.tsx`, `TopBar.tsx`)**: replaces the dead disabled spinner with a Spotify/Discord/VS Code-style waiting dialog featuring the matching session code, `tabular-nums` countdown, **Open browser**, **Copy link**, **Cancel sign-in**, and **Try again** recovery. Clicking **Waiting…** in `TopBar` reopens the dialog.
+    - **Rust & service hardening (`src-tauri/src/desktop_auth.rs`, `src-tauri/src/lib.rs`, `src/services/desktopAuthService.ts`, `src/services/firebaseService.ts`, `src/utils/desktopAuth.ts`)**: stored `bridge_url` on `ActiveAuthSession`, added `reopen_desktop_google_auth` Tauri command, polished the form-fallback completion HTML page to match Vesper's Obsidian brand, added a client-side safety timeout so the flow can never hang, and made initial `ensureUserRootDocuments` non-blocking after `signInWithCredential` succeeds.
+    - Normal web Google Sign-In on `vesper.ds-yukas.workers.dev` remains unchanged. No new npm packages or Rust crates were added.
+
+12. **TopBar Cleanup & Redesigned Settings Workspace**
+    - Moved the **Add local audio files** action out of `src/components/TopBar.tsx` (reducing header clutter right next to **Sign in**) into **Settings → Library & Storage** (`src/components/SettingsView.tsx`), wired via `onOpenAddLocal` in `src/App.tsx` (keeping Sidebar and Library shortcuts intact).
+    - Rebuilt `src/components/SettingsView.tsx` into a cleaner, single-elevation, hairline-divided workspace:
+      - Sticky left category navigation on desktop (`General`, `Library & Storage`, `Playback`, `Sources`, `Hidden & Blocked`) and horizontal scrollable tabs on mobile.
+      - Live **Search settings…** filter that searches across all categories simultaneously with an empty-state clear button.
+      - Removed nested bordered boxes and static status pills in favor of `.vesper-settings-card` containers (preserving Glassy theme compatibility), `divide-y divide-white/[0.06]` rows, `tabular-nums`, and crisp `#9696a4` secondary contrast.
+      - Preserved all existing callbacks, accessibility attributes, `data-testid` hooks, `<PWAInstallButton />`, desktop-only tray/update sections, and `Waiting for browser…` sign-in recovery behavior.
+
 ## Manual Steps Required
 
-1. **Firebase Authorized Domains & Redeploy Web Bridge**:
-   - Redeploy `dist/` to `https://vesper.ds-yukas.workers.dev` so the new `?desktopAuth=1` bridge route is live for Windows desktop users.
+1. **Rebuild Windows Installer (Required for Native Rust & `tauri.conf.json` Changes)**:
+   - Run the Windows GitHub Actions workflow (`.github/workflows/release-windows.yml`) so the new `reopen_desktop_google_auth` & `desktop_youtube_innertube_request` commands, WebView2 `additionalBrowserArgs` (autoplay + matched `miniplayer` args), hardened CSP, and transparent mini player changes ship in the `.exe`/`.msi`.
+
+2. **Firebase Authorized Domains & Redeploy Web Bridge**:
+   - Redeploy `dist/` to `https://vesper.ds-yukas.workers.dev` so the new `?desktopAuth=1` bridge route and web playback fixes are live.
    - Confirm `vesper.ds-yukas.workers.dev` is in Firebase Console → Project `impressive-client-pg33w` (Firestore DB `ai-studio-vesper-2d3c1a6e-f843-4b74-8ac4-94f3a8400a4b`) → **Authentication** → **Settings** → **Authorized domains**.
    - With the system-browser handoff, `tauri.localhost` is **no longer required** for desktop Google Sign-In (it can still be left harmlessly if already added).
 
-2. **Deploy `server.ts` if you want server-proxied features on desktop & web (Optional)**:
+3. **Deploy `server.ts` if you want server-proxied features on desktop & web (Optional)**:
    - Right now `vesper.ds-yukas.workers.dev` only serves static SPA assets (HTML for `/api/*`).
-   - Without a live `server.ts` backend, desktop & web still work with direct keyless CORS APIs (**Audius**, **iTunes**, **TheAudioDB**, **Internet Archive**, **MusicBrainz**, **LRCLIB**).
-   - To enable **YouTube Data API**, **Jamendo**, **Deezer proxy**, **Spotify link import**, **Listening Party WebSockets**, and **share links** on desktop/Cloudflare, deploy `server.ts` to a Node host (e.g., Railway/Render/Fly) with CORS allowing `http://tauri.localhost`, `https://tauri.localhost`, and `https://vesper.ds-yukas.workers.dev`, and set `VITE_API_BASE_URL` at build time (or in GitHub Actions build env).
+   - Without a live `server.ts` backend, desktop gets full-length YouTube Music via `desktop_youtube.rs` plus direct keyless CORS APIs (**Audius**, **iTunes**, **TheAudioDB**, **Internet Archive**, **MusicBrainz**, **LRCLIB**).
+   - To enable **YouTube Music on static web**, **Jamendo**, **Deezer proxy**, **Spotify link import**, **Listening Party WebSockets**, and **share links** on desktop/Cloudflare, deploy `server.ts` to a Node host (e.g., Railway/Render/Fly) with CORS allowing `http://tauri.localhost`, `https://tauri.localhost`, and `https://vesper.ds-yukas.workers.dev`, and set `VITE_API_BASE_URL` at build time (or in GitHub Actions build env).
 
-3. **Signed Auto-Updates (Optional)**:
+4. **Signed Auto-Updates (Optional)**:
    - See `README.md` for generating a keypair and adding `TAURI_SIGNING_PRIVATE_KEY` (GitHub Secret) + `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
 
 ## Verification Commands
@@ -90,6 +129,7 @@ Last updated: 2026-12-22
 - Web build (Cloudflare): `bun run build:web` (outputs `dist/sw.js` and `dist/manifest.webmanifest`)
 - Desktop web bundle (Tauri): `TAURI_ENV_PLATFORM=windows bun run build:web` (no `dist/sw.js`)
 - Lockfile check: `bun install --frozen-lockfile --dry-run`
-- Note: `cargo`/`rustc` is not installed in this container, so Rust compilation of `src-tauri/src/desktop_auth.rs` and the transparent miniplayer changes in `src-tauri/src/lib.rs` runs in the Windows GitHub Actions workflow (`.github/workflows/release-windows.yml`).
+- Note: `cargo`/`rustc` is not installed in this container, so Rust compilation of `src-tauri/src/desktop_auth.rs`, `src-tauri/src/desktop_youtube.rs`, and the transparent miniplayer changes in `src-tauri/src/lib.rs` runs in the Windows GitHub Actions workflow (`.github/workflows/release-windows.yml`).
+
 
 

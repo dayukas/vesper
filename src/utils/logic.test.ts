@@ -227,12 +227,23 @@ import {
   pickPreferredArtwork,
 } from './officialArtwork';
 import {
+  buildYouTubeEmbedUrl,
   buildYouTubePlayerVars,
   clampMiniPlayerPosition,
   getMiniPlayerDimensions,
   normalizeMiniPlayerCorner,
   normalizeYouTubeMiniPlayerMode,
 } from './miniPlayer';
+import {
+  buildInnertubeMusicSearchBody,
+  buildInnertubeNextBody,
+  buildInnertubeWebSearchBody,
+  parseInnertubeMusicSearchTracks,
+  parseInnertubeNextTracks,
+  parseInnertubeWebSearchTracks,
+  parseMmSsDuration,
+  upgradeInnertubeThumbUrl,
+} from './innertube';
 import { fetchSpotifyMetadata, isSpotifyShortLink, parseSpotifyUrl, spotifyImportService } from '../services/spotifyImportService';
 import { theAudioDbService } from '../services/theAudioDbService';
 import { internetArchiveService } from '../services/internetArchiveService';
@@ -343,10 +354,13 @@ import {
   isValidMiniPlayerAction,
 } from './desktopMiniPlayer';
 import {
+  buildDesktopAuthBridgeUrl,
   buildDesktopAuthCallbackUrl,
   consumePendingDesktopAuthBridge,
   DEFAULT_DESKTOP_AUTH_BRIDGE_ORIGIN,
+  formatDesktopAuthCountdown,
   formatDesktopAuthError,
+  formatDesktopAuthPairingCode,
   generateDesktopAuthState,
   isDesktopAuthBridgeRequest,
   isValidDesktopAuthCallbackPayload,
@@ -936,6 +950,27 @@ test('buildYouTubePlayerVars suppresses cluttered native controls and validates 
   const badOrigin = buildYouTubePlayerVars(false, 'javascript:alert(1)');
   assert.equal(badOrigin.autoplay, 0);
   assert.equal(badOrigin.origin, undefined);
+
+  const tauriHttp = buildYouTubePlayerVars(true, 'http://tauri.localhost');
+  assert.equal(tauriHttp.origin, undefined);
+  const tauriScheme = buildYouTubePlayerVars(true, 'tauri://localhost');
+  assert.equal(tauriScheme.origin, undefined);
+
+  const webEmbed = new URL(buildYouTubeEmbedUrl('NMRhx71bGo4', true, 'https://vesper.ds-yukas.workers.dev', 42.9));
+  assert.equal(webEmbed.origin, 'https://www.youtube.com');
+  assert.equal(webEmbed.pathname, '/embed/NMRhx71bGo4');
+  assert.equal(webEmbed.searchParams.get('enablejsapi'), '1');
+  assert.equal(webEmbed.searchParams.get('autoplay'), '1');
+  assert.equal(webEmbed.searchParams.get('origin'), 'https://vesper.ds-yukas.workers.dev');
+  assert.equal(webEmbed.searchParams.get('start'), '42');
+
+  const tauriEmbed = new URL(buildYouTubeEmbedUrl('NMRhx71bGo4', false, 'http://tauri.localhost', 0));
+  assert.equal(tauriEmbed.searchParams.get('origin'), null);
+  assert.equal(tauriEmbed.searchParams.get('autoplay'), '0');
+  assert.equal(tauriEmbed.searchParams.get('start'), null);
+
+  const badIdEmbed = new URL(buildYouTubeEmbedUrl('bad/id?<script>', true, 'https://vesper.app'));
+  assert.equal(badIdEmbed.pathname, '/embed/');
 });
 
 test('parseSpotifyUrl accepts public track/album/playlist links and URIs and rejects unsafe URLs', () => {
@@ -5689,6 +5724,22 @@ test('desktopAuth validates CSRF state, loopback callback URL, bridge session ha
 
   assert.match(formatDesktopAuthError('timeout'), /timed out/i);
   assert.match(formatDesktopAuthError('cancelled'), /cancelled/i);
+  assert.match(formatDesktopAuthError('auth/popup-blocked'), /blocked/i);
+
+  const pairing = formatDesktopAuthPairingCode(state);
+  assert.match(pairing, /^[A-Z0-9]{4} · [A-Z0-9]{4}$/);
+  assert.equal(formatDesktopAuthPairingCode('short'), '');
+
+  assert.equal(
+    buildDesktopAuthBridgeUrl('https://vesper.ds-yukas.workers.dev', 51234, state),
+    `https://vesper.ds-yukas.workers.dev/?desktopAuth=1&port=51234&state=${state}`
+  );
+  assert.throws(() => buildDesktopAuthBridgeUrl('https://evil.example.com', 51234, state));
+  assert.throws(() => buildDesktopAuthBridgeUrl('https://vesper.ds-yukas.workers.dev', 80, state));
+
+  assert.equal(formatDesktopAuthCountdown(180), '3:00');
+  assert.equal(formatDesktopAuthCountdown(65), '1:05');
+  assert.equal(formatDesktopAuthCountdown(-4), '0:00');
 });
 
 test('isCollectionActivelyPlaying matches only the exact active collection key when playing', () => {
@@ -5742,4 +5793,276 @@ test('isCollectionActivelyPlaying matches only the exact active collection key w
     false
   );
 });
+
+test('innertube helpers parse durations, upgrade artwork URLs, and build valid request bodies', () => {
+  assert.equal(parseMmSsDuration('7:48'), 468);
+  assert.equal(parseMmSsDuration('1:02:03'), 3723);
+  assert.equal(parseMmSsDuration('0:30'), 30);
+  assert.equal(parseMmSsDuration('not-a-time'), 0);
+  assert.equal(parseMmSsDuration(''), 0);
+
+  assert.equal(
+    upgradeInnertubeThumbUrl('https://lh3.googleusercontent.com/abc=w120-h120-l90-rj'),
+    'https://lh3.googleusercontent.com/abc=w544-h544-l90-rj'
+  );
+  assert.equal(
+    upgradeInnertubeThumbUrl('https://lh3.googleusercontent.com/xyz=s120-c'),
+    'https://lh3.googleusercontent.com/xyz=s544-c'
+  );
+  assert.equal(upgradeInnertubeThumbUrl('http://insecure.example.com/a=w120-h120'), undefined);
+
+  const musicBody = JSON.parse(buildInnertubeMusicSearchBody('  Let It Happen Tame Impala  '));
+  assert.equal(musicBody.context.client.clientName, 'WEB_REMIX');
+  assert.equal(musicBody.query, 'Let It Happen Tame Impala');
+  assert.equal(musicBody.params, 'EgWKAQIIAWoKEAMQBBAJEAoQBQ==');
+
+  const webBody = JSON.parse(buildInnertubeWebSearchBody('Let It Happen'));
+  assert.equal(webBody.context.client.clientName, 'WEB');
+
+  const nextBody = JSON.parse(buildInnertubeNextBody('NMRhx71bGo4'));
+  assert.equal(nextBody.videoId, 'NMRhx71bGo4');
+  assert.equal(nextBody.isAudioOnly, true);
+});
+
+test('parseInnertubeMusicSearchTracks extracts official studio ATV tracks and skips short clips', () => {
+  const fixture = {
+    contents: {
+      tabbedSearchResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              content: {
+                sectionListRenderer: {
+                  contents: [
+                    {
+                      musicShelfRenderer: {
+                        contents: [
+                          {
+                            musicResponsiveListItemRenderer: {
+                              overlay: {
+                                musicItemThumbnailOverlayRenderer: {
+                                  content: {
+                                    musicPlayButtonRenderer: {
+                                      playNavigationEndpoint: {
+                                        watchEndpoint: { videoId: 'NMRhx71bGo4' },
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                              thumbnail: {
+                                musicThumbnailRenderer: {
+                                  thumbnail: {
+                                    thumbnails: [
+                                      { url: 'https://lh3.googleusercontent.com/cover=w60-h60-l90-rj', width: 60 },
+                                      { url: 'https://lh3.googleusercontent.com/cover=w120-h120-l90-rj', width: 120 },
+                                    ],
+                                  },
+                                },
+                              },
+                              flexColumns: [
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: { runs: [{ text: 'Let It Happen' }] },
+                                  },
+                                },
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: {
+                                      runs: [
+                                        { text: 'Tame Impala' },
+                                        { text: ' • ' },
+                                        { text: 'Currents' },
+                                        { text: ' • ' },
+                                        { text: '7:48' },
+                                      ],
+                                    },
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                          {
+                            musicResponsiveListItemRenderer: {
+                              playlistItemData: { videoId: 'SHORT12345' },
+                              flexColumns: [
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: { runs: [{ text: 'Tiny Snippet' }] },
+                                  },
+                                },
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: { runs: [{ text: 'Artist' }, { text: ' • ' }, { text: '0:24' }] },
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+
+  const tracks = parseInnertubeMusicSearchTracks(fixture, 8);
+  assert.equal(tracks.length, 1);
+  assert.equal(tracks[0].id, 'yt-NMRhx71bGo4');
+  assert.equal(tracks[0].youtubeVideoId, 'NMRhx71bGo4');
+  assert.equal(tracks[0].title, 'Let It Happen');
+  assert.equal(tracks[0].artist, 'Tame Impala');
+  assert.equal(tracks[0].album, 'Currents');
+  assert.equal(tracks[0].durationSec, 468);
+  assert.equal(tracks[0].source, 'youtube');
+  assert.equal(tracks[0].artwork.imageUrl, 'https://lh3.googleusercontent.com/cover=w544-h544-l90-rj');
+});
+
+test('parseInnertubeWebSearchTracks and parseInnertubeNextTracks filter noise and excluded ids', () => {
+  const webFixture = {
+    contents: {
+      twoColumnSearchResultsRenderer: {
+        primaryContents: {
+          sectionListRenderer: {
+            contents: [
+              {
+                itemSectionRenderer: {
+                  contents: [
+                    {
+                      videoRenderer: {
+                        videoId: 'odeHP8N4LKc',
+                        title: { runs: [{ text: 'Tame Impala - Let It Happen (Official Audio)' }] },
+                        ownerText: { runs: [{ text: 'Tame Impala - Topic' }] },
+                        lengthText: { simpleText: '7:51' },
+                        thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/odeHP8N4LKc/hqdefault.jpg', width: 480 }] },
+                      },
+                    },
+                    {
+                      videoRenderer: {
+                        videoId: 'TOOSHORT12',
+                        title: { runs: [{ text: 'Short clip' }] },
+                        lengthText: { simpleText: '0:25' },
+                      },
+                    },
+                    {
+                      videoRenderer: {
+                        videoId: 'TOOLONG123',
+                        title: { runs: [{ text: 'Full Album Mix' }] },
+                        lengthText: { simpleText: '52:10' },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const webTracks = parseInnertubeWebSearchTracks(webFixture, 6);
+  assert.equal(webTracks.length, 1);
+  assert.equal(webTracks[0].id, 'yt-odeHP8N4LKc');
+  assert.equal(webTracks[0].artist, 'Tame Impala');
+  assert.equal(webTracks[0].title, 'Let It Happen');
+  assert.equal(webTracks[0].durationSec, 471);
+
+  const nextFixture = {
+    contents: {
+      singleColumnMusicWatchNextResultsRenderer: {
+        tabbedRenderer: {
+          watchNextTabbedResultsRenderer: {
+            tabs: [
+              {
+                tabRenderer: {
+                  content: {
+                    musicQueueRenderer: {
+                      content: {
+                        playlistPanelRenderer: {
+                          contents: [
+                            {
+                              playlistPanelVideoRenderer: {
+                                videoId: 'NMRhx71bGo4',
+                                title: { runs: [{ text: 'Let It Happen' }] },
+                                longBylineText: { runs: [{ text: 'Tame Impala' }, { text: ' • ' }, { text: 'Currents' }] },
+                                lengthText: { runs: [{ text: '7:48' }] },
+                              },
+                            },
+                            {
+                              playlistPanelVideoRenderer: {
+                                videoId: 'pFptt7Cargc',
+                                title: { runs: [{ text: 'The Less I Know The Better' }] },
+                                longBylineText: { runs: [{ text: 'Tame Impala' }, { text: ' • ' }, { text: 'Currents' }] },
+                                lengthText: { runs: [{ text: '3:36' }] },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const similar = parseInnertubeNextTracks(nextFixture, 6, 'NMRhx71bGo4');
+  assert.equal(similar.length, 1);
+  assert.equal(similar[0].id, 'yt-pFptt7Cargc');
+  assert.equal(similar[0].title, 'The Less I Know The Better');
+  assert.equal(similar[0].durationSec, 216);
+});
+
+test('resolveFullTrack does not permanently cache misses when a provider throws', async () => {
+  clearFullTrackResolverCache();
+  let calls = 0;
+  const target = {
+    id: 'dzr-retry-1',
+    title: 'Transient Song',
+    artist: 'Test Band',
+    durationSec: 30,
+    fullDurationSec: 210,
+    isPreview: true,
+  };
+  const first = await resolveFullTrack(target, [], {
+    searchPrimary: async () => {
+      calls += 1;
+      throw new Error('network flake');
+    },
+    searchFallback: async () => [],
+  });
+  assert.equal(first, null);
+
+  const second = await resolveFullTrack(target, [], {
+    searchPrimary: async () => {
+      calls += 1;
+      return [
+        makeTrack({
+          id: 'yt-transient-ok',
+          title: 'Transient Song',
+          artist: 'Test Band',
+          source: 'youtube',
+          durationSec: 210,
+        }),
+      ];
+    },
+    searchFallback: async () => [],
+  });
+  assert.ok(second);
+  assert.equal(second.track.id, 'yt-transient-ok');
+  assert.equal(calls, 2);
+  clearFullTrackResolverCache();
+});
+
 

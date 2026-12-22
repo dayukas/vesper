@@ -4,7 +4,7 @@
  * so the mini-player dock and bottom PlayerBar stay perfectly synchronized.
  */
 
-import { buildYouTubePlayerVars } from '../utils/miniPlayer';
+import { buildYouTubeEmbedUrl, buildYouTubePlayerVars } from '../utils/miniPlayer';
 
 export interface YTPlayerInstance {
   loadVideoById(options: { videoId: string; startSeconds?: number } | string): void;
@@ -21,6 +21,7 @@ export interface YTPlayerInstance {
   getPlayerState(): number;
   setPlaybackRate?(suggestedRate: number): void;
   getPlaybackRate?(): number;
+  getIframe?(): HTMLIFrameElement;
   destroy(): void;
 }
 
@@ -112,7 +113,9 @@ export function getYouTubeErrorMessage(code: number): string {
       return 'This YouTube track was removed or is private.';
     case 101:
     case 150:
-      return 'Owner disabled embedded playback for this video — opening fallback.';
+    case 152:
+    case 153:
+      return 'Owner disabled embedded playback for this video — switching source.';
     default:
       return 'YouTube playback unavailable for this track.';
   }
@@ -142,22 +145,68 @@ class VesperYouTubeController {
     this.callbacks = callbacks;
   }
 
-  public async mount(container: HTMLElement): Promise<void> {
+  public async mount(
+    container: HTMLElement,
+    initial?: { videoId?: string; startSec?: number; autoPlay?: boolean }
+  ): Promise<void> {
     if (this.player) return;
+    if (initial?.videoId) {
+      this.pendingVideoId = initial.videoId;
+      this.pendingStartSec = Number.isFinite(initial.startSec) ? Math.max(0, initial.startSec || 0) : 0;
+      this.pendingAutoPlay = Boolean(initial.autoPlay);
+    }
     const YT = await loadYouTubeIframeApi();
     if (this.player) return;
 
-    this.player = new YT.Player(container, {
-      width: '100%',
-      height: '100%',
-      videoId: this.pendingVideoId || undefined,
-      playerVars: buildYouTubePlayerVars(
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+    let targetEl: HTMLElement = container;
+
+    // Pre-create the iframe with referrerpolicy & autoplay permissions BEFORE setting src
+    // so the very first /embed request carries the headers YouTube requires (prevents Error 153).
+    if (this.pendingVideoId) {
+      const iframe = document.createElement('iframe');
+      iframe.id = `vesper-yt-iframe-${Date.now()}`;
+      iframe.style.width = '100%';
+      iframe.style.height = '100%';
+      iframe.style.border = '0';
+      iframe.setAttribute('title', 'YouTube audio player');
+      iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
+      iframe.setAttribute('allowfullscreen', '');
+      iframe.src = buildYouTubeEmbedUrl(
+        this.pendingVideoId,
         this.pendingAutoPlay,
-        typeof window !== 'undefined' ? window.location.origin : undefined
-      ),
+        currentOrigin,
+        this.pendingStartSec
+      );
+      container.replaceChildren(iframe);
+      targetEl = iframe;
+      this.activeVideoId = this.pendingVideoId;
+    }
+
+    const usedPrecreatedIframe = targetEl.tagName === 'IFRAME';
+
+    this.player = new YT.Player(targetEl, {
+      ...(usedPrecreatedIframe
+        ? {}
+        : {
+            width: '100%',
+            height: '100%',
+            videoId: this.pendingVideoId || undefined,
+            playerVars: buildYouTubePlayerVars(this.pendingAutoPlay, currentOrigin),
+          }),
       events: {
         onReady: (ev) => {
           this.ready = true;
+          try {
+            const iframe = ev.target.getIframe?.();
+            if (iframe) {
+              iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+              iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
+            }
+          } catch {
+            // Ignore cross-origin iframe attribute errors
+          }
           ev.target.setVolume(this.volume);
           if (this.muted) ev.target.mute();
           else ev.target.unMute();
@@ -167,8 +216,14 @@ class VesperYouTubeController {
             // Ignore unsupported playback rates
           }
           if (this.pendingVideoId) {
+            const alreadyBootedSame =
+              usedPrecreatedIframe && this.activeVideoId === this.pendingVideoId;
             this.activeVideoId = this.pendingVideoId;
-            if (this.pendingAutoPlay) {
+            if (alreadyBootedSame) {
+              if (this.pendingAutoPlay) {
+                ev.target.playVideo();
+              }
+            } else if (this.pendingAutoPlay) {
               ev.target.loadVideoById({
                 videoId: this.pendingVideoId,
                 startSeconds: Math.max(0, this.pendingStartSec),
@@ -362,6 +417,28 @@ class VesperYouTubeController {
     try {
       const d = this.player.getDuration();
       return Number.isFinite(d) && d > 0 ? d : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public getActiveVideoId(): string | null {
+    return this.activeVideoId;
+  }
+
+  public getPendingVideoId(): string | null {
+    return this.pendingVideoId;
+  }
+
+  public getPendingStartSec(): number {
+    return Math.max(0, this.pendingStartSec);
+  }
+
+  public getPlayerState(): number | null {
+    if (!this.player || !this.ready) return null;
+    try {
+      const s = this.player.getPlayerState();
+      return typeof s === 'number' ? s : null;
     } catch {
       return null;
     }

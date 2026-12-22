@@ -37,7 +37,7 @@ interface YouTubeMiniDockProps {
   mode: YouTubeMiniPlayerMode;
   corner: MiniPlayerCorner;
   onStateChange: (state: 'playing' | 'paused' | 'ended' | 'buffering') => void;
-  onError: (message: string) => void;
+  onError: (message: string, code?: number) => void;
   onDuration: (durationSec: number) => void;
   onTogglePlay: () => void;
   onSeek: (sec: number) => void;
@@ -94,6 +94,9 @@ export function YouTubeMiniDock({
 
   const callbacksRef = useRef({ onStateChange, onError, onDuration });
   callbacksRef.current = { onStateChange, onError, onDuration };
+  const loadedVideoIdRef = useRef<string | null>(null);
+  const currentTimeRef = useRef<number>(currentTimeSec);
+  currentTimeRef.current = currentTimeSec;
 
   // Mount YouTube IFrame API player once while a YouTube track is active
   useEffect(() => {
@@ -108,26 +111,37 @@ export function YouTubeMiniDock({
         setBuffering(s === 'buffering');
         callbacksRef.current.onStateChange(s);
       },
-      onError: (_code, msg) => {
+      onError: (code, msg) => {
         setBuffering(false);
-        callbacksRef.current.onError(msg);
+        callbacksRef.current.onError(msg, code);
       },
       onDuration: (d) => callbacksRef.current.onDuration(d),
     });
 
+    const initialSame = youtubePlayerController.getPendingVideoId() === videoId;
+    const initialStart = initialSame
+      ? youtubePlayerController.getPendingStartSec()
+      : Math.max(0, currentTimeRef.current);
+
     youtubePlayerController
-      .mount(el)
+      .mount(el, { videoId, startSec: initialStart, autoPlay: isPlaying })
       .then(() => {
         if (cancelled) return;
         youtubePlayerController.setVolume(volume);
         youtubePlayerController.setMuted(muted);
         if (isPlaying) {
-          youtubePlayerController.loadAndPlay(videoId, 0);
+          loadedVideoIdRef.current = videoId;
+          if (youtubePlayerController.getActiveVideoId() === videoId) {
+            youtubePlayerController.resume();
+          } else {
+            youtubePlayerController.loadAndPlay(videoId, initialStart);
+          }
         }
       })
       .catch(() => {
         if (!cancelled) {
           setLoadFailed('YouTube player could not load in this browser context.');
+          callbacksRef.current.onError('YouTube player could not load.', -1);
         }
       });
 
@@ -138,14 +152,56 @@ export function YouTubeMiniDock({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load new video seamlessly when switching YouTube tracks
+  // Load new video seamlessly when switching YouTube tracks, or resume without resetting to 0:00
   useEffect(() => {
     if (!videoId) return;
     setLoadFailed(null);
-    if (isPlaying) {
-      youtubePlayerController.loadAndPlay(videoId, 0);
+    if (!isPlaying) return;
+
+    const alreadyLoaded =
+      loadedVideoIdRef.current === videoId ||
+      youtubePlayerController.getActiveVideoId() === videoId;
+
+    if (alreadyLoaded) {
+      youtubePlayerController.resume();
+      return;
     }
+
+    const queuedSame = youtubePlayerController.getPendingVideoId() === videoId;
+    const startAt = queuedSame ? youtubePlayerController.getPendingStartSec() : 0;
+    loadedVideoIdRef.current = videoId;
+    youtubePlayerController.loadAndPlay(videoId, startAt);
   }, [videoId, isPlaying]);
+
+  // Recover if WebView2 silently leaves YouTube stuck in UNSTARTED/BUFFERING/CUED at 0:00
+  useEffect(() => {
+    if (!isPlaying || !videoId || loadFailed) return;
+    const startPos = Math.max(0, currentTimeRef.current);
+    let kicked = false;
+    const kickTimer = window.setTimeout(() => {
+      if (kicked) return;
+      kicked = true;
+      const ytState = youtubePlayerController.getPlayerState();
+      const ytTime = youtubePlayerController.getCurrentTime() ?? startPos;
+      if (ytState !== 1 && ytTime <= startPos + 0.2) {
+        youtubePlayerController.resume();
+      }
+    }, 3500);
+
+    const stallTimer = window.setTimeout(() => {
+      const ytState = youtubePlayerController.getPlayerState();
+      const ytTime = youtubePlayerController.getCurrentTime() ?? startPos;
+      if (ytState !== 1 && ytTime <= startPos + 0.25) {
+        setBuffering(false);
+        callbacksRef.current.onError('YouTube playback stalled — switching source.', -2);
+      }
+    }, 8500);
+
+    return () => {
+      window.clearTimeout(kickTimer);
+      window.clearTimeout(stallTimer);
+    };
+  }, [videoId, isPlaying, loadFailed]);
 
   // Sync volume & mute
   useEffect(() => {

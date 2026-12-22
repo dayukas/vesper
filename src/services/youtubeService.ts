@@ -1,6 +1,11 @@
 import type { Track } from '../types/music';
-import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
+import { isJsonApiResponse, resolveApiUrl, shouldPreferDirectKeylessApi } from '../utils/apiBase';
+import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 import { normalizeText } from '../utils/formatters';
+import {
+  fetchDesktopYouTubeSimilarTracks,
+  searchDesktopYouTubeTracks,
+} from './desktopYoutubeService';
 
 const CACHE_KEY = 'vesper_youtube_cache_v1';
 const CACHE_TTL_MS = 1000 * 60 * 60 * 2; // 2 hours client cache (server caches 6h)
@@ -123,6 +128,26 @@ export function createYouTubeService(): YouTubeService {
       const cached = readCache<YouTubeServiceResult>(cacheKey);
       if (cached) return { ...cached, cached: true };
 
+      const tryDesktopInnertube = async (): Promise<YouTubeServiceResult | null> => {
+        if (!isTauriDesktopRuntime()) return null;
+        const tracks = await searchDesktopYouTubeTracks(clean, limit, signal);
+        if (tracks.length === 0) return null;
+        const result: YouTubeServiceResult = {
+          tracks,
+          configured: true,
+          online: true,
+          cached: false,
+        };
+        writeCache(cacheKey, result);
+        return result;
+      };
+
+      // In Tauri without a verified JSON backend, skip doomed static HTML /api round-trips
+      if (isTauriDesktopRuntime() && shouldPreferDirectKeylessApi()) {
+        const desktopRes = await tryDesktopInnertube();
+        if (desktopRes) return desktopRes;
+      }
+
       try {
         const params = new URLSearchParams({ q: clean, limit: String(limit) });
         const res = await fetch(resolveApiUrl(`/api/youtube/search?${params.toString()}`), {
@@ -130,6 +155,8 @@ export function createYouTubeService(): YouTubeService {
           headers: { Accept: 'application/json' },
         });
         if (!isJsonApiResponse(res)) {
+          const desktopRes = await tryDesktopInnertube();
+          if (desktopRes) return desktopRes;
           return { tracks: [], configured: false, online: false };
         }
         const data = (await res.json()) as Partial<YouTubeServiceResult>;
@@ -142,9 +169,16 @@ export function createYouTubeService(): YouTubeService {
         };
         if (result.online && result.configured && result.tracks.length > 0) {
           writeCache(cacheKey, result);
+          return result;
+        }
+        if (isTauriDesktopRuntime() && result.tracks.length === 0) {
+          const desktopRes = await tryDesktopInnertube();
+          if (desktopRes) return desktopRes;
         }
         return result;
       } catch {
+        const desktopRes = await tryDesktopInnertube();
+        if (desktopRes) return desktopRes;
         return { tracks: [], configured: true, online: false };
       }
     },
@@ -153,6 +187,15 @@ export function createYouTubeService(): YouTubeService {
       const cacheKey = `yt:trending:${limit}`;
       const cached = readCache<YouTubeServiceResult>(cacheKey);
       if (cached) return { ...cached, cached: true };
+
+      if (isTauriDesktopRuntime() && shouldPreferDirectKeylessApi()) {
+        const tracks = await searchDesktopYouTubeTracks('top hits official audio', limit, signal);
+        if (tracks.length > 0) {
+          const result: YouTubeServiceResult = { tracks, configured: true, online: true, cached: false };
+          writeCache(cacheKey, result);
+          return result;
+        }
+      }
 
       try {
         const params = new URLSearchParams({ limit: String(limit) });
@@ -197,6 +240,31 @@ export function createYouTubeService(): YouTubeService {
       const cached = readCache<YouTubeServiceResult>(cacheKey);
       if (cached) return { ...cached, cached: true };
 
+      const tryDesktopSimilar = async (): Promise<YouTubeServiceResult | null> => {
+        if (!isTauriDesktopRuntime()) return null;
+        const tracks = cleanId
+          ? await fetchDesktopYouTubeSimilarTracks(cleanId, limit, signal)
+          : await searchDesktopYouTubeTracks(
+              `${cleanArtist} ${cleanTitle} mix`.trim(),
+              limit,
+              signal
+            );
+        if (tracks.length === 0) return null;
+        const result: YouTubeServiceResult = {
+          tracks,
+          configured: true,
+          online: true,
+          cached: false,
+        };
+        writeCache(cacheKey, result);
+        return result;
+      };
+
+      if (isTauriDesktopRuntime() && shouldPreferDirectKeylessApi()) {
+        const desktopRes = await tryDesktopSimilar();
+        if (desktopRes) return desktopRes;
+      }
+
       try {
         const params = new URLSearchParams({ limit: String(limit) });
         if (cleanId) params.set('videoId', cleanId);
@@ -207,6 +275,8 @@ export function createYouTubeService(): YouTubeService {
           headers: { Accept: 'application/json' },
         });
         if (!isJsonApiResponse(res)) {
+          const desktopRes = await tryDesktopSimilar();
+          if (desktopRes) return desktopRes;
           return { tracks: [], configured: false, online: false };
         }
         const data = (await res.json()) as Partial<YouTubeServiceResult>;
@@ -219,9 +289,16 @@ export function createYouTubeService(): YouTubeService {
         };
         if (result.online && result.tracks.length > 0) {
           writeCache(cacheKey, result);
+          return result;
+        }
+        if (isTauriDesktopRuntime() && result.tracks.length === 0) {
+          const desktopRes = await tryDesktopSimilar();
+          if (desktopRes) return desktopRes;
         }
         return result;
       } catch {
+        const desktopRes = await tryDesktopSimilar();
+        if (desktopRes) return desktopRes;
         return { tracks: [], configured: true, online: false };
       }
     },

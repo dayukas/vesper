@@ -33,6 +33,8 @@ struct TrayControlsState {
 
 #[cfg(desktop)]
 mod desktop_auth;
+#[cfg(desktop)]
+mod desktop_youtube;
 
 #[cfg(desktop)]
 pub(crate) fn show_main_window(app: &AppHandle) {
@@ -148,6 +150,11 @@ async fn open_mini_player_window(
     .shadow(false)
     .focused(true);
 
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(
+        "--autoplay-policy=no-user-gesture-required --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+    );
+
     let builder = match (x, y) {
         (Some(px), Some(py)) if px.is_finite() && py.is_finite() => builder.position(px, py),
         _ => builder,
@@ -207,7 +214,9 @@ pub fn run() {
             focus_main_window,
             set_mini_player_always_on_top,
             desktop_auth::start_desktop_google_auth,
-            desktop_auth::cancel_desktop_google_auth
+            desktop_auth::reopen_desktop_google_auth,
+            desktop_auth::cancel_desktop_google_auth,
+            desktop_youtube::desktop_youtube_innertube_request
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show Vesper", true, None::<&str>)?;

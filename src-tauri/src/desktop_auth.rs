@@ -29,6 +29,7 @@ const STREAM_IO_TIMEOUT_SECS: u64 = 5;
 struct ActiveAuthSession {
     id: u64,
     cancelled: Arc<AtomicBool>,
+    bridge_url: String,
 }
 
 pub struct DesktopAuthState {
@@ -419,8 +420,18 @@ fn build_cors_headers(origin: &str) -> String {
 
 fn build_completion_html(success: bool, heading: &str, message: &str) -> String {
     let accent = if success { "#F06078" } else { "#9A9AA6" };
+    let glyph = if success {
+        "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#F06078\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M20 6 9 17l-5-5\"/></svg>"
+    } else {
+        "<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#9A9AA6\" stroke-width=\"2.2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/></svg>"
+    };
+    let status_label = if success {
+        "Connected · Vesper Desktop"
+    } else {
+        "Session ended · Vesper Desktop"
+    };
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/><title>Vesper Sign-In</title><style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#070709;color:#FCFCFC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:24px;box-sizing:border-box}}.card{{max-width:420px;width:100%;background:#111116;border:1px solid #24242b;border-radius:16px;padding:32px;text-align:center}}.dot{{width:44px;height:44px;border-radius:12px;background:{accent}1f;border:1px solid {accent}55;margin:0 auto 18px;display:flex;align-items:center;justify-content:center;color:{accent};font-weight:700;font-size:20px}}h1{{font-size:20px;margin:0 0 10px;letter-spacing:-0.02em}}p{{font-size:14px;line-height:1.55;color:#A1A1AD;margin:0}}</style></head><body><main class=\"card\"><div class=\"dot\">V</div><h1>{heading}</h1><p>{message}</p></main></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/><title>Vesper Sign-In</title><style>*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#070709;color:#FCFCFC;font-family:'Manrope',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:24px}}.brand{{display:flex;align-items:center;gap:10px;margin-bottom:28px;font-weight:700;font-size:17px;letter-spacing:-0.02em;color:#FCFCFC}}.brand-mark{{width:28px;height:28px;border-radius:8px;background:#D01840;display:flex;align-items:center;justify-content:center}}.card{{max-width:440px;width:100%;background:#101015;border:1px solid rgba(255,255,255,0.08);border-radius:20px;padding:36px 32px;text-align:center}}.badge{{width:52px;height:52px;border-radius:16px;background:{accent}1a;border:1px solid {accent}44;margin:0 auto 20px;display:flex;align-items:center;justify-content:center}}.meta{{font-size:12.5px;color:#8c8c9a;margin:0 0 8px}}h1{{font-size:22px;line-height:1.25;margin:0 0 10px;letter-spacing:-0.025em;font-weight:700}}p{{font-size:14px;line-height:1.6;color:#a8a8b5;margin:0}}.hint{{margin-top:24px;padding-top:18px;border-top:1px solid rgba(255,255,255,0.06);font-size:12.5px;color:#787886}}</style></head><body><div class=\"brand\"><div class=\"brand-mark\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\"><path d=\"M5 5.5 12 19l7-13.5\" stroke=\"#FCFCFC\" stroke-width=\"3\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></div><span>Vesper</span></div><main class=\"card\"><div class=\"badge\">{glyph}</div><div class=\"meta\">{status_label}</div><h1>{heading}</h1><p>{message}</p><div class=\"hint\">You can safely close this browser tab and return to Vesper.</div></main></body></html>"
     )
 }
 
@@ -459,6 +470,11 @@ pub fn start_desktop_google_auth(
     let cancelled = Arc::new(AtomicBool::new(false));
     let active_arc = Arc::clone(&auth_state.active);
 
+    let bridge_url = format!(
+        "{}/?desktopAuth=1&port={}&state={}",
+        expected_origin, port, trimmed_state
+    );
+
     if let Ok(mut guard) = active_arc.lock() {
         if let Some(prev) = guard.take() {
             prev.cancelled.store(true, Ordering::Relaxed);
@@ -466,13 +482,9 @@ pub fn start_desktop_google_auth(
         *guard = Some(ActiveAuthSession {
             id: session_id,
             cancelled: Arc::clone(&cancelled),
+            bridge_url: bridge_url.clone(),
         });
     }
-
-    let bridge_url = format!(
-        "{}/?desktopAuth=1&port={}&state={}",
-        expected_origin, port, trimmed_state
-    );
 
     if let Err(err) = open_system_browser(&bridge_url) {
         cancelled.store(true, Ordering::Relaxed);
@@ -717,6 +729,19 @@ pub fn start_desktop_google_auth(
     });
 
     Ok(port)
+}
+
+#[tauri::command]
+pub fn reopen_desktop_google_auth(auth_state: State<'_, DesktopAuthState>) -> Result<(), String> {
+    let url = if let Ok(guard) = auth_state.active.lock() {
+        guard.as_ref().map(|s| s.bridge_url.clone())
+    } else {
+        None
+    };
+    let Some(target_url) = url else {
+        return Err("No active desktop sign-in session.".to_string());
+    };
+    open_system_browser(&target_url)
 }
 
 #[tauri::command]

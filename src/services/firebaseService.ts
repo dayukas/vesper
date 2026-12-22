@@ -243,7 +243,9 @@ export async function signInWithGoogleCredential(
   if (!info) {
     throw new Error('Google sign-in did not return an authenticated user.');
   }
-  await ensureUserRootDocuments(info);
+  void ensureUserRootDocuments(info).catch((err) => {
+    console.warn('Deferred user profile sync after desktop sign-in:', err);
+  });
   return info;
 }
 

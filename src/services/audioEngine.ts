@@ -4,6 +4,7 @@ import {
   buildSilentKeepAliveWavDataUri,
   setNavigatorAudioSession,
 } from '../utils/backgroundAudio';
+import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 
 export const LOUDNESS_GAIN_MULTIPLIER: Record<LoudnessMode, number> = {
   off: 1.0,
@@ -79,18 +80,70 @@ class VesperAudioEngine {
   private activeSourceUrl: string | null = null;
   private prefetchedUrl: string | null = null;
   private usingCorsBypass = false;
-  private errorHandler: ((message: string) => void) | null = null;
+  private errorHandler: ((message: string, options?: { fatal?: boolean }) => void) | null = null;
   private endedHandler: (() => void) | null = null;
   private backgroundEnabled = true;
   private keepAliveAudio: HTMLAudioElement | null = null;
   private visibilityBound = false;
+  private unlockBound = false;
+  private playAttemptToken = 0;
+  private stallWatchdogTimer: number | null = null;
 
   public setCallbacks(callbacks: {
-    onError?: (message: string) => void;
+    onError?: (message: string, options?: { fatal?: boolean }) => void;
     onEnded?: () => void;
   }) {
     this.errorHandler = callbacks.onError ?? null;
     this.endedHandler = callbacks.onEnded ?? null;
+  }
+
+  private clearStallWatchdog() {
+    if (this.stallWatchdogTimer !== null) {
+      window.clearTimeout(this.stallWatchdogTimer);
+      this.stallWatchdogTimer = null;
+    }
+  }
+
+  private isAbortError(err: unknown): boolean {
+    return err instanceof Error && err.name === 'AbortError';
+  }
+
+  private armStallWatchdog(
+    el: HTMLAudioElement,
+    attemptToken: number,
+    timeoutMs: number,
+    onStall: () => void
+  ) {
+    this.clearStallWatchdog();
+    const initialTime = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+    const clearIfPlaying = () => {
+      if (this.playAttemptToken !== attemptToken) return;
+      this.clearStallWatchdog();
+      el.removeEventListener('playing', clearIfPlaying);
+      el.removeEventListener('timeupdate', onProgress);
+    };
+    const onProgress = () => {
+      if (this.playAttemptToken !== attemptToken) {
+        el.removeEventListener('timeupdate', onProgress);
+        return;
+      }
+      if (el.currentTime > initialTime + 0.08) {
+        clearIfPlaying();
+      }
+    };
+    el.addEventListener('playing', clearIfPlaying, { once: true });
+    el.addEventListener('timeupdate', onProgress);
+
+    this.stallWatchdogTimer = window.setTimeout(() => {
+      el.removeEventListener('playing', clearIfPlaying);
+      el.removeEventListener('timeupdate', onProgress);
+      this.stallWatchdogTimer = null;
+      if (this.playAttemptToken !== attemptToken || !this.isPlaying) return;
+      const stillStuck = el.readyState < 3 || el.currentTime <= initialTime + 0.02;
+      if (stillStuck) {
+        onStall();
+      }
+    }, timeoutMs);
   }
 
   public setBackgroundPlaybackEnabled(enabled: boolean) {
@@ -127,7 +180,11 @@ class VesperAudioEngine {
   }
 
   private ensureKeepAliveSession() {
-    if (typeof window === 'undefined' || !this.backgroundEnabled) return;
+    // Desktop WebView2 runs natively without mobile OS audio suspension;
+    // avoid competing silent <audio>.play() calls against real track playback.
+    if (typeof window === 'undefined' || !this.backgroundEnabled || isTauriDesktopRuntime()) {
+      return;
+    }
     try {
       if (!this.keepAliveAudio) {
         const el = new Audio(buildSilentKeepAliveWavDataUri());
@@ -155,7 +212,18 @@ class VesperAudioEngine {
   }
 
   private bindBackgroundListeners() {
-    if (typeof document === 'undefined' || this.visibilityBound) return;
+    if (typeof document === 'undefined') return;
+    if (!this.unlockBound) {
+      this.unlockBound = true;
+      const unlockAudioContext = () => {
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+      };
+      document.addEventListener('pointerdown', unlockAudioContext, { passive: true });
+      document.addEventListener('keydown', unlockAudioContext, { passive: true });
+    }
+    if (this.visibilityBound) return;
     this.visibilityBound = true;
     document.addEventListener('visibilitychange', () => {
       if (!this.backgroundEnabled || !this.isPlaying) return;
@@ -609,6 +677,8 @@ class VesperAudioEngine {
 
   private playWithoutCorsFallback(track: Track, mediaUrl: string, startSec: number) {
     if (!this.isPlaying || this.currentTrack?.id !== track.id) return;
+    const attemptToken = ++this.playAttemptToken;
+    this.clearStallWatchdog();
     this.usingCorsBypass = true;
     this.clearPendingSlotCleanup();
     this.slots[0]?.audio.pause();
@@ -623,8 +693,25 @@ class VesperAudioEngine {
         }
       });
     }
-    if (this.fallbackAudio.src !== mediaUrl) {
+    let resolvedMediaUrl = mediaUrl;
+    try {
+      resolvedMediaUrl = new URL(mediaUrl, window.location.href).href;
+    } catch {
+      resolvedMediaUrl = mediaUrl;
+    }
+    const isSameSrc = this.fallbackAudio.src === resolvedMediaUrl;
+    const needsReload =
+      !isSameSrc ||
+      Boolean(this.fallbackAudio.error) ||
+      this.fallbackAudio.readyState === 0;
+    if (!isSameSrc) {
       this.fallbackAudio.src = mediaUrl;
+    } else if (needsReload) {
+      try {
+        this.fallbackAudio.load();
+      } catch {
+        // Ignore reload errors
+      }
     }
     this.fallbackAudio.playbackRate = this.playbackRate;
     this.applyLabNodes();
@@ -642,17 +729,27 @@ class VesperAudioEngine {
       track.isLive ? 0 : Math.min(this.crossfadeSec, 1.5)
     );
     this.fallbackAudio.onerror = () => {
-      if (this.isPlaying && this.currentTrack?.id === track.id) {
-        this.errorHandler?.(`Couldn't stream "${track.title}". Skipping or try another source.`);
+      if (this.playAttemptToken === attemptToken && this.isPlaying && this.currentTrack?.id === track.id) {
+        this.clearStallWatchdog();
+        this.errorHandler?.(`Couldn't stream "${track.title}". Try another source or skip ahead.`, {
+          fatal: true,
+        });
       }
     };
+    this.armStallWatchdog(this.fallbackAudio, attemptToken, 8500, () => {
+      this.errorHandler?.(`"${track.title}" took too long to buffer. Press Play to retry.`, {
+        fatal: true,
+      });
+    });
     this.fallbackAudio.play().catch((err) => {
-      if (this.isPlaying && this.currentTrack?.id === track.id) {
+      if (this.isAbortError(err)) return;
+      if (this.playAttemptToken === attemptToken && this.isPlaying && this.currentTrack?.id === track.id) {
+        this.clearStallWatchdog();
         const msg =
           err instanceof Error && err.name === 'NotAllowedError'
             ? 'Click Play again to start audio in this browser.'
             : `Stream unavailable for "${track.title}".`;
-        this.errorHandler?.(msg);
+        this.errorHandler?.(msg, { fatal: true });
       }
     });
   }
@@ -696,16 +793,43 @@ class VesperAudioEngine {
         prevTrack?.id === track.id &&
         startSec === 0
       ) {
+        const attemptToken = ++this.playAttemptToken;
+        if (curSlot.audio.error || curSlot.audio.readyState === 0) {
+          try {
+            curSlot.audio.load();
+          } catch {
+            // Ignore reload errors
+          }
+        }
         const effective = this.muted ? 0 : this.getEffectiveGain();
         this.rampGainNode(curSlot.gain, effective, effective, 0.04);
         curSlot.audio.playbackRate = this.playbackRate;
         this.applyLabNodes();
-        curSlot.audio.play().catch(() => {});
+        this.armStallWatchdog(curSlot.audio, attemptToken, 5500, () => {
+          this.playWithoutCorsFallback(track, mediaUrl, 0);
+        });
+        curSlot.audio.play().catch((err) => {
+          if (this.isAbortError(err) || this.playAttemptToken !== attemptToken) return;
+          if (err instanceof Error && err.name === 'NotAllowedError') {
+            this.clearStallWatchdog();
+            this.errorHandler?.('Browser blocked autoplay — press Play again.', { fatal: true });
+          } else {
+            this.playWithoutCorsFallback(track, mediaUrl, 0);
+          }
+        });
         return;
       }
 
       // Same URL seek / replay
       if (curSlot && curSlot.url === mediaUrl && prevTrack?.id === track.id) {
+        const attemptToken = ++this.playAttemptToken;
+        if (curSlot.audio.error || curSlot.audio.readyState === 0) {
+          try {
+            curSlot.audio.load();
+          } catch {
+            // Ignore reload errors
+          }
+        }
         curSlot.audio.playbackRate = this.playbackRate;
         this.applyLabNodes();
         if (!track.isLive && Number.isFinite(startSec) && startSec >= 0) {
@@ -718,7 +842,18 @@ class VesperAudioEngine {
         }
         const effective = this.muted ? 0 : this.getEffectiveGain();
         this.rampGainNode(curSlot.gain, effective, effective, 0.05);
-        curSlot.audio.play().catch(() => {});
+        this.armStallWatchdog(curSlot.audio, attemptToken, 5500, () => {
+          this.playWithoutCorsFallback(track, mediaUrl, startSec);
+        });
+        curSlot.audio.play().catch((err) => {
+          if (this.isAbortError(err) || this.playAttemptToken !== attemptToken) return;
+          if (err instanceof Error && err.name === 'NotAllowedError') {
+            this.clearStallWatchdog();
+            this.errorHandler?.('Browser blocked autoplay — press Play again.', { fatal: true });
+          } else {
+            this.playWithoutCorsFallback(track, mediaUrl, startSec);
+          }
+        });
         return;
       }
 
@@ -801,8 +936,18 @@ class VesperAudioEngine {
         fadeSec
       );
 
+      const attemptToken = ++this.playAttemptToken;
+      if (nextSlot.audio.error) {
+        try {
+          nextSlot.audio.load();
+        } catch {
+          // Ignore reload errors
+        }
+      }
+
       nextSlot.audio.onerror = () => {
         if (
+          this.playAttemptToken === attemptToken &&
           this.isPlaying &&
           this.currentTrack?.id === track.id &&
           this.activeSlotIdx === idleIdx &&
@@ -812,7 +957,19 @@ class VesperAudioEngine {
         }
       };
 
+      this.armStallWatchdog(nextSlot.audio, attemptToken, 5500, () => {
+        if (
+          this.isPlaying &&
+          this.currentTrack?.id === track.id &&
+          this.activeSlotIdx === idleIdx &&
+          !this.usingCorsBypass
+        ) {
+          this.playWithoutCorsFallback(track, mediaUrl, startSec);
+        }
+      });
+
       nextSlot.audio.play().catch((err) => {
+        if (this.isAbortError(err) || this.playAttemptToken !== attemptToken) return;
         if (
           this.isPlaying &&
           this.currentTrack?.id === track.id &&
@@ -820,7 +977,8 @@ class VesperAudioEngine {
           !this.usingCorsBypass
         ) {
           if (err instanceof Error && err.name === 'NotAllowedError') {
-            this.errorHandler?.('Browser blocked autoplay — press Play again.');
+            this.clearStallWatchdog();
+            this.errorHandler?.('Browser blocked autoplay — press Play again.', { fatal: true });
           } else {
             this.playWithoutCorsFallback(track, mediaUrl, startSec);
           }
@@ -832,6 +990,7 @@ class VesperAudioEngine {
     // Only local sample tracks with no audio file/stream fall back to the ambient synth preview
     this.activeSourceUrl = null;
     this.usingCorsBypass = false;
+    this.clearStallWatchdog();
     this.clearPendingSlotCleanup();
     this.slots[0]?.audio.pause();
     this.slots[1]?.audio.pause();
@@ -841,6 +1000,8 @@ class VesperAudioEngine {
 
   public pause() {
     this.isPlaying = false;
+    this.playAttemptToken += 1;
+    this.clearStallWatchdog();
     this.clearPendingSlotCleanup();
     this.stopSynth();
     this.slots[0]?.audio.pause();

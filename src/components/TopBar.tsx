@@ -2,7 +2,6 @@ import { memo, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
-  FolderPlus,
   Home,
   Loader2,
   LogIn,
@@ -27,7 +26,6 @@ interface TopBarProps {
   onSearchChange: (q: string) => void;
   onSearchSubmit: (q: string) => void;
   onSearchFocus?: () => void;
-  onOpenAddLocal: () => void;
   onOpenMobileMenu?: () => void;
   partyActive?: boolean;
   partyMemberCount?: number;
@@ -54,7 +52,6 @@ export const TopBar = memo(function TopBar({
   onSearchChange,
   onSearchSubmit,
   onSearchFocus,
-  onOpenAddLocal,
   onOpenMobileMenu,
   partyActive = false,
   partyMemberCount = 0,
@@ -263,17 +260,6 @@ export const TopBar = memo(function TopBar({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={onOpenAddLocal}
-          aria-label="Add local audio files"
-          title="Add local audio files"
-          className="hidden h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium text-[#a2a2ae] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC] whitespace-nowrap sm:inline-flex 2xl:w-auto 2xl:px-3"
-        >
-          <FolderPlus className="h-[16px] w-[16px] shrink-0" aria-hidden="true" />
-          <span className="hidden 2xl:inline">Add Files</span>
-        </button>
-
         {user ? (
           <button
             type="button"
@@ -302,18 +288,18 @@ export const TopBar = memo(function TopBar({
           <button
             type="button"
             onClick={onSignIn}
-            disabled={authBusy}
-            aria-label="Sign in with Google"
-            title="Sign in with Google"
+            disabled={authBusy && !isOnline}
+            aria-label={authBusy ? 'Finish Google sign-in in your browser' : 'Sign in with Google'}
+            title={authBusy ? 'Click to view browser sign-in status' : 'Sign in with Google'}
             data-testid="google-signin-btn"
             className="ml-0.5 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-2.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15] disabled:opacity-55 whitespace-nowrap sm:ml-1 sm:h-8.5 sm:px-3.5"
           >
             {authBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
             ) : (
               <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">Sign in</span>
+            <span className="hidden sm:inline">{authBusy ? 'Waiting…' : 'Sign in'}</span>
           </button>
         ) : null}
 

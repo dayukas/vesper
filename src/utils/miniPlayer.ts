@@ -76,7 +76,10 @@ export function buildYouTubePlayerVars(
   if (origin) {
     try {
       const parsed = new URL(origin);
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      const isTauriOrigin =
+        parsed.protocol === 'tauri:' ||
+        parsed.hostname.toLowerCase() === 'tauri.localhost';
+      if (!isTauriOrigin && (parsed.protocol === 'https:' || parsed.protocol === 'http:')) {
         safeOrigin = parsed.origin;
       }
     } catch {
@@ -96,3 +99,32 @@ export function buildYouTubePlayerVars(
     ...(safeOrigin ? { origin: safeOrigin } : {}),
   };
 }
+
+/**
+ * Builds a YouTube embed URL with enablejsapi=1 and safe playerVars so an
+ * iframe can be pre-created with referrerpolicy and allow attributes BEFORE
+ * its initial network request (preventing YouTube Error 153 in WebView2).
+ */
+export function buildYouTubeEmbedUrl(
+  videoId: string,
+  autoPlay: boolean,
+  origin?: string,
+  startSec = 0
+): string {
+  const safeId = /^[a-zA-Z0-9_-]{6,20}$/.test(videoId.trim()) ? videoId.trim() : '';
+  const base = safeId
+    ? `https://www.youtube.com/embed/${encodeURIComponent(safeId)}`
+    : 'https://www.youtube.com/embed/';
+  const params = new URLSearchParams();
+  params.set('enablejsapi', '1');
+  const vars = buildYouTubePlayerVars(autoPlay, origin);
+  for (const [k, v] of Object.entries(vars)) {
+    params.set(k, String(v));
+  }
+  const safeStart = Number.isFinite(startSec) ? Math.floor(Math.max(0, startSec)) : 0;
+  if (safeStart > 0) {
+    params.set('start', String(safeStart));
+  }
+  return `${base}?${params.toString()}`;
+}
+

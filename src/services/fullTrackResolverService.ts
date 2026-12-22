@@ -66,11 +66,18 @@ const SOURCE_PRIORITY_BONUS: Record<string, number> = {
 };
 
 const RESOLVER_CACHE_MAX = 150;
+const MISS_CACHE_TTL_MS = 60_000;
 // In-memory only — never persist Jamendo matches to localStorage.
-const resolverCache = new Map<string, FullTrackMatchResult | null>();
+const resolverCache = new Map<string, { value: FullTrackMatchResult | null; expiresAt: number }>();
 
 function cacheGet(key: string): FullTrackMatchResult | null | undefined {
-  return resolverCache.get(key);
+  const entry = resolverCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    resolverCache.delete(key);
+    return undefined;
+  }
+  return entry.value;
 }
 
 function cacheSet(key: string, value: FullTrackMatchResult | null): void {
@@ -78,7 +85,10 @@ function cacheSet(key: string, value: FullTrackMatchResult | null): void {
     const oldest = resolverCache.keys().next().value;
     if (oldest) resolverCache.delete(oldest);
   }
-  resolverCache.set(key, value);
+  resolverCache.set(key, {
+    value,
+    expiresAt: value ? Number.POSITIVE_INFINITY : Date.now() + MISS_CACHE_TTL_MS,
+  });
 }
 
 export function clearFullTrackResolverCache(): void {
@@ -409,6 +419,7 @@ export async function resolveFullTrack(
   const cleanQuery = buildCleanResolverQuery(target.title, target.artist);
   if (!cleanQuery) return null;
 
+  let hadProviderFailure = false;
   // Phase 1: YouTube Music + Audius + Jamendo in parallel
   try {
     const primaryCandidates = await searchPrimary(cleanQuery, target, signal);
@@ -433,6 +444,7 @@ export async function resolveFullTrack(
       return enriched;
     }
   } catch {
+    hadProviderFailure = true;
     if (signal?.aborted) return null;
   }
 
@@ -456,9 +468,12 @@ export async function resolveFullTrack(
       return enriched;
     }
   } catch {
+    hadProviderFailure = true;
     if (signal?.aborted) return null;
   }
 
-  cacheSet(key, null);
+  if (!hadProviderFailure) {
+    cacheSet(key, null);
+  }
   return null;
 }

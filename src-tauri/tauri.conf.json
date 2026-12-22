@@ -20,11 +20,12 @@
         "minHeight": 620,
         "center": true,
         "resizable": true,
-        "backgroundColor": "#070709"
+        "backgroundColor": "#070709",
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
       }
     ],
     "security": {
-      "csp": "default-src 'self' tauri: http://tauri.localhost https://tauri.localhost; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.youtube.com https://s.ytimg.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; worker-src 'self' blob:; connect-src 'self' blob: data: https: wss: ws://localhost:* http://localhost:*; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://*.firebaseapp.com https://accounts.google.com;"
+      "csp": "default-src 'self' tauri: http://tauri.localhost https://tauri.localhost; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.youtube.com https://www.youtube-nocookie.com https://s.ytimg.com https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: asset: http://asset.localhost https:; media-src 'self' data: blob: tauri: http://tauri.localhost https://tauri.localhost asset: http://asset.localhost https:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost blob: data: https: wss: ws://localhost:* http://localhost:*; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://*.firebaseapp.com https://accounts.google.com;"
     }
   },
   "bundle": {

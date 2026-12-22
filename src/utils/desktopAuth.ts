@@ -259,12 +259,73 @@ export function isValidDesktopAuthCancelledPayload(
   return typeof obj.reason === 'string';
 }
 
+export interface DesktopAuthSessionInfo {
+  port: number;
+  state: string;
+  bridgeOrigin: string;
+  bridgeUrl: string;
+  pairingCode: string;
+  expiresAt: number;
+}
+
+/**
+ * Derives a short human-readable verification code from the real 256-bit CSRF
+ * handshake state so the user can confirm the browser sign-in page matches their
+ * desktop app instance.
+ */
+export function formatDesktopAuthPairingCode(state: string): string {
+  const cleaned = String(state || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (cleaned.length < 8) return '';
+  return `${cleaned.slice(0, 4)} · ${cleaned.slice(-4)}`;
+}
+
+/**
+ * Builds the validated browser sign-in bridge URL for the desktop handoff.
+ */
+export function buildDesktopAuthBridgeUrl(
+  bridgeOrigin: string,
+  port: number,
+  state: string
+): string {
+  const normalizedOrigin = String(bridgeOrigin || '').trim().replace(/\/+$/, '');
+  const isAllowedOrigin = ALLOWED_DESKTOP_AUTH_BRIDGE_ORIGINS.some(
+    (allowed) => allowed.toLowerCase() === normalizedOrigin.toLowerCase()
+  );
+  if (!isAllowedOrigin) {
+    throw new Error('Unsupported desktop sign-in bridge origin.');
+  }
+  if (!isValidDesktopAuthPort(port)) {
+    throw new Error('Invalid desktop sign-in callback port.');
+  }
+  if (!isValidDesktopAuthState(state)) {
+    throw new Error('Invalid desktop sign-in state.');
+  }
+  return `${normalizedOrigin}/?desktopAuth=1&port=${port}&state=${state}`;
+}
+
+/**
+ * Formats remaining desktop sign-in wait seconds as m:ss for tabular display.
+ */
+export function formatDesktopAuthCountdown(secondsLeft: number): string {
+  const clamped = Math.max(0, Math.floor(Number.isFinite(secondsLeft) ? secondsLeft : 0));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 export function formatDesktopAuthError(reason: string): string {
   const lower = String(reason || '').toLowerCase();
   if (lower === 'timeout') {
-    return 'Browser sign-in timed out. Click Sign in to try again.';
+    return 'Browser sign-in timed out. Click Try again to start a fresh link.';
   }
-  if (lower === 'cancelled' || lower === 'canceled' || lower === 'auth/popup-closed-by-user') {
+  if (
+    lower === 'cancelled' ||
+    lower === 'canceled' ||
+    lower === 'auth/popup-closed-by-user' ||
+    lower === 'auth/cancelled-popup-request'
+  ) {
     return 'Google sign-in was cancelled.';
   }
   if (lower === 'auth/unauthorized-domain') {
@@ -272,6 +333,9 @@ export function formatDesktopAuthError(reason: string): string {
   }
   if (lower === 'auth/network-request-failed') {
     return 'Network error while contacting Google sign-in. Check your connection and try again.';
+  }
+  if (lower === 'auth/popup-blocked') {
+    return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
   }
   return 'Could not complete browser sign-in. Please try again.';
 }

@@ -22,6 +22,7 @@ import { catalogSearchService } from './services/catalogSearchService';
 import { lyricsService } from './services/lyricsService';
 import { youtubeService } from './services/youtubeService';
 import { deezerService } from './services/deezerService';
+import { internetArchiveService } from './services/internetArchiveService';
 import { fetchProviderStatus } from './services/providerConfigService';
 import { youtubePlayerController } from './services/youtubePlayerService';
 import { autoMatchUnmatchedTracks } from './services/autoMatchService';
@@ -234,9 +235,17 @@ import {
 } from './services/firebaseService';
 import {
   cancelDesktopGoogleAuthFlow,
+  reopenDesktopGoogleAuthBrowser,
   runDesktopGoogleAuthFlow,
 } from './services/desktopAuthService';
-import { formatDesktopAuthError } from './utils/desktopAuth';
+import {
+  formatDesktopAuthError,
+  type DesktopAuthSessionInfo,
+} from './utils/desktopAuth';
+import {
+  DesktopAuthModal,
+  type DesktopAuthModalPhase,
+} from './components/DesktopAuthModal';
 import {
   formatGoogleSignInError,
   getApiBaseUrl,
@@ -505,6 +514,12 @@ export default function App() {
   const [user, setUser] = useState<CloudUserInfo | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [desktopAuthModalOpen, setDesktopAuthModalOpen] = useState(false);
+  const [desktopAuthPhase, setDesktopAuthPhase] = useState<DesktopAuthModalPhase>('opening');
+  const [desktopAuthSession, setDesktopAuthSession] = useState<DesktopAuthSessionInfo | null>(null);
+  const [desktopAuthError, setDesktopAuthError] = useState('');
+  const [desktopAuthConnectedName, setDesktopAuthConnectedName] = useState('');
+  const desktopAuthCloseTimerRef = useRef<number | null>(null);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<string | null>(null);
   const cloudCreatedAtCacheRef = useRef<unknown>(null);
@@ -1568,6 +1583,7 @@ export default function App() {
   const isPlayingRef = useRef(false);
   const manualPauseAtRef = useRef<number>(0);
   const bgFallbackAttemptedTrackIdRef = useRef<string | null>(null);
+  const ytErrorFallbackAttemptedIdsRef = useRef<Set<string>>(new Set());
   const bgHiddenTrackLastTickRef = useRef<{ atMs: number; timeSec: number }>({
     atMs: 0,
     timeSec: 0,
@@ -2521,7 +2537,12 @@ export default function App() {
   // Wire real HTMLAudioElement error notifications and ended auto-advance
   useEffect(() => {
     audioEngine.setCallbacks({
-      onError: (msg) => showToast(msg),
+      onError: (msg, options) => {
+        showToast(msg);
+        if (options?.fatal) {
+          setIsPlaying(false);
+        }
+      },
       onEnded: () => handleTrackEndedRef.current(),
     });
     return () => {
@@ -5886,29 +5907,97 @@ export default function App() {
   ]);
 
   const handleCancelDesktopSignIn = useCallback(async () => {
+    if (desktopAuthCloseTimerRef.current !== null) {
+      window.clearTimeout(desktopAuthCloseTimerRef.current);
+      desktopAuthCloseTimerRef.current = null;
+    }
     await cancelDesktopGoogleAuthFlow();
+    setDesktopAuthModalOpen(false);
+    setDesktopAuthSession(null);
+    setDesktopAuthError('');
     setAuthBusy(false);
     showToast('Google sign-in cancelled.');
   }, [showToast]);
 
+  const handleReopenDesktopAuthBrowser = useCallback(async () => {
+    const ok = await reopenDesktopGoogleAuthBrowser();
+    if (!ok) {
+      showToast('Could not re-open your browser. Use Copy link instead.');
+    }
+  }, [showToast]);
+
+  const handleCopyDesktopAuthLink = useCallback(async (): Promise<boolean> => {
+    if (!desktopAuthSession?.bridgeUrl) return false;
+    try {
+      await navigator.clipboard.writeText(desktopAuthSession.bridgeUrl);
+      showToast('Sign-in link copied — paste it into your browser.');
+      return true;
+    } catch {
+      showToast('Could not copy sign-in link.');
+      return false;
+    }
+  }, [desktopAuthSession, showToast]);
+
+  const handleDismissDesktopAuthModal = useCallback(() => {
+    if (desktopAuthCloseTimerRef.current !== null) {
+      window.clearTimeout(desktopAuthCloseTimerRef.current);
+      desktopAuthCloseTimerRef.current = null;
+    }
+    setDesktopAuthModalOpen(false);
+    setDesktopAuthError('');
+  }, []);
+
   const handleSignInWithGoogle = useCallback(async () => {
+    if (authBusy) {
+      if (isDesktopRuntime && desktopAuthSession) {
+        setDesktopAuthModalOpen(true);
+      }
+      return;
+    }
+    if (desktopAuthCloseTimerRef.current !== null) {
+      window.clearTimeout(desktopAuthCloseTimerRef.current);
+      desktopAuthCloseTimerRef.current = null;
+    }
     setAuthBusy(true);
     try {
       if (isDesktopRuntime) {
-        showToast('Finish Google sign-in in your browser.', {
-          label: 'Cancel',
-          onClick: () => void handleCancelDesktopSignIn(),
+        setDesktopAuthError('');
+        setDesktopAuthConnectedName('');
+        setDesktopAuthSession(null);
+        setDesktopAuthPhase('opening');
+        setDesktopAuthModalOpen(true);
+
+        const result = await runDesktopGoogleAuthFlow({
+          onSessionReady: (session) => {
+            setDesktopAuthSession(session);
+            setDesktopAuthPhase('waiting');
+          },
         });
-        const result = await runDesktopGoogleAuthFlow();
         if (result.status === 'cancelled') {
-          showToast(formatDesktopAuthError(result.reason));
+          if (result.reason === 'cancelled') {
+            setDesktopAuthModalOpen(false);
+            setDesktopAuthSession(null);
+            return;
+          }
+          const msg = formatDesktopAuthError(result.reason);
+          setDesktopAuthSession(null);
+          setDesktopAuthError(msg);
+          setDesktopAuthPhase('error');
           return;
         }
+        setDesktopAuthPhase('connecting');
         const signedIn = await signInWithGoogleCredential(
           result.credential.idToken,
           result.credential.accessToken
         );
+        setDesktopAuthConnectedName(signedIn.displayName);
+        setDesktopAuthSession(null);
+        setDesktopAuthPhase('success');
         showToast(`Signed in as ${signedIn.displayName} — syncing cloud library.`);
+        desktopAuthCloseTimerRef.current = window.setTimeout(() => {
+          setDesktopAuthModalOpen(false);
+          desktopAuthCloseTimerRef.current = null;
+        }, 1200);
         return;
       }
 
@@ -5926,11 +6015,20 @@ export default function App() {
           ? error.message
           : 'unknown';
       console.error('Google sign-in handler error:', errorCode, error);
-      showToast(formatGoogleSignInError(errorCode));
+      const formatted = isDesktopRuntime
+        ? formatDesktopAuthError(errorCode)
+        : formatGoogleSignInError(errorCode);
+      if (isDesktopRuntime) {
+        setDesktopAuthSession(null);
+        setDesktopAuthError(formatted);
+        setDesktopAuthPhase('error');
+      } else {
+        showToast(formatted);
+      }
     } finally {
       setAuthBusy(false);
     }
-  }, [handleCancelDesktopSignIn, isDesktopRuntime, showToast]);
+  }, [authBusy, desktopAuthSession, isDesktopRuntime, showToast]);
 
   const handleSignOutAccount = useCallback(async () => {
     setAuthBusy(true);
@@ -6174,7 +6272,6 @@ export default function App() {
             onSearchChange={handleSearchChange}
             onSearchSubmit={handleSearchSubmit}
             onSearchFocus={handleSearchFocus}
-            onOpenAddLocal={handleOpenAddLocal}
             onOpenMobileMenu={handleOpenMobileSidebar}
             partyActive={Boolean(partyRoom)}
             partyMemberCount={partyRoom?.members.length ?? 0}
@@ -6493,6 +6590,7 @@ export default function App() {
                 cacheStats={cacheStats}
                 providerStatus={providerStatus}
                 onUpdateSettings={handleUpdateSettings}
+                onOpenAddLocal={handleOpenAddLocal}
                 onScanFolder={handleScanFolder}
                 onClearCache={handleClearCache}
                 onExportBackup={handleExportBackup}
@@ -6736,7 +6834,122 @@ export default function App() {
                 handleTrackEndedRef.current();
               }
             }}
-            onError={(msg) => showToast(msg)}
+            onError={(msg, code) => {
+              const failedTrack = currentTrackRef.current;
+              const failedVideoId = failedTrack?.youtubeVideoId;
+              const recoverable =
+                code === undefined ||
+                code === -1 ||
+                code === -2 ||
+                code === 2 ||
+                code === 5 ||
+                code === 100 ||
+                code === 101 ||
+                code === 150 ||
+                code === 152 ||
+                code === 153;
+
+              if (
+                !failedTrack ||
+                !recoverable ||
+                (failedVideoId && ytErrorFallbackAttemptedIdsRef.current.has(failedVideoId))
+              ) {
+                setIsPlaying(false);
+                showToast(msg);
+                return;
+              }
+
+              if (failedVideoId) {
+                ytErrorFallbackAttemptedIdsRef.current.add(failedVideoId);
+              }
+
+              const targetId = failedTrack.id;
+              const resumePos = Math.max(0, currentTimeSecRef.current);
+              const skipMoreYouTube =
+                code === 153 && ytErrorFallbackAttemptedIdsRef.current.size >= 2;
+
+              // Try alternate playable track (different YT video ID or direct Audius/Archive stream)
+              void (async () => {
+                try {
+                  const excludedIds = new Set(ytErrorFallbackAttemptedIdsRef.current);
+                  const cleanQ = buildCleanResolverQuery(failedTrack.title, failedTrack.artist);
+                  const [ytAlt, audRes, arcRes] = await Promise.allSettled([
+                    effectiveOfflineRef.current || skipMoreYouTube
+                      ? Promise.resolve({ tracks: [] as Track[], configured: false, online: false })
+                      : youtubeService.searchTracks(`${cleanQ} official audio`, 8),
+                    effectiveOfflineRef.current
+                      ? Promise.resolve({ tracks: [] as Track[], online: false })
+                      : onlineStreamingService.searchAudiusTracks(cleanQ, 6),
+                    effectiveOfflineRef.current
+                      ? Promise.resolve({ tracks: [] as Track[], online: false })
+                      : internetArchiveService.searchTracks(cleanQ, 4),
+                  ]);
+
+                  const candidates: Track[] = [
+                    ...tracksRef.current.filter(
+                      (t) =>
+                        t.id !== targetId &&
+                        t.playable &&
+                        !t.isPreview &&
+                        (!skipMoreYouTube || t.source !== 'youtube') &&
+                        (!t.youtubeVideoId || !excludedIds.has(t.youtubeVideoId))
+                    ),
+                  ];
+                  if (ytAlt.status === 'fulfilled' && !skipMoreYouTube) {
+                    candidates.push(
+                      ...ytAlt.value.tracks.filter(
+                        (t) => t.youtubeVideoId && !excludedIds.has(t.youtubeVideoId)
+                      )
+                    );
+                  }
+                  if (audRes.status === 'fulfilled') candidates.push(...audRes.value.tracks);
+                  if (arcRes.status === 'fulfilled') candidates.push(...arcRes.value.tracks);
+
+                  const altMatch = pickBestFullTrackMatch(failedTrack, candidates)?.track ?? null;
+                  if (
+                    altMatch &&
+                    currentTrackIdRef.current === targetId &&
+                    isPlayingRef.current
+                  ) {
+                    const mergedAlt: Track = {
+                      ...altMatch,
+                      artist:
+                        altMatch.artist && altMatch.artist !== 'YouTube Music'
+                          ? altMatch.artist
+                          : failedTrack.artist,
+                      album:
+                        altMatch.album && altMatch.album !== 'YouTube Music'
+                          ? altMatch.album
+                          : failedTrack.album,
+                      isrc: altMatch.isrc || failedTrack.isrc,
+                      artwork: failedTrack.artwork?.imageUrl
+                        ? failedTrack.artwork
+                        : altMatch.artwork,
+                    };
+                    setTracks((prev) =>
+                      prev.some((t) => t.id === mergedAlt.id) ? prev : [...prev, mergedAlt]
+                    );
+                    setQueueIds((prev) =>
+                      prev.map((id) => (id === targetId ? mergedAlt.id : id))
+                    );
+                    setCurrentTrackId(mergedAlt.id);
+                    startEngineForTrack(
+                      mergedAlt,
+                      Math.min(Math.max(0, (mergedAlt.durationSec || 180) - 2), resumePos)
+                    );
+                    showToast(`Switched to a playable version of "${failedTrack.title}"`);
+                    return;
+                  }
+                } catch {
+                  // Fall through to clean pause below
+                }
+
+                if (currentTrackIdRef.current === targetId) {
+                  setIsPlaying(false);
+                  showToast(msg);
+                }
+              })();
+            }}
             onDuration={(dur) => {
               setTracks((prev) =>
                 prev.map((t) =>
@@ -7068,6 +7281,21 @@ export default function App() {
             </button>
           )}
         </div>
+      )}
+      {/* Desktop-only waiting modal for system-browser Google Sign-In */}
+      {isDesktopRuntime && (
+        <DesktopAuthModal
+          open={desktopAuthModalOpen}
+          phase={desktopAuthPhase}
+          session={desktopAuthSession}
+          connectedName={desktopAuthConnectedName}
+          errorMessage={desktopAuthError}
+          onReopenBrowser={() => void handleReopenDesktopAuthBrowser()}
+          onCopyLink={handleCopyDesktopAuthLink}
+          onCancel={() => void handleCancelDesktopSignIn()}
+          onRetry={() => void handleSignInWithGoogle()}
+          onDismiss={handleDismissDesktopAuthModal}
+        />
       )}
       {/* Subtle desktop-only auto-update prompt (never rendered on web/Cloudflare) */}
       {isDesktopRuntime && (
