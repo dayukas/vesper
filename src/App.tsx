@@ -227,10 +227,16 @@ import {
   loadCloudSnapshot,
   saveCloudLibraryState,
   signInWithGoogle,
+  signInWithGoogleCredential,
   signOutAccount,
   subscribeAuthState,
   syncCloudPlaylistsAndTracks,
 } from './services/firebaseService';
+import {
+  cancelDesktopGoogleAuthFlow,
+  runDesktopGoogleAuthFlow,
+} from './services/desktopAuthService';
+import { formatDesktopAuthError } from './utils/desktopAuth';
 import {
   formatGoogleSignInError,
   getApiBaseUrl,
@@ -1205,6 +1211,7 @@ export default function App() {
   continuationStateRef.current = continuationState;
   const activeCollectionKeyRef = useRef(activeCollectionKey);
   activeCollectionKeyRef.current = activeCollectionKey;
+  const activeCollectionTitleRef = useRef('');
   const lastSessionSaveTsRef = useRef(0);
 
   const persistPlaybackSessionNow = useCallback((overrideTimeSec?: number) => {
@@ -1414,9 +1421,16 @@ export default function App() {
   );
 
   const recordCollection = useCallback(
-    (entry: Omit<RecentCollectionEntry, 'key' | 'playedAt'> & { playedAt?: number }) => {
+    (
+      entry: Omit<RecentCollectionEntry, 'key' | 'playedAt'> & { playedAt?: number },
+      options?: { setActive?: boolean }
+    ) => {
       const nextKey = makeRecentCollectionKey(entry.kind, entry.id);
-      setActiveCollectionKey(nextKey);
+      if (options?.setActive !== false) {
+        activeCollectionKeyRef.current = nextKey;
+        activeCollectionTitleRef.current = normalizeText(entry.title);
+        setActiveCollectionKey(nextKey);
+      }
       setRecentCollections((prev) => recordRecentCollection(prev, entry));
     },
     []
@@ -1424,6 +1438,8 @@ export default function App() {
 
   const handleClearRecentCollections = useCallback(() => {
     setRecentCollections([]);
+    activeCollectionKeyRef.current = null;
+    activeCollectionTitleRef.current = '';
     setActiveCollectionKey(null);
     saveRecentCollections([]);
   }, []);
@@ -1728,8 +1744,9 @@ export default function App() {
       setContinuationState({ startTrackId: null, label: null });
 
       if (contextLabel) {
+        const normalizedLabel = normalizeText(contextLabel);
         const matchedPl = playlistsRef.current.find(
-          (p) => normalizeText(p.name) === normalizeText(contextLabel)
+          (p) => normalizeText(p.name) === normalizedLabel
         );
         if (matchedPl) {
           recordCollection({
@@ -1740,7 +1757,15 @@ export default function App() {
             artwork: matchedPl.artwork,
             trackCount: matchedPl.trackIds.length,
           });
+        } else if (normalizedLabel !== activeCollectionTitleRef.current) {
+          activeCollectionKeyRef.current = null;
+          activeCollectionTitleRef.current = '';
+          setActiveCollectionKey(null);
         }
+      } else {
+        activeCollectionKeyRef.current = null;
+        activeCollectionTitleRef.current = '';
+        setActiveCollectionKey(null);
       }
     } else {
       setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [...prev, trackToPlay]));
@@ -4152,19 +4177,22 @@ export default function App() {
       };
       setActiveCuratedMix(mix);
       setActiveCuratedMixTracks(initialTracks);
-      recordCollection({
-        id: mix.id,
-        kind: 'mix',
-        title: displayName,
-        subtitle: mix.subtitle,
-        coverUrl: cover,
-        artwork: cover ? { ...mix.artwork, imageUrl: cover } : mix.artwork,
-        trackCount: initialTracks.length || mix.targetCount,
-        mixKind: mix.kind,
-        shortNumber: mix.shortNumber,
-        accentColor: mix.accentColor,
-        surfaceColor: mix.surfaceColor,
-      });
+      recordCollection(
+        {
+          id: mix.id,
+          kind: 'mix',
+          title: displayName,
+          subtitle: mix.subtitle,
+          coverUrl: cover,
+          artwork: cover ? { ...mix.artwork, imageUrl: cover } : mix.artwork,
+          trackCount: initialTracks.length || mix.targetCount,
+          mixKind: mix.kind,
+          shortNumber: mix.shortNumber,
+          accentColor: mix.accentColor,
+          surfaceColor: mix.surfaceColor,
+        },
+        { setActive: false }
+      );
       navigate({ view: 'mix', playlist: mixPlaylist, tracks: initialTracks });
       if (effectiveOffline) return;
       void runCuratedMixExpansion(mix, false);
@@ -4174,19 +4202,22 @@ export default function App() {
 
   const handleOpenRecentCollection = useCallback(
     (entry: RecentCollectionEntry, resolvedMix?: CuratedMixCard) => {
-      recordCollection({
-        id: entry.id,
-        kind: entry.kind,
-        title: entry.title,
-        subtitle: entry.subtitle,
-        coverUrl: entry.coverUrl,
-        artwork: entry.artwork,
-        trackCount: entry.trackCount,
-        mixKind: entry.mixKind,
-        shortNumber: entry.shortNumber,
-        accentColor: entry.accentColor,
-        surfaceColor: entry.surfaceColor,
-      });
+      recordCollection(
+        {
+          id: entry.id,
+          kind: entry.kind,
+          title: entry.title,
+          subtitle: entry.subtitle,
+          coverUrl: entry.coverUrl,
+          artwork: entry.artwork,
+          trackCount: entry.trackCount,
+          mixKind: entry.mixKind,
+          shortNumber: entry.shortNumber,
+          accentColor: entry.accentColor,
+          surfaceColor: entry.surfaceColor,
+        },
+        { setActive: false }
+      );
       if (entry.kind === 'playlist') {
         navigate({ view: 'playlist', playlistId: entry.id });
         return;
@@ -4200,6 +4231,11 @@ export default function App() {
 
   const handlePlayRecentCollection = useCallback(
     (entry: RecentCollectionEntry, resolvedMix?: CuratedMixCard) => {
+      const entryKey = makeRecentCollectionKey(entry.kind, entry.id);
+      if (activeCollectionKeyRef.current === entryKey && isPlayingRef.current) {
+        handleTogglePlay();
+        return;
+      }
       recordCollection({
         id: entry.id,
         kind: entry.kind,
@@ -4236,7 +4272,7 @@ export default function App() {
         }
       }
     },
-    [recordCollection, trackById, playTrack, navigate, handleOpenCuratedMix]
+    [recordCollection, trackById, playTrack, navigate, handleOpenCuratedMix, handleTogglePlay]
   );
 
   const handleRefreshCuratedMix = useCallback(() => {
@@ -5849,9 +5885,33 @@ export default function App() {
     tracks,
   ]);
 
+  const handleCancelDesktopSignIn = useCallback(async () => {
+    await cancelDesktopGoogleAuthFlow();
+    setAuthBusy(false);
+    showToast('Google sign-in cancelled.');
+  }, [showToast]);
+
   const handleSignInWithGoogle = useCallback(async () => {
     setAuthBusy(true);
     try {
+      if (isDesktopRuntime) {
+        showToast('Finish Google sign-in in your browser.', {
+          label: 'Cancel',
+          onClick: () => void handleCancelDesktopSignIn(),
+        });
+        const result = await runDesktopGoogleAuthFlow();
+        if (result.status === 'cancelled') {
+          showToast(formatDesktopAuthError(result.reason));
+          return;
+        }
+        const signedIn = await signInWithGoogleCredential(
+          result.credential.idToken,
+          result.credential.accessToken
+        );
+        showToast(`Signed in as ${signedIn.displayName} — syncing cloud library.`);
+        return;
+      }
+
       const signedIn = await signInWithGoogle();
       if (!signedIn) {
         showToast('Popup blocked — redirecting to Google Sign-In...');
@@ -5870,7 +5930,7 @@ export default function App() {
     } finally {
       setAuthBusy(false);
     }
-  }, [showToast]);
+  }, [handleCancelDesktopSignIn, isDesktopRuntime, showToast]);
 
   const handleSignOutAccount = useCallback(async () => {
     setAuthBusy(true);
@@ -6333,7 +6393,23 @@ export default function App() {
                   likedTrackIds={likedTrackIds}
                   currentTrackId={currentTrackId}
                   isPlaying={isPlaying}
-                  onPlayTrack={playTrack}
+                  onPlayTrack={(track, ctx, label) => {
+                    if (currentRoute.view === 'mix') {
+                      if (isLiveCuratedMix && activeCuratedMix) {
+                        handleRecordRecentMix(activeCuratedMix, activeCuratedMix.coverUrl);
+                      } else {
+                        recordCollection({
+                          id: resolvedPlaylist.id,
+                          kind: 'mix',
+                          title: resolvedPlaylist.name,
+                          coverUrl: resolvedPlaylist.artwork?.imageUrl,
+                          artwork: resolvedPlaylist.artwork,
+                          trackCount: liveMixTracks?.length ?? resolvedPlaylist.trackIds.length,
+                        });
+                      }
+                    }
+                    playTrack(track, ctx, label ?? resolvedPlaylist.name);
+                  }}
                   onTogglePlay={handleTogglePlay}
                   onSmartShufflePlay={handleSmartShufflePlay}
                   onToggleLike={handleToggleLike}

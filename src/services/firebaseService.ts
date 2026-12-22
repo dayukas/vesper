@@ -4,6 +4,7 @@ import {
   getAuth,
   getRedirectResult,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -39,6 +40,7 @@ import {
   type SerializedCloudPlaylist,
   type SerializedCloudTrack,
 } from '../utils/cloudSync';
+import { isDesktopAuthBridgeRequest } from '../utils/desktopAuth';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -109,7 +111,7 @@ async function testConnection(): Promise<void> {
   }
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !isDesktopAuthBridgeRequest()) {
   void testConnection();
   void getRedirectResult(auth)
     .then(async (result) => {
@@ -168,6 +170,81 @@ export async function signInWithGoogle(): Promise<CloudUserInfo | null> {
     }
     throw error;
   }
+}
+
+export interface GoogleOAuthBridgeCredential {
+  idToken: string | null;
+  accessToken: string | null;
+  displayName?: string;
+}
+
+/**
+ * Signs in via Google popup on Vesper's authorized HTTPS web origin and extracts
+ * the Google OAuth credential to hand back to the desktop app via loopback POST.
+ * Never logs or persists raw tokens.
+ */
+export async function obtainGoogleOAuthCredentialForBridge(): Promise<GoogleOAuthBridgeCredential> {
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const idToken = credential?.idToken ?? null;
+  const accessToken = credential?.accessToken ?? null;
+  if (!idToken && !accessToken) {
+    throw new Error('Google sign-in did not return an OAuth credential.');
+  }
+  return {
+    idToken,
+    accessToken,
+    displayName: result.user.displayName || result.user.email?.split('@')[0] || undefined,
+  };
+}
+
+/**
+ * Popup-blocked fallback for the external browser sign-in bridge page.
+ */
+export async function startGoogleRedirectForBridge(): Promise<void> {
+  await signInWithRedirect(auth, googleProvider);
+}
+
+/**
+ * Completes a popup-blocked redirect flow on the external browser sign-in bridge page.
+ */
+export async function consumeGoogleRedirectCredentialForBridge(): Promise<GoogleOAuthBridgeCredential | null> {
+  const result = await getRedirectResult(auth);
+  if (!result) return null;
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const idToken = credential?.idToken ?? null;
+  const accessToken = credential?.accessToken ?? null;
+  if (!idToken && !accessToken) {
+    throw new Error('Google redirect sign-in did not return an OAuth credential.');
+  }
+  return {
+    idToken,
+    accessToken,
+    displayName: result.user.displayName || result.user.email?.split('@')[0] || undefined,
+  };
+}
+
+/**
+ * Exchanges a one-time Google OAuth credential handed off from the system browser
+ * for a full persisted Firebase Auth session inside the Tauri desktop app.
+ */
+export async function signInWithGoogleCredential(
+  idToken?: string | null,
+  accessToken?: string | null
+): Promise<CloudUserInfo> {
+  const safeIdToken = idToken?.trim() || null;
+  const safeAccessToken = accessToken?.trim() || null;
+  if (!safeIdToken && !safeAccessToken) {
+    throw new Error('Missing Google sign-in credential.');
+  }
+  const oauthCredential = GoogleAuthProvider.credential(safeIdToken, safeAccessToken);
+  const cred = await signInWithCredential(auth, oauthCredential);
+  const info = toCloudUserInfo(cred.user);
+  if (!info) {
+    throw new Error('Google sign-in did not return an authenticated user.');
+  }
+  await ensureUserRootDocuments(info);
+  return info;
 }
 
 export async function signOutAccount(): Promise<void> {

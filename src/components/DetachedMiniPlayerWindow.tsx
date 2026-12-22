@@ -99,7 +99,7 @@ export function DetachedMiniPlayerWindow() {
   }, []);
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-[#070709]">
+    <div className="h-screen w-screen overflow-hidden bg-transparent">
       <MiniPlayer
         nativeWindow
         alwaysOnTop={syncState.alwaysOnTop}

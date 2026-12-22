@@ -659,7 +659,9 @@ export function MiniPlayer({
         onPointerDown={(e) => bindPointerDragOrResize(e, 'drag')}
         className={`${
           isLyricsOnlyCapable
-            ? isSeeThrough
+            ? isPureClear
+              ? 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/42 via-black/14 to-transparent'
+              : isSeeThrough
               ? 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/60 via-black/30 to-transparent'
               : 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-[#070709]/92 via-[#070709]/70 to-transparent'
             : 'relative z-20'
@@ -818,23 +820,33 @@ export function MiniPlayer({
             style={{
               WebkitMaskImage:
                 safeLyrics.length > 0
-                  ? 'linear-gradient(to bottom, transparent 0%, #000 10%, #000 90%, transparent 100%)'
+                  ? chromeVisible && isLyricsOnlyCapable
+                    ? 'linear-gradient(to bottom, transparent 0%, transparent 9%, #000 18%, #000 72%, transparent 82%, transparent 100%)'
+                    : 'linear-gradient(to bottom, transparent 0%, #000 10%, #000 90%, transparent 100%)'
                   : undefined,
               maskImage:
                 safeLyrics.length > 0
-                  ? 'linear-gradient(to bottom, transparent 0%, #000 10%, #000 90%, transparent 100%)'
+                  ? chromeVisible && isLyricsOnlyCapable
+                    ? 'linear-gradient(to bottom, transparent 0%, transparent 9%, #000 18%, #000 72%, transparent 82%, transparent 100%)'
+                    : 'linear-gradient(to bottom, transparent 0%, #000 10%, #000 90%, transparent 100%)'
                   : undefined,
             }}
           >
             {!currentTrack ? (
-              <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+              <div
+                style={lyricShadowStyle}
+                className="flex h-full flex-col items-center justify-center gap-2 text-center"
+              >
                 <p className="font-display text-[14px] font-semibold text-[#d4d4de]">Nothing playing yet</p>
                 <p className="max-w-[24ch] text-[12px] text-[#7c7c8a]">
                   Play any song to follow synced lyrics and control your queue here.
                 </p>
               </div>
             ) : safeLyrics.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3.5 text-center">
+              <div
+                style={lyricShadowStyle}
+                className="flex h-full flex-col items-center justify-center gap-3.5 text-center"
+              >
                 <Artwork
                   artwork={currentTrack.artwork}
                   alt={currentTrack.album}
@@ -856,7 +868,7 @@ export function MiniPlayer({
                 <button
                   type="button"
                   onClick={() => setTab('queue')}
-                  className="rounded-full bg-white/[0.08] px-3.5 py-1.5 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-white/[0.14]"
+                  className="rounded-full bg-white/[0.12] px-3.5 py-1.5 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-white/[0.2]"
                 >
                   Open queue
                 </button>
@@ -1131,7 +1143,9 @@ export function MiniPlayer({
       <div
         className={`${
           isLyricsOnlyCapable
-            ? isSeeThrough
+            ? isPureClear
+              ? 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/50 via-black/20 to-transparent pt-6'
+              : isSeeThrough
               ? 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/70 via-black/38 to-transparent pt-6'
               : 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#070709]/96 via-[#070709]/88 to-transparent pt-6'
             : 'relative z-10 pt-2'
@@ -1395,21 +1409,17 @@ export function MiniPlayer({
         data-mini-theme={activeMiniTheme}
         style={
           activeMiniTheme === 'obsidian'
-            ? { background: '#070709', borderColor: 'rgba(255, 255, 255, 0.12)' }
-            : activeMiniTheme === 'ambient'
             ? {
-                background: `linear-gradient(165deg, rgba(${ambientRgb}, 0.28) 0%, #090b12 65%, #070709 100%)`,
-                borderColor: `rgba(${ambientRgb}, 0.35)`,
+                background: '#070709',
+                borderColor: 'rgba(255, 255, 255, 0.12)',
+                boxShadow: 'none',
               }
             : {
-                background:
-                  activeMiniTheme === 'clear'
-                    ? '#070709'
-                    : 'linear-gradient(165deg, #101624 0%, #0a0e18 55%, #070709 100%)',
-                borderColor: 'rgba(255, 255, 255, 0.16)',
+                ...shellSurfaceStyle,
+                boxShadow: 'none',
               }
         }
-        className="relative h-full w-full overflow-hidden border transition-[background,border-color] duration-200"
+        className="relative h-full w-full overflow-hidden rounded-2xl border transition-[background,border-color] duration-200"
       >
         {playerBody}
         {resizeHandles}

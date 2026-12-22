@@ -34,6 +34,7 @@ import {
   buildHomeRecentShortcuts,
   formatRecentCollectionMeta,
   getRecentGridLayout,
+  isCollectionActivelyPlaying,
   isSafeRecentCoverUrl,
   makeRecentCollectionKey,
   recordRecentCollection,
@@ -341,6 +342,21 @@ import {
   isDetachedMiniPlayerWindow,
   isValidMiniPlayerAction,
 } from './desktopMiniPlayer';
+import {
+  buildDesktopAuthCallbackUrl,
+  consumePendingDesktopAuthBridge,
+  DEFAULT_DESKTOP_AUTH_BRIDGE_ORIGIN,
+  formatDesktopAuthError,
+  generateDesktopAuthState,
+  isDesktopAuthBridgeRequest,
+  isValidDesktopAuthCallbackPayload,
+  isValidDesktopAuthCancelledPayload,
+  isValidDesktopAuthPort,
+  isValidDesktopAuthState,
+  parseDesktopAuthBridgeParams,
+  resolveDesktopAuthBridgeOrigin,
+  savePendingDesktopAuthBridge,
+} from './desktopAuth';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -5586,5 +5602,144 @@ test('desktopMiniPlayer detects detached window route, clamps bounds, and valida
   assert.equal(isValidMiniPlayerAction({ type: 'evil_cmd' }), false);
 });
 
+test('desktopAuth validates CSRF state, loopback callback URL, bridge session handoff, and credential payloads', () => {
+  const state = generateDesktopAuthState();
+  assert.equal(isValidDesktopAuthState(state), true);
+  assert.equal(isValidDesktopAuthState('short'), false);
+  assert.equal(isValidDesktopAuthState(`${state}!bad`), false);
 
+  assert.equal(isValidDesktopAuthPort(54321), true);
+  assert.equal(isValidDesktopAuthPort('49152'), true);
+  assert.equal(isValidDesktopAuthPort(80), false);
+  assert.equal(isValidDesktopAuthPort(70000), false);
+  assert.equal(isValidDesktopAuthPort('abc'), false);
+
+  assert.equal(
+    resolveDesktopAuthBridgeOrigin('http://tauri.localhost'),
+    DEFAULT_DESKTOP_AUTH_BRIDGE_ORIGIN
+  );
+  assert.equal(
+    resolveDesktopAuthBridgeOrigin('https://evil.example.com'),
+    DEFAULT_DESKTOP_AUTH_BRIDGE_ORIGIN
+  );
+  assert.equal(
+    resolveDesktopAuthBridgeOrigin('http://localhost:3000'),
+    'http://localhost:3000'
+  );
+  assert.equal(
+    resolveDesktopAuthBridgeOrigin('http://127.0.0.1:3000/'),
+    'http://127.0.0.1:3000'
+  );
+
+  assert.equal(buildDesktopAuthCallbackUrl(51234), 'http://127.0.0.1:51234/auth/callback');
+  assert.throws(() => buildDesktopAuthCallbackUrl(80));
+
+  const parsed = parseDesktopAuthBridgeParams(
+    `?desktopAuth=1&port=51234&state=${state}&callback=https://evil.example.com/steal`,
+    1000
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.port, 51234);
+  assert.equal(parsed.state, state);
+  assert.equal(parsed.callbackUrl, 'http://127.0.0.1:51234/auth/callback');
+  assert.equal(isDesktopAuthBridgeRequest(`?desktopAuth=1&port=51234&state=${state}`), true);
+  assert.equal(parseDesktopAuthBridgeParams(`?desktopAuth=1&port=80&state=${state}`), null);
+  assert.equal(parseDesktopAuthBridgeParams(`?port=51234&state=${state}`), null);
+
+  const mem = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+  };
+  savePendingDesktopAuthBridge(parsed, store);
+  assert.equal(isDesktopAuthBridgeRequest('', store, 2000), true);
+  assert.equal(isDesktopAuthBridgeRequest('', store, parsed.expiresAt + 1), false);
+  // Expired entry is automatically cleaned up
+  assert.equal(mem.size, 0);
+
+  savePendingDesktopAuthBridge(parsed, store);
+  const consumed = consumePendingDesktopAuthBridge(store, 2000);
+  assert.ok(consumed);
+  assert.equal(consumed.callbackUrl, 'http://127.0.0.1:51234/auth/callback');
+  assert.equal(mem.size, 0);
+
+  assert.equal(
+    isValidDesktopAuthCallbackPayload({ state, idToken: 'eyJ.fake.token', accessToken: null }, state),
+    true
+  );
+  assert.equal(
+    isValidDesktopAuthCallbackPayload({ state, idToken: null, accessToken: 'ya29.fake' }, state),
+    true
+  );
+  assert.equal(
+    isValidDesktopAuthCallbackPayload({ state: 'wrong_state_value_01234567890123456789', idToken: 'eyJ.a.b' }, state),
+    false
+  );
+  assert.equal(
+    isValidDesktopAuthCallbackPayload({ state, idToken: null, accessToken: null }, state),
+    false
+  );
+  assert.equal(
+    isValidDesktopAuthCallbackPayload({ state, idToken: 'bad\ntoken' }, state),
+    false
+  );
+  assert.equal(isValidDesktopAuthCancelledPayload({ state, reason: 'timeout' }, state), true);
+  assert.equal(isValidDesktopAuthCancelledPayload({ state: 'other', reason: 'timeout' }, state), false);
+
+  assert.match(formatDesktopAuthError('timeout'), /timed out/i);
+  assert.match(formatDesktopAuthError('cancelled'), /cancelled/i);
+});
+
+test('isCollectionActivelyPlaying matches only the exact active collection key when playing', () => {
+  const daily1Key = makeRecentCollectionKey('mix', 'daily-mix-1');
+  assert.equal(
+    isCollectionActivelyPlaying({
+      collectionKind: 'mix',
+      collectionId: 'daily-mix-1',
+      activeCollectionKey: daily1Key,
+      isPlaying: true,
+    }),
+    true
+  );
+  // Overlapping track in Daily Mix 02 / Top Mixes must NOT show pause
+  assert.equal(
+    isCollectionActivelyPlaying({
+      collectionKind: 'mix',
+      collectionId: 'daily-mix-2',
+      activeCollectionKey: daily1Key,
+      isPlaying: true,
+    }),
+    false
+  );
+  // Same id with a different kind must NOT match
+  assert.equal(
+    isCollectionActivelyPlaying({
+      collectionKind: 'playlist',
+      collectionId: 'daily-mix-1',
+      activeCollectionKey: daily1Key,
+      isPlaying: true,
+    }),
+    false
+  );
+  // Paused or cleared activeCollectionKey must return false
+  assert.equal(
+    isCollectionActivelyPlaying({
+      collectionKind: 'mix',
+      collectionId: 'daily-mix-1',
+      activeCollectionKey: daily1Key,
+      isPlaying: false,
+    }),
+    false
+  );
+  assert.equal(
+    isCollectionActivelyPlaying({
+      collectionKind: 'mix',
+      collectionId: 'daily-mix-1',
+      activeCollectionKey: null,
+      isPlaying: true,
+    }),
+    false
+  );
+});
 

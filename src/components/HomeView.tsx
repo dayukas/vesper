@@ -53,6 +53,7 @@ import { ResilientCoverImg } from './ResilientCoverImg';
 import { VESPER_RELOAD_COVERS_EVENT } from '../utils/artworkCandidates';
 import {
   buildHomeRecentShortcuts,
+  isCollectionActivelyPlaying,
   type RecentCollectionEntry,
 } from '../utils/recentPlaylists';
 import { isArtistBlocked, type VibeBoostEntry } from '../utils/playbackTools';
@@ -680,6 +681,16 @@ export const HomeView = memo(function HomeView({
         mix.coverUrl ??
         (mix.seedArtists[0] ? getResolvedArtistImage(mix.seedArtists[0]) : undefined) ??
         mix.artwork.imageUrl;
+      const mixIsActive = isCollectionActivelyPlaying({
+        collectionKind: 'mix',
+        collectionId: mix.id,
+        activeCollectionKey,
+        isPlaying,
+      });
+      if (mixIsActive) {
+        onTogglePlay();
+        return;
+      }
       onRecordRecentMix?.(mix, resolvedCover);
       const existing = mix.tracks.filter(
         (t) =>
@@ -688,10 +699,6 @@ export const HomeView = memo(function HomeView({
           !blockedTrackIds?.has(t.id) &&
           !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
       );
-      if (existing.length > 0 && currentTrackId && existing.some((t) => t.id === currentTrackId) && isPlaying) {
-        onTogglePlay();
-        return;
-      }
       if (existing.length > 0) {
         onAddOnlineTracks?.(existing);
         onPlayTrack(existing[0], existing, displayName);
@@ -724,7 +731,7 @@ export const HomeView = memo(function HomeView({
       recentIds,
       blockedTrackIds,
       blockedArtistKeys,
-      currentTrackId,
+      activeCollectionKey,
       isPlaying,
       effectiveOffline,
       onNotifyOffline,
@@ -993,8 +1000,15 @@ export const HomeView = memo(function HomeView({
     [activeSpotlightTracks]
   );
 
-  const activeSpotlightPlaying =
-    Boolean(activeSpotlightPlayable.length > 0 && currentTrackId && activeSpotlightPlayable.some((t) => t.id === currentTrackId) && isPlaying);
+  const activeSpotlightPlaying = Boolean(
+    activeSpotlightPlaylist &&
+      isCollectionActivelyPlaying({
+        collectionKind: 'playlist',
+        collectionId: activeSpotlightPlaylist.id,
+        activeCollectionKey,
+        isPlaying,
+      })
+  );
 
   const activeSpotlightSubtitle = useMemo(() => {
     if (!activeSpotlightPlaylist) return '';
@@ -1366,6 +1380,7 @@ export const HomeView = memo(function HomeView({
         title={userName || 'You'}
         mixes={curatedShelves.madeFor}
         currentTrackId={currentTrackId}
+        activeCollectionKey={activeCollectionKey}
         isPlaying={isPlaying}
         loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
         getArtistImage={getArtistImageForShelf}
@@ -1380,6 +1395,7 @@ export const HomeView = memo(function HomeView({
         title="Your top mixes"
         mixes={curatedShelves.topMixes}
         currentTrackId={currentTrackId}
+        activeCollectionKey={activeCollectionKey}
         isPlaying={isPlaying}
         loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
         getArtistImage={getArtistImageForShelf}
@@ -1395,6 +1411,7 @@ export const HomeView = memo(function HomeView({
         title="Recommended Stations"
         mixes={curatedShelves.stations}
         currentTrackId={currentTrackId}
+        activeCollectionKey={activeCollectionKey}
         isPlaying={isPlaying}
         loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
         getArtistImage={getArtistImageForShelf}
@@ -1409,6 +1426,7 @@ export const HomeView = memo(function HomeView({
           key={shelf.id}
           shelf={shelf}
           currentTrackId={currentTrackId}
+          activeCollectionKey={activeCollectionKey}
           isPlaying={isPlaying}
           loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
           getArtistImage={getArtistImageForShelf}

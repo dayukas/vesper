@@ -4,6 +4,7 @@ import type { CuratedMixCard, MoreLikeArtistShelf } from '../utils/discoveryEngi
 import type { Track } from '../types/music';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
+import { isCollectionActivelyPlaying } from '../utils/recentPlaylists';
 
 function VesperGlyph({ color = '#09090d', size = 16 }: { color?: string; size?: number }) {
   return (
@@ -343,6 +344,7 @@ interface DiscoveryShelfProps {
   eyebrow?: string;
   mixes: CuratedMixCard[];
   currentTrackId: string | null;
+  activeCollectionKey?: string | null;
   isPlaying: boolean;
   loadingMixId?: string | null;
   getArtistImage: (artist: string) => string | null;
@@ -357,7 +359,7 @@ export function MadeForShelf({
   title,
   eyebrow,
   mixes,
-  currentTrackId,
+  activeCollectionKey = null,
   isPlaying,
   loadingMixId,
   getArtistImage,
@@ -392,10 +394,12 @@ export function MadeForShelf({
         }
       >
         {mixes.map((mix, idx) => {
-          const active =
-            isPlaying &&
-            Boolean(currentTrackId) &&
-            mix.tracks.some((t) => t.id === currentTrackId);
+          const active = isCollectionActivelyPlaying({
+            collectionKind: 'mix',
+            collectionId: mix.id,
+            activeCollectionKey,
+            isPlaying,
+          });
           const loading = loadingMixId === mix.id;
           const leadArtistImg = mix.seedArtists[0] ? getArtistImage(mix.seedArtists[0]) : null;
           const coverSrc = leadArtistImg ?? mix.coverUrl ?? undefined;
@@ -534,7 +538,7 @@ export function RecommendedStationsShelf({
   title,
   eyebrow,
   mixes,
-  currentTrackId,
+  activeCollectionKey = null,
   isPlaying,
   loadingMixId,
   getArtistImage,
@@ -569,10 +573,12 @@ export function RecommendedStationsShelf({
         }
       >
         {mixes.map((mix) => {
-          const active =
-            isPlaying &&
-            Boolean(currentTrackId) &&
-            mix.tracks.some((t) => t.id === currentTrackId);
+          const active = isCollectionActivelyPlaying({
+            collectionKind: 'mix',
+            collectionId: mix.id,
+            activeCollectionKey,
+            isPlaying,
+          });
           const loading = loadingMixId === mix.id;
           const centerArtist = mix.seedArtists[0] ?? mix.title;
           const leftArtist = mix.featuredArtists[0] ?? mix.seedArtists[1];
@@ -731,7 +737,7 @@ export function TopMixesShelf({
   title,
   eyebrow,
   mixes,
-  currentTrackId,
+  activeCollectionKey = null,
   isPlaying,
   loadingMixId,
   getArtistImage,
@@ -766,10 +772,12 @@ export function TopMixesShelf({
         }
       >
         {mixes.map((mix) => {
-          const active =
-            isPlaying &&
-            Boolean(currentTrackId) &&
-            mix.tracks.some((t) => t.id === currentTrackId);
+          const active = isCollectionActivelyPlaying({
+            collectionKind: 'mix',
+            collectionId: mix.id,
+            activeCollectionKey,
+            isPlaying,
+          });
           const loading = loadingMixId === mix.id;
           const seedArtistImg = mix.seedArtists[0] ? getArtistImage(mix.seedArtists[0]) : null;
           const coverSrc = seedArtistImg ?? mix.coverUrl ?? undefined;
@@ -887,6 +895,7 @@ export function TopMixesShelf({
 interface MoreLikeArtistShelfProps {
   shelf: MoreLikeArtistShelf;
   currentTrackId: string | null;
+  activeCollectionKey?: string | null;
   isPlaying: boolean;
   loadingMixId?: string | null;
   getArtistImage: (artist: string) => string | null;
@@ -901,6 +910,7 @@ interface MoreLikeArtistShelfProps {
 export function MoreLikeArtistShelfSection({
   shelf,
   currentTrackId,
+  activeCollectionKey = null,
   isPlaying,
   loadingMixId,
   getArtistImage,
@@ -1070,8 +1080,12 @@ export function MoreLikeArtistShelfSection({
 
           if (item.kind === 'radio') {
             const mix = item.mix;
-            const active =
-              isPlaying && Boolean(currentTrackId) && mix.tracks.some((t) => t.id === currentTrackId);
+            const active = isCollectionActivelyPlaying({
+              collectionKind: 'mix',
+              collectionId: mix.id,
+              activeCollectionKey,
+              isPlaying,
+            });
             const loading = loadingMixId === mix.id;
             const centerArtist = mix.seedArtists[0] ?? shelf.artistName;
             const leftArtist = mix.featuredArtists[0] ?? mix.seedArtists[1];
@@ -1202,8 +1216,12 @@ export function MoreLikeArtistShelfSection({
 
           if (item.kind === 'mix') {
             const mix = item.mix;
-            const active =
-              isPlaying && Boolean(currentTrackId) && mix.tracks.some((t) => t.id === currentTrackId);
+            const active = isCollectionActivelyPlaying({
+              collectionKind: 'mix',
+              collectionId: mix.id,
+              activeCollectionKey,
+              isPlaying,
+            });
             const loading = loadingMixId === mix.id;
             const coverSrc = mix.coverUrl ?? (mix.seedArtists[0] ? getArtistImage(mix.seedArtists[0]) : null) ?? undefined;
             const resolvedMix = coverSrc && coverSrc !== mix.coverUrl ? { ...mix, coverUrl: coverSrc } : mix;

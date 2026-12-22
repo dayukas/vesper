@@ -604,6 +604,15 @@ html[data-theme="glassy"] ::-webkit-scrollbar-thumb:hover {
   background-color: rgba(var(--vesper-glass-rgb), 0.52);
 }
 
+/* Detached Tauri mini player must keep root layers 100% transparent for Crystal Clear */
+html[data-window="miniplayer"],
+html[data-window="miniplayer"] body,
+html[data-window="miniplayer"] #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .eq-bar-1,
   .eq-bar-2,

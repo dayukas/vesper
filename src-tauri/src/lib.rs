@@ -32,7 +32,10 @@ struct TrayControlsState {
 }
 
 #[cfg(desktop)]
-fn show_main_window(app: &AppHandle) {
+mod desktop_auth;
+
+#[cfg(desktop)]
+pub(crate) fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -139,9 +142,10 @@ async fn open_mini_player_window(
     .max_inner_size(620.0, 820.0)
     .resizable(true)
     .decorations(false)
+    .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
-    .shadow(true)
+    .shadow(false)
     .focused(true);
 
     let builder = match (x, y) {
@@ -177,6 +181,13 @@ fn set_mini_player_always_on_top(app: AppHandle, enabled: bool) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("WEBVIEW2_DEFAULT_BACKGROUND_COLOR").is_none() {
+        // Default WebView2 canvas to alpha 0 so transparent frameless windows
+        // (Crystal Clear mini player) never flash or fall back to solid black/white.
+        std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "0");
+    }
+
     let builder = tauri::Builder::default().plugin(tauri_plugin_process::init());
 
     #[cfg(desktop)]
@@ -187,13 +198,16 @@ pub fn run() {
             play_pause_item: Mutex::new(None),
             tray_icon: Mutex::new(None),
         })
+        .manage(desktop_auth::DesktopAuthState::default())
         .invoke_handler(tauri::generate_handler![
             set_close_to_tray,
             update_tray_playback_state,
             open_mini_player_window,
             close_mini_player_window,
             focus_main_window,
-            set_mini_player_always_on_top
+            set_mini_player_always_on_top,
+            desktop_auth::start_desktop_google_auth,
+            desktop_auth::cancel_desktop_google_auth
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show Vesper", true, None::<&str>)?;

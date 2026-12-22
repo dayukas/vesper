@@ -44,6 +44,21 @@ export function makeRecentCollectionKey(kind: RecentCollectionKind, id: string):
   return `${kind}:${id}`;
 }
 
+export function isCollectionActivelyPlaying(options: {
+  collectionKind: RecentCollectionKind;
+  collectionId: string;
+  activeCollectionKey: string | null | undefined;
+  isPlaying: boolean;
+}): boolean {
+  if (!options.isPlaying || !options.activeCollectionKey || !options.collectionId) {
+    return false;
+  }
+  return (
+    options.activeCollectionKey ===
+    makeRecentCollectionKey(options.collectionKind, options.collectionId)
+  );
+}
+
 export function isSafeRecentCoverUrl(url?: string): boolean {
   if (!url || typeof url !== 'string') return false;
   return /^https?:\/\//i.test(url) || url.startsWith('/') || url.startsWith('data:image/');
