@@ -1,4 +1,5 @@
 import type { ProviderStatus } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl, setBackendApiAvailable } from '../utils/apiBase';
 
 const DEFAULT_STATUS: ProviderStatus = {
   youtube: false,
@@ -26,14 +27,16 @@ const DEFAULT_STATUS: ProviderStatus = {
  */
 export async function fetchProviderStatus(signal?: AbortSignal): Promise<ProviderStatus> {
   try {
-    const res = await fetch('/api/providers/status', {
+    const res = await fetch(resolveApiUrl('/api/providers/status'), {
       signal,
       headers: { Accept: 'application/json' },
     });
-    if (!res.ok) return DEFAULT_STATUS;
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return DEFAULT_STATUS;
+    if (!isJsonApiResponse(res)) {
+      setBackendApiAvailable(false);
+      return DEFAULT_STATUS;
+    }
     const data = (await res.json()) as Partial<ProviderStatus>;
+    setBackendApiAvailable(true);
     return {
       youtube: Boolean(data.youtube),
       jamendo: Boolean(data.jamendo),
@@ -54,6 +57,7 @@ export async function fetchProviderStatus(signal?: AbortSignal): Promise<Provide
       listenBrainz: data.listenBrainz !== false,
     };
   } catch {
+    if (!signal?.aborted) setBackendApiAvailable(false);
     return DEFAULT_STATUS;
   }
 }

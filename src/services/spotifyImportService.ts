@@ -1,4 +1,5 @@
 import type { ExportifyRow, ImportPreview, Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import { diffImportedPlaylistRows } from '../utils/playlistSync';
 import { buildImportPreview, matchRowToCatalog } from '../utils/trackMatcher';
 import { onlineStreamingService } from './onlineStreamingService';
@@ -185,10 +186,20 @@ export async function fetchSpotifyMetadata(
 
   try {
     const refreshParam = forceRefresh ? '&refresh=1' : '';
-    const resp = await fetch(`/api/spotify/metadata?url=${encodeURIComponent(lookupTarget)}${refreshParam}`, {
-      headers: { Accept: 'application/json' },
-      signal,
-    });
+    const resp = await fetch(
+      resolveApiUrl(`/api/spotify/metadata?url=${encodeURIComponent(lookupTarget)}${refreshParam}`),
+      {
+        headers: { Accept: 'application/json' },
+        signal,
+      }
+    );
+
+    if (!isJsonApiResponse(resp) && resp.ok) {
+      return {
+        metadata: null,
+        error: 'Spotify link import needs a live Vesper backend API. Configure VITE_API_BASE_URL or import an Exportify CSV file.',
+      };
+    }
 
     const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
 

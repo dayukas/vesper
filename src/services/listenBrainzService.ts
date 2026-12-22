@@ -1,4 +1,5 @@
 import type { AlbumSummary, ArtworkVariant } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import { isSafeHttpsUrl } from './openverseService';
 
 interface ListenBrainzRawRelease {
@@ -50,10 +51,10 @@ export function createListenBrainzService(): ListenBrainzService {
 
       try {
         const res = await fetch(
-          `/api/listenbrainz/fresh-releases?days=14&limit=${encodeURIComponent(String(Math.max(limit, 12)))}`,
+          resolveApiUrl(`/api/listenbrainz/fresh-releases?days=14&limit=${encodeURIComponent(String(Math.max(limit, 12)))}`),
           { signal, headers: { Accept: 'application/json' } }
         );
-        if (!res.ok) return { albums: [], online: false };
+        if (!isJsonApiResponse(res)) return { albums: [], online: false };
         const data = (await res.json()) as { releases?: ListenBrainzRawRelease[]; online?: boolean };
         const raw = Array.isArray(data.releases) ? data.releases : [];
 

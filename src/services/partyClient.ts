@@ -1,3 +1,4 @@
+import { resolveWsUrl } from '../utils/apiBase';
 import type {
   PartyClientEvent,
   PartyReaction,
@@ -55,8 +56,7 @@ class PartyClient {
   }
 
   private getWsUrl(): string {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${protocol}//${window.location.host}/ws/party`;
+    return resolveWsUrl('/ws/party');
   }
 
   private clearTimers(): void {

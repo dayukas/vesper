@@ -1,4 +1,5 @@
 import type { EQSettings, Track } from '../types/music';
+import { resolveApiUrl } from './apiBase';
 import { splitArtistCredits } from './artistMatch';
 import { normalizeText } from './formatters';
 import { getCoreTrackKey } from './officialArtwork';
@@ -1024,9 +1025,9 @@ export function buildProxiedStreamUrl(url: string): string {
   const clean = String(url || '').trim();
   if (!clean) return '';
   if (clean.startsWith('/api/') || clean.startsWith('blob:') || clean.startsWith('data:')) {
-    return clean;
+    return resolveApiUrl(clean);
   }
-  return `/api/audio/stream?url=${encodeURIComponent(clean)}`;
+  return resolveApiUrl(`/api/audio/stream?url=${encodeURIComponent(clean)}`);
 }
 
 /**
@@ -1037,7 +1038,7 @@ export function resolveWebAudioStreamUrl(url: string): string {
   const clean = String(url || '').trim();
   if (!clean) return '';
   if (clean.startsWith('/api/') || clean.startsWith('blob:') || clean.startsWith('data:')) {
-    return clean;
+    return resolveApiUrl(clean);
   }
   try {
     const parsed = new URL(clean);
@@ -1046,7 +1047,7 @@ export function resolveWebAudioStreamUrl(url: string): string {
     const needsProxy = CORS_RESTRICTED_AUDIO_HOST_SUFFIXES.some(
       (suffix) => host === suffix || host.endsWith(`.${suffix}`)
     );
-    return needsProxy ? `/api/audio/stream?url=${encodeURIComponent(clean)}` : clean;
+    return needsProxy ? resolveApiUrl(`/api/audio/stream?url=${encodeURIComponent(clean)}`) : clean;
   } catch {
     return clean;
   }

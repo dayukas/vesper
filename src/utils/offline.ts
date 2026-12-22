@@ -1,4 +1,5 @@
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
+import { resolveApiUrl } from './apiBase';
 import { matchesArtistName, splitArtistCredits } from './artistMatch';
 import { normalizeText } from './formatters';
 
@@ -207,13 +208,13 @@ export function isDirectDownloadableTrack(
 
 export function buildProxyDownloadUrl(streamUrl: string, filename: string): string {
   if (streamUrl.startsWith('/api/')) {
-    return streamUrl;
+    return resolveApiUrl(streamUrl);
   }
   const params = new URLSearchParams({
     url: streamUrl,
     filename,
   });
-  return `/api/audio/download?${params.toString()}`;
+  return resolveApiUrl(`/api/audio/download?${params.toString()}`);
 }
 
 /**

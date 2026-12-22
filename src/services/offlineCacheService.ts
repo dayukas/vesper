@@ -1,4 +1,5 @@
 import type { OfflineQualityPreference, Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import {
   buildDownloadFilename,
   buildProxyDownloadUrl,
@@ -148,10 +149,10 @@ async function measureAudioBlobDurationSec(blob: Blob): Promise<number | null> {
 async function searchAudiusViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
   try {
     const res = await fetch(
-      `/api/audius/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+      resolveApiUrl(`/api/audius/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
       { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
     );
-    if (res.ok) {
+    if (isJsonApiResponse(res)) {
       const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
       if (Array.isArray(data.tracks) && data.tracks.length > 0) {
         return { tracks: data.tracks, online: data.online !== false };
@@ -166,10 +167,10 @@ async function searchAudiusViaServer(query: string, limit: number): Promise<{ tr
 async function searchHearThisViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
   try {
     const res = await fetch(
-      `/api/hearthis/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+      resolveApiUrl(`/api/hearthis/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
       { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
     );
-    if (!res.ok) return { tracks: [], online: false };
+    if (!isJsonApiResponse(res)) return { tracks: [], online: false };
     const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
     return { tracks: Array.isArray(data.tracks) ? data.tracks : [], online: data.online !== false };
   } catch {
@@ -180,10 +181,10 @@ async function searchHearThisViaServer(query: string, limit: number): Promise<{ 
 async function searchFmaViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
   try {
     const res = await fetch(
-      `/api/fma/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+      resolveApiUrl(`/api/fma/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
       { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
     );
-    if (!res.ok) return { tracks: [], online: false };
+    if (!isJsonApiResponse(res)) return { tracks: [], online: false };
     const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
     return { tracks: Array.isArray(data.tracks) ? data.tracks : [], online: data.online !== false };
   } catch {
@@ -194,10 +195,10 @@ async function searchFmaViaServer(query: string, limit: number): Promise<{ track
 async function searchPhishinViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
   try {
     const res = await fetch(
-      `/api/phishin/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+      resolveApiUrl(`/api/phishin/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
       { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
     );
-    if (!res.ok) return { tracks: [], online: false };
+    if (!isJsonApiResponse(res)) return { tracks: [], online: false };
     const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
     return { tracks: Array.isArray(data.tracks) ? data.tracks : [], online: data.online !== false };
   } catch {
@@ -231,10 +232,10 @@ export async function searchDownloadableTracks(
 
   try {
     const res = await fetch(
-      `/api/audio/resolve?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}&includePreviews=${includePreviews ? 'true' : 'false'}`,
+      resolveApiUrl(`/api/audio/resolve?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}&includePreviews=${includePreviews ? 'true' : 'false'}`),
       { signal, headers: { Accept: 'application/json' } }
     );
-    if (res.ok) {
+    if (isJsonApiResponse(res)) {
       const data = (await res.json()) as {
         tracks?: Track[];
         providers?: Record<string, number>;
@@ -665,7 +666,7 @@ async function fetchAudioBlob(url: string, externalSignal?: AbortSignal): Promis
 async function tryFetchArtworkBlob(imageUrl?: string): Promise<Blob | undefined> {
   if (!imageUrl || imageUrl.startsWith('blob:') || imageUrl.startsWith('data:')) return undefined;
   const attempts = /^https:\/\//i.test(imageUrl)
-    ? [imageUrl, `/api/artwork/proxy?url=${encodeURIComponent(imageUrl)}`]
+    ? [imageUrl, resolveApiUrl(`/api/artwork/proxy?url=${encodeURIComponent(imageUrl)}`)]
     : [imageUrl];
   for (const url of attempts) {
     try {

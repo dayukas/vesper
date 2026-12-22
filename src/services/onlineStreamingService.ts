@@ -1,4 +1,5 @@
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import { normalizeText } from '../utils/formatters';
 import { youtubeService } from './youtubeService';
 import { deezerService, isGlobalChartQuery } from './deezerService';
@@ -281,11 +282,11 @@ export function createOnlineStreamingService(): OnlineStreamingService {
       try {
         const params = new URLSearchParams({ limit: String(limit) });
         if (cleanQuery) params.set('q', cleanQuery);
-        const res = await fetch(`/api/jamendo/tracks?${params.toString()}`, {
+        const res = await fetch(resolveApiUrl(`/api/jamendo/tracks?${params.toString()}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
-        if (!res.ok) return { tracks: [], configured: true, online: false };
+        if (!isJsonApiResponse(res)) return { tracks: [], configured: false, online: false };
         const json = (await res.json()) as {
           tracks?: Track[];
           configured?: boolean;

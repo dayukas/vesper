@@ -1,4 +1,10 @@
 import type { ArtistProfile } from '../types/music';
+import {
+  isJsonApiResponse,
+  resolveApiUrl,
+  shouldPreferDirectKeylessApi,
+  THEAUDIODB_PUBLIC_KEY,
+} from '../utils/apiBase';
 import { isAudioDbArtistMatch } from '../utils/artistMatch';
 import { normalizeText } from '../utils/formatters';
 
@@ -85,12 +91,60 @@ export function createTheAudioDbService(): TheAudioDbService {
         return { artist: validCached, online: true };
       }
 
+      const mapRawAudioDbArtist = (raw: Record<string, unknown>): ArtistProfile | null => {
+        const name = typeof raw.strArtist === 'string' ? raw.strArtist.trim() : '';
+        if (!name || !isAudioDbArtistMatch(name, clean)) return null;
+        const yearNum = Number.parseInt(String(raw.intFormedYear ?? ''), 10);
+        return {
+          id: typeof raw.idArtist === 'string' ? raw.idArtist : undefined,
+          name,
+          thumbUrl: safeHttps(raw.strArtistThumb),
+          bannerUrl: safeHttps(raw.strArtistBanner),
+          fanartUrl: safeHttps(raw.strArtistFanart),
+          logoUrl: safeHttps(raw.strArtistLogo),
+          bio:
+            typeof raw.strBiographyEN === 'string' && raw.strBiographyEN.trim()
+              ? raw.strBiographyEN.trim()
+              : undefined,
+          genre: typeof raw.strGenre === 'string' ? raw.strGenre : undefined,
+          style: typeof raw.strStyle === 'string' ? raw.strStyle : undefined,
+          mood: typeof raw.strMood === 'string' ? raw.strMood : undefined,
+          country: typeof raw.strCountry === 'string' ? raw.strCountry : undefined,
+          formedYear: Number.isFinite(yearNum) && yearNum > 1800 ? yearNum : undefined,
+          website: safeHttps(raw.strWebsite ? (String(raw.strWebsite).startsWith('http') ? raw.strWebsite : `https://${raw.strWebsite}`) : undefined),
+        };
+      };
+
+      const tryDirectKeylessAudioDb = async (): Promise<{ artist: ArtistProfile | null; online: boolean } | null> => {
+        try {
+          const directUrl = `https://www.theaudiodb.com/api/v1/json/${THEAUDIODB_PUBLIC_KEY}/search.php?s=${encodeURIComponent(clean)}`;
+          const directRes = await fetch(directUrl, { signal, headers: { Accept: 'application/json' } });
+          if (!isJsonApiResponse(directRes)) return null;
+          const json = (await directRes.json()) as { artists?: Array<Record<string, unknown>> | null };
+          const list = Array.isArray(json.artists) ? json.artists : [];
+          const matched = list.map(mapRawAudioDbArtist).find(Boolean) ?? null;
+          writeCache(cacheKey, matched);
+          return { artist: matched, online: true };
+        } catch {
+          return null;
+        }
+      };
+
       try {
-        const res = await fetch(`/api/audiodb/artist?name=${encodeURIComponent(clean)}`, {
+        if (shouldPreferDirectKeylessApi()) {
+          const directResult = await tryDirectKeylessAudioDb();
+          if (directResult) return directResult;
+        }
+
+        const res = await fetch(resolveApiUrl(`/api/audiodb/artist?name=${encodeURIComponent(clean)}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
-        if (!res.ok) return { artist: null, online: false };
+        if (!isJsonApiResponse(res)) {
+          const directResult = await tryDirectKeylessAudioDb();
+          if (directResult) return directResult;
+          return { artist: null, online: false };
+        }
         const json = (await res.json()) as { artist?: Partial<ArtistProfile> | null; online?: boolean };
         const raw = json.artist;
         if (!raw || !raw.name || !isAudioDbArtistMatch(raw.name, clean)) {
@@ -115,6 +169,8 @@ export function createTheAudioDbService(): TheAudioDbService {
         writeCache(cacheKey, profile);
         return { artist: profile, online: true };
       } catch {
+        const directResult = await tryDirectKeylessAudioDb();
+        if (directResult) return directResult;
         return { artist: null, online: false };
       }
     },

@@ -1,3 +1,4 @@
+import { resolveApiUrl, shouldPreferDirectKeylessApi } from './apiBase';
 import { upgradeArtworkUrl } from './formatters';
 
 const CORS_PRONE_ARTWORK_HOST_RE =
@@ -37,9 +38,10 @@ const failedUrlUntil = new Map<string, number>();
 function extractInnerArtworkUrl(rawUrl?: string): string {
   if (!rawUrl) return '';
   const trimmed = rawUrl.trim();
-  if (!trimmed.startsWith('/api/artwork/proxy?')) return trimmed;
+  const proxyIdx = trimmed.indexOf('/api/artwork/proxy?');
+  if (proxyIdx === -1) return trimmed;
   try {
-    const qIndex = trimmed.indexOf('?');
+    const qIndex = trimmed.indexOf('?', proxyIdx);
     if (qIndex === -1) return trimmed;
     const params = new URLSearchParams(trimmed.slice(qIndex + 1));
     return params.get('url')?.trim() || trimmed;
@@ -106,7 +108,7 @@ export function isYouTubePlaceholderImage(
 export function buildArtworkProxyUrl(rawUrl: string, reloadNonce = 0): string {
   const clean = rawUrl?.trim();
   if (!clean) return '';
-  if (clean.startsWith('/api/artwork/proxy?')) {
+  if (clean.includes('/api/artwork/proxy?')) {
     const stripped = clean.replace(/([?&])_vr=\d+&?/g, '$1').replace(/[?&]$/, '');
     if (reloadNonce > 0) {
       const sep = stripped.includes('?') ? '&' : '?';
@@ -116,7 +118,7 @@ export function buildArtworkProxyUrl(rawUrl: string, reloadNonce = 0): string {
   }
   if (!/^https:\/\//i.test(clean)) return clean;
   const nonceSuffix = reloadNonce > 0 ? `&_vr=${reloadNonce}` : '';
-  return `/api/artwork/proxy?url=${encodeURIComponent(clean)}${nonceSuffix}`;
+  return resolveApiUrl(`/api/artwork/proxy?url=${encodeURIComponent(clean)}${nonceSuffix}`);
 }
 
 const LOADED_URL_MAX_ENTRIES = 800;
@@ -205,6 +207,8 @@ export function buildArtworkCandidateChain(
     if (clean && !allCandidates.includes(clean)) allCandidates.push(clean);
   };
 
+  const preferDirectAll = shouldPreferDirectKeylessApi();
+
   const addWithProxyFallback = (url?: string, preferProxy = false) => {
     const clean = url?.trim();
     if (!clean) return;
@@ -214,7 +218,7 @@ export function buildArtworkCandidateChain(
       return;
     }
     const proxied = buildArtworkProxyUrl(clean, reloadNonce);
-    if (preferProxy) {
+    if (preferProxy && !preferDirectAll) {
       push(proxied);
       push(clean);
     } else {

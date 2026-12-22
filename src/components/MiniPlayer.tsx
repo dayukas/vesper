@@ -7,6 +7,8 @@ import {
   ListMusic,
   Palette,
   Pause,
+  Pin,
+  PinOff,
   Play,
   Repeat,
   Repeat1,
@@ -146,6 +148,12 @@ export interface MiniPlayerProps {
   onRemoveQueueItem: (index: number) => void;
   onClearQueue: () => void;
   onClose: () => void;
+  nativeWindow?: boolean;
+  alwaysOnTop?: boolean;
+  onToggleAlwaysOnTop?: () => void;
+  onNativeStartDrag?: () => void;
+  onNativeStartResize?: (edge: MiniPlayerResizeEdge) => void;
+  onNativeFocusMain?: () => void;
 }
 
 export function MiniPlayer({
@@ -174,6 +182,12 @@ export function MiniPlayer({
   onRemoveQueueItem,
   onClearQueue,
   onClose,
+  nativeWindow = false,
+  alwaysOnTop = true,
+  onToggleAlwaysOnTop,
+  onNativeStartDrag,
+  onNativeStartResize,
+  onNativeFocusMain,
 }: MiniPlayerProps) {
   const [state, setState] = useState<MiniPlayerState>(() => loadMiniPlayerState());
   const [localTheme, setLocalTheme] = useState<MiniPlayerThemeId>(DEFAULT_MINI_PLAYER_THEME);
@@ -214,19 +228,36 @@ export function MiniPlayer({
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
 
+  const [nativeViewport, setNativeViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 344,
+    h: typeof window !== 'undefined' ? window.innerHeight : 540,
+  }));
+
   useEffect(() => {
-    setPipSupported(Boolean(getDocumentPiP()));
-  }, []);
+    setPipSupported(nativeWindow ? false : Boolean(getDocumentPiP()));
+  }, [nativeWindow]);
 
   // Persist position, size, and active tab cleanly (skip intermediate drag frames)
   useEffect(() => {
     if (isInteracting) return;
+    if (nativeWindow) {
+      saveMiniPlayerState({
+        ...latestStateRef.current,
+        width: nativeViewport.w,
+        height: nativeViewport.h,
+      });
+      return;
+    }
     saveMiniPlayerState(state);
-  }, [state, isInteracting]);
+  }, [state, isInteracting, nativeWindow, nativeViewport.w, nativeViewport.h]);
 
-  // Keep inside viewport whenever browser window resizes
+  // Keep inside viewport whenever browser window resizes (or track native window size for lyric scaling)
   useEffect(() => {
     const onResize = () => {
+      if (nativeWindow) {
+        setNativeViewport({ w: window.innerWidth, h: window.innerHeight });
+        return;
+      }
       setState((prev) => ({
         ...prev,
         ...clampMiniPlayerRect(prev, window.innerWidth, window.innerHeight),
@@ -234,7 +265,7 @@ export function MiniPlayer({
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [nativeWindow]);
 
   // Escape closes theme menu first, then in-app floating mini player cleanly
   useEffect(() => {
@@ -405,8 +436,8 @@ export function MiniPlayer({
     : 0;
 
   const scale = getMiniPlayerLyricScale(
-    pipWindow ? pipWindow.innerWidth || state.width : state.width,
-    pipWindow ? pipWindow.innerHeight || state.height : state.height
+    nativeWindow ? nativeViewport.w : pipWindow ? pipWindow.innerWidth || state.width : state.width,
+    nativeWindow ? nativeViewport.h : pipWindow ? pipWindow.innerHeight || state.height : state.height
   );
 
   const setTab = useCallback((tab: MiniPlayerTab) => {
@@ -429,7 +460,7 @@ export function MiniPlayer({
       kind: 'drag' | 'resize',
       edge?: MiniPlayerResizeEdge
     ) => {
-      if (pipWindow) return;
+      if (pipWindow || nativeWindow) return;
       if (kind === 'drag' && (e.target as HTMLElement).closest('button, [role="menu"]')) return;
       e.preventDefault();
       e.stopPropagation();
@@ -503,7 +534,7 @@ export function MiniPlayer({
       window.addEventListener('pointercancel', onUp);
       window.addEventListener('blur', onUp);
     },
-    [endInteraction, pipWindow]
+    [endInteraction, pipWindow, nativeWindow]
   );
 
   const handleToggleDocumentPiP = useCallback(async () => {
@@ -591,7 +622,7 @@ export function MiniPlayer({
 
   const playerBody = (
     <div
-      {...(pipWindow ? hoverFocusProps : {})}
+      {...(pipWindow || nativeWindow ? hoverFocusProps : {})}
       onClick={(e) => {
         if (!isLyricsOnlyCapable) return;
         const nativeEvt = e.nativeEvent as PointerEvent;
@@ -619,6 +650,12 @@ export function MiniPlayer({
 
       {/* Minimal Header Chrome (6-dot drag grip · Title · Theme · Pop-out · Close) */}
       <div
+        onMouseDown={(e) => {
+          if (!nativeWindow || e.button !== 0) return;
+          if ((e.target as HTMLElement).closest('button, [role="menu"], [data-mini-theme-picker="true"]')) return;
+          e.preventDefault();
+          onNativeStartDrag?.();
+        }}
         onPointerDown={(e) => bindPointerDragOrResize(e, 'drag')}
         className={`${
           isLyricsOnlyCapable
@@ -664,7 +701,38 @@ export function MiniPlayer({
           >
             <Palette className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
-          {pipSupported && (
+          {nativeWindow && onToggleAlwaysOnTop && (
+            <button
+              type="button"
+              onClick={onToggleAlwaysOnTop}
+              aria-pressed={alwaysOnTop}
+              aria-label={alwaysOnTop ? 'Disable always on top' : 'Keep mini player on top'}
+              title={alwaysOnTop ? 'Pinned on top of other windows' : 'Allow other windows above mini player'}
+              className={`flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
+                alwaysOnTop
+                  ? 'bg-white/[0.12] text-[#F06078] hover:bg-white/[0.18]'
+                  : 'text-[#c2c2d0] hover:bg-white/[0.12] hover:text-[#FCFCFC]'
+              }`}
+            >
+              {alwaysOnTop ? (
+                <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          )}
+          {nativeWindow && onNativeFocusMain && (
+            <button
+              type="button"
+              onClick={onNativeFocusMain}
+              aria-label="Show main Vesper window"
+              title="Show Vesper"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[#c2c2d0] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC]"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+          {!nativeWindow && pipSupported && (
             <button
               type="button"
               onClick={() => void handleToggleDocumentPiP()}
@@ -1238,6 +1306,117 @@ export function MiniPlayer({
     );
   }
 
+  const bindResizeEdge = (edge: MiniPlayerResizeEdge) => ({
+    onMouseDown: (e: React.MouseEvent<HTMLElement>) => {
+      if (!nativeWindow || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onNativeStartResize?.(edge);
+    },
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (nativeWindow) return;
+      bindPointerDragOrResize(e, 'resize', edge);
+    },
+  });
+
+  const resizeHandles = (
+    <>
+      <div
+        role="separator"
+        aria-label="Resize mini player top edge"
+        {...bindResizeEdge('n')}
+        className="absolute inset-x-3 top-0 z-20 h-1.5 cursor-ns-resize"
+        style={{ touchAction: 'none' }}
+      />
+      <div
+        role="separator"
+        aria-label="Resize mini player bottom edge"
+        {...bindResizeEdge('s')}
+        className="absolute inset-x-3 bottom-0 z-20 h-1.5 cursor-ns-resize"
+        style={{ touchAction: 'none' }}
+      />
+      <div
+        role="separator"
+        aria-label="Resize mini player left edge"
+        {...bindResizeEdge('w')}
+        className="absolute inset-y-3 left-0 z-20 w-1.5 cursor-ew-resize"
+        style={{ touchAction: 'none' }}
+      />
+      <div
+        role="separator"
+        aria-label="Resize mini player right edge"
+        {...bindResizeEdge('e')}
+        className="absolute inset-y-3 right-0 z-20 w-1.5 cursor-ew-resize"
+        style={{ touchAction: 'none' }}
+      />
+      <div
+        role="separator"
+        aria-label="Resize mini player top-left corner"
+        {...bindResizeEdge('nw')}
+        className="absolute top-0 left-0 z-30 h-3.5 w-3.5 cursor-nwse-resize"
+        style={{ touchAction: 'none' }}
+      />
+      <div
+        role="separator"
+        aria-label="Resize mini player top-right corner"
+        {...bindResizeEdge('ne')}
+        className="absolute top-0 right-0 z-30 h-3.5 w-3.5 cursor-nesw-resize"
+        style={{ touchAction: 'none' }}
+      />
+      <div
+        role="separator"
+        aria-label="Resize mini player bottom-left corner"
+        {...bindResizeEdge('sw')}
+        className="absolute bottom-0 left-0 z-30 h-3.5 w-3.5 cursor-nesw-resize"
+        style={{ touchAction: 'none' }}
+      />
+      <div
+        role="separator"
+        aria-label="Resize mini player bottom-right corner"
+        title="Drag to resize"
+        {...bindResizeEdge('se')}
+        className={`absolute right-0 bottom-0 z-30 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 text-[#686876] transition-opacity hover:text-[#F06078] ${
+          chromeVisible ? 'opacity-100 duration-150' : 'opacity-0 duration-200'
+        }`}
+        style={{ touchAction: 'none' }}
+      >
+        <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" aria-hidden="true">
+          <path d="M11 3L3 11M11 7L7 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      </div>
+    </>
+  );
+
+  if (nativeWindow) {
+    return (
+      <div
+        role="region"
+        aria-label="Vesper Mini Player"
+        data-mini-theme={activeMiniTheme}
+        style={
+          activeMiniTheme === 'obsidian'
+            ? { background: '#070709', borderColor: 'rgba(255, 255, 255, 0.12)' }
+            : activeMiniTheme === 'ambient'
+            ? {
+                background: `linear-gradient(165deg, rgba(${ambientRgb}, 0.28) 0%, #090b12 65%, #070709 100%)`,
+                borderColor: `rgba(${ambientRgb}, 0.35)`,
+              }
+            : {
+                background:
+                  activeMiniTheme === 'clear'
+                    ? '#070709'
+                    : 'linear-gradient(165deg, #101624 0%, #0a0e18 55%, #070709 100%)',
+                borderColor: 'rgba(255, 255, 255, 0.16)',
+              }
+        }
+        className="relative h-full w-full overflow-hidden border transition-[background,border-color] duration-200"
+      >
+        {playerBody}
+        {resizeHandles}
+      </div>
+    );
+  }
+
   return (
     <div
       role="dialog"
@@ -1258,71 +1437,7 @@ export function MiniPlayer({
       className="fixed z-50 overflow-hidden rounded-2xl border transition-[background,border-color,box-shadow] duration-200"
     >
       {playerBody}
-
-      {/* Edge & Corner Resize Handles (glitch-free, pinned opposite edge) */}
-      <div
-        role="separator"
-        aria-label="Resize mini player top edge"
-        onPointerDown={(e) => bindPointerDragOrResize(e, 'resize', 'n')}
-        className="absolute inset-x-3 top-0 z-20 h-1.5 cursor-ns-resize"
-        style={{ touchAction: 'none' }}
-      />
-      <div
-        role="separator"
-        aria-label="Resize mini player bottom edge"
-        onPointerDown={(e) => bindPointerDragOrResize(e, 'resize', 's')}
-        className="absolute inset-x-3 bottom-0 z-20 h-1.5 cursor-ns-resize"
-        style={{ touchAction: 'none' }}
-      />
-      <div
-        role="separator"
-        aria-label="Resize mini player left edge"
-        onPointerDown={(e) => bindPointerDragOrResize(e, 'resize', 'w')}
-        className="absolute inset-y-3 left-0 z-20 w-1.5 cursor-ew-resize"
-        style={{ touchAction: 'none' }}
-      />
-      <div
-        role="separator"
-        aria-label="Resize mini player right edge"
-        onPointerDown={(e) => bindPointerDragOrResize(e, 'resize', 'e')}
-        className="absolute inset-y-3 right-0 z-20 w-1.5 cursor-ew-resize"
-        style={{ touchAction: 'none' }}
-      />
-      <div
-        role="separator"
-        aria-label="Resize mini player top-left corner"
-        onPointerDown={(e) => bindPointerDragOrResize(e, 'resize', 'nw')}
-        className="absolute top-0 left-0 z-30 h-3.5 w-3.5 cursor-nwse-resize"
-        style={{ touchAction: 'none' }}
-      />
-      <div
-        role="separator"
-        aria-label="Resize mini player top-right corner"
-        onPointerDown={(e) => bindPointerDragOrResize(e, 'resize', 'ne')}
-        className="absolute top-0 right-0 z-30 h-3.5 w-3.5 cursor-nesw-resize"
-        style={{ touchAction: 'none' }}
-      />
-      <div
-        role="separator"
-        aria-label="Resize mini player bottom-left corner"
-        onPointerDown={(e) => bindPointerDragOrResize(e, 'resize', 'sw')}
-        className="absolute bottom-0 left-0 z-30 h-3.5 w-3.5 cursor-nesw-resize"
-        style={{ touchAction: 'none' }}
-      />
-      <div
-        role="separator"
-        aria-label="Resize mini player bottom-right corner"
-        title="Drag to resize"
-        onPointerDown={(e) => bindPointerDragOrResize(e, 'resize', 'se')}
-        className={`absolute right-0 bottom-0 z-30 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 text-[#686876] transition-opacity hover:text-[#F06078] ${
-          chromeVisible ? 'opacity-100 duration-150' : 'opacity-0 duration-200'
-        }`}
-        style={{ touchAction: 'none' }}
-      >
-        <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" aria-hidden="true">
-          <path d="M11 3L3 11M11 7L7 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-      </div>
+      {resizeHandles}
     </div>
   );
 }

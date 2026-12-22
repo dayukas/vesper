@@ -165,7 +165,7 @@ import {
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 import { MiniPlayer } from './components/MiniPlayer';
 import { YouTubeMiniDock } from './components/YouTubeMiniDock';
-import { applyThemeToDocument, DEFAULT_GLASS_ACCENT, DEFAULT_THEME_MODE } from './utils/theme';
+import { applyThemeToDocument, DEFAULT_GLASS_ACCENT, DEFAULT_MINI_PLAYER_THEME, DEFAULT_THEME_MODE } from './utils/theme';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import type { FailedDownloadItem } from './components/OfflineLibrarySection';
 import { UpdatePrompt } from './components/UpdatePrompt';
@@ -190,6 +190,19 @@ import {
   syncCloseToTraySetting,
   syncTrayPlaybackState,
 } from './services/desktopShellService';
+import {
+  closeDetachedMiniPlayerWindow,
+  openDetachedMiniPlayerWindow,
+  pushMiniPlayerState,
+  pushMiniPlayerTime,
+  subscribeToMiniPlayerActions,
+  subscribeToMiniPlayerClosed,
+  subscribeToMiniPlayerReady,
+} from './services/desktopMiniPlayerService';
+import type {
+  DesktopMiniPlayerAction,
+  DesktopMiniPlayerStatePayload,
+} from './utils/desktopMiniPlayer';
 import {
   PartyDrawer,
   type PartyCreateSourceOptions,
@@ -218,6 +231,11 @@ import {
   subscribeAuthState,
   syncCloudPlaylistsAndTracks,
 } from './services/firebaseService';
+import {
+  formatGoogleSignInError,
+  getApiBaseUrl,
+  resolveApiUrl,
+} from './utils/apiBase';
 import {
   buildCloudLibraryStatePayload,
   mergeCloudAndLocalIds,
@@ -332,6 +350,8 @@ export default function App() {
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('now_playing');
   const [miniPlayerOpen, setMiniPlayerOpen] = useState(false);
+  const [detachedMiniPlayerOpen, setDetachedMiniPlayerOpen] = useState(false);
+  const [miniPlayerAlwaysOnTop, setMiniPlayerAlwaysOnTop] = useState(true);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Playback state
@@ -3051,7 +3071,7 @@ export default function App() {
     const shareId = extractSharedPlaylistIdFromSearch(window.location.search);
     if (shareId) {
       setIncomingSharedState({ open: true, shared: null, loading: true, error: null });
-      fetch(`/api/playlists/share/${encodeURIComponent(shareId)}`, {
+      fetch(resolveApiUrl(`/api/playlists/share/${encodeURIComponent(shareId)}`), {
         headers: { Accept: 'application/json' },
       })
         .then(async (resp) => {
@@ -3085,7 +3105,7 @@ export default function App() {
     const sharedTrackId = extractSharedTrackIdFromSearch(window.location.search);
     if (sharedTrackId) {
       setIncomingSharedTrackState({ open: true, shared: null, loading: true, error: null });
-      fetch(`/api/tracks/share/${encodeURIComponent(sharedTrackId)}`, {
+      fetch(resolveApiUrl(`/api/tracks/share/${encodeURIComponent(sharedTrackId)}`), {
         headers: { Accept: 'application/json' },
       })
         .then(async (resp) => {
@@ -3251,9 +3271,12 @@ export default function App() {
       const shareId = extractSharedPlaylistIdFromInput(rawUrl);
       if (shareId) {
         try {
-          const resp = await fetch(`/api/playlists/share/${encodeURIComponent(shareId)}`, {
-            headers: { Accept: 'application/json' },
-          });
+          const resp = await fetch(
+            resolveApiUrl(`/api/playlists/share/${encodeURIComponent(shareId)}`),
+            {
+              headers: { Accept: 'application/json' },
+            }
+          );
           const body = (await resp.json().catch(() => null)) as
             | { playlist?: SharedPlaylistPayload; error?: string }
             | null;
@@ -4407,7 +4430,7 @@ export default function App() {
       setSharePlaylistError(null);
       try {
         const requestBody = playlistToShareRequest(playlist, orderedTracks, authorName);
-        const resp = await fetch('/api/playlists/share', {
+        const resp = await fetch(resolveApiUrl('/api/playlists/share'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(requestBody),
@@ -4418,10 +4441,8 @@ export default function App() {
         if (!resp.ok || !body?.shareId) {
           throw new Error(body?.error || 'Could not generate share link.');
         }
-        const url = buildSharedPlaylistUrl(
-          `${window.location.origin}${window.location.pathname}`,
-          body.shareId
-        );
+        const shareOrigin = getApiBaseUrl() || `${window.location.origin}${window.location.pathname}`;
+        const url = buildSharedPlaylistUrl(shareOrigin, body.shareId);
         setSharePlaylistUrl(url);
       } catch (err) {
         setSharePlaylistError(err instanceof Error ? err.message : 'Could not create playlist link.');
@@ -4488,7 +4509,7 @@ export default function App() {
       setShareTrackLoading(true);
       setShareTrackError(null);
       try {
-        const resp = await fetch('/api/tracks/share', {
+        const resp = await fetch(resolveApiUrl('/api/tracks/share'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(requestBody),
@@ -4499,10 +4520,8 @@ export default function App() {
         if (!resp.ok || !body?.shareId) {
           throw new Error(body?.error || 'Could not generate track link.');
         }
-        const url = buildSharedTrackUrl(
-          `${window.location.origin}${window.location.pathname}`,
-          body.shareId
-        );
+        const shareOrigin = getApiBaseUrl() || `${window.location.origin}${window.location.pathname}`;
+        const url = buildSharedTrackUrl(shareOrigin, body.shareId);
         setShareTrackUrl(url);
       } catch (err) {
         setShareTrackError(err instanceof Error ? err.message : 'Could not create song link.');
@@ -4931,6 +4950,162 @@ export default function App() {
       return next;
     });
   };
+
+  const handleToggleMiniPlayer = useCallback(async () => {
+    if (isDesktopRuntime) {
+      if (detachedMiniPlayerOpen) {
+        setDetachedMiniPlayerOpen(false);
+        await closeDetachedMiniPlayerWindow();
+        return;
+      }
+      const opened = await openDetachedMiniPlayerWindow();
+      if (opened) {
+        setMiniPlayerOpen(false);
+        setDetachedMiniPlayerOpen(true);
+        return;
+      }
+    }
+    setMiniPlayerOpen((open) => !open);
+  }, [detachedMiniPlayerOpen, isDesktopRuntime]);
+
+  const miniPlayerStatePayload = useMemo<DesktopMiniPlayerStatePayload>(
+    () => ({
+      currentTrack,
+      isPlaying,
+      currentTimeSec,
+      durationSec: currentTrack?.durationSec ?? 0,
+      lyrics: activeLyrics,
+      queueTracks,
+      smartShuffle,
+      repeatMode,
+      continuationStartIndex,
+      continuationLabel: continuationState.label,
+      lyricsOffsetSec: activeLyricsOffsetSec,
+      miniPlayerTheme: settings.miniPlayerTheme ?? DEFAULT_MINI_PLAYER_THEME,
+      alwaysOnTop: miniPlayerAlwaysOnTop,
+    }),
+    [
+      currentTrack,
+      isPlaying,
+      currentTimeSec,
+      activeLyrics,
+      queueTracks,
+      smartShuffle,
+      repeatMode,
+      continuationStartIndex,
+      continuationState.label,
+      activeLyricsOffsetSec,
+      settings.miniPlayerTheme,
+      miniPlayerAlwaysOnTop,
+    ]
+  );
+
+  const miniPlayerStatePayloadRef = useRef<DesktopMiniPlayerStatePayload>(miniPlayerStatePayload);
+  miniPlayerStatePayloadRef.current = miniPlayerStatePayload;
+
+  const miniPlayerActionHandlerRef = useRef<(action: DesktopMiniPlayerAction) => void>(() => {});
+  miniPlayerActionHandlerRef.current = (action) => {
+    switch (action.type) {
+      case 'toggle_play':
+        handleTogglePlay();
+        break;
+      case 'prev':
+        handlePrev();
+        break;
+      case 'next':
+        handleNext();
+        break;
+      case 'seek':
+        handleSeek(action.sec);
+        break;
+      case 'toggle_smart_shuffle':
+        handleToggleSmartShuffle();
+        break;
+      case 'cycle_repeat':
+        handleCycleRepeat();
+        break;
+      case 'play_from_queue': {
+        const target = queueTracks.find((t) => t.id === action.trackId);
+        if (target) void playTrack(target);
+        break;
+      }
+      case 'remove_queue_item':
+        handleRemoveQueueItem(action.index);
+        break;
+      case 'clear_queue':
+        handleClearQueue();
+        break;
+      case 'adjust_lyrics_offset':
+        handleAdjustLyricsOffset(action.deltaSec);
+        break;
+      case 'reset_lyrics_offset':
+        handleResetLyricsOffset();
+        break;
+      case 'set_theme':
+        handleUpdateSettings({ miniPlayerTheme: action.theme });
+        break;
+      case 'toggle_always_on_top':
+        setMiniPlayerAlwaysOnTop((prev) => !prev);
+        break;
+      case 'close':
+        setDetachedMiniPlayerOpen(false);
+        break;
+      case 'focus_main':
+        break;
+    }
+  };
+
+  useEffect(() => {
+    if (!isDesktopRuntime) return;
+    let active = true;
+    const cleanups: Array<() => void> = [];
+    void subscribeToMiniPlayerReady(() => {
+      if (!active) return;
+      setDetachedMiniPlayerOpen(true);
+      void pushMiniPlayerState(miniPlayerStatePayloadRef.current);
+    }).then((fn) => (active ? cleanups.push(fn) : fn()));
+    void subscribeToMiniPlayerClosed(() => {
+      if (!active) return;
+      setDetachedMiniPlayerOpen(false);
+    }).then((fn) => (active ? cleanups.push(fn) : fn()));
+    void subscribeToMiniPlayerActions((action) => {
+      if (!active) return;
+      miniPlayerActionHandlerRef.current(action);
+    }).then((fn) => (active ? cleanups.push(fn) : fn()));
+    return () => {
+      active = false;
+      cleanups.forEach((fn) => fn());
+    };
+  }, [isDesktopRuntime]);
+
+  // Push structural updates (track, lyrics, queue, theme, modes) to detached native Mini Player
+  useEffect(() => {
+    if (!isDesktopRuntime || !detachedMiniPlayerOpen) return;
+    void pushMiniPlayerState(miniPlayerStatePayloadRef.current);
+  }, [
+    isDesktopRuntime,
+    detachedMiniPlayerOpen,
+    currentTrack,
+    activeLyrics,
+    queueTracks,
+    smartShuffle,
+    repeatMode,
+    continuationStartIndex,
+    continuationState.label,
+    activeLyricsOffsetSec,
+    settings.miniPlayerTheme,
+    miniPlayerAlwaysOnTop,
+  ]);
+
+  // Push lightweight playback clock ticks for buttery synced lyrics in the detached native Mini Player
+  useEffect(() => {
+    if (!isDesktopRuntime || !detachedMiniPlayerOpen) return;
+    void pushMiniPlayerTime({
+      isPlaying,
+      currentTimeSec,
+      durationSec: currentTrack?.durationSec ?? 0,
+    });
+  }, [isDesktopRuntime, detachedMiniPlayerOpen, isPlaying, currentTimeSec, currentTrack?.durationSec]);
 
   const toggleBackgroundPlayback = useCallback(() => {
     setSettings((prev) => {
@@ -5691,7 +5866,7 @@ export default function App() {
           ? error.message
           : 'unknown';
       console.error('Google sign-in handler error:', errorCode, error);
-      showToast(`Google sign-in failed (${errorCode}).`);
+      showToast(formatGoogleSignInError(errorCode));
     } finally {
       setAuthBusy(false);
     }
@@ -6351,8 +6526,8 @@ export default function App() {
         onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
         onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
         onShareTrack={handleOpenShareTrack}
-        miniPlayerOpen={miniPlayerOpen}
-        onToggleMiniPlayer={() => setMiniPlayerOpen((open) => !open)}
+        miniPlayerOpen={miniPlayerOpen || detachedMiniPlayerOpen}
+        onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
         sleepMode={sleepMode}
         sleepRemainingSec={sleepRemainingSec}
         playbackRate={playbackRate}

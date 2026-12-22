@@ -1,4 +1,5 @@
 import type { Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import { normalizeText } from '../utils/formatters';
 
 const CACHE_KEY = 'vesper_youtube_cache_v1';
@@ -124,10 +125,13 @@ export function createYouTubeService(): YouTubeService {
 
       try {
         const params = new URLSearchParams({ q: clean, limit: String(limit) });
-        const res = await fetch(`/api/youtube/search?${params.toString()}`, {
+        const res = await fetch(resolveApiUrl(`/api/youtube/search?${params.toString()}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
+        if (!isJsonApiResponse(res)) {
+          return { tracks: [], configured: false, online: false };
+        }
         const data = (await res.json()) as Partial<YouTubeServiceResult>;
         const result: YouTubeServiceResult = {
           tracks: Array.isArray(data.tracks) ? data.tracks : [],
@@ -152,10 +156,13 @@ export function createYouTubeService(): YouTubeService {
 
       try {
         const params = new URLSearchParams({ limit: String(limit) });
-        const res = await fetch(`/api/youtube/trending?${params.toString()}`, {
+        const res = await fetch(resolveApiUrl(`/api/youtube/trending?${params.toString()}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
+        if (!isJsonApiResponse(res)) {
+          return { tracks: [], configured: false, online: false };
+        }
         const data = (await res.json()) as Partial<YouTubeServiceResult>;
         const result: YouTubeServiceResult = {
           tracks: Array.isArray(data.tracks) ? data.tracks : [],
@@ -195,10 +202,13 @@ export function createYouTubeService(): YouTubeService {
         if (cleanId) params.set('videoId', cleanId);
         if (cleanArtist) params.set('artist', cleanArtist);
         if (cleanTitle) params.set('title', cleanTitle);
-        const res = await fetch(`/api/youtube/similar?${params.toString()}`, {
+        const res = await fetch(resolveApiUrl(`/api/youtube/similar?${params.toString()}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
+        if (!isJsonApiResponse(res)) {
+          return { tracks: [], configured: false, online: false };
+        }
         const data = (await res.json()) as Partial<YouTubeServiceResult>;
         const result: YouTubeServiceResult = {
           tracks: Array.isArray(data.tracks) ? data.tracks : [],

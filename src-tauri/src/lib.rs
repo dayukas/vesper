@@ -10,13 +10,17 @@ use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WindowEvent, Wry,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
 
 #[cfg(desktop)]
 const TRAY_ID: &str = "vesper-tray";
 #[cfg(desktop)]
 const TRAY_ACTION_EVENT: &str = "vesper://tray-action";
+#[cfg(desktop)]
+const MINI_PLAYER_LABEL: &str = "miniplayer";
+#[cfg(desktop)]
+const MINI_PLAYER_CLOSED_EVENT: &str = "vesper://miniplayer-closed";
 
 #[cfg(desktop)]
 struct CloseToTrayState(AtomicBool);
@@ -98,6 +102,79 @@ fn update_tray_playback_state(
     }
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+async fn open_mini_player_window(
+    app: AppHandle,
+    width: Option<f64>,
+    height: Option<f64>,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window(MINI_PLAYER_LABEL) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_always_on_top(true);
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let safe_w = width
+        .filter(|v| v.is_finite())
+        .unwrap_or(344.0)
+        .clamp(264.0, 620.0);
+    let safe_h = height
+        .filter(|v| v.is_finite())
+        .unwrap_or(540.0)
+        .clamp(300.0, 820.0);
+
+    let builder = WebviewWindowBuilder::new(
+        &app,
+        MINI_PLAYER_LABEL,
+        WebviewUrl::App("index.html?window=miniplayer".into()),
+    )
+    .title("Vesper Mini Player")
+    .inner_size(safe_w, safe_h)
+    .min_inner_size(264.0, 300.0)
+    .max_inner_size(620.0, 820.0)
+    .resizable(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(true)
+    .focused(true);
+
+    let builder = match (x, y) {
+        (Some(px), Some(py)) if px.is_finite() && py.is_finite() => builder.position(px, py),
+        _ => builder,
+    };
+
+    builder.build().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn close_mini_player_window(app: AppHandle) {
+    if let Some(window) = app.get_webview_window(MINI_PLAYER_LABEL) {
+        let _ = window.close();
+    }
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn focus_main_window(app: AppHandle) {
+    show_main_window(&app);
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_mini_player_always_on_top(app: AppHandle, enabled: bool) {
+    if let Some(window) = app.get_webview_window(MINI_PLAYER_LABEL) {
+        let _ = window.set_always_on_top(enabled);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_process::init());
@@ -112,7 +189,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             set_close_to_tray,
-            update_tray_playback_state
+            update_tray_playback_state,
+            open_mini_player_window,
+            close_mini_player_window,
+            focus_main_window,
+            set_mini_player_always_on_top
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show Vesper", true, None::<&str>)?;
@@ -182,17 +263,33 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    let close_to_tray = window
-                        .app_handle()
-                        .state::<CloseToTrayState>()
-                        .0
-                        .load(Ordering::Relaxed);
-                    if close_to_tray {
-                        let _ = window.hide();
-                        api.prevent_close();
+            let label = window.label();
+            if label == "main" {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let close_to_tray = window
+                            .app_handle()
+                            .state::<CloseToTrayState>()
+                            .0
+                            .load(Ordering::Relaxed);
+                        if close_to_tray {
+                            let _ = window.hide();
+                            api.prevent_close();
+                        }
                     }
+                    WindowEvent::Destroyed => {
+                        if let Some(mini) = window.app_handle().get_webview_window(MINI_PLAYER_LABEL)
+                        {
+                            let _ = mini.close();
+                        }
+                    }
+                    _ => {}
+                }
+            } else if label == MINI_PLAYER_LABEL {
+                if let WindowEvent::Destroyed = event {
+                    let _ = window
+                        .app_handle()
+                        .emit_to("main", MINI_PLAYER_CLOSED_EVENT, ());
                 }
             }
         });

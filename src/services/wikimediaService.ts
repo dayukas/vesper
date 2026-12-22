@@ -1,4 +1,5 @@
 import type { Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 
 export interface WikimediaService {
   searchTracks(query: string, limit?: number, signal?: AbortSignal): Promise<{ tracks: Track[]; online: boolean }>;
@@ -27,10 +28,10 @@ export function createWikimediaService(): WikimediaService {
 
       try {
         const res = await fetch(
-          `/api/wikimedia/search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`,
+          resolveApiUrl(`/api/wikimedia/search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`),
           { signal, headers: { Accept: 'application/json' } }
         );
-        if (!res.ok) return { tracks: [], online: false };
+        if (!isJsonApiResponse(res)) return { tracks: [], online: false };
         const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
         const tracks = Array.isArray(data.tracks) ? data.tracks : [];
         memCache.set(key, { expiresAt: Date.now() + TTL_MS, tracks });

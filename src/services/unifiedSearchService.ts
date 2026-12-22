@@ -1,3 +1,4 @@
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import type {
   AlbumSummary,
   ArtistProfile,
@@ -640,11 +641,14 @@ export function runUnifiedSearch({
   if (/\bphish\b/i.test(clean)) {
     tasks.push(async () => {
       try {
-        const resp = await fetch(`/api/phishin/search?q=${encodeURIComponent(clean)}&limit=6`, {
-          signal,
-          headers: { Accept: 'application/json' },
-        });
-        if (!resp.ok) return;
+        const resp = await fetch(
+          resolveApiUrl(`/api/phishin/search?q=${encodeURIComponent(clean)}&limit=6`),
+          {
+            signal,
+            headers: { Accept: 'application/json' },
+          }
+        );
+        if (!isJsonApiResponse(resp)) return;
         const data = (await resp.json()) as { tracks?: Track[]; online?: boolean };
         if (data.online) anyOnline = true;
         if (Array.isArray(data.tracks) && data.tracks.length > 0) {

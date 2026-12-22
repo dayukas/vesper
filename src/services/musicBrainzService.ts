@@ -1,4 +1,5 @@
 import type { AlbumSummary, AlbumTrackItem, ArtworkVariant, Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import { normalizeText } from '../utils/formatters';
 
 const MB_BASE = 'https://musicbrainz.org/ws/2';
@@ -190,10 +191,10 @@ export function createMusicBrainzService(): MusicBrainzService {
         let json: MbReleaseGroupSearchResponse | null = null;
         try {
           const proxyRes = await fetch(
-            `/api/musicbrainz/release-groups?q=${encodeURIComponent(clean)}&limit=${limit}`,
+            resolveApiUrl(`/api/musicbrainz/release-groups?q=${encodeURIComponent(clean)}&limit=${limit}`),
             { signal, headers: { Accept: 'application/json' } }
           );
-          if (proxyRes.ok) {
+          if (isJsonApiResponse(proxyRes)) {
             json = (await proxyRes.json()) as MbReleaseGroupSearchResponse;
           }
         } catch {
@@ -310,11 +311,14 @@ export function createMusicBrainzService(): MusicBrainzService {
         if (!releaseId) {
           let rgData: MbReleaseLookupResponse | null = null;
           try {
-            const pRes = await fetch(`/api/musicbrainz/release-group/${encodeURIComponent(rgId)}`, {
-              signal,
-              headers: { Accept: 'application/json' },
-            });
-            if (pRes.ok) rgData = (await pRes.json()) as MbReleaseLookupResponse;
+            const pRes = await fetch(
+              resolveApiUrl(`/api/musicbrainz/release-group/${encodeURIComponent(rgId)}`),
+              {
+                signal,
+                headers: { Accept: 'application/json' },
+              }
+            );
+            if (isJsonApiResponse(pRes)) rgData = (await pRes.json()) as MbReleaseLookupResponse;
           } catch {
             // Fall back to direct fetch
           }
@@ -334,11 +338,14 @@ export function createMusicBrainzService(): MusicBrainzService {
 
         let relData: MbReleaseDetailResponse | null = null;
         try {
-          const pRes = await fetch(`/api/musicbrainz/release/${encodeURIComponent(releaseId)}`, {
-            signal,
-            headers: { Accept: 'application/json' },
-          });
-          if (pRes.ok) relData = (await pRes.json()) as MbReleaseDetailResponse;
+          const pRes = await fetch(
+            resolveApiUrl(`/api/musicbrainz/release/${encodeURIComponent(releaseId)}`),
+            {
+              signal,
+              headers: { Accept: 'application/json' },
+            }
+          );
+          if (isJsonApiResponse(pRes)) relData = (await pRes.json()) as MbReleaseDetailResponse;
         } catch {
           // Fall back to direct fetch
         }

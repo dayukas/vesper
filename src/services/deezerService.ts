@@ -1,4 +1,5 @@
 import type { AlbumSummary, AlbumTrackItem, Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import { normalizeText } from '../utils/formatters';
 import { matchesArtistName } from '../utils/artistMatch';
 
@@ -99,11 +100,14 @@ export function createDeezerService(): DeezerService {
       if (cached) return { tracks: cached, online: true };
 
       try {
-        const res = await fetch(`/api/deezer/charts?limit=${encodeURIComponent(String(limit))}`, {
-          signal,
-          headers: { Accept: 'application/json' },
-        });
-        if (!res.ok) return { tracks: [], online: false };
+        const res = await fetch(
+          resolveApiUrl(`/api/deezer/charts?limit=${encodeURIComponent(String(limit))}`),
+          {
+            signal,
+            headers: { Accept: 'application/json' },
+          }
+        );
+        if (!isJsonApiResponse(res)) return { tracks: [], online: false };
         const json = (await res.json()) as { tracks?: Track[]; online?: boolean };
         const rawTracks = Array.isArray(json.tracks) ? json.tracks : [];
         const tracks = rawTracks.map((t) => ({
@@ -123,11 +127,14 @@ export function createDeezerService(): DeezerService {
       if (cached) return { albums: cached, online: true };
 
       try {
-        const res = await fetch(`/api/deezer/charts/albums?limit=${encodeURIComponent(String(limit))}`, {
-          signal,
-          headers: { Accept: 'application/json' },
-        });
-        if (!res.ok) return { albums: [], online: false };
+        const res = await fetch(
+          resolveApiUrl(`/api/deezer/charts/albums?limit=${encodeURIComponent(String(limit))}`),
+          {
+            signal,
+            headers: { Accept: 'application/json' },
+          }
+        );
+        if (!isJsonApiResponse(res)) return { albums: [], online: false };
         const json = (await res.json()) as { albums?: AlbumSummary[]; online?: boolean };
         const albums = Array.isArray(json.albums) ? json.albums : [];
         if (albums.length > 0) writeCache(cacheKey, albums);
@@ -147,11 +154,11 @@ export function createDeezerService(): DeezerService {
 
       try {
         const params = new URLSearchParams({ q: clean, limit: String(limit) });
-        const res = await fetch(`/api/deezer/search/tracks?${params.toString()}`, {
+        const res = await fetch(resolveApiUrl(`/api/deezer/search/tracks?${params.toString()}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
-        if (!res.ok) return { tracks: [], online: false };
+        if (!isJsonApiResponse(res)) return { tracks: [], online: false };
         const json = (await res.json()) as { tracks?: Track[]; online?: boolean };
         const tracks = Array.isArray(json.tracks) ? json.tracks : [];
         if (tracks.length > 0) writeCache(cacheKey, tracks);
@@ -171,11 +178,11 @@ export function createDeezerService(): DeezerService {
 
       try {
         const params = new URLSearchParams({ q: clean, limit: String(limit) });
-        const res = await fetch(`/api/deezer/search/albums?${params.toString()}`, {
+        const res = await fetch(resolveApiUrl(`/api/deezer/search/albums?${params.toString()}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
-        if (!res.ok) return { albums: [], online: false };
+        if (!isJsonApiResponse(res)) return { albums: [], online: false };
         const json = (await res.json()) as { albums?: AlbumSummary[]; online?: boolean };
         const albums = Array.isArray(json.albums) ? json.albums : [];
         if (albums.length > 0) writeCache(cacheKey, albums);
@@ -194,11 +201,14 @@ export function createDeezerService(): DeezerService {
       if (cached) return { ...cached, online: true };
 
       try {
-        const res = await fetch(`/api/deezer/album/${encodeURIComponent(cleanId)}`, {
-          signal,
-          headers: { Accept: 'application/json' },
-        });
-        if (!res.ok) return { tracks: [], online: false };
+        const res = await fetch(
+          resolveApiUrl(`/api/deezer/album/${encodeURIComponent(cleanId)}`),
+          {
+            signal,
+            headers: { Accept: 'application/json' },
+          }
+        );
+        if (!isJsonApiResponse(res)) return { tracks: [], online: false };
         const json = (await res.json()) as {
           tracks?: AlbumTrackItem[];
           coverUrl?: string;
@@ -245,11 +255,11 @@ export function createDeezerService(): DeezerService {
 
       try {
         const params = new URLSearchParams({ artist: clean, limit: String(limit) });
-        const res = await fetch(`/api/deezer/related?${params.toString()}`, {
+        const res = await fetch(resolveApiUrl(`/api/deezer/related?${params.toString()}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
-        if (!res.ok) return { relatedArtists: [], tracks: [], online: false };
+        if (!isJsonApiResponse(res)) return { relatedArtists: [], tracks: [], online: false };
         const json = (await res.json()) as {
           relatedArtists?: DeezerRelatedArtistItem[];
           tracks?: Track[];

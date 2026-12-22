@@ -1,4 +1,5 @@
 import type { Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 import { normalizeText } from '../utils/formatters';
 
 const CACHE_TTL_MS = 1000 * 60 * 20;
@@ -31,10 +32,10 @@ export function createInternetArchiveService() {
       // 1. Prefer server proxy route
       try {
         const res = await fetch(
-          `/api/archive/search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`,
+          resolveApiUrl(`/api/archive/search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`),
           { signal, headers: { Accept: 'application/json' } }
         );
-        if (res.ok) {
+        if (isJsonApiResponse(res)) {
           const json = (await res.json()) as { tracks?: Track[]; online?: boolean };
           const tracks = Array.isArray(json.tracks) ? json.tracks : [];
           if (json.online !== false && tracks.length > 0) {

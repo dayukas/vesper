@@ -326,6 +326,21 @@ import {
   SlidingWindowRateLimiter,
   validatePublicHttpsUrlSyntax,
 } from './serverSecurity';
+import {
+  DEFAULT_DESKTOP_API_BASE_URL,
+  formatGoogleSignInError,
+  getApiBaseUrl,
+  isJsonApiResponse,
+  normalizeApiBaseUrl,
+  resolveApiUrl,
+  resolveWsUrl,
+  shouldPreferDirectKeylessApi,
+} from './apiBase';
+import {
+  computeDetachedMiniPlayerBounds,
+  isDetachedMiniPlayerWindow,
+  isValidMiniPlayerAction,
+} from './desktopMiniPlayer';
 import type { Track } from '../types/music';
 
 const makeTrack = (overrides: Partial<Track>): Track => ({
@@ -5469,4 +5484,107 @@ test('sanitizePartyUrl and sanitizeHttpUrlForCloud strip control chars, credenti
   assert.equal(sanitizeHttpUrlForCloud('https://u:p@example.com/x.png', 500), '');
   assert.equal(sanitizeHttpUrlForCloud('https://example.com/x.png\r\nBad:1', 500), '');
 });
+
+test('apiBase resolves desktop URLs, rejects unsafe schemes, detects SPA HTML fallbacks, and formats auth errors', () => {
+  assert.equal(normalizeApiBaseUrl('https://vesper.ds-yukas.workers.dev/'), 'https://vesper.ds-yukas.workers.dev');
+  assert.equal(normalizeApiBaseUrl('http://localhost:3000/'), 'http://localhost:3000');
+  assert.equal(normalizeApiBaseUrl('http://evil.example/api'), '');
+  assert.equal(normalizeApiBaseUrl('javascript:alert(1)'), '');
+
+  assert.equal(getApiBaseUrl({ isDesktop: false, configuredBase: '' }), '');
+  assert.equal(getApiBaseUrl({ isDesktop: true, configuredBase: '' }), DEFAULT_DESKTOP_API_BASE_URL);
+  assert.equal(
+    getApiBaseUrl({ isDesktop: true, configuredBase: 'https://api.vesper.example/' }),
+    'https://api.vesper.example'
+  );
+
+  assert.equal(
+    resolveApiUrl('/api/deezer/charts', { isDesktop: true, configuredBase: '' }),
+    `${DEFAULT_DESKTOP_API_BASE_URL}/api/deezer/charts`
+  );
+  assert.equal(
+    resolveApiUrl('/api/deezer/charts', { isDesktop: false, configuredBase: '' }),
+    '/api/deezer/charts'
+  );
+  assert.equal(
+    resolveApiUrl('https://cdn.example.com/cover.jpg', { isDesktop: true, configuredBase: '' }),
+    'https://cdn.example.com/cover.jpg'
+  );
+
+  assert.equal(
+    resolveWsUrl('/ws/party', { isDesktop: true, configuredBase: 'https://api.vesper.example' }),
+    'wss://api.vesper.example/ws/party'
+  );
+  assert.equal(
+    resolveWsUrl('/ws/party', {
+      isDesktop: false,
+      configuredBase: '',
+      locationProtocol: 'http:',
+      locationHost: 'localhost:3000',
+    }),
+    'ws://localhost:3000/ws/party'
+  );
+
+  assert.equal(
+    isJsonApiResponse({ ok: true, headers: new Headers({ 'content-type': 'application/json; charset=utf-8' }) }),
+    true
+  );
+  assert.equal(
+    isJsonApiResponse({ ok: true, headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }) }),
+    false
+  );
+  assert.equal(
+    isJsonApiResponse({ ok: false, headers: new Headers({ 'content-type': 'application/json' }) }),
+    false
+  );
+
+  assert.equal(shouldPreferDirectKeylessApi({ isDesktop: true, configuredBase: '', backendAvailable: null }), true);
+  assert.equal(shouldPreferDirectKeylessApi({ isDesktop: true, configuredBase: 'https://api.example.com', backendAvailable: null }), false);
+  assert.equal(shouldPreferDirectKeylessApi({ isDesktop: false, configuredBase: '', backendAvailable: false }), true);
+  assert.equal(shouldPreferDirectKeylessApi({ isDesktop: true, configuredBase: '', backendAvailable: true }), false);
+
+  assert.match(formatGoogleSignInError('auth/unauthorized-domain', { isDesktop: true }), /tauri\.localhost/);
+  assert.doesNotMatch(formatGoogleSignInError('auth/unauthorized-domain', { isDesktop: false }), /tauri\.localhost/);
+});
+
+test('desktopMiniPlayer detects detached window route, clamps bounds, and validates IPC actions', () => {
+  assert.equal(isDetachedMiniPlayerWindow('?window=miniplayer'), true);
+  assert.equal(isDetachedMiniPlayerWindow('?foo=1&window=miniplayer'), true);
+  assert.equal(isDetachedMiniPlayerWindow('?window=main'), false);
+  assert.equal(isDetachedMiniPlayerWindow(''), false);
+
+  const bounds = computeDetachedMiniPlayerBounds({
+    savedWidth: 360,
+    savedHeight: 540,
+    availWidth: 1920,
+    availHeight: 1040,
+    availLeft: 0,
+    availTop: 0,
+  });
+  assert.equal(bounds.width, 360);
+  assert.equal(bounds.height, 540);
+  assert.equal(bounds.x, 1920 - 360 - 28);
+  assert.equal(bounds.y, 1040 - 540 - 48);
+
+  const clamped = computeDetachedMiniPlayerBounds({
+    savedWidth: 100,
+    savedHeight: 9999,
+  });
+  assert.equal(clamped.width, 264);
+  assert.equal(clamped.height, 820);
+  assert.equal(clamped.x, undefined);
+
+  assert.equal(isValidMiniPlayerAction({ type: 'toggle_play' }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'seek', sec: 42.5 }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'seek', sec: -1 }), false);
+  assert.equal(isValidMiniPlayerAction({ type: 'play_from_queue', trackId: 'trk_1' }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'play_from_queue', trackId: '' }), false);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_theme', theme: 'glass' }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_theme', theme: 'neon' }), false);
+  assert.equal(isValidMiniPlayerAction({ type: 'remove_queue_item', index: 2 }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'remove_queue_item', index: -1 }), false);
+  assert.equal(isValidMiniPlayerAction({ type: 'evil_cmd' }), false);
+});
+
+
 

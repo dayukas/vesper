@@ -1,4 +1,5 @@
 import type { ArtworkVariant, Track } from '../types/music';
+import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
 
 interface CcMixterRawItem {
   id?: string;
@@ -81,10 +82,10 @@ export function createCcMixterService(): CcMixterService {
 
       try {
         const res = await fetch(
-          `/api/ccmixter/search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`,
+          resolveApiUrl(`/api/ccmixter/search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`),
           { signal, headers: { Accept: 'application/json' } }
         );
-        if (!res.ok) return { tracks: [], online: false };
+        if (!isJsonApiResponse(res)) return { tracks: [], online: false };
         const data = (await res.json()) as { results?: CcMixterRawItem[]; online?: boolean };
         const items = Array.isArray(data.results) ? data.results : [];
 

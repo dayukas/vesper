@@ -1,4 +1,11 @@
 import type { ArtworkVariant, Track } from '../types/music';
+import {
+  isJsonApiResponse,
+  resolveApiUrl,
+  shouldPreferDirectKeylessApi,
+  THEAUDIODB_PUBLIC_KEY,
+} from './apiBase';
+import { isAudioDbArtistMatch } from './artistMatch';
 import { formatDisplayArtist, formatDisplayTitle, normalizeText } from './formatters';
 
 const OFFICIAL_HOST_RE =
@@ -218,58 +225,104 @@ export async function fetchOfficialCoverForTrack(
 
   const task = (async () => {
     try {
+      const preferDirect = shouldPreferDirectKeylessApi();
       const params = new URLSearchParams({
         title: cleanTitle,
         artist: cleanArtist,
       });
-      const res = await fetch(`/api/artwork/lookup?${params.toString()}`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (res.ok) {
-        const json = (await res.json()) as { imageUrl?: string | null };
-        if (json.imageUrl && /^https:\/\//i.test(json.imageUrl)) {
-          memCoverCache.set(key, json.imageUrl);
-          memNegativeCoverUntil.delete(key);
-          writeDiskCoverCache(key, json.imageUrl);
-          return json.imageUrl;
+
+      if (!preferDirect) {
+        const res = await fetch(resolveApiUrl(`/api/artwork/lookup?${params.toString()}`), {
+          headers: { Accept: 'application/json' },
+        });
+        if (isJsonApiResponse(res)) {
+          const json = (await res.json()) as { imageUrl?: string | null };
+          if (json.imageUrl && /^https:\/\//i.test(json.imageUrl)) {
+            memCoverCache.set(key, json.imageUrl);
+            memNegativeCoverUntil.delete(key);
+            writeDiskCoverCache(key, json.imageUrl);
+            return json.imageUrl;
+          }
+        }
+
+        // Secondary client fallback if unified lookup returned empty
+        const q = `${cleanArtist} ${cleanTitle}`.trim();
+        const dzRes = await fetch(
+          resolveApiUrl(`/api/deezer/search/tracks?q=${encodeURIComponent(q)}&limit=5`),
+          { headers: { Accept: 'application/json' } }
+        );
+        if (isJsonApiResponse(dzRes)) {
+          const json = (await dzRes.json()) as { tracks?: Track[] };
+          const list = Array.isArray(json.tracks) ? json.tracks : [];
+          const targetTitle = normalizeText(cleanTitle);
+          const targetArtist = normalizeText(cleanArtist.split(/[,&]| feat\.?| ft\.?/i)[0] || cleanArtist);
+
+          const best =
+            list.find((cand) => {
+              if (!cand.artwork?.imageUrl) return false;
+              const ct = normalizeText(cand.title);
+              const ca = normalizeText(cand.artist);
+              const titleOk = ct === targetTitle || ct.includes(targetTitle) || targetTitle.includes(ct);
+              const artistOk = !targetArtist || ca.includes(targetArtist) || targetArtist.includes(ca);
+              return titleOk && artistOk;
+            }) ??
+            list.find((cand) => {
+              if (!cand.artwork?.imageUrl) return false;
+              return normalizeText(cand.title) === targetTitle;
+            });
+
+          const foundUrl =
+            best?.artwork?.imageUrl && /^https:\/\//i.test(best.artwork.imageUrl)
+              ? best.artwork.imageUrl
+              : null;
+          if (foundUrl) {
+            memCoverCache.set(key, foundUrl);
+            memNegativeCoverUntil.delete(key);
+            writeDiskCoverCache(key, foundUrl);
+            return foundUrl;
+          }
         }
       }
 
-      // Secondary client fallback if unified lookup returned empty
-      const q = `${cleanArtist} ${cleanTitle}`.trim();
-      const dzRes = await fetch(`/api/deezer/search/tracks?q=${encodeURIComponent(q)}&limit=5`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (dzRes.ok) {
-        const json = (await dzRes.json()) as { tracks?: Track[] };
-        const list = Array.isArray(json.tracks) ? json.tracks : [];
-        const targetTitle = normalizeText(cleanTitle);
-        const targetArtist = normalizeText(cleanArtist.split(/[,&]| feat\.?| ft\.?/i)[0] || cleanArtist);
-
-        const best =
-          list.find((cand) => {
-            if (!cand.artwork?.imageUrl) return false;
-            const ct = normalizeText(cand.title);
-            const ca = normalizeText(cand.artist);
-            const titleOk = ct === targetTitle || ct.includes(targetTitle) || targetTitle.includes(ct);
-            const artistOk = !targetArtist || ca.includes(targetArtist) || targetArtist.includes(ca);
-            return titleOk && artistOk;
-          }) ??
-          list.find((cand) => {
-            if (!cand.artwork?.imageUrl) return false;
-            return normalizeText(cand.title) === targetTitle;
-          });
-
-        const foundUrl =
-          best?.artwork?.imageUrl && /^https:\/\//i.test(best.artwork.imageUrl)
-            ? best.artwork.imageUrl
-            : null;
-        if (foundUrl) {
-          memCoverCache.set(key, foundUrl);
-          memNegativeCoverUntil.delete(key);
-          writeDiskCoverCache(key, foundUrl);
-          return foundUrl;
+      // Direct keyless CORS fallback via iTunes Search API (works on Tauri desktop & static SPAs)
+      try {
+        const itunesQuery = `${cleanArtist} ${cleanTitle}`.trim();
+        const itRes = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(itunesQuery)}&entity=song&limit=6`,
+          { headers: { Accept: 'application/json' } }
+        );
+        if (isJsonApiResponse(itRes)) {
+          const itJson = (await itRes.json()) as {
+            results?: Array<{ trackName?: string; artistName?: string; artworkUrl100?: string; artworkUrl60?: string }>;
+          };
+          const items = Array.isArray(itJson.results) ? itJson.results : [];
+          const targetTitle = normalizeText(cleanTitle);
+          const targetArtist = normalizeText(cleanArtist.split(/[,&]| feat\.?| ft\.?/i)[0] || cleanArtist);
+          const match =
+            items.find((r) => {
+              const rawArt = r.artworkUrl100 || r.artworkUrl60;
+              if (!rawArt) return false;
+              const ct = normalizeText(r.trackName || '');
+              const ca = normalizeText(r.artistName || '');
+              const titleOk = ct === targetTitle || ct.includes(targetTitle) || targetTitle.includes(ct);
+              const artistOk = !targetArtist || ca.includes(targetArtist) || targetArtist.includes(ca);
+              return titleOk && artistOk;
+            }) ??
+            items.find((r) => {
+              const rawArt = r.artworkUrl100 || r.artworkUrl60;
+              return Boolean(rawArt) && normalizeText(r.trackName || '') === targetTitle;
+            });
+          const rawArt = match?.artworkUrl100 || match?.artworkUrl60;
+          const upgraded = rawArt ? rawArt.replace(/\/\d+x\d+bb\./, '/600x600bb.') : null;
+          if (upgraded && /^https:\/\//i.test(upgraded)) {
+            memCoverCache.set(key, upgraded);
+            memNegativeCoverUntil.delete(key);
+            writeDiskCoverCache(key, upgraded);
+            return upgraded;
+          }
         }
+      } catch {
+        // Ignore optional direct iTunes cover fallback failure
       }
 
       memNegativeCoverUntil.set(key, Date.now() + NEGATIVE_CACHE_TTL_MS);
@@ -516,68 +569,140 @@ export async function fetchArtistPortrait(
 
   const task = (async () => {
     try {
-      const res = await fetch(`/api/deezer/search/artists?q=${encodeURIComponent(clean)}&limit=5`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          artists?: Array<{ name?: string; pictureUrl?: string; nbFan?: number }>;
-        };
-        const list = Array.isArray(json.artists) ? json.artists : [];
-        const exact = list.find(
-          (a) => isUsablePortraitUrl(a.pictureUrl) && normalizeText(a.name || '') === key
+      const preferDirect = shouldPreferDirectKeylessApi();
+
+      if (!preferDirect) {
+        const res = await fetch(
+          resolveApiUrl(`/api/deezer/search/artists?q=${encodeURIComponent(clean)}&limit=5`),
+          { headers: { Accept: 'application/json' } }
         );
-        const strict = list.find((a) => {
-          if (!isUsablePortraitUrl(a.pictureUrl)) return false;
-          const aKey = normalizeText(a.name || '');
-          const cleanNoThe = key.replace(/^the\s+/, '');
-          const aNoThe = aKey.replace(/^the\s+/, '');
-          return aNoThe.length >= 3 && aNoThe === cleanNoThe && (key.startsWith('the ') || aKey.startsWith('the '));
-        });
-        const best = exact ?? strict;
-        if (best && isUsablePortraitUrl(best.pictureUrl)) {
-          memArtistCache.set(key, best.pictureUrl);
-          memNegativeArtistUntil.delete(key);
-          writeDiskArtistCache(key, best.pictureUrl);
-          return best.pictureUrl;
+        if (isJsonApiResponse(res)) {
+          const json = (await res.json()) as {
+            artists?: Array<{ name?: string; pictureUrl?: string; nbFan?: number }>;
+          };
+          const list = Array.isArray(json.artists) ? json.artists : [];
+          const exact = list.find(
+            (a) => isUsablePortraitUrl(a.pictureUrl) && normalizeText(a.name || '') === key
+          );
+          const strict = list.find((a) => {
+            if (!isUsablePortraitUrl(a.pictureUrl)) return false;
+            const aKey = normalizeText(a.name || '');
+            const cleanNoThe = key.replace(/^the\s+/, '');
+            const aNoThe = aKey.replace(/^the\s+/, '');
+            return aNoThe.length >= 3 && aNoThe === cleanNoThe && (key.startsWith('the ') || aKey.startsWith('the '));
+          });
+          const best = exact ?? strict;
+          if (best && isUsablePortraitUrl(best.pictureUrl)) {
+            memArtistCache.set(key, best.pictureUrl);
+            memNegativeArtistUntil.delete(key);
+            writeDiskArtistCache(key, best.pictureUrl);
+            return best.pictureUrl;
+          }
+        }
+
+        // Fallback 1: Deezer track artwork credited to this artist
+        const trRes = await fetch(
+          resolveApiUrl(`/api/deezer/search/tracks?q=${encodeURIComponent(clean)}&limit=6`),
+          { headers: { Accept: 'application/json' } }
+        );
+        if (isJsonApiResponse(trRes)) {
+          const trJson = (await trRes.json()) as { tracks?: Track[] };
+          const trList = Array.isArray(trJson.tracks) ? trJson.tracks : [];
+          const matchedTrack = trList.find((t) => {
+            if (!isUsablePortraitUrl(t.artwork?.imageUrl)) return false;
+            const parts = (t.artist || '')
+              .split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+              .map((p) => normalizeText(p))
+              .filter(Boolean);
+            return normalizeText(t.artist) === key || parts.includes(key);
+          });
+          if (matchedTrack && isUsablePortraitUrl(matchedTrack.artwork?.imageUrl)) {
+            memArtistCache.set(key, matchedTrack.artwork.imageUrl);
+            memNegativeArtistUntil.delete(key);
+            writeDiskArtistCache(key, matchedTrack.artwork.imageUrl);
+            return matchedTrack.artwork.imageUrl;
+          }
+        }
+
+        // Fallback 2: unified /api/artwork/lookup (handles Deezer cooldown via iTunes)
+        const lookupRes = await fetch(
+          resolveApiUrl(`/api/artwork/lookup?artist=${encodeURIComponent(clean)}`),
+          { headers: { Accept: 'application/json' } }
+        );
+        if (isJsonApiResponse(lookupRes)) {
+          const lookupJson = (await lookupRes.json()) as { imageUrl?: string | null };
+          if (isUsablePortraitUrl(lookupJson.imageUrl ?? undefined)) {
+            memArtistCache.set(key, lookupJson.imageUrl!);
+            memNegativeArtistUntil.delete(key);
+            writeDiskArtistCache(key, lookupJson.imageUrl!);
+            return lookupJson.imageUrl!;
+          }
         }
       }
 
-      // Fallback 1: Deezer track artwork credited to this artist
-      const trRes = await fetch(`/api/deezer/search/tracks?q=${encodeURIComponent(clean)}&limit=6`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (trRes.ok) {
-        const trJson = (await trRes.json()) as { tracks?: Track[] };
-        const trList = Array.isArray(trJson.tracks) ? trJson.tracks : [];
-        const matchedTrack = trList.find((t) => {
-          if (!isUsablePortraitUrl(t.artwork?.imageUrl)) return false;
-          const parts = (t.artist || '')
-            .split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
-            .map((p) => normalizeText(p))
-            .filter(Boolean);
-          return normalizeText(t.artist) === key || parts.includes(key);
-        });
-        if (matchedTrack && isUsablePortraitUrl(matchedTrack.artwork?.imageUrl)) {
-          memArtistCache.set(key, matchedTrack.artwork.imageUrl);
-          memNegativeArtistUntil.delete(key);
-          writeDiskArtistCache(key, matchedTrack.artwork.imageUrl);
-          return matchedTrack.artwork.imageUrl;
+      // Direct keyless CORS fallback 1: TheAudioDB public free tier (returns real artist portraits)
+      try {
+        const adbRes = await fetch(
+          `https://www.theaudiodb.com/api/v1/json/${THEAUDIODB_PUBLIC_KEY}/search.php?s=${encodeURIComponent(clean)}`,
+          { headers: { Accept: 'application/json' } }
+        );
+        if (isJsonApiResponse(adbRes)) {
+          const adbJson = (await adbRes.json()) as {
+            artists?: Array<{ strArtist?: string; strArtistThumb?: string; strArtistFanart?: string }> | null;
+          };
+          const matchedArtist = (adbJson.artists ?? []).find(
+            (a) =>
+              a?.strArtist &&
+              isAudioDbArtistMatch(a.strArtist, clean) &&
+              (isUsablePortraitUrl(a.strArtistThumb) || isUsablePortraitUrl(a.strArtistFanart))
+          );
+          const portraitUrl = isUsablePortraitUrl(matchedArtist?.strArtistThumb)
+            ? matchedArtist!.strArtistThumb
+            : isUsablePortraitUrl(matchedArtist?.strArtistFanart)
+            ? matchedArtist!.strArtistFanart
+            : null;
+          if (portraitUrl) {
+            memArtistCache.set(key, portraitUrl);
+            memNegativeArtistUntil.delete(key);
+            writeDiskArtistCache(key, portraitUrl);
+            return portraitUrl;
+          }
         }
+      } catch {
+        // Fall through to iTunes artwork fallback
       }
 
-      // Fallback 2: unified /api/artwork/lookup (handles Deezer cooldown via iTunes)
-      const lookupRes = await fetch(`/api/artwork/lookup?artist=${encodeURIComponent(clean)}`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (lookupRes.ok) {
-        const lookupJson = (await lookupRes.json()) as { imageUrl?: string | null };
-        if (isUsablePortraitUrl(lookupJson.imageUrl ?? undefined)) {
-          memArtistCache.set(key, lookupJson.imageUrl!);
-          memNegativeArtistUntil.delete(key);
-          writeDiskArtistCache(key, lookupJson.imageUrl!);
-          return lookupJson.imageUrl!;
+      // Direct keyless CORS fallback 2: iTunes Search API high-res album artwork credited to artist
+      try {
+        const itRes = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(clean)}&entity=song&limit=6`,
+          { headers: { Accept: 'application/json' } }
+        );
+        if (isJsonApiResponse(itRes)) {
+          const itJson = (await itRes.json()) as {
+            results?: Array<{ artistName?: string; artworkUrl100?: string; artworkUrl60?: string }>;
+          };
+          const matchedTrack = (itJson.results ?? []).find((t) => {
+            const rawArt = t.artworkUrl100 || t.artworkUrl60;
+            if (!rawArt) return false;
+            const artist = t.artistName || '';
+            const parts = artist
+              .split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+              .map((p) => normalizeText(p))
+              .filter(Boolean);
+            return normalizeText(artist) === key || parts.includes(key);
+          });
+          const rawArt = matchedTrack?.artworkUrl100 || matchedTrack?.artworkUrl60;
+          const artUrl = rawArt ? rawArt.replace(/\/\d+x\d+bb\./, '/600x600bb.') : undefined;
+          if (isUsablePortraitUrl(artUrl)) {
+            memArtistCache.set(key, artUrl);
+            memNegativeArtistUntil.delete(key);
+            writeDiskArtistCache(key, artUrl);
+            return artUrl;
+          }
         }
+      } catch {
+        // Ignore direct iTunes fallback failure
       }
 
       memNegativeArtistUntil.set(key, Date.now() + NEGATIVE_CACHE_TTL_MS);
