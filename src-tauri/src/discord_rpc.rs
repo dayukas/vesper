@@ -318,6 +318,7 @@ fn build_activity_json(
     // Discord activity type 2 = Listening (Spotify-style profile card).
     activity.insert("type".to_string(), serde_json::json!(2));
 
+    let has_track = title.is_some();
     if let Some(track_title) = title {
         // Show "Listening to <Track Title>" in member lists while playing,
         // and fall back to "Listening to Vesper" when paused.
@@ -339,7 +340,7 @@ fn build_activity_json(
                 let paused = format!("{} · {} (Paused)", a.trim_end(), al.trim_end());
                 clean_text(Some(&paused)).unwrap_or_else(|| "Paused".to_string())
             }
-            (false, Some(a), None) => {
+            (false, Some(a), _) => {
                 let paused = format!("{} (Paused)", a.trim_end());
                 clean_text(Some(&paused)).unwrap_or_else(|| "Paused".to_string())
             }
@@ -404,7 +405,7 @@ fn build_activity_json(
         );
     }
 
-    let buttons = build_buttons(payload, title.is_some());
+    let buttons = build_buttons(payload, has_track);
     if !buttons.is_empty() {
         activity.insert("buttons".to_string(), serde_json::Value::Array(buttons));
     }
