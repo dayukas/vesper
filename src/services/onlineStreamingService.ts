@@ -5,10 +5,11 @@ import { youtubeService } from './youtubeService';
 import { deezerService, isGlobalChartQuery } from './deezerService';
 import { internetArchiveService } from './internetArchiveService';
 import { catalogSearchService } from './catalogSearchService';
+import { isCleanMusicTrack, isLowTrustAlgorithmicTrack } from '../utils/trackQuality';
 
 const AUDIUS_BASE = 'https://api.audius.co/v1';
 const AUDIUS_APP_NAME = 'vesper';
-const CACHE_KEY = 'vesper_online_cache_v1';
+const CACHE_KEY = 'vesper_online_cache_v2';
 const CACHE_TTL_MS = 1000 * 60 * 15; // 15 minutes
 
 interface CacheEntry<T> {
@@ -184,11 +185,16 @@ export function createOnlineStreamingService(): OnlineStreamingService {
       if (cached) return { tracks: cached, online: true };
 
       try {
-        const url = `${AUDIUS_BASE}/tracks/trending?app_name=${AUDIUS_APP_NAME}&limit=${limit}`;
+        const url = `${AUDIUS_BASE}/tracks/trending?app_name=${AUDIUS_APP_NAME}&limit=${Math.min(50, Math.max(limit * 2, limit))}`;
         const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
         if (!res.ok) throw new Error(`Audius HTTP ${res.status}`);
         const json = (await res.json()) as { data?: AudiusTrackRaw[] };
-        const tracks = (json.data ?? []).filter((t) => t && t.id && t.title).map(mapAudiusTrack);
+        const mapped = (json.data ?? [])
+          .filter((t) => t && t.id && t.title)
+          .map(mapAudiusTrack)
+          .filter((t) => isCleanMusicTrack(t));
+        const vetted = mapped.filter((t) => !isLowTrustAlgorithmicTrack(t, { minAudiusPlays: 1000 }));
+        const tracks = (vetted.length >= Math.min(4, limit) ? vetted : mapped).slice(0, limit);
         if (tracks.length > 0) writeCache(cacheKey, tracks);
         return { tracks, online: true };
       } catch {
@@ -205,11 +211,16 @@ export function createOnlineStreamingService(): OnlineStreamingService {
       if (cached) return { tracks: cached, online: true };
 
       try {
-        const url = `${AUDIUS_BASE}/tracks/search?query=${encodeURIComponent(clean)}&app_name=${AUDIUS_APP_NAME}&limit=${limit}`;
+        const url = `${AUDIUS_BASE}/tracks/search?query=${encodeURIComponent(clean)}&app_name=${AUDIUS_APP_NAME}&limit=${Math.min(50, Math.max(limit * 2, limit))}`;
         const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
         if (!res.ok) throw new Error(`Audius HTTP ${res.status}`);
         const json = (await res.json()) as { data?: AudiusTrackRaw[] };
-        const tracks = (json.data ?? []).filter((t) => t && t.id && t.title).map(mapAudiusTrack);
+        const mapped = (json.data ?? [])
+          .filter((t) => t && t.id && t.title)
+          .map(mapAudiusTrack)
+          .filter((t) => isCleanMusicTrack(t));
+        const vetted = mapped.filter((t) => !isLowTrustAlgorithmicTrack(t, { minAudiusPlays: 250 }));
+        const tracks = (vetted.length >= Math.min(3, limit) ? vetted : mapped).slice(0, limit);
         writeCache(cacheKey, tracks);
         return { tracks, online: true };
       } catch {
@@ -348,6 +359,26 @@ export function createOnlineStreamingService(): OnlineStreamingService {
         };
       }
 
+      // Prefer verified global charts (Deezer / iTunes) over unvetted Audius/Jamendo trending
+      if (dzr.online && dzr.tracks.length > 0) {
+        return {
+          tracks: dzr.tracks,
+          playlists: audPlaylists.playlists,
+          source: 'deezer' as const,
+          online: true,
+        };
+      }
+
+      const itv = await catalogSearchService.fetchTopCharts(limit, signal);
+      if (itv.online && itv.tracks.length > 0) {
+        return {
+          tracks: itv.tracks,
+          playlists: audPlaylists.playlists,
+          source: 'itunes' as const,
+          online: true,
+        };
+      }
+
       const audTracks = await this.fetchAudiusTrending(limit, signal);
       if (audTracks.online && audTracks.tracks.length > 0) {
         return {
@@ -368,30 +399,11 @@ export function createOnlineStreamingService(): OnlineStreamingService {
         };
       }
 
-      if (dzr.online && dzr.tracks.length > 0) {
-        return {
-          tracks: dzr.tracks,
-          playlists: audPlaylists.playlists,
-          source: 'deezer' as const,
-          online: true,
-        };
-      }
-
-      const itv = await catalogSearchService.fetchTopCharts(limit, signal);
-      if (itv.online && itv.tracks.length > 0) {
-        return {
-          tracks: itv.tracks,
-          playlists: audPlaylists.playlists,
-          source: 'itunes' as const,
-          online: true,
-        };
-      }
-
       return {
         tracks: [],
         playlists: [],
         source: null,
-        online: yt.online || audTracks.online || jam.online || dzr.online || itv.online,
+        online: yt.online || dzr.online || itv.online || audTracks.online || jam.online,
       };
     },
 

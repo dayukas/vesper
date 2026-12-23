@@ -1,17 +1,27 @@
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
 import { matchesArtistName, splitArtistCredits } from './artistMatch';
-import { formatDisplayArtist, normalizeText } from './formatters';
+import { formatDisplayArtist, formatDisplayTitle, normalizeText } from './formatters';
 import {
   getCoreTrackKey,
   hasRealUserMusic,
   isDemoSeedTrack,
   isJunkHomeTrack,
+  isOverlongForVibe,
   isVideoThumbnailUrl,
+  MAX_CURATED_TRACK_SEC,
 } from './officialArtwork';
 import { isArtistBlocked } from './playbackTools';
 import { scoreTrackForTaste, type TasteProfile } from './taste';
+import { getCleanGenre } from './vibeQueue';
+import {
+  isCleanMusicTrack,
+  isLikelyAiOrSlopTrack,
+  isLowTrustAlgorithmicTrack,
+  isSlopArtistName,
+} from './trackQuality';
 
 export const TARGET_MIX_TRACK_COUNT = 50;
+export const MAX_TRACK_MIX_APPEARANCES = 3; // Allow natural overlap (1–3 mixes), never repeat across all mixes
 
 export type CuratedMixShelf = 'made-for' | 'stations' | 'top-mixes';
 export type CuratedMixKind =
@@ -322,6 +332,67 @@ function pickBestCover(tracks: Track[], usedUrls: Set<string>): string | undefin
   return tracks.find((t) => Boolean(t.artwork?.imageUrl))?.artwork.imageUrl;
 }
 
+function getExposureKey(track: Track): string {
+  const core = getCoreTrackKey(track);
+  if (core && core !== '::') return core;
+  return track.id;
+}
+
+/**
+ * Ranks tracks by how few curated mixes/playlists already include them,
+ * preferring fresh songs (0 uses), then 1–2 overlaps, and capping at `maxUses`
+ * unless the pool would otherwise run empty.
+ */
+export function prioritizeByExposure(
+  candidates: Track[],
+  exposure: Map<string, number>,
+  options: {
+    maxUses?: number;
+    minFallbackCount?: number;
+  } = {}
+): Track[] {
+  const maxUses = options.maxUses ?? MAX_TRACK_MIX_APPEARANCES;
+  const minFallback = options.minFallbackCount ?? 8;
+
+  const seen = new Set<string>();
+  const fresh: Track[] = [];
+  const low: Track[] = [];
+  const capped: Track[] = [];
+
+  for (const t of candidates) {
+    if (!t || !t.id) continue;
+    const key = getExposureKey(t);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const uses = exposure.get(key) ?? 0;
+    if (uses === 0) fresh.push(t);
+    else if (uses < maxUses) low.push({ ...t });
+    else capped.push(t);
+  }
+
+  // Sort moderate-overlap tracks by ascending usage so 1-use beats 2-use
+  low.sort((a, b) => (exposure.get(getExposureKey(a)) ?? 0) - (exposure.get(getExposureKey(b)) ?? 0));
+
+  const underCap = [...fresh, ...low];
+  if (underCap.length >= minFallback || capped.length === 0) {
+    return underCap;
+  }
+  capped.sort((a, b) => (exposure.get(getExposureKey(a)) ?? 0) - (exposure.get(getExposureKey(b)) ?? 0));
+  return [...underCap, ...capped.slice(0, Math.max(0, minFallback - underCap.length))];
+}
+
+function recordMixExposure(tracks: Track[], ...maps: Array<Map<string, number>>): void {
+  const seen = new Set<string>();
+  for (const t of tracks) {
+    const key = getExposureKey(t);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    for (const map of maps) {
+      map.set(key, (map.get(key) ?? 0) + 1);
+    }
+  }
+}
+
 export function mergeAndDiversifyMixTracks(
   existing: Track[],
   incoming: Track[],
@@ -342,8 +413,7 @@ export function mergeAndDiversifyMixTracks(
 
   const usable = prioritizeRealPlayable(
     [...existing, ...incoming].filter((t) => {
-      if (!t || !t.playable || t.source === 'radio' || t.isLive) return false;
-      if (isJunkHomeTrack(t)) return false;
+      if (!isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC })) return false;
       if (blockedTrackIds?.has(t.id)) return false;
       if (blockedArtistKeys && blockedArtistKeys.size > 0 && isArtistBlocked(t.artist, blockedArtistKeys)) {
         return false;
@@ -352,8 +422,10 @@ export function mergeAndDiversifyMixTracks(
       return true;
     })
   );
+  const trustedUsable = usable.filter((t) => !isLowTrustAlgorithmicTrack(t, { minAudiusPlays: 350 }));
+  const finalPool = trustedUsable.length >= Math.min(targetCount, 10) ? trustedUsable : usable;
 
-  return enforceDiversityOrder(usable, {
+  return enforceDiversityOrder(finalPool, {
     targetCount,
     windowSize: 3,
     maxPerArtist: 1,
@@ -406,12 +478,17 @@ const CURATED_FALLBACK_ARTISTS = [
 ];
 
 const JUNK_ARTIST_NAME_RE =
-  /^(?:various artists?|unknown(?: artist)?|n\/a|none|va|soundtrack|ost|artist|feat\.?|ft\.?|null|undefined|youtube music|spotify)$/i;
+  /^(?:various artists?|unknown(?: artist)?|n\/a|none|va|soundtrack|ost|artist|feat\.?|ft\.?|null|undefined|youtube music|youtube|spotify|deezer|audius|release|topic|vevo|official|ncs|no copyright sounds|deep house chill|chill vibes?|lofi beats?|lofi girl|study music|night drive|workout mix|chill mix|top hits?|best songs?|music mix|playlist)$/i;
+
+const MOOD_CHANNEL_ARTIST_RE =
+  /\b(?:deep\s+house\s+chill|lofi\s+(?:beats?|chill|girl|study)|chill\s+(?:out|vibes?|beats?|music)|study\s+(?:beats?|music)|sleep\s+music|ambient\s+music|relaxing\s+music|workout\s+(?:mix|music)|gym\s+mix|party\s+mix|top\s+\d+\s+hits|non[\s-]*stop\s+mix|radio\s+mix|-\s*topic$)\b/i;
 
 function isCleanArtistName(raw: string): boolean {
   const clean = raw.trim();
   if (clean.length < 2 || clean.length > 44) return false;
   if (JUNK_ARTIST_NAME_RE.test(clean)) return false;
+  if (MOOD_CHANNEL_ARTIST_RE.test(clean)) return false;
+  if (isSlopArtistName(clean)) return false;
   if (/^\d+$/.test(clean)) return false;
   if (!/[a-zA-Z\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF\u3040-\u9FFF]/.test(clean)) return false;
   return true;
@@ -488,8 +565,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
 
   const useRealOnly = hasRealUserMusic(tracks, likedTrackIds, recentIds);
   const rawPool = tracks.filter((t) => {
-    if (!t.playable || t.source === 'radio' || t.isLive) return false;
-    if (isJunkHomeTrack(t)) return false;
+    if (!isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC })) return false;
     if (useRealOnly && isDemoSeedTrack(t)) return false;
     if (blockedTrackIds?.has(t.id)) return false;
     if (blockedArtistKeys && blockedArtistKeys.size > 0 && isArtistBlocked(t.artist, blockedArtistKeys)) {
@@ -498,10 +574,20 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     return true;
   });
 
+  const trustedPool = rawPool.filter((t) => !isLowTrustAlgorithmicTrack(t, { minAudiusPlays: 500 }));
+  const chosenPool = trustedPool.length >= 12 ? trustedPool : rawPool;
+
   const basePlayable = prioritizeRealPlayable(
-    rawPool.length > 0
-      ? rawPool
-      : tracks.filter((t) => t.playable && t.source !== 'radio' && !t.isLive)
+    chosenPool.length > 0
+      ? chosenPool
+      : tracks.filter(
+          (t) =>
+            t.playable &&
+            t.source !== 'radio' &&
+            !t.isLive &&
+            !isOverlongForVibe(t, MAX_CURATED_TRACK_SEC) &&
+            !isLikelyAiOrSlopTrack(t)
+        )
   );
 
   const trackById = new Map<string, Track>();
@@ -522,8 +608,9 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
   const canonicalArtistName = new Map<string, string>();
   const artistWeight = new Map<string, number>();
   const artistGenreMap = new Map<string, Set<string>>();
+  const artistYearsMap = new Map<string, number[]>();
 
-  const recordArtistWeight = (rawName: string, weight: number, genre?: string) => {
+  const recordArtistWeight = (rawName: string, weight: number, genre?: string, year?: number) => {
     const clean = rawName.trim();
     if (!isCleanArtistName(clean)) return;
     if (blockedArtistKeys && blockedArtistKeys.size > 0 && isArtistBlocked(clean, blockedArtistKeys)) {
@@ -533,14 +620,23 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     if (!key) return;
     if (!canonicalArtistName.has(key)) canonicalArtistName.set(key, clean);
     artistWeight.set(key, (artistWeight.get(key) ?? 0) + weight);
-    const g = normalizeText(genre ?? '');
-    if (g && g !== 'music' && g !== 'unknown' && g !== 'all') {
+    const cleanedGenre = getCleanGenre(genre);
+    const g = normalizeText(cleanedGenre);
+    if (g) {
       let set = artistGenreMap.get(key);
       if (!set) {
         set = new Set<string>();
         artistGenreMap.set(key, set);
       }
       set.add(g);
+    }
+    if (typeof year === 'number' && year >= 1950 && year <= 2030) {
+      let yrs = artistYearsMap.get(key);
+      if (!yrs) {
+        yrs = [];
+        artistYearsMap.set(key, yrs);
+      }
+      yrs.push(year);
     }
   };
 
@@ -551,18 +647,18 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     for (const id of pl.trackIds ?? []) {
       const tr = trackById.get(id);
       if (!tr || (useRealOnly && isDemoSeedTrack(tr))) continue;
-      getArtistCreditsForTrack(tr).forEach((name) => recordArtistWeight(name, 4, tr.genre));
+      getArtistCreditsForTrack(tr).forEach((name) => recordArtistWeight(name, 4, tr.genre, tr.year));
     }
   }
   for (const id of likedTrackIds) {
     const tr = trackById.get(id);
     if (!tr) continue;
-    getArtistCreditsForTrack(tr).forEach((name) => recordArtistWeight(name, 6, tr.genre));
+    getArtistCreditsForTrack(tr).forEach((name) => recordArtistWeight(name, 6, tr.genre, tr.year));
   }
   for (const [id, count] of Object.entries(playCounts)) {
     const tr = trackById.get(id);
     if (!tr || count <= 0) continue;
-    getArtistCreditsForTrack(tr).forEach((name) => recordArtistWeight(name, Math.min(count * 2, 10), tr.genre));
+    getArtistCreditsForTrack(tr).forEach((name) => recordArtistWeight(name, Math.min(count * 2, 10), tr.genre, tr.year));
   }
 
   const hasUserPersonalSignals =
@@ -573,7 +669,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
 
   if (hasUserPersonalSignals) {
     for (const tr of tasteRanked) {
-      getArtistCreditsForTrack(tr).forEach((name) => recordArtistWeight(name, 1, tr.genre));
+      getArtistCreditsForTrack(tr).forEach((name) => recordArtistWeight(name, 1, tr.genre, tr.year));
     }
   }
 
@@ -600,19 +696,31 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     CURATED_FALLBACK_ARTISTS.forEach(pushPoolArtist);
   }
   const topArtists = stationArtistPool.slice(0, 18);
-  const topGenres = tasteProfile?.topGenres ?? [];
+  const topGenres = (tasteProfile?.topGenres ?? []).map((g) => getCleanGenre(g)).filter(Boolean);
 
-  // Helper: find genuinely distinct musical peers for any artist using playlist co-occurrence -> genre overlap -> rotated pool
+  const getArtistMedianYear = (key: string): number | null => {
+    const yrs = artistYearsMap.get(key);
+    if (!yrs || yrs.length === 0) return null;
+    const sorted = [...yrs].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  };
+
+  // Helper: find genuinely distinct musical peers for any artist using playlist co-occurrence -> genre overlap -> era-compatible rotated pool
   const getPeersForArtist = (artist: string, limit = 3, rotateOffset = 0): string[] => {
     const selfKey = normalizeText(artist);
+    const selfYear = getArtistMedianYear(selfKey);
     const out: string[] = [];
     const seen = new Set<string>([selfKey]);
 
-    const addCandidate = (cand: string) => {
+    const addCandidate = (cand: string, enforceEra = false) => {
       const clean = cand.trim();
       const key = normalizeText(clean);
       if (!clean || !key || seen.has(key) || matchesArtistName(clean, artist)) return;
       if (blockedArtistKeys && blockedArtistKeys.size > 0 && isArtistBlocked(clean, blockedArtistKeys)) return;
+      if (enforceEra && selfYear !== null) {
+        const peerYear = getArtistMedianYear(key);
+        if (peerYear !== null && Math.abs(selfYear - peerYear) >= 18) return;
+      }
       seen.add(key);
       out.push(clean);
     };
@@ -625,12 +733,12 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
         .map(([k]) => canonicalArtistName.get(k) ?? '')
         .filter(Boolean);
       for (const peer of rankedPeers) {
-        addCandidate(peer);
+        addCandidate(peer, true);
         if (out.length >= limit) return out;
       }
     }
 
-    // 2. Shared genre peers in the user's library
+    // 2. Shared genre peers in the user's library (era-compatible first)
     const myGenres = artistGenreMap.get(selfKey);
     if (myGenres && myGenres.size > 0) {
       const genrePeers = Array.from(artistGenreMap.entries())
@@ -639,23 +747,30 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
         .map(([k]) => canonicalArtistName.get(k) ?? '')
         .filter(Boolean);
       for (const peer of genrePeers) {
-        addCandidate(peer);
+        addCandidate(peer, true);
         if (out.length >= limit) return out;
       }
     }
 
-    // 3. Rotated distinct fallback across the pool so stations never display identical caption triples
+    // 3. Era-compatible rotated fallback so 1980s pop never lands inside modern radios
     const fallbackList = stationArtistPool.filter((a) => normalizeText(a) !== selfKey);
     if (fallbackList.length > 0) {
       const start = (rotateOffset * 2) % fallbackList.length;
       for (let i = 0; i < fallbackList.length && out.length < limit; i++) {
-        addCandidate(fallbackList[(start + i) % fallbackList.length]);
+        addCandidate(fallbackList[(start + i) % fallbackList.length], true);
+      }
+      // Relax era only if fewer than `limit` peers exist in the entire pool
+      for (let i = 0; i < fallbackList.length && out.length < limit; i++) {
+        addCandidate(fallbackList[(start + i) % fallbackList.length], false);
       }
     }
     return out.slice(0, limit);
   };
 
   const usedCovers = new Set<string>();
+  const globalMixExposure = new Map<string, number>();
+  const dailyMixExposure = new Map<string, number>();
+  const topMixExposure = new Map<string, number>();
   const likedSet = likedTrackIds;
   const recentSet = new Set(recentIds.slice(0, 20));
   const currentYear = new Date().getFullYear();
@@ -747,6 +862,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       seedKey: `discover-${weekKey}${nonceSuffix}`,
     }
   );
+  recordMixExposure(discoverTracks, globalMixExposure);
   const discoverFeatured = extractFeaturedArtists(
     discoverTracks,
     discoverPeerNames.length >= 2 ? discoverPeerNames.slice(0, 2) : discoverAnchorArtists.slice(0, 2),
@@ -853,14 +969,14 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
 
     const querySuffix =
       idx === 2
-        ? 'hype upbeat mix'
+        ? 'hype upbeat songs'
         : idx === 3
-        ? 'chill late night'
+        ? 'chill late night songs'
         : idx === 4
         ? 'deep cuts essentials'
         : idx === 5
-        ? 'new wave mix'
-        : 'mix';
+        ? 'new wave songs'
+        : 'top songs';
 
     return {
       seedArtist: lead,
@@ -869,8 +985,8 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       pool: strictPool,
       queries: [
         `${lead} ${querySuffix}`,
-        peers[0] ? `${peers[0]} similar songs` : `${lead} radio`,
-        peers[1] ? `${peers[1]} best tracks` : genreHint ? `${genreHint} playlist` : `${lead} top songs`,
+        peers[0] ? `${peers[0]} similar songs` : `${lead} similar songs`,
+        peers[1] ? `${peers[1]} best tracks` : genreHint ? `${genreHint} top songs` : `${lead} official audio`,
       ],
     };
   });
@@ -878,13 +994,18 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
   const dailyMixes: CuratedMixCard[] = dailyClusterConfigs.map((cfg, idx) => {
     const theme = DAILY_MIX_THEMES[idx];
     const seeds = [cfg.seedArtist, ...cfg.peers].filter(Boolean);
-    const mixTracks = enforceDiversityOrder(cfg.pool, {
+    const budgetPool = prioritizeByExposure(cfg.pool, dailyMixExposure, {
+      maxUses: 2,
+      minFallbackCount: 10,
+    });
+    const mixTracks = enforceDiversityOrder(budgetPool, {
       targetCount: TARGET_MIX_TRACK_COUNT,
       windowSize: 3,
       maxPerArtist: 1,
       maxTotalPerArtist: 6,
       seedKey: `daily-${theme.num}-${dateKey}${nonceSuffix}`,
     });
+    recordMixExposure(mixTracks, dailyMixExposure, globalMixExposure);
     const cover = pickBestCover(mixTracks, usedCovers);
     const featured = extractFeaturedArtists(mixTracks, seeds, 3);
 
@@ -934,14 +1055,21 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     const bFollowed = followedLower.has(getPrimaryArtistKey(b.artist)) ? 1 : 0;
     return bFollowed - aFollowed;
   });
-  const releaseTracks = enforceDiversityOrder(releasePoolSorted, {
-    targetCount: TARGET_MIX_TRACK_COUNT,
-    windowSize: 3,
-    maxPerArtist: 1,
-    maxTotalPerArtist: 4,
-    seedKey: `release-radar-${fridayKey}${nonceSuffix}`,
-    preserveOrder: true,
-  });
+  const releaseTracks = enforceDiversityOrder(
+    prioritizeByExposure(releasePoolSorted, globalMixExposure, {
+      maxUses: MAX_TRACK_MIX_APPEARANCES,
+      minFallbackCount: 12,
+    }),
+    {
+      targetCount: TARGET_MIX_TRACK_COUNT,
+      windowSize: 3,
+      maxPerArtist: 1,
+      maxTotalPerArtist: 4,
+      seedKey: `release-radar-${fridayKey}${nonceSuffix}`,
+      preserveOrder: true,
+    }
+  );
+  recordMixExposure(releaseTracks, globalMixExposure);
   const releaseCover = pickBestCover(releaseTracks, usedCovers);
   const releaseFeatured = extractFeaturedArtists(releaseTracks, releaseRadarSeeds.slice(0, 3), 3);
 
@@ -1013,7 +1141,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       surfaceColor: theme.bg,
       seedArtists: [artist, ...neighborArtists.slice(0, 2)],
       seedQueries: [
-        `${artist} radio mix`,
+        `${artist} top songs`,
         `${artist} similar artists`,
         ...neighborArtists.slice(0, 2).map((n) => `${n} best tracks`),
       ],
@@ -1051,7 +1179,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       desc: 'High-energy anthems and heavy rotation bangers tuned to your taste.',
       pool: energyPool,
       seeds: [topArtists[5] ?? topArtists[1], topArtists[0]].filter(Boolean),
-      queries: ['hype rap electronic mix', 'high energy bangers', topArtists[0] ? `${topArtists[0]} upbeat` : 'gym music'],
+      queries: ['hype rap electronic songs', 'high energy bangers', topArtists[0] ? `${topArtists[0]} upbeat songs` : 'workout songs'],
     },
     {
       id: 'top-chill',
@@ -1059,7 +1187,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       desc: 'Smooth, laid-back favorites for winding down or background listening.',
       pool: chillPool,
       seeds: [topArtists[1], topArtists[2]].filter(Boolean),
-      queries: ['chill vibes playlist', 'laid back indie r&b', topArtists[2] ? `${topArtists[2]} chill` : 'chill songs'],
+      queries: ['chill indie r&b songs', 'laid back acoustic pop', topArtists[2] ? `${topArtists[2]} chill songs` : 'chill songs'],
     },
     {
       id: 'top-late-night',
@@ -1071,7 +1199,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
           matchesMoodKeywords(t, ['night', 'dark', 'noir', 'synth', 'r b', 'dream', 'slow', 'midnight'])
       ),
       seeds: [topArtists[3] ?? topArtists[2], topArtists[0]].filter(Boolean),
-      queries: ['late night drive music', 'dark synthwave r&b', 'midnight vibes mix'],
+      queries: ['late night drive songs', 'dark synthwave r&b', 'midnight vibes songs'],
     },
     {
       id: 'top-artist-spotlight',
@@ -1083,7 +1211,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
           top0Peers.some((p) => matchesArtistName(t.artist, p))
       ),
       seeds: [topArtists[0], ...top0Peers.slice(0, 2)].filter(Boolean),
-      queries: [`${topArtists[0]} best songs`, `${topArtists[0]} similar artists`, topArtists[1] ? `${topArtists[1]} mix` : 'pop hits'],
+      queries: [`${topArtists[0]} best songs`, `${topArtists[0]} similar artists`, topArtists[1] ? `${topArtists[1]} top songs` : 'pop hits'],
     },
     {
       id: 'top-genre-spotlight',
@@ -1093,7 +1221,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
         ? tasteRanked.filter((t) => normalizeText(t.genre).includes(normalizeText(topGenres[0])))
         : tasteRanked,
       seeds: [topArtists[2] ?? topArtists[1], topArtists[3]].filter(Boolean),
-      queries: [`best ${topGenres[0] || 'electronic'} songs`, `${topGenres[0] || 'electronic'} mix ${currentYear}`, topArtists[2] ? `${topArtists[2]} mix` : 'electronic'],
+      queries: [`best ${topGenres[0] || 'electronic'} songs`, `${topGenres[0] || 'electronic'} hits ${currentYear}`, topArtists[2] ? `${topArtists[2]} top songs` : 'electronic songs'],
     },
     {
       id: 'top-focus',
@@ -1112,13 +1240,25 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
   const topMixes: CuratedMixCard[] = topMixSpecs.map((spec, idx) => {
     const theme = TOP_MIX_THEMES[idx % TOP_MIX_THEMES.length];
     const sourcePool = spec.pool.length > 0 ? spec.pool : tasteRanked;
-    const mixTracks = enforceDiversityOrder(sourcePool, {
+    const budgetPool = prioritizeByExposure(
+      prioritizeByExposure(sourcePool, topMixExposure, {
+        maxUses: 2,
+        minFallbackCount: 10,
+      }),
+      globalMixExposure,
+      {
+        maxUses: MAX_TRACK_MIX_APPEARANCES,
+        minFallbackCount: 8,
+      }
+    );
+    const mixTracks = enforceDiversityOrder(budgetPool, {
       targetCount: TARGET_MIX_TRACK_COUNT,
       windowSize: 3,
       maxPerArtist: 1,
       maxTotalPerArtist: 5,
       seedKey: `${spec.id}-${dateKey}${nonceSuffix}`,
     });
+    recordMixExposure(mixTracks, topMixExposure, globalMixExposure);
     const cover = pickBestCover(mixTracks, usedCovers);
     const featured = extractFeaturedArtists(mixTracks, spec.seeds, 3);
 
@@ -1195,10 +1335,11 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       ? matchingStation.featuredArtists.filter((p) => normalizeText(p) !== artistKey).slice(0, 5)
       : getPeersForArtist(artistName, 5, idx + 2);
     const myGenres = artistGenreMap.get(artistKey);
-    const rawGenre =
+    const candidateRawGenre =
       myGenres && myGenres.size > 0
         ? Array.from(myGenres)[0]
         : topGenres[idx % Math.max(1, topGenres.length)];
+    const rawGenre = getCleanGenre(candidateRawGenre) || undefined;
     const prettyGenre = rawGenre
       ? rawGenre
           .split(/\s+/)
@@ -1233,6 +1374,36 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     const accentTheme = MORE_LIKE_ACCENTS[idx % MORE_LIKE_ACCENTS.length];
     const stationTheme = STATION_THEMES[idx % STATION_THEMES.length];
 
+    // Strict dedupe for More Like shelf track cards so duplicate uploads / remixes / mashups never appear twice
+    const seenShelfCore = new Set<string>();
+    const seenShelfTitle = new Set<string>();
+    const trackCandidates: Track[] = [];
+    for (const tr of [...peerTracks, ...genreTracks]) {
+      if (!isCleanMusicTrack(tr, { maxDurationSec: MAX_CURATED_TRACK_SEC })) continue;
+      const core = getCoreTrackKey(tr);
+      const displayTitleKey = normalizeText(
+        formatDisplayTitle(tr.title, tr.artist).replace(/\([^)]*$/g, '').trim()
+      );
+      if (core !== '::' && seenShelfCore.has(core)) continue;
+      if (displayTitleKey && displayTitleKey.length >= 3 && seenShelfTitle.has(displayTitleKey)) continue;
+      if (core !== '::') seenShelfCore.add(core);
+      if (displayTitleKey) seenShelfTitle.add(displayTitleKey);
+      trackCandidates.push(tr);
+    }
+
+    const usedMoreLikeCovers = new Set<string>();
+    if (trackCandidates[0]?.artwork?.imageUrl) {
+      usedMoreLikeCovers.add(trackCandidates[0].artwork.imageUrl);
+    }
+    if (trackCandidates[1]?.artwork?.imageUrl) {
+      usedMoreLikeCovers.add(trackCandidates[1].artwork.imageUrl);
+    }
+    const freshCover = pickBestCover(combinedPool, usedMoreLikeCovers);
+    const waveCover = pickBestCover(
+      [...combinedPool.slice(1), ...genreTracks, ...peerTracks],
+      usedMoreLikeCovers
+    );
+
     const radioMix: CuratedMixCard = matchingStation ?? {
       id: `station-${slug}`,
       shelf: 'stations',
@@ -1246,7 +1417,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       surfaceColor: stationTheme.bg,
       seedArtists: [artistName, ...peers.slice(0, 2)],
       seedQueries: [
-        `${artistName} radio mix`,
+        `${artistName} top songs`,
         `${artistName} similar artists`,
         ...peers.slice(0, 2).map((p) => `${p} best tracks`),
       ],
@@ -1282,16 +1453,15 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       surfaceColor: '#14141b',
       seedArtists: [artistName, ...peers.slice(0, 2)],
       seedQueries: [
-        prettyGenre ? `fresh ${prettyGenre} ${currentYear}` : `${artistName} underground mix`,
+        prettyGenre ? `fresh ${prettyGenre} ${currentYear}` : `${artistName} underground songs`,
         `${artistName} similar songs`,
-        peers[0] ? `${peers[0]} mix` : `${artistName} type vibe`,
+        peers[0] ? `${peers[0]} top songs` : `${artistName} similar artists`,
       ],
       featuredArtists: peers.slice(0, 3),
       tracks: combinedPool,
-      coverUrl: combinedPool.find((t) => t.artwork?.imageUrl && !isVideoThumbnailUrl(t.artwork.imageUrl))
-        ?.artwork.imageUrl,
+      coverUrl: freshCover,
       artwork: {
-        imageUrl: combinedPool.find((t) => t.artwork?.imageUrl)?.artwork.imageUrl,
+        imageUrl: freshCover,
         palette: accentTheme.palette,
         motif: 'prism',
         monogram: (prettyGenre ?? artistName).slice(0, 2).toUpperCase(),
@@ -1326,9 +1496,9 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
         maxTotalPerArtist: 4,
         seedKey: `more-like-wave-${slug}-${dateKey}${nonceSuffix}`,
       }),
-      coverUrl: combinedPool[1]?.artwork?.imageUrl ?? combinedPool[0]?.artwork?.imageUrl,
+      coverUrl: waveCover,
       artwork: {
-        imageUrl: combinedPool[1]?.artwork?.imageUrl,
+        imageUrl: waveCover,
         palette: ['#180b0e', '#5a1e2e', '#f07c66'],
         motif: 'horizon',
         monogram: 'NW',
@@ -1340,15 +1510,12 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     };
 
     // Compose Spotify-inspired mixed row: Track -> Editorial Mix -> Track -> Radio -> Next Wave -> Artist(s) -> more tracks
-    const trackCandidates = [...peerTracks, ...genreTracks].filter(
-      (t, i, arr) => arr.findIndex((x) => getCoreTrackKey(x) === getCoreTrackKey(t)) === i
-    );
     const items: MoreLikeShelfItem[] = [];
     if (trackCandidates[0]) {
       items.push({
         kind: 'track',
         id: `ml-${slug}-t0-${trackCandidates[0].id}`,
-        title: trackCandidates[0].title,
+        title: formatDisplayTitle(trackCandidates[0].title, trackCandidates[0].artist),
         subtitle: formatDisplayArtist(trackCandidates[0].artist),
         track: trackCandidates[0],
       });
@@ -1367,7 +1534,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       items.push({
         kind: 'track',
         id: `ml-${slug}-t1-${trackCandidates[1].id}`,
-        title: trackCandidates[1].title,
+        title: formatDisplayTitle(trackCandidates[1].title, trackCandidates[1].artist),
         subtitle: formatDisplayArtist(trackCandidates[1].artist),
         track: trackCandidates[1],
       });
@@ -1401,7 +1568,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       items.push({
         kind: 'track',
         id: `ml-${slug}-tx-${tIdx}-${tr.id}`,
-        title: tr.title,
+        title: formatDisplayTitle(tr.title, tr.artist),
         subtitle: formatDisplayArtist(tr.artist),
         track: tr,
       });

@@ -10,9 +10,13 @@ import {
   ListMusic,
   Loader2,
   Palette,
+  Pause,
+  Play,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,13 +26,14 @@ import {
   computePlaylistDraftStats,
   deriveAutoMonogram,
   getOtherPlaylistSources,
-  getSmartTrackSuggestions,
+  getSmartTrackSuggestionItems,
   isCloudSyncableCoverUrl,
   mergeUniqueTrackIds,
   PLAYLIST_COVER_PRESETS,
   PLAYLIST_LOGO_MARKS,
   PLAYLIST_MOTIF_OPTIONS,
   resizeCoverImageFile,
+  type SuggestionMatchReason,
   validateCoverImageUrl,
 } from '../utils/playlistBuilder';
 import {
@@ -39,7 +44,10 @@ import {
   getSourceLabel,
   normalizeText,
 } from '../utils/formatters';
+import { buildYouTubeEmbedUrl } from '../utils/miniPlayer';
 import { isTrackAvailableOffline } from '../utils/offline';
+import { deezerService } from '../services/deezerService';
+import { catalogSearchService } from '../services/catalogSearchService';
 import { runUnifiedSearch } from '../services/unifiedSearchService';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
@@ -64,6 +72,8 @@ export interface PlaylistBuilderModalProps {
   allTracks: Track[];
   playlists: Playlist[];
   likedTrackIds: Set<string>;
+  isMainPlaying?: boolean;
+  onPauseMainPlayback?: () => void;
   onSubmitCreate?: (payload: PlaylistBuilderSubmitPayload) => void;
   onSubmitEdit?: (
     playlistId: string,
@@ -85,6 +95,8 @@ export function PlaylistBuilderModal({
   allTracks,
   playlists,
   likedTrackIds,
+  isMainPlaying = false,
+  onPauseMainPlayback,
   onSubmitCreate,
   onSubmitEdit,
   onSubmitAddTracks,
@@ -151,10 +163,55 @@ export function PlaylistBuilderModal({
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     isAddMode && initialPlaylist ? [] : []
   );
+  const [suggestionRefreshCount, setSuggestionRefreshCount] = useState(0);
+
+  // Isolated queue-free preview state (never touches App queueIds or currentTrackId)
+  const [previewTrack, setPreviewTrack] = useState<Track | null>(null);
+  const [previewMode, setPreviewMode] = useState<'idle' | 'resolving' | 'audio' | 'youtube' | 'error'>('idle');
+  const [previewYoutubeId, setPreviewYoutubeId] = useState<string | null>(null);
+  const [previewIsSnippet, setPreviewIsSnippet] = useState(false);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewCurrentSec, setPreviewCurrentSec] = useState(0);
+  const [previewDurationSec, setPreviewDurationSec] = useState(0);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewReqIdRef = useRef(0);
+  const previewAbortRef = useRef<AbortController | null>(null);
+
+  const stopPreview = () => {
+    previewReqIdRef.current += 1;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current.removeAttribute('src');
+      previewAudioRef.current.load();
+    }
+    setPreviewTrack(null);
+    setPreviewMode('idle');
+    setPreviewYoutubeId(null);
+    setPreviewIsSnippet(false);
+    setPreviewPlaying(false);
+    setPreviewCurrentSec(0);
+    setPreviewDurationSec(0);
+    setPreviewError(null);
+  };
+
+  // Stop isolated preview automatically when the modal unmounts
+  useEffect(() => {
+    return () => {
+      previewReqIdRef.current += 1;
+      previewAbortRef.current?.abort();
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current.removeAttribute('src');
+      }
+    };
+  }, []);
 
   // Keyboard Escape & initial focus
   useEffect(() => {
@@ -163,7 +220,10 @@ export function PlaylistBuilderModal({
       else nameInputRef.current?.focus();
     }, 40);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        stopPreview();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
@@ -171,6 +231,146 @@ export function PlaylistBuilderModal({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [isAddMode, onClose]);
+
+  const handleTogglePreview = async (track: Track) => {
+    // Toggle play/pause or stop if user clicked the already-previewing track
+    if (previewTrack?.id === track.id && previewMode !== 'error') {
+      if (previewMode === 'audio' && previewAudioRef.current) {
+        if (previewPlaying) {
+          previewAudioRef.current.pause();
+          setPreviewPlaying(false);
+        } else {
+          if (isMainPlaying) onPauseMainPlayback?.();
+          await previewAudioRef.current.play().catch(() => {
+            setPreviewError('Tap play again to start audio preview.');
+          });
+        }
+        return;
+      }
+      stopPreview();
+      return;
+    }
+
+    // Pause active main playback cleanly without touching queueIds or currentTrackId
+    if (isMainPlaying) onPauseMainPlayback?.();
+
+    const reqId = previewReqIdRef.current + 1;
+    previewReqIdRef.current = reqId;
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current.removeAttribute('src');
+    }
+
+    setPreviewTrack(track);
+    setPreviewError(null);
+    setPreviewCurrentSec(0);
+    setPreviewDurationSec(0);
+    setPreviewYoutubeId(null);
+    setPreviewIsSnippet(false);
+
+    const directUrl =
+      track.blobUrl ||
+      (track.streamUrl && /^https?:\/\//i.test(track.streamUrl) ? track.streamUrl : undefined);
+
+    if (directUrl) {
+      setPreviewMode('audio');
+      setPreviewPlaying(true);
+      window.setTimeout(() => {
+        if (previewReqIdRef.current !== reqId || !previewAudioRef.current) return;
+        previewAudioRef.current.src = directUrl;
+        void previewAudioRef.current.play().catch(() => {
+          if (previewReqIdRef.current !== reqId) return;
+          setPreviewPlaying(false);
+          setPreviewError('Could not play this audio preview.');
+          setPreviewMode('error');
+        });
+      }, 0);
+      return;
+    }
+
+    setPreviewMode('resolving');
+    setPreviewPlaying(false);
+
+    const cleanTitle = formatDisplayTitle(track.title, track.artist);
+    const cleanArtist = formatDisplayArtist(track.artist);
+    const primaryArtist = cleanArtist.split(',')[0]?.split('&')[0]?.trim() || cleanArtist;
+    const normTitle = normalizeText(cleanTitle);
+    const normArtist = normalizeText(primaryArtist);
+
+    const pickMatchingPreview = (candidates: Track[]): Track | null => {
+      let best: { track: Track; score: number } | null = null;
+      for (const c of candidates) {
+        if (!c.streamUrl || !/^https?:\/\//i.test(c.streamUrl)) continue;
+        const cTitle = normalizeText(formatDisplayTitle(c.title, c.artist));
+        const cArtist = normalizeText(formatDisplayArtist(c.artist));
+        const titleHit =
+          Boolean(normTitle && cTitle) &&
+          (cTitle === normTitle || cTitle.includes(normTitle) || normTitle.includes(cTitle));
+        const artistHit =
+          Boolean(normArtist && cArtist) &&
+          (cArtist === normArtist || cArtist.includes(normArtist) || normArtist.includes(cArtist));
+        if (!titleHit) continue;
+        const score = (cTitle === normTitle ? 4 : 2) + (artistHit ? 4 : 0);
+        if (score >= 6 && (!best || score > best.score)) {
+          best = { track: c, score };
+        }
+      }
+      return best?.track ?? null;
+    };
+
+    try {
+      const q = `${primaryArtist} ${cleanTitle}`.trim();
+      const dzrRes = await deezerService.searchTracks(q, 6, controller.signal).catch(() => ({ tracks: [] as Track[], online: false }));
+      if (previewReqIdRef.current !== reqId) return;
+      let match = pickMatchingPreview(dzrRes.tracks);
+
+      if (!match) {
+        const itvRes = await catalogSearchService.searchTracks(q, 6, controller.signal).catch(() => ({ tracks: [] as Track[], online: false }));
+        if (previewReqIdRef.current !== reqId) return;
+        match = pickMatchingPreview(itvRes.tracks);
+      }
+
+      if (match?.streamUrl) {
+        setPreviewIsSnippet(true);
+        setPreviewMode('audio');
+        setPreviewPlaying(true);
+        window.setTimeout(() => {
+          if (previewReqIdRef.current !== reqId || !previewAudioRef.current) return;
+          previewAudioRef.current.src = match!.streamUrl!;
+          void previewAudioRef.current.play().catch(() => {
+            if (previewReqIdRef.current !== reqId) return;
+            if (track.youtubeVideoId) {
+              setPreviewIsSnippet(false);
+              setPreviewYoutubeId(track.youtubeVideoId);
+              setPreviewMode('youtube');
+              setPreviewPlaying(true);
+            } else {
+              setPreviewPlaying(false);
+              setPreviewError('Preview blocked by browser. Tap play again.');
+              setPreviewMode('error');
+            }
+          });
+        }, 0);
+        return;
+      }
+    } catch {
+      if (previewReqIdRef.current !== reqId) return;
+    }
+
+    if (track.youtubeVideoId) {
+      setPreviewYoutubeId(track.youtubeVideoId);
+      setPreviewMode('youtube');
+      setPreviewPlaying(true);
+      return;
+    }
+
+    setPreviewMode('error');
+    setPreviewError('No instant preview available for this track.');
+  };
 
   const combinedTrackById = useMemo(() => {
     const map = new Map<string, Track>();
@@ -291,16 +491,17 @@ export function PlaylistBuilderModal({
       .slice(0, 80);
   }, [allTracks, libraryFilter, likedTrackIds, query]);
 
-  const suggestions = useMemo(
+  const suggestionItems = useMemo(
     () =>
-      getSmartTrackSuggestions({
+      getSmartTrackSuggestionItems({
         selectedIds: occupiedIds,
         allTracks: Array.from(combinedTrackById.values()),
         trackById: combinedTrackById,
         likedTrackIds,
         limit: 18,
+        refreshOffset: suggestionRefreshCount,
       }),
-    [occupiedIds, combinedTrackById, likedTrackIds]
+    [occupiedIds, combinedTrackById, likedTrackIds, suggestionRefreshCount]
   );
 
   const selectedTracks = useMemo(
@@ -497,45 +698,113 @@ export function PlaylistBuilderModal({
     onClose();
   };
 
-  const renderTrackRow = (track: Track) => {
+  const renderTrackRow = (track: Track, reason?: SuggestionMatchReason) => {
     const alreadyInPlaylist = existingPlaylistIds.includes(track.id);
     const isSelected = selectedIdSet.has(track.id);
     const active = alreadyInPlaylist || isSelected;
+    const isPreviewTarget = previewTrack?.id === track.id;
+    const isPreviewingNow = isPreviewTarget && (previewPlaying || previewMode === 'resolving');
+    const cleanTitle = formatDisplayTitle(track.title, track.artist);
+    const cleanArtist = formatDisplayArtist(track.artist);
+    const canPreview = Boolean(
+      track.blobUrl ||
+        (track.streamUrl && /^https?:\/\//i.test(track.streamUrl)) ||
+        track.youtubeVideoId ||
+        track.playable
+    );
+
     return (
       <div
         key={track.id}
-        className={`flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors ${
-          active ? 'bg-white/[0.04]' : 'hover:bg-white/[0.05]'
+        className={`group flex items-center gap-3 rounded-xl px-2.5 py-2 transition-colors ${
+          isPreviewTarget
+            ? 'bg-[#D01840]/12 ring-1 ring-[#F06078]/25'
+            : active
+            ? 'bg-white/[0.04]'
+            : 'hover:bg-white/[0.055]'
         }`}
       >
-        <Artwork
-          artwork={track.artwork}
-          alt={track.title}
-          sizeClass="h-10 w-10"
-          roundedClass="rounded-md"
-          targetPx={120}
-        />
+        <button
+          type="button"
+          disabled={!canPreview}
+          onClick={() => void handleTogglePreview(track)}
+          aria-label={
+            isPreviewTarget && previewPlaying
+              ? `Pause preview of ${cleanTitle}`
+              : `Preview ${cleanTitle}`
+          }
+          title={
+            isPreviewTarget && previewPlaying
+              ? 'Pause preview'
+              : 'Preview track (won’t change your queue)'
+          }
+          className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-[#14141c] focus-visible:ring-2 focus-visible:ring-[#F06078] disabled:cursor-default"
+        >
+          <Artwork
+            artwork={track.artwork}
+            alt={cleanTitle}
+            sizeClass="h-10 w-10"
+            roundedClass="rounded-lg"
+            targetPx={120}
+          />
+          {canPreview && (
+            <span
+              className={`absolute inset-0 flex items-center justify-center bg-black/55 text-[#FCFCFC] transition-opacity ${
+                isPreviewTarget ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+              }`}
+              aria-hidden="true"
+            >
+              {isPreviewTarget && previewMode === 'resolving' ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[#F06078]" />
+              ) : isPreviewingNow ? (
+                <Pause className="h-4 w-4 fill-current text-[#F06078]" />
+              ) : (
+                <Play className="ml-0.5 h-4 w-4 fill-current" />
+              )}
+            </span>
+          )}
+        </button>
+
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] font-semibold text-[#FCFCFC]">
-            {formatDisplayTitle(track.title, track.artist)}
-          </p>
-          <p className="truncate text-[11.5px] text-[#8A8A98] tabular-nums">
-            {formatDisplayArtist(track.artist)}
-            {' · '}
-            {getSourceLabel(track.source, true)}
-            {track.isPreview ? ' 30s' : ` · ${formatTime(track.durationSec)}`}
+          <div className="flex min-w-0 items-center gap-2">
+            <p
+              className={`truncate text-[13px] font-semibold ${
+                isPreviewTarget ? 'text-[#FDA4AF]' : 'text-[#FCFCFC]'
+              }`}
+            >
+              {cleanTitle}
+            </p>
+            {isPreviewTarget && previewPlaying && previewMode !== 'resolving' && (
+              <span className="inline-flex shrink-0 items-end gap-[2px] h-3" aria-hidden="true">
+                <span className="eq-bar-1 w-[2px] h-full rounded-full bg-[#F06078]" />
+                <span className="eq-bar-2 w-[2px] h-full rounded-full bg-[#F06078]" />
+                <span className="eq-bar-3 w-[2px] h-full rounded-full bg-[#F06078]" />
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-[#8A8A98] tabular-nums">
+            <span className="truncate">{cleanArtist}</span>
+            <span aria-hidden="true" className="text-[#565664]">·</span>
+            <span className="shrink-0">
+              {reason ?? getSourceLabel(track.source, true)}
+            </span>
+            <span aria-hidden="true" className="text-[#565664]">·</span>
+            <span className="shrink-0">
+              {track.isPreview ? '30s' : formatTime(track.durationSec)}
+            </span>
           </p>
         </div>
+
         <button
           type="button"
           disabled={alreadyInPlaylist}
           onClick={() => toggleTrackSelection(track)}
           aria-label={
             alreadyInPlaylist
-              ? `${track.title} is already in this playlist`
+              ? `${cleanTitle} is already in this playlist`
               : isSelected
-              ? `Remove ${track.title} from selection`
-              : `Add ${track.title}`
+              ? `Remove ${cleanTitle} from selection`
+              : `Add ${cleanTitle}`
           }
           className={`inline-flex h-8 min-w-[68px] shrink-0 items-center justify-center gap-1 rounded-full px-3 text-[11.5px] font-semibold transition-colors whitespace-nowrap ${
             alreadyInPlaylist
@@ -1016,7 +1285,7 @@ export function PlaylistBuilderModal({
       )}
 
       {/* Results Area */}
-      <div className="min-h-[220px] flex-1 overflow-y-auto px-3 py-2.5 sm:px-4">
+      <div className="vesper-thin-scroll min-h-[220px] flex-1 overflow-y-auto px-3 py-2.5 sm:px-4">
         {showSelectedPane ? (
           selectedTracks.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -1207,22 +1476,34 @@ export function PlaylistBuilderModal({
             </div>
           )
         ) : (
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5 px-2.5 pb-1.5 text-[12px] text-[#9A9AA8]">
-              <Sparkles className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-              <span>
-                {occupiedIds.length > 0
-                  ? 'Matches the artists, genre, and tempo already picked'
-                  : 'Popular tracks to get your playlist started'}
-              </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 px-2 pb-1">
+              <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-[#9A9AA8]">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+                <span className="truncate">
+                  {occupiedIds.length > 0
+                    ? 'Tap artwork to preview · won’t touch your queue'
+                    : 'Popular picks · tap artwork to preview'}
+                </span>
+              </div>
+              {suggestionItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSuggestionRefreshCount((c) => c + 1)}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-white/[0.06] px-2.5 text-[11.5px] font-medium text-[#C8C8D4] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <span>Refresh</span>
+                </button>
+              )}
             </div>
-            {suggestions.length === 0 ? (
+            {suggestionItems.length === 0 ? (
               <div className="px-4 py-10 text-center text-[13px] text-[#8d8d9b]">
                 All available suggestions are already added. Use Search to discover more.
               </div>
             ) : (
-              <div className="divide-y divide-white/[0.04]">
-                {suggestions.map((track) => renderTrackRow(track))}
+              <div className="space-y-0.5">
+                {suggestionItems.map((item) => renderTrackRow(item.track, item.reason))}
               </div>
             )}
           </div>
@@ -1296,6 +1577,159 @@ export function PlaylistBuilderModal({
         ) : (
           <div className="flex min-h-[360px] flex-1 flex-col overflow-hidden">
             {renderMusicPicker()}
+          </div>
+        )}
+
+        {/* Isolated Queue-Free Song Preview Dock */}
+        <audio
+          ref={previewAudioRef}
+          preload="none"
+          onPlay={() => setPreviewPlaying(true)}
+          onPause={() => setPreviewPlaying(false)}
+          onTimeUpdate={(e) => setPreviewCurrentSec(e.currentTarget.currentTime)}
+          onLoadedMetadata={(e) => {
+            if (Number.isFinite(e.currentTarget.duration)) {
+              setPreviewDurationSec(e.currentTarget.duration);
+            }
+          }}
+          onEnded={() => {
+            setPreviewPlaying(false);
+            setPreviewCurrentSec(0);
+          }}
+          onError={() => {
+            setPreviewPlaying(false);
+            setPreviewError('Could not stream preview audio.');
+            setPreviewMode('error');
+          }}
+          className="hidden"
+        />
+
+        {!isEditMode && previewTrack && (
+          <div className="shrink-0 border-t border-white/[0.08] bg-[#111118] px-4 py-2.5 sm:px-5">
+            <div className="flex items-center gap-3">
+              <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md bg-[#181822]">
+                <Artwork
+                  artwork={previewTrack.artwork}
+                  alt={previewTrack.title}
+                  sizeClass="h-9 w-9"
+                  roundedClass="rounded-md"
+                  targetPx={120}
+                />
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-2">
+                  <p className="truncate text-[12.5px] font-semibold text-[#FCFCFC]">
+                    {formatDisplayTitle(previewTrack.title, previewTrack.artist)}
+                  </p>
+                  <span className="shrink-0 text-[10.5px] font-medium text-[#F06078]">
+                    {previewMode === 'resolving'
+                      ? 'Finding preview…'
+                      : previewIsSnippet
+                      ? '30s preview · Queue safe'
+                      : 'Preview · Queue safe'}
+                  </span>
+                </div>
+                {previewMode === 'audio' && previewDurationSec > 0 ? (
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="w-8 text-[10.5px] text-[#848494] tabular-nums">
+                      {formatTime(previewCurrentSec)}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, previewDurationSec)}
+                      step={0.1}
+                      value={Math.min(previewCurrentSec, previewDurationSec)}
+                      aria-label="Seek preview"
+                      onChange={(e) => {
+                        const sec = Number(e.target.value);
+                        if (previewAudioRef.current) {
+                          previewAudioRef.current.currentTime = sec;
+                        }
+                        setPreviewCurrentSec(sec);
+                      }}
+                      className="h-1 flex-1 cursor-pointer accent-[#D01840]"
+                    />
+                    <span className="w-8 text-right text-[10.5px] text-[#848494] tabular-nums">
+                      {formatTime(previewDurationSec)}
+                    </span>
+                  </div>
+                ) : previewMode === 'error' && previewError ? (
+                  <p className="truncate text-[11px] text-[#F85038]">{previewError}</p>
+                ) : (
+                  <p className="truncate text-[11px] text-[#8A8A98]">
+                    {formatDisplayArtist(previewTrack.artist)}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {previewMode === 'audio' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePreview(previewTrack)}
+                    aria-label={previewPlaying ? 'Pause preview' : 'Resume preview'}
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.1] text-[#FCFCFC] transition-colors hover:bg-white/[0.18]"
+                  >
+                    {previewPlaying ? (
+                      <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    ) : (
+                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+                {!existingPlaylistIds.includes(previewTrack.id) && (
+                  <button
+                    type="button"
+                    onClick={() => toggleTrackSelection(previewTrack)}
+                    className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[11.5px] font-semibold transition-colors whitespace-nowrap ${
+                      selectedIdSet.has(previewTrack.id)
+                        ? 'bg-[#D01840]/20 text-[#F06078] hover:bg-[#D01840]/35'
+                        : 'bg-[#D01840] text-[#FCFCFC] hover:bg-[#F06078] hover:text-[#070709]'
+                    }`}
+                  >
+                    {selectedIdSet.has(previewTrack.id) ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Added</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Add</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={stopPreview}
+                  aria-label="Stop preview"
+                  title="Stop preview"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.06] text-[#B8B8C4] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC]"
+                >
+                  <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {previewMode === 'youtube' && previewYoutubeId && (
+              <div className="mt-2 overflow-hidden rounded-lg border border-white/[0.08] bg-black">
+                <iframe
+                  key={previewYoutubeId}
+                  title={`Preview ${formatDisplayTitle(previewTrack.title, previewTrack.artist)}`}
+                  src={buildYouTubeEmbedUrl(
+                    previewYoutubeId,
+                    true,
+                    typeof window !== 'undefined' ? window.location.origin : undefined
+                  )}
+                  allow="autoplay; encrypted-media"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  className="h-[68px] w-full border-0"
+                />
+              </div>
+            )}
           </div>
         )}
 

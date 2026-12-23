@@ -87,6 +87,7 @@ interface PlaylistViewProps {
   onTogglePlaylistAutoSync?: (playlistId: string, enabled: boolean) => void;
   syncingPlaylistId?: string | null;
   onOpenArtist?: (artistName: string) => void;
+  onPauseMainPlayback?: () => void;
 }
 
 export function PlaylistView({
@@ -134,6 +135,7 @@ export function PlaylistView({
   onTogglePlaylistAutoSync,
   syncingPlaylistId = null,
   onOpenArtist,
+  onPauseMainPlayback,
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
   const [trackFilterQuery, setTrackFilterQuery] = useState('');
@@ -842,6 +844,8 @@ export function PlaylistView({
           allTracks={allTracks}
           playlists={playlists}
           likedTrackIds={likedTrackIds}
+          isMainPlaying={isPlaying}
+          onPauseMainPlayback={onPauseMainPlayback}
           onSubmitAddTracks={onAddTracksToPlaylist}
           onClose={() => setAddTracksModalTab(null)}
         />

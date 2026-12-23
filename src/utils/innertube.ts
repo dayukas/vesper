@@ -1,4 +1,6 @@
 import type { ArtworkVariant, Track } from '../types/music';
+import { MAX_CURATED_TRACK_SEC } from './officialArtwork';
+import { isCleanMusicTrack } from './trackQuality';
 
 const MOTIFS: ArtworkVariant['motif'][] = ['waves', 'prism', 'rings', 'horizon', 'grid', 'bars'];
 
@@ -81,14 +83,14 @@ function buildTrackItem(params: {
   return {
     id: `yt-${videoId}`,
     title: title.trim() || 'Untitled Track',
-    artist: artist.trim() || 'YouTube Music',
-    album: album.trim() || 'YouTube Music',
+    artist: artist.trim() || 'Unknown Artist',
+    album: album.trim() && album.trim() !== 'YouTube Music' ? album.trim() : 'Single',
     durationSec: durationSec > 0 ? Math.round(durationSec) : 180,
     source: 'youtube',
     playable: true,
     youtubeVideoId: videoId,
     formatLabel,
-    genre: 'YouTube Music',
+    genre: '',
     plays: 0,
     addedAt: new Date().toISOString().slice(0, 10),
     artwork: {
@@ -244,8 +246,8 @@ function parseMusicMetadataParts(parts: string[]): {
     }
   }
 
-  const artist = nonDuration[0] || 'YouTube Music';
-  const album = nonDuration[1] || 'YouTube Music';
+  const artist = nonDuration[0] || '';
+  const album = nonDuration[1] || '';
   return { artist, album, durationSec };
 }
 
@@ -295,20 +297,21 @@ export function parseInnertubeMusicSearchTracks(raw: unknown, limit = 12): Track
       const title = getRunsText(card.title).join('').trim();
       if (typeof vid === 'string' && isValidVideoId(vid) && title && !seenIds.has(vid)) {
         const meta = parseMusicMetadataParts(getRunsText(card.subtitle));
-        if (meta.durationSec === 0 || meta.durationSec >= 35) {
-          seenIds.add(vid);
-          tracks.push(
-            buildTrackItem({
-              videoId: vid,
-              title,
-              artist: meta.artist,
-              album: meta.album,
-              durationSec: meta.durationSec,
-              imageUrl: getBestThumbUrl(card.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails),
-              formatLabel: 'YouTube Music · Studio',
-            })
-          );
-          if (tracks.length >= limit) break;
+        if (meta.durationSec === 0 || (meta.durationSec >= 40 && meta.durationSec <= MAX_CURATED_TRACK_SEC)) {
+          const candidate = buildTrackItem({
+            videoId: vid,
+            title,
+            artist: meta.artist,
+            album: meta.album,
+            durationSec: meta.durationSec,
+            imageUrl: getBestThumbUrl(card.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails),
+            formatLabel: 'YouTube Music · Studio',
+          });
+          if (isCleanMusicTrack(candidate, { maxDurationSec: MAX_CURATED_TRACK_SEC })) {
+            seenIds.add(vid);
+            tracks.push(candidate);
+            if (tracks.length >= limit) break;
+          }
         }
       }
     }
@@ -346,7 +349,7 @@ export function parseInnertubeMusicSearchTracks(raw: unknown, limit = 12): Track
 
       const meta = parseMusicMetadataParts(metaRuns);
       const durationSec = meta.durationSec || parseMmSsDuration(fixedDurText);
-      if (durationSec > 0 && durationSec < 35) continue;
+      if (durationSec > 0 && (durationSec < 40 || durationSec > MAX_CURATED_TRACK_SEC)) continue;
 
       const thumbs = (
         renderer.thumbnail as {
@@ -354,18 +357,19 @@ export function parseInnertubeMusicSearchTracks(raw: unknown, limit = 12): Track
         }
       )?.musicThumbnailRenderer?.thumbnail?.thumbnails;
 
+      const candidate = buildTrackItem({
+        videoId,
+        title,
+        artist: meta.artist,
+        album: meta.album,
+        durationSec,
+        imageUrl: getBestThumbUrl(thumbs),
+        formatLabel: 'YouTube Music · Studio',
+      });
+      if (!isCleanMusicTrack(candidate, { maxDurationSec: MAX_CURATED_TRACK_SEC })) continue;
+
       seenIds.add(videoId);
-      tracks.push(
-        buildTrackItem({
-          videoId,
-          title,
-          artist: meta.artist,
-          album: meta.album,
-          durationSec,
-          imageUrl: getBestThumbUrl(thumbs),
-          formatLabel: 'YouTube Music · Studio',
-        })
-      );
+      tracks.push(candidate);
       if (tracks.length >= limit) break;
     }
     if (tracks.length >= limit) break;
@@ -425,27 +429,28 @@ export function parseInnertubeWebSearchTracks(raw: unknown, limit = 10): Track[]
       const durationSec = parseMmSsDuration(
         typeof vr.lengthText?.simpleText === 'string' ? vr.lengthText.simpleText : undefined
       );
-      if (durationSec > 0 && durationSec < 35) continue;
-      // Skip ultra-long full-album compilations (> 20 min) unless needed
-      if (durationSec > 1200) continue;
+      if (durationSec > 0 && durationSec < 40) continue;
+      // Reject long mixes/compilations/DJ sets (> 9 min)
+      if (durationSec > MAX_CURATED_TRACK_SEC) continue;
 
       const owner =
         getRunsText(vr.ownerText).join('').trim() ||
         getRunsText(vr.longBylineText).join('').trim();
       const { artist, title } = cleanVideoTitleAndArtist(rawTitle, owner);
 
+      const candidate = buildTrackItem({
+        videoId,
+        title,
+        artist,
+        album: 'Single',
+        durationSec,
+        imageUrl: getBestThumbUrl(vr.thumbnail?.thumbnails),
+        formatLabel: 'YouTube · Full',
+      });
+      if (!isCleanMusicTrack(candidate, { maxDurationSec: MAX_CURATED_TRACK_SEC })) continue;
+
       seenIds.add(videoId);
-      tracks.push(
-        buildTrackItem({
-          videoId,
-          title,
-          artist,
-          album: 'YouTube Music',
-          durationSec,
-          imageUrl: getBestThumbUrl(vr.thumbnail?.thumbnails),
-          formatLabel: 'YouTube · Full',
-        })
-      );
+      tracks.push(candidate);
       if (tracks.length >= limit) break;
     }
     if (tracks.length >= limit) break;
@@ -522,20 +527,21 @@ export function parseInnertubeNextTracks(
     );
     const lengthRuns = getRunsText(pv.lengthText).join('');
     const durationSec = parseMmSsDuration(lengthRuns) || meta.durationSec;
-    if (durationSec > 0 && durationSec < 35) continue;
+    if (durationSec > 0 && (durationSec < 40 || durationSec > MAX_CURATED_TRACK_SEC)) continue;
+
+    const candidate = buildTrackItem({
+      videoId,
+      title,
+      artist: meta.artist,
+      album: meta.album,
+      durationSec,
+      imageUrl: getBestThumbUrl(pv.thumbnail?.thumbnails),
+      formatLabel: 'YouTube Music · Radio',
+    });
+    if (!isCleanMusicTrack(candidate, { maxDurationSec: MAX_CURATED_TRACK_SEC })) continue;
 
     seenIds.add(videoId);
-    tracks.push(
-      buildTrackItem({
-        videoId,
-        title,
-        artist: meta.artist,
-        album: meta.album,
-        durationSec,
-        imageUrl: getBestThumbUrl(pv.thumbnail?.thumbnails),
-        formatLabel: 'YouTube Music · Radio',
-      })
-    );
+    tracks.push(candidate);
     if (tracks.length >= limit) break;
   }
 

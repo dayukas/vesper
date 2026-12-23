@@ -2,6 +2,8 @@ import type { Track } from '../types/music';
 import { isJsonApiResponse, resolveApiUrl, shouldPreferDirectKeylessApi } from '../utils/apiBase';
 import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 import { normalizeText } from '../utils/formatters';
+import { filterOutSlopAndJunk } from '../utils/trackQuality';
+import { catalogSearchService } from './catalogSearchService';
 import {
   fetchDesktopYouTubeSimilarTracks,
   searchDesktopYouTubeTracks,
@@ -130,7 +132,8 @@ export function createYouTubeService(): YouTubeService {
 
       const tryDesktopInnertube = async (): Promise<YouTubeServiceResult | null> => {
         if (!isTauriDesktopRuntime()) return null;
-        const tracks = await searchDesktopYouTubeTracks(clean, limit, signal);
+        const raw = await searchDesktopYouTubeTracks(clean, limit, signal);
+        const tracks = filterOutSlopAndJunk(raw);
         if (tracks.length === 0) return null;
         const result: YouTubeServiceResult = {
           tracks,
@@ -189,7 +192,35 @@ export function createYouTubeService(): YouTubeService {
       if (cached) return { ...cached, cached: true };
 
       if (isTauriDesktopRuntime() && shouldPreferDirectKeylessApi()) {
-        const tracks = await searchDesktopYouTubeTracks('top hits official audio', limit, signal);
+        // Resolve real current chart songs via keyless iTunes RSS first, then match to full desktop YouTube Music studio tracks
+        try {
+          const charts = await catalogSearchService.fetchTopCharts(Math.min(8, limit), signal);
+          if (charts.online && charts.tracks.length > 0 && !signal?.aborted) {
+            const matched = await Promise.all(
+              charts.tracks.slice(0, Math.min(6, limit)).map((c) =>
+                searchDesktopYouTubeTracks(`${c.artist} ${c.title}`, 1, signal).catch(() => [] as Track[])
+              )
+            );
+            const cleanMatched = filterOutSlopAndJunk(
+              matched.flatMap((list) => list)
+            );
+            if (cleanMatched.length >= 3) {
+              const result: YouTubeServiceResult = {
+                tracks: cleanMatched.slice(0, limit),
+                configured: true,
+                online: true,
+                cached: false,
+              };
+              writeCache(cacheKey, result);
+              return result;
+            }
+          }
+        } catch {
+          // Fall back to clean chart query below
+        }
+        const tracks = filterOutSlopAndJunk(
+          await searchDesktopYouTubeTracks('billboard hot 100 official audio', limit, signal)
+        );
         if (tracks.length > 0) {
           const result: YouTubeServiceResult = { tracks, configured: true, online: true, cached: false };
           writeCache(cacheKey, result);
@@ -242,13 +273,24 @@ export function createYouTubeService(): YouTubeService {
 
       const tryDesktopSimilar = async (): Promise<YouTubeServiceResult | null> => {
         if (!isTauriDesktopRuntime()) return null;
-        const tracks = cleanId
-          ? await fetchDesktopYouTubeSimilarTracks(cleanId, limit, signal)
+        let resolvedVideoId = cleanId;
+        if (!resolvedVideoId && (cleanArtist || cleanTitle)) {
+          // Resolve the seed song/artist's real YouTube Music video ID so we can use listener-overlap `music_next`
+          const seedMatches = await searchDesktopYouTubeTracks(
+            `${cleanArtist} ${cleanTitle}`.trim(),
+            2,
+            signal
+          ).catch(() => [] as Track[]);
+          resolvedVideoId = seedMatches.find((t) => t.youtubeVideoId)?.youtubeVideoId?.trim() || '';
+        }
+        const raw = resolvedVideoId
+          ? await fetchDesktopYouTubeSimilarTracks(resolvedVideoId, limit, signal)
           : await searchDesktopYouTubeTracks(
-              `${cleanArtist} ${cleanTitle} mix`.trim(),
+              `${cleanArtist} ${cleanTitle} official audio`.trim(),
               limit,
               signal
             );
+        const tracks = filterOutSlopAndJunk(raw);
         if (tracks.length === 0) return null;
         const result: YouTubeServiceResult = {
           tracks,

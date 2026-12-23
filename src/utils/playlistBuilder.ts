@@ -2,6 +2,7 @@ import type { ArtworkVariant, Playlist, Track } from '../types/music';
 import { normalizeText } from './formatters';
 import { getCoreTrackKey } from './officialArtwork';
 import { BLUEPRINT_LIMITS, sanitizeHttpUrlForCloud } from './cloudSync';
+import { isCleanMusicTrack } from './trackQuality';
 
 export interface PlaylistCoverPreset {
   id: string;
@@ -300,14 +301,28 @@ export function getOtherPlaylistSources(
   return sources;
 }
 
-export function getSmartTrackSuggestions(params: {
+export type SuggestionMatchReason =
+  | 'Same artist'
+  | 'Same genre'
+  | 'Similar tempo'
+  | 'Liked'
+  | 'Popular';
+
+export interface SmartTrackSuggestionItem {
+  track: Track;
+  reason: SuggestionMatchReason;
+  score: number;
+}
+
+export function getSmartTrackSuggestionItems(params: {
   selectedIds: string[];
   allTracks: Track[];
   trackById: Map<string, Track>;
   likedTrackIds?: Set<string>;
   limit?: number;
-}): Track[] {
-  const { selectedIds, allTracks, trackById, likedTrackIds, limit = 16 } = params;
+  refreshOffset?: number;
+}): SmartTrackSuggestionItem[] {
+  const { selectedIds, allTracks, trackById, likedTrackIds, limit = 16, refreshOffset = 0 } = params;
   const excludedIds = new Set(selectedIds);
   const excludedCores = new Set<string>();
   const seedArtists = new Set<string>();
@@ -330,38 +345,72 @@ export function getSmartTrackSuggestions(params: {
     seedBpms.length > 0 ? seedBpms.reduce((sum, n) => sum + n, 0) / seedBpms.length : null;
 
   const seenCores = new Set<string>(excludedCores);
-  const scored: Array<{ track: Track; score: number }> = [];
+  const scored: SmartTrackSuggestionItem[] = [];
 
   for (const track of allTracks) {
-    if (!track.playable || track.source === 'radio' || track.isLive) continue;
+    if (!isCleanMusicTrack(track)) continue;
     if (excludedIds.has(track.id)) continue;
     const core = getCoreTrackKey(track);
     if (core && core !== '::' && seenCores.has(core)) continue;
     if (core && core !== '::') seenCores.add(core);
 
     let score = 0;
+    let reason: SuggestionMatchReason = 'Popular';
     const artistKey = normalizeText(track.artist.split(',')[0].split('&')[0] || '');
     const genreKey = normalizeText(track.genre || '');
+    const artistMatch = seedArtists.has(artistKey);
+    const genreMatch = seedGenres.has(genreKey);
+    let tempoMatch = false;
 
-    if (seedArtists.has(artistKey)) score += 32;
-    if (seedGenres.has(genreKey)) score += 20;
+    if (artistMatch) score += 32;
+    if (genreMatch) score += 20;
     if (avgBpm !== null && typeof track.bpm === 'number' && track.bpm > 40) {
       const diff = Math.abs(track.bpm - avgBpm);
-      if (diff <= 10) score += 16;
-      else if (diff <= 20) score += 8;
+      if (diff <= 10) {
+        score += 16;
+        tempoMatch = true;
+      } else if (diff <= 20) {
+        score += 8;
+        tempoMatch = true;
+      }
     }
-    if (likedTrackIds?.has(track.id)) score += 10;
+    const isLiked = Boolean(likedTrackIds?.has(track.id));
+    if (isLiked) score += 10;
     if (!track.isPreview) score += 6;
     if (track.artwork?.imageUrl) score += 3;
     if (track.plays > 0) score += Math.min(8, Math.log10(track.plays + 1) * 2.2);
 
-    scored.push({ track, score });
+    if (artistMatch) reason = 'Same artist';
+    else if (genreMatch) reason = 'Same genre';
+    else if (tempoMatch) reason = 'Similar tempo';
+    else if (isLiked) reason = 'Liked';
+    else reason = 'Popular';
+
+    scored.push({ track, reason, score });
   }
 
-  return scored
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map((entry) => entry.track);
+  const sorted = scored.sort((a, b) => b.score - a.score);
+  if (sorted.length <= limit || refreshOffset <= 0) {
+    return sorted.slice(0, limit);
+  }
+  const poolSize = Math.min(sorted.length, Math.max(limit * 3, limit + 12));
+  const pool = sorted.slice(0, poolSize);
+  const start = (refreshOffset * Math.max(4, Math.floor(limit / 2))) % pool.length;
+  const rotated: SmartTrackSuggestionItem[] = [];
+  for (let i = 0; i < Math.min(limit, pool.length); i++) {
+    rotated.push(pool[(start + i) % pool.length]);
+  }
+  return rotated;
+}
+
+export function getSmartTrackSuggestions(params: {
+  selectedIds: string[];
+  allTracks: Track[];
+  trackById: Map<string, Track>;
+  likedTrackIds?: Set<string>;
+  limit?: number;
+}): Track[] {
+  return getSmartTrackSuggestionItems(params).map((entry) => entry.track);
 }
 
 export function computePlaylistDraftStats(

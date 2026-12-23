@@ -1,16 +1,21 @@
 extern crate serde_json;
 
 #[cfg(desktop)]
+use std::path::PathBuf;
+#[cfg(desktop)]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
 };
 #[cfg(desktop)]
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(desktop)]
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, State,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
 };
 
 #[cfg(desktop)]
@@ -21,6 +26,41 @@ const TRAY_ACTION_EVENT: &str = "vesper://tray-action";
 const MINI_PLAYER_LABEL: &str = "miniplayer";
 #[cfg(desktop)]
 const MINI_PLAYER_CLOSED_EVENT: &str = "vesper://miniplayer-closed";
+#[cfg(desktop)]
+const WINDOW_STATE_FILE: &str = "window-state.json";
+
+#[cfg(desktop)]
+#[derive(Clone)]
+struct SavedWindowBounds {
+    width: u32,
+    height: u32,
+    x: Option<i32>,
+    y: Option<i32>,
+    maximized: bool,
+    fullscreen: bool,
+    last_write_ms: u128,
+}
+
+#[cfg(desktop)]
+impl Default for SavedWindowBounds {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 800,
+            x: None,
+            y: None,
+            maximized: false,
+            fullscreen: false,
+            last_write_ms: 0,
+        }
+    }
+}
+
+#[cfg(desktop)]
+struct MainWindowBoundsState {
+    ready: AtomicBool,
+    bounds: Mutex<SavedWindowBounds>,
+}
 
 #[cfg(desktop)]
 struct CloseToTrayState(AtomicBool);
@@ -29,6 +69,155 @@ struct CloseToTrayState(AtomicBool);
 struct TrayControlsState {
     play_pause_item: Mutex<Option<MenuItem<Wry>>>,
     tray_icon: Mutex<Option<TrayIcon<Wry>>>,
+}
+
+#[cfg(desktop)]
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+#[cfg(desktop)]
+fn window_state_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join(WINDOW_STATE_FILE))
+}
+
+#[cfg(desktop)]
+fn load_window_bounds(app: &AppHandle) -> Option<SavedWindowBounds> {
+    let path = window_state_path(app)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let width = val
+        .get("width")
+        .and_then(|v| v.as_u64())
+        .map(|w| w.clamp(720, 7680) as u32)
+        .unwrap_or(1280);
+    let height = val
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .map(|h| h.clamp(480, 4320) as u32)
+        .unwrap_or(800);
+    let x = val
+        .get("x")
+        .and_then(|v| v.as_i64())
+        .filter(|v| v.abs() <= 10_000)
+        .map(|v| v as i32);
+    let y = val
+        .get("y")
+        .and_then(|v| v.as_i64())
+        .filter(|v| v.abs() <= 10_000)
+        .map(|v| v as i32);
+    let maximized = val
+        .get("maximized")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let fullscreen = val
+        .get("fullscreen")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    Some(SavedWindowBounds {
+        width,
+        height,
+        x,
+        y,
+        maximized,
+        fullscreen,
+        last_write_ms: 0,
+    })
+}
+
+#[cfg(desktop)]
+fn write_window_bounds_to_disk(app: &AppHandle, bounds: &SavedWindowBounds) {
+    let Some(path) = window_state_path(app) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let payload = serde_json::json!({
+        "width": bounds.width,
+        "height": bounds.height,
+        "x": bounds.x,
+        "y": bounds.y,
+        "maximized": bounds.maximized,
+        "fullscreen": bounds.fullscreen,
+    });
+    if let Ok(json_text) = serde_json::to_string_pretty(&payload) {
+        let _ = std::fs::write(path, json_text);
+    }
+}
+
+#[cfg(desktop)]
+fn apply_saved_window_bounds(window: &WebviewWindow, bounds: &SavedWindowBounds) {
+    let _ = window.set_size(Size::Physical(PhysicalSize {
+        width: bounds.width.clamp(720, 7680),
+        height: bounds.height.clamp(480, 4320),
+    }));
+    if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
+        let _ = window.set_position(Position::Physical(PhysicalPosition { x, y }));
+    }
+    if bounds.fullscreen {
+        let _ = window.set_fullscreen(true);
+    } else if bounds.maximized {
+        let _ = window.maximize();
+    }
+}
+
+#[cfg(desktop)]
+fn snapshot_main_window_bounds(window: &tauri::Window, force_write: bool) {
+    let app = window.app_handle();
+    let state = app.state::<MainWindowBoundsState>();
+    if !state.ready.load(Ordering::Relaxed) {
+        return;
+    }
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+
+    let is_fullscreen = window.is_fullscreen().unwrap_or(false);
+    let is_maximized = !is_fullscreen && window.is_maximized().unwrap_or(false);
+
+    let to_write = {
+        let Ok(mut guard) = state.bounds.lock() else {
+            return;
+        };
+        guard.fullscreen = is_fullscreen;
+        guard.maximized = is_maximized;
+
+        // Only overwrite the remembered normal/half-screen geometry when NOT maximized/fullscreen.
+        if !is_fullscreen && !is_maximized {
+            if let Ok(size) = window.inner_size() {
+                if size.width >= 720 && size.height >= 480 {
+                    guard.width = size.width.clamp(720, 7680);
+                    guard.height = size.height.clamp(480, 4320);
+                }
+            }
+            if let Ok(pos) = window.outer_position() {
+                if pos.x.abs() <= 10_000 && pos.y.abs() <= 10_000 {
+                    guard.x = Some(pos.x);
+                    guard.y = Some(pos.y);
+                }
+            }
+        }
+
+        let ts = now_ms();
+        if !force_write && ts.saturating_sub(guard.last_write_ms) < 250 {
+            None
+        } else {
+            guard.last_write_ms = ts;
+            Some(guard.clone())
+        }
+    };
+
+    if let Some(snapshot) = to_write {
+        write_window_bounds_to_disk(app, &snapshot);
+    }
 }
 
 #[cfg(desktop)]
@@ -200,6 +389,10 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(MainWindowBoundsState {
+            ready: AtomicBool::new(false),
+            bounds: Mutex::new(SavedWindowBounds::default()),
+        })
         .manage(CloseToTrayState(AtomicBool::new(true)))
         .manage(TrayControlsState {
             play_pause_item: Mutex::new(None),
@@ -283,13 +476,29 @@ pub fn run() {
                 *guard = Some(tray);
             }
 
+            if let Some(main_window) = app.get_webview_window("main") {
+                if let Some(saved) = load_window_bounds(app.handle()) {
+                    if let Ok(mut guard) = app.state::<MainWindowBoundsState>().bounds.lock() {
+                        *guard = saved.clone();
+                    }
+                    apply_saved_window_bounds(&main_window, &saved);
+                }
+            }
+            app.state::<MainWindowBoundsState>()
+                .ready
+                .store(true, Ordering::Relaxed);
+
             Ok(())
         })
         .on_window_event(|window, event| {
             let label = window.label();
             if label == "main" {
                 match event {
+                    WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                        snapshot_main_window_bounds(window, false);
+                    }
                     WindowEvent::CloseRequested { api, .. } => {
+                        snapshot_main_window_bounds(window, true);
                         let close_to_tray = window
                             .app_handle()
                             .state::<CloseToTrayState>()
@@ -301,6 +510,7 @@ pub fn run() {
                         }
                     }
                     WindowEvent::Destroyed => {
+                        snapshot_main_window_bounds(window, true);
                         if let Some(mini) = window.app_handle().get_webview_window(MINI_PLAYER_LABEL)
                         {
                             let _ = mini.close();

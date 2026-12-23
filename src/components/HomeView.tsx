@@ -422,7 +422,8 @@ export const HomeView = memo(function HomeView({
     const moreLikeArtists = baseCuratedShelves.moreLikeArtists.map((shelf) => {
       const cachedRel = getCachedStationRelated(shelf.artistName);
       const livePeers = stationRelatedMap[shelf.artistKey] ?? cachedRel?.relatedArtists ?? [];
-      const liveTracks = stationRelatedTracksMap[shelf.artistKey] ?? cachedRel?.relatedTracks ?? [];
+      const liveTracksRaw = stationRelatedTracksMap[shelf.artistKey] ?? cachedRel?.relatedTracks ?? [];
+      const liveTracks = liveTracksRaw.filter((t) => t && t.playable && (t.durationSec ?? 0) <= 540);
       const effectivePeers =
         livePeers.length > 0
           ? Array.from(new Set([...livePeers, ...shelf.relatedArtists])).slice(0, 6)
@@ -441,16 +442,47 @@ export const HomeView = memo(function HomeView({
         subtitle: buildMixSubtitle(effectivePeers.slice(0, 3), 'with'),
         tracks: mergedTracks,
       };
-      const trackCandidates = [
+      const seenCore = new Set<string>();
+      const seenTitle = new Set<string>();
+      const trackCandidates: Track[] = [];
+      const combinedCandidates = [
         ...liveTracks,
         ...shelf.items
           .filter((it): it is Extract<MoreLikeShelfItem, { kind: 'track' }> => it.kind === 'track')
           .map((it) => it.track),
-      ].filter((t, i, arr) => arr.findIndex((x) => getCoreTrackKey(x) === getCoreTrackKey(t)) === i);
+      ];
+      for (const tr of combinedCandidates) {
+        if (!tr || !tr.playable || (tr.durationSec ?? 0) > 540) continue;
+        const core = getCoreTrackKey(tr);
+        const titleKey = normalizeText(
+          formatDisplayTitle(tr.title, tr.artist).replace(/\([^)]*$/g, '').trim()
+        );
+        if (core !== '::' && seenCore.has(core)) continue;
+        if (titleKey && titleKey.length >= 3 && seenTitle.has(titleKey)) continue;
+        if (core !== '::') seenCore.add(core);
+        if (titleKey) seenTitle.add(titleKey);
+        trackCandidates.push(tr);
+      }
 
-      const mixItems = shelf.items.filter(
-        (it): it is Extract<MoreLikeShelfItem, { kind: 'mix' }> => it.kind === 'mix'
-      );
+      const usedCoversInRow = new Set<string>();
+      if (trackCandidates[0]?.artwork?.imageUrl) usedCoversInRow.add(trackCandidates[0].artwork.imageUrl);
+      if (trackCandidates[1]?.artwork?.imageUrl) usedCoversInRow.add(trackCandidates[1].artwork.imageUrl);
+
+      const mixItems = shelf.items
+        .filter((it): it is Extract<MoreLikeShelfItem, { kind: 'mix' }> => it.kind === 'mix')
+        .map((it) => {
+          if (it.mix.coverUrl && !usedCoversInRow.has(it.mix.coverUrl)) {
+            usedCoversInRow.add(it.mix.coverUrl);
+            return it;
+          }
+          const alt = mergedTracks.find((t) => t.artwork?.imageUrl && !usedCoversInRow.has(t.artwork.imageUrl));
+          if (alt?.artwork?.imageUrl) {
+            usedCoversInRow.add(alt.artwork.imageUrl);
+            return { ...it, mix: { ...it.mix, coverUrl: alt.artwork.imageUrl } };
+          }
+          return it;
+        });
+
       const nextItems: MoreLikeShelfItem[] = [];
       if (trackCandidates[0]) {
         nextItems.push({
@@ -691,7 +723,6 @@ export const HomeView = memo(function HomeView({
         onTogglePlay();
         return;
       }
-      onRecordRecentMix?.(mix, resolvedCover);
       const existing = mix.tracks.filter(
         (t) =>
           t.playable &&
@@ -700,6 +731,7 @@ export const HomeView = memo(function HomeView({
           !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
       );
       if (existing.length > 0) {
+        onRecordRecentMix?.(mix, resolvedCover);
         onAddOnlineTracks?.(existing);
         onPlayTrack(existing[0], existing, displayName);
         return;
@@ -718,6 +750,7 @@ export const HomeView = memo(function HomeView({
         });
         if (result.tracks.length > 0) {
           setCuratedCacheVersion((v) => v + 1);
+          onRecordRecentMix?.(mix, resolvedCover);
           onAddOnlineTracks?.(result.tracks);
           onPlayTrack(result.tracks[0], result.tracks, displayName);
         }

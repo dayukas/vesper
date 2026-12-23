@@ -15,12 +15,21 @@ import {
   deriveAutoMonogram,
   encodeArtworkMotifForCloud,
   getOtherPlaylistSources,
+  getSmartTrackSuggestionItems,
   getSmartTrackSuggestions,
   isCloudSyncableCoverUrl,
   mergeUniqueTrackIds,
   sanitizePlaylistMonogram,
   validateCoverImageUrl,
 } from './playlistBuilder';
+import {
+  clampWindowBoundsState,
+  DEFAULT_WORKSPACE_STATE,
+  parseWorkspaceState,
+  resolveRestoredPlaylistRoute,
+  sanitizeRightPanelTab,
+  sanitizeWorkspaceRoute,
+} from './workspaceState';
 import {
   buildSilentKeepAliveWavDataUri,
   computeTrackProgressAfterHiddenGap,
@@ -47,11 +56,14 @@ import {
   buildHomeRecentShortcuts,
   formatRecentCollectionMeta,
   getRecentGridLayout,
+  isAutoplayOrVibeLabel,
   isCollectionActivelyPlaying,
   isSafeRecentCoverUrl,
   makeRecentCollectionKey,
   recordRecentCollection,
   removeRecentCollection,
+  sanitizeRestoredActiveCollectionKey,
+  shouldClearActiveCollectionForQueuePick,
 } from './recentPlaylists';
 import {
   buildPlaybackSessionSnapshot,
@@ -124,7 +136,7 @@ import {
   shouldTriggerAutoMix,
   sweepValueToFilter,
 } from './labsMixer';
-import { formatTime, formatTotalDuration, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl, normalizeText, upgradeArtworkUrl } from './formatters';
+import { formatDisplayTitle, formatTime, formatTotalDuration, getSourceLabel, getSpotifyDeepUri, getSpotifyWebUrl, normalizeText, upgradeArtworkUrl } from './formatters';
 import { parseCsvLine, parseExportifyCsv, serializeTracksToCsv } from './exportifyParser';
 import { buildImportPreview, computeDiceSimilarity, foldStylizedText, matchRowToCatalog } from './trackMatcher';
 import { computeSmartShuffleOrder } from './smartShuffle';
@@ -188,6 +200,7 @@ import {
   getDailySeedKey,
   getWeeklySeedKey,
   mergeAndDiversifyMixTracks,
+  prioritizeByExposure,
   TARGET_MIX_TRACK_COUNT,
 } from './discoveryEngine';
 import {
@@ -236,9 +249,17 @@ import {
   isDemoSeedTrack,
   isJunkHomeTrack,
   isOfficialArtworkUrl,
+  isOverlongForVibe,
   isVideoThumbnailUrl,
   pickPreferredArtwork,
 } from './officialArtwork';
+import {
+  getTrackQualityScore,
+  isCleanMusicTrack,
+  isLikelyAiOrSlopTrack,
+  isLowTrustAlgorithmicTrack,
+  isSlopArtistName,
+} from './trackQuality';
 import {
   buildYouTubeEmbedUrl,
   buildYouTubePlayerVars,
@@ -6192,6 +6213,546 @@ test('playlistBuilder merges tracks without duplicates, resolves other playlists
   assert.equal(stats.totalDurationSec, 502);
   assert.equal(stats.artistCount, 2);
 });
+
+test('workspaceState sanitizes panel tabs, safe routes, playlist validation, and window bounds', () => {
+  assert.equal(sanitizeRightPanelTab('lyrics'), 'lyrics');
+  assert.equal(sanitizeRightPanelTab('queue'), 'queue');
+  assert.equal(sanitizeRightPanelTab('unknown'), 'now_playing');
+
+  assert.deepEqual(sanitizeWorkspaceRoute({ view: 'library', sourceFilter: 'offline' }), {
+    view: 'library',
+    sourceFilter: 'offline',
+  });
+  assert.deepEqual(sanitizeWorkspaceRoute({ view: 'library', sourceFilter: 'bogus' }), {
+    view: 'library',
+  });
+  assert.equal(sanitizeWorkspaceRoute({ view: 'mix', playlist: {}, tracks: [] }), null);
+  assert.equal(sanitizeWorkspaceRoute({ view: 'search', query: 'test' }), null);
+
+  const validIds = new Set(['pl-1']);
+  assert.deepEqual(sanitizeWorkspaceRoute({ view: 'playlist', playlistId: 'pl-1' }, validIds), {
+    view: 'playlist',
+    playlistId: 'pl-1',
+  });
+  assert.equal(sanitizeWorkspaceRoute({ view: 'playlist', playlistId: 'pl-deleted' }, validIds), null);
+  assert.equal(
+    resolveRestoredPlaylistRoute({ view: 'playlist', playlistId: 'missing' }, [{ id: 'pl-1' }]),
+    null
+  );
+  assert.deepEqual(
+    resolveRestoredPlaylistRoute({ view: 'playlist', playlistId: 'pl-1' }, [{ id: 'pl-1' }]),
+    { view: 'playlist', playlistId: 'pl-1' }
+  );
+
+  assert.deepEqual(parseWorkspaceState('not json'), DEFAULT_WORKSPACE_STATE);
+  assert.deepEqual(
+    parseWorkspaceState(
+      JSON.stringify({
+        rightPanelOpen: true,
+        rightPanelTab: 'queue',
+        lastRoute: { view: 'labs' },
+      })
+    ),
+    {
+      rightPanelOpen: true,
+      rightPanelTab: 'queue',
+      lastRoute: { view: 'labs' },
+    }
+  );
+
+  assert.deepEqual(clampWindowBoundsState({ width: 320, height: 99999, x: 100, y: 50, maximized: true }), {
+    width: 720,
+    height: 4320,
+    x: 100,
+    y: 50,
+    maximized: true,
+    fullscreen: false,
+  });
+  assert.deepEqual(clampWindowBoundsState({ width: 1200, height: 800, x: 999999, y: 20, fullscreen: true }), {
+    width: 1200,
+    height: 800,
+    maximized: false,
+    fullscreen: true,
+  });
+});
+
+test('formatDisplayTitle strips Official Lyric Video and bare Visualizer noise without touching real tags', () => {
+  assert.equal(formatDisplayTitle('Wenki (Corazón) - Official Lyric Video', 'Ricky Rich'), 'Wenki (Corazón)');
+  assert.equal(formatDisplayTitle('MISS KITOKO VISUALIZER', 'THEODORA'), 'MISS KITOKO');
+  assert.equal(formatDisplayTitle('Midnight Official Visualizer', 'Artist'), 'Midnight');
+  assert.equal(formatDisplayTitle('MON BÉBÉ (feat. Brazy)', 'Theodora'), 'MON BÉBÉ (feat. Brazy)');
+  assert.equal(formatDisplayTitle('Visualizer', 'Artist'), 'Visualizer');
+});
+
+test('getSmartTrackSuggestionItems attaches match reasons and supports refresh rotation', () => {
+  const seed = makeTrack({ id: 's1', title: 'Alpha', artist: 'Theodora', genre: 'Pop', bpm: 120, playable: true });
+  const sameArtist = makeTrack({ id: 's2', title: 'Beta', artist: 'Theodora', genre: 'Pop', bpm: 122, playable: true });
+  const sameGenre = makeTrack({ id: 's3', title: 'Gamma', artist: 'Other One', genre: 'Pop', bpm: 95, playable: true });
+  const sameTempo = makeTrack({ id: 's4', title: 'Delta', artist: 'Other Two', genre: 'Synth', bpm: 124, playable: true });
+  const liked = makeTrack({ id: 's5', title: 'Epsilon', artist: 'Other Three', genre: 'Jazz', bpm: 70, playable: true });
+  const popular = makeTrack({ id: 's6', title: 'Zeta', artist: 'Other Four', genre: 'Rock', bpm: 155, plays: 5000, playable: true });
+  const all = [seed, sameArtist, sameGenre, sameTempo, liked, popular];
+  const byId = new Map(all.map((t) => [t.id, t]));
+
+  const items = getSmartTrackSuggestionItems({
+    selectedIds: ['s1'],
+    allTracks: all,
+    trackById: byId,
+    likedTrackIds: new Set(['s5']),
+    limit: 5,
+  });
+  const byTrackId = new Map(items.map((item) => [item.track.id, item.reason]));
+  assert.equal(byTrackId.get('s2'), 'Same artist');
+  assert.equal(byTrackId.get('s3'), 'Same genre');
+  assert.equal(byTrackId.get('s4'), 'Similar tempo');
+  assert.equal(byTrackId.get('s5'), 'Liked');
+  assert.equal(byTrackId.get('s6'), 'Popular');
+
+  const first = getSmartTrackSuggestionItems({
+    selectedIds: ['s1'],
+    allTracks: all,
+    trackById: byId,
+    limit: 2,
+    refreshOffset: 0,
+  });
+  const refreshed = getSmartTrackSuggestionItems({
+    selectedIds: ['s1'],
+    allTracks: all,
+    trackById: byId,
+    limit: 2,
+    refreshOffset: 1,
+  });
+  assert.equal(refreshed.length, 2);
+  assert.notEqual(first[0].track.id, refreshed[0].track.id);
+});
+
+test('isOverlongForVibe, isJunkHomeTrack, and getCoreTrackKey block 12m+ mixes and dedupe mashup uploads', () => {
+  const normalSong = makeTrack({ id: 'd1', title: 'Midnight', artist: 'Nova', durationSec: 215, playable: true });
+  const twelveMinMix = makeTrack({ id: 'd2', title: 'Midnight Drive Mix', artist: 'DJ Set', durationSec: 720, playable: true });
+  const djSetShort = makeTrack({ id: 'd3', title: 'Boiler Room DJ Set', artist: 'Club', durationSec: 320, playable: true });
+  const fullAlbum = makeTrack({ id: 'd4', title: 'Night Tapes Full Album', artist: 'Artist', durationSec: 400, playable: true });
+  const previewOk = makeTrack({ id: 'd5', title: 'Short Preview', artist: 'Pop', durationSec: 30, fullDurationSec: 210, isPreview: true, playable: true });
+  const previewLong = makeTrack({ id: 'd6', title: 'Long Mix Preview', artist: 'DJ', durationSec: 30, fullDurationSec: 780, isPreview: true, playable: true });
+
+  assert.equal(isOverlongForVibe(normalSong), false);
+  assert.equal(isOverlongForVibe(twelveMinMix), true);
+  assert.equal(isOverlongForVibe(previewOk), false);
+  assert.equal(isOverlongForVibe(previewLong), true);
+  assert.equal(isJunkHomeTrack(twelveMinMix), true);
+  assert.equal(isJunkHomeTrack(djSetShort), true);
+  assert.equal(isJunkHomeTrack(fullAlbum), true);
+  assert.equal(isJunkHomeTrack(normalSong), false);
+
+  const m1 = makeTrack({ id: 'm1', title: 'Titanium x Please Me (', artist: 'TRUE CHAD', playable: true });
+  const m2 = makeTrack({ id: 'm2', title: 'Titanium x Please Me (Official Audio)', artist: 'TRUE CHAD - Topic', playable: true });
+  const m3 = makeTrack({ id: 'm3', title: 'Titanium x Please Me (Slowed)', artist: 'TRUE CHAD Official', playable: true });
+  assert.equal(getCoreTrackKey(m1), getCoreTrackKey(m2));
+  assert.equal(getCoreTrackKey(m2), getCoreTrackKey(m3));
+});
+
+test('rerankWithMMRAndDiversity enforces 9m duration cap, drops off-vibe random tracks, and respects era', () => {
+  const seed = makeTrack({
+    id: 'v-seed',
+    title: 'Night Pulse',
+    artist: 'Theodora',
+    genre: 'Afropop',
+    bpm: 118,
+    energy: 0.72,
+    year: 2025,
+    source: 'youtube',
+    playable: true,
+  });
+  const matchingPeer = makeTrack({
+    id: 'v-match',
+    title: 'Sunlit Groove',
+    artist: 'Brazy',
+    genre: 'Afropop',
+    bpm: 120,
+    energy: 0.74,
+    year: 2024,
+    source: 'deezer',
+    isPreview: true,
+    fullDurationSec: 200,
+    playable: true,
+  });
+  const overlongTwelveMin = makeTrack({
+    id: 'v-long',
+    title: 'Night Pulse Extended',
+    artist: 'Brazy',
+    genre: 'Afropop',
+    bpm: 118,
+    durationSec: 750,
+    year: 2025,
+    source: 'youtube',
+    playable: true,
+  });
+  const randomOldYt = makeTrack({
+    id: 'v-rand',
+    title: 'Totally Unrelated Classic',
+    artist: 'Wham!',
+    genre: 'Synth-pop',
+    bpm: 145,
+    energy: 0.3,
+    year: 1984,
+    source: 'youtube',
+    plays: 999999,
+    durationSec: 240,
+    playable: true,
+  });
+
+  const centroid = buildPlaylistTasteCentroid([seed], seed.title);
+  const picks = rerankWithMMRAndDiversity([overlongTwelveMin, randomOldYt, matchingPeer], centroid, {
+    anchorTrack: seed,
+    relatedArtists: ['Brazy'],
+    strictVibe: true,
+    maxCount: 5,
+  });
+
+  assert.deepEqual(
+    picks.map((t) => t.id),
+    ['v-match']
+  );
+});
+
+test('prioritizeByExposure and buildCuratedHomeShelves cap cross-mix duplicates and filter junk genres/artists', () => {
+  const pool = Array.from({ length: 30 }, (_, i) =>
+    makeTrack({
+      id: `cx-${i}`,
+      title: `Track ${i}`,
+      artist: i < 2 ? 'Deep House Chill' : `Artist ${i % 10}`,
+      genre: i % 3 === 0 ? 'YouTube Music' : i % 2 === 0 ? 'Hip-Hop' : 'R&B',
+      year: i === 29 ? 1984 : 2024,
+      durationSec: i === 28 ? 760 : 200,
+      source: 'youtube',
+      playable: true,
+    })
+  );
+
+  // prioritizeByExposure prefers 0-use tracks over 1-use and drops 3-use when fresh tracks exist
+  const exposure = new Map<string, number>();
+  exposure.set(getCoreTrackKey(pool[2]), 3);
+  exposure.set(getCoreTrackKey(pool[3]), 1);
+  const ranked = prioritizeByExposure(pool.slice(2, 14), exposure, { maxUses: 3, minFallbackCount: 4 });
+  assert.equal(ranked.some((t) => t.id === 'cx-2'), false);
+  assert.equal(ranked[ranked.length - 1].id, 'cx-3');
+
+  const shelves = buildCuratedHomeShelves({
+    tracks: pool,
+    playlists: [],
+    likedTrackIds: new Set(['cx-3', 'cx-4', 'cx-5', 'cx-6']),
+    recentIds: ['cx-3', 'cx-4'],
+    playCounts: { 'cx-3': 8, 'cx-4': 6 },
+    followedArtists: ['Artist 3', 'Artist 4'],
+    personalizedArtists: ['Artist 3', 'Artist 4'],
+  });
+
+  // Never surface "YouTube Music" as a mix title or "Deep House Chill" as a radio artist
+  for (const station of shelves.stations) {
+    assert.equal(/deep house chill/i.test(station.title), false);
+  }
+  for (const shelf of shelves.moreLikeArtists) {
+    for (const item of shelf.items) {
+      if (item.kind === 'mix') {
+        assert.equal(/youtube music/i.test(item.title), false);
+      }
+    }
+    const trackTitles = shelf.items
+      .filter((i): i is Extract<typeof i, { kind: 'track' }> => i.kind === 'track')
+      .map((i) => i.title.toLowerCase());
+    assert.equal(new Set(trackTitles).size, trackTitles.length);
+  }
+
+  // No track should exceed 3 appearances inside the 6 Daily Mixes (when library has variety)
+  const dailyCounts = new Map<string, number>();
+  for (const dm of shelves.madeFor.filter((m) => m.id.startsWith('daily-mix-'))) {
+    for (const tr of dm.tracks) {
+      const k = getCoreTrackKey(tr);
+      dailyCounts.set(k, (dailyCounts.get(k) ?? 0) + 1);
+      assert.equal(isOverlongForVibe(tr), false);
+    }
+  }
+  const overused = Array.from(dailyCounts.values()).filter((c) => c > 3);
+  assert.equal(overused.length, 0);
+});
+
+test('trackQuality blocks AI slop, SEO spam, and low-trust uploads without false positives on real songs', () => {
+  // Explicit slop / AI / spam uploads must be rejected
+  assert.equal(
+    isLikelyAiOrSlopTrack(makeTrack({ title: 'Neon Rain (Made with Suno AI)', artist: 'CyberDream' })),
+    true
+  );
+  assert.equal(
+    isLikelyAiOrSlopTrack(
+      makeTrack({
+        title: 'O Holy Night 🎄 | Beautiful Irish Celtic Christmas Carol | Gaelic Whispers',
+        artist: 'Gaelic Whispers',
+      })
+    ),
+    true
+  );
+  assert.equal(
+    isLikelyAiOrSlopTrack(makeTrack({ title: 'BEYOND BORDERS (FREE AUDIUS EXCLUSIVE)', artist: 'PromoGuy' })),
+    true
+  );
+  assert.equal(
+    isLikelyAiOrSlopTrack(makeTrack({ title: 'Deep Sleep 432Hz Healing Frequency', artist: 'Zen Studio' })),
+    true
+  );
+  assert.equal(
+    isLikelyAiOrSlopTrack(makeTrack({ title: 'Titanium x Please Me (', artist: 'TRUE CHAD' })),
+    true
+  );
+  assert.equal(
+    isLikelyAiOrSlopTrack(makeTrack({ title: "Racin' to the Grave", artist: 'Release' })),
+    true
+  );
+  assert.equal(isSlopArtistName('Deep House Chill'), true);
+  assert.equal(isSlopArtistName('Udio AI'), true);
+
+  // Legitimate real songs must pass cleanly
+  const legit1 = makeTrack({ title: 'Purple Rain', artist: 'Prince', genre: 'Rock', source: 'youtube', formatLabel: 'YouTube Music · Studio' });
+  const legit2 = makeTrack({ title: 'Midnight Rain', artist: 'Taylor Swift', genre: 'Pop', source: 'deezer' });
+  const legit3 = makeTrack({ title: 'Last Christmas', artist: 'Wham!', genre: 'Pop', source: 'youtube', formatLabel: 'YouTube Music · Studio' });
+  const legit4 = makeTrack({ title: 'All I Want for Christmas Is You', artist: 'Mariah Carey', genre: 'Pop', source: 'youtube' });
+  assert.equal(isLikelyAiOrSlopTrack(legit1), false);
+  assert.equal(isLikelyAiOrSlopTrack(legit2), false);
+  assert.equal(isLikelyAiOrSlopTrack(legit3), false);
+  assert.equal(isLikelyAiOrSlopTrack(legit4), false);
+  assert.equal(isCleanMusicTrack(legit1, { strictSourceTrust: true }), true);
+
+  // Low-play Audius & unvetted open sources are treated as low-trust for algorithmic vibes
+  const bedroomAudius = makeTrack({ id: 'aud-low', title: 'My First Beat', artist: 'BedroomKid', source: 'audius', plays: 18 });
+  const popularAudius = makeTrack({ id: 'aud-hi', title: 'Club Anthem', artist: 'Real DJ', source: 'audius', plays: 42000 });
+  const jamendoTrack = makeTrack({ id: 'jam-low', title: 'CC Guitar', artist: 'Indie Folk', source: 'jamendo', plays: 50 });
+  assert.equal(isLowTrustAlgorithmicTrack(bedroomAudius, { minAudiusPlays: 500 }), true);
+  assert.equal(isLowTrustAlgorithmicTrack(popularAudius, { minAudiusPlays: 500 }), false);
+  assert.equal(isLowTrustAlgorithmicTrack(jamendoTrack), true);
+  assert.ok(getTrackQualityScore(legit1) > getTrackQualityScore(bedroomAudius));
+  assert.ok(getTrackQualityScore(popularAudius) > getTrackQualityScore(bedroomAudius));
+});
+
+test('buildTasteProfile ignores AI slop tracks and vibe reranker filters slop and low-play Audius spam', () => {
+  const realTrack = makeTrack({
+    id: 'real-1',
+    title: 'After Hours',
+    artist: 'The Weeknd',
+    genre: 'R&B',
+    year: 2020,
+    durationSec: 361,
+    source: 'youtube',
+    formatLabel: 'YouTube Music · Studio',
+  });
+  const aiSlopTrack = makeTrack({
+    id: 'slop-1',
+    title: 'Velvet Shadows (AI Generated Song)',
+    artist: 'Suno Beats',
+    genre: 'Synth',
+    source: 'youtube',
+    durationSec: 185,
+  });
+  const lowAudius = makeTrack({
+    id: 'aud-spam',
+    title: 'Midnight Loop',
+    artist: 'TinyUploader',
+    genre: 'R&B',
+    year: 2024,
+    durationSec: 195,
+    source: 'audius',
+    plays: 12,
+  });
+  const peerStudio = makeTrack({
+    id: 'peer-1',
+    title: 'Call Out My Name',
+    artist: 'Bryson Tiller',
+    genre: 'R&B',
+    year: 2021,
+    durationSec: 210,
+    source: 'youtube',
+    formatLabel: 'YouTube Music · Studio',
+  });
+  const peerStudio2 = makeTrack({
+    id: 'peer-2',
+    title: 'Die For You',
+    artist: 'PARTYNEXTDOOR',
+    genre: 'R&B',
+    year: 2022,
+    durationSec: 205,
+    source: 'youtube',
+    formatLabel: 'YouTube Music · Studio',
+  });
+
+  const profile = buildTasteProfile(
+    [realTrack, aiSlopTrack],
+    new Set(['real-1', 'slop-1']),
+    ['slop-1', 'real-1'],
+    ['The Weeknd', 'Suno AI']
+  );
+  assert.equal(profile.topArtists.includes('Suno Beats'), false);
+  assert.equal(profile.topArtists.includes('Suno AI'), false);
+  assert.equal(profile.topArtists.includes('The Weeknd'), true);
+
+  const queries = buildTasteDiscoveryQueries({
+    ...profile,
+    topArtists: ['The Weeknd', 'SZA'],
+  });
+  assert.equal(queries.some((q) => /\bmix\b/i.test(q)), false);
+
+  const centroid = buildPlaylistTasteCentroid([realTrack], 'Late Night R&B', { anchorTrack: realTrack });
+  const picked = rerankWithMMRAndDiversity([aiSlopTrack, lowAudius, peerStudio, peerStudio2], centroid, {
+    anchorTrack: realTrack,
+    maxCount: 2,
+    strictVibe: true,
+  });
+  assert.equal(picked.some((t) => t.id === 'slop-1'), false);
+  assert.equal(picked.some((t) => t.id === 'aud-spam'), false);
+  assert.equal(picked.length, 2);
+});
+
+test('Innertube parsers drop 12m+ mixes, AI slop titles, and never emit fake YouTube Music genre', () => {
+  const nextFixture = {
+    contents: {
+      singleColumnMusicWatchNextResultsRenderer: {
+        tabbedRenderer: {
+          watchNextTabbedResultsRenderer: {
+            tabs: [
+              {
+                tabRenderer: {
+                  content: {
+                    musicQueueRenderer: {
+                      content: {
+                        playlistPanelRenderer: {
+                          contents: [
+                            {
+                              playlistPanelVideoRenderer: {
+                                videoId: 'goodvid1234',
+                                title: { runs: [{ text: 'Midnight City' }] },
+                                longBylineText: { runs: [{ text: 'M83' }, { text: ' • ' }, { text: 'Hurry Up' }] },
+                                lengthText: { runs: [{ text: '4:03' }] },
+                              },
+                            },
+                            {
+                              playlistPanelVideoRenderer: {
+                                videoId: 'longvid1234',
+                                title: { runs: [{ text: 'Deep House Session' }] },
+                                longBylineText: { runs: [{ text: 'DJ Test' }] },
+                                lengthText: { runs: [{ text: '14:22' }] },
+                              },
+                            },
+                            {
+                              playlistPanelVideoRenderer: {
+                                videoId: 'slopvid1234',
+                                title: { runs: [{ text: 'Cozy Rain 🌧️ | Relaxing Jazz | Cafe AI' }] },
+                                longBylineText: { runs: [{ text: 'Suno AI' }] },
+                                lengthText: { runs: [{ text: '3:12' }] },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  const parsed = parseInnertubeNextTracks(nextFixture, 10);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].youtubeVideoId, 'goodvid1234');
+  assert.equal(parsed[0].genre, '');
+  assert.equal(parsed[0].album, 'Hurry Up');
+});
+
+test('Spotify-like active collection clearing handles vibe, autoplay, queue picks, and stale session restore', () => {
+  // Vibe / autoplay / continuation labels always indicate non-playlist random playback
+  assert.equal(isAutoplayOrVibeLabel('More like After Dark x Sweater Weather'), true);
+  assert.equal(isAutoplayOrVibeLabel('Continuing from Deaduo'), true);
+  assert.equal(isAutoplayOrVibeLabel('Similar to Sweater Weather'), true);
+  assert.equal(isAutoplayOrVibeLabel('Autoplay'), true);
+  assert.equal(isAutoplayOrVibeLabel('Offline Autoplay'), true);
+  assert.equal(isAutoplayOrVibeLabel('Recently played'), true);
+  assert.equal(isAutoplayOrVibeLabel('Deaduo'), false);
+
+  // Queue picks: keep playlist active only when playing a non-continuation track inside the playlist context
+  assert.equal(
+    shouldClearActiveCollectionForQueuePick({
+      trackId: 't2',
+      isContinuationTrack: false,
+      contextTrackIds: ['t1', 't2', 't3'],
+    }),
+    false
+  );
+  assert.equal(
+    shouldClearActiveCollectionForQueuePick({
+      trackId: 't2',
+      isContinuationTrack: true,
+      contextTrackIds: ['t1', 't2', 't3'],
+    }),
+    true
+  );
+  assert.equal(
+    shouldClearActiveCollectionForQueuePick({
+      trackId: 'after-dark',
+      isContinuationTrack: false,
+      contextTrackIds: ['t1', 't2', 't3'],
+    }),
+    true
+  );
+
+  // Session restore clears stale playlist active keys that don't match the playing track/context
+  const playlists = [{ id: 'deaduo', name: 'Deaduo', trackIds: ['t1', 't2'] }];
+  assert.equal(
+    sanitizeRestoredActiveCollectionKey({
+      activeCollectionKey: 'playlist:deaduo',
+      currentTrackId: 't1',
+      queueContextLabel: 'Deaduo',
+      playlists,
+    }),
+    'playlist:deaduo'
+  );
+  assert.equal(
+    sanitizeRestoredActiveCollectionKey({
+      activeCollectionKey: 'playlist:deaduo',
+      currentTrackId: 'after-dark',
+      queueContextLabel: 'Deaduo',
+      playlists,
+    }),
+    null
+  );
+  assert.equal(
+    sanitizeRestoredActiveCollectionKey({
+      activeCollectionKey: 'playlist:deaduo',
+      currentTrackId: 't1',
+      queueContextLabel: 'More like After Dark x Sweater Weather',
+      playlists,
+    }),
+    null
+  );
+  assert.equal(
+    sanitizeRestoredActiveCollectionKey({
+      activeCollectionKey: 'playlist:deaduo',
+      currentTrackId: 't1',
+      continuationStartTrackId: 't1',
+      continuationLabel: 'Continuing from Deaduo',
+      playlists,
+    }),
+    null
+  );
+  assert.equal(
+    sanitizeRestoredActiveCollectionKey({
+      activeCollectionKey: 'playlist:deleted-pl',
+      currentTrackId: 't1',
+      queueContextLabel: 'Deleted',
+      playlists,
+    }),
+    null
+  );
+});
+
 
 
 

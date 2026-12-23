@@ -445,14 +445,29 @@ export function hasRealUserMusic(
   return false;
 }
 
+export const MAX_CURATED_TRACK_SEC = 540; // 9 minutes max for songs in mixes, radios, Home, and vibe queues
+
 const JUNK_TITLE_RE =
-  /\b(voicemail|voice ?mail|podcast|interview|reaction|tutorial|lesson|how to|unboxing|behind the scenes|making of|teaser|trailer|shorts?|tiktok|tik tok|audio spectrum|1 ?hour|10 ?hours?|\d+\s*min(?:ute)?s?\s+loop|studio\s+remake|sped ?up|slowed\s*\+?\s*reverb|regmike|karaoke|instrumental cover|type beat|top\s+\d+\b|best\s+\d+\s+songs|playlist\s+mix|full\s+mix|non\s*stop\s+mix|compilation)\b/i;
+  /\b(voicemail|voice ?mail|podcast|interview|reaction|tutorial|lesson|how to|unboxing|behind the scenes|making of|teaser|trailer|shorts?|tiktok|tik tok|audio spectrum|full\s+album|dj\s*set|live\s*set|boiler\s*room|megamix|mega\s*mix|mini\s*mix|continuous\s+mix|session\s+mix|mashup\s+mix|non[\s-]*stop(?:\s+mix)?|radio\s+show|episode\s+\d+|\d+\s*hours?|\d{2,}\s*min(?:ute)?s?\s*(?:mix|set|loop|playlist|music|beats|session)|\d+\s*min(?:ute)?s?\s+loop|studio\s+remake|sped ?up|slowed\s*\+?\s*reverb|regmike|karaoke|instrumental cover|type beat|top\s+\d+\b|best\s+\d+\s+songs|playlist\s+mix|full\s+mix|compilation|medley)\b/i;
 
 const SPAM_TAG_RE = /(?:^|\s)[#@][a-z0-9._-]{2,}/i;
 
 /**
+ * Returns true if a track exceeds the normal song ceiling (default 9 minutes / 540s),
+ * preventing 12m+ mixes, DJ sets, and full albums from polluting curated mixes and vibes.
+ */
+export function isOverlongForVibe(track: Track, maxSec: number = MAX_CURATED_TRACK_SEC): boolean {
+  if (!track) return false;
+  const effectiveDuration =
+    track.isPreview && track.fullDurationSec && track.fullDurationSec > 0
+      ? track.fullDurationSec
+      : track.durationSec;
+  return Number.isFinite(effectiveDuration) && effectiveDuration > maxSec;
+}
+
+/**
  * Filters out non-music uploads, voicemails, interviews, hashtag-stuffed spam,
- * listicle playlists ("top 10 ..."), and low-quality remixes from Home shelves and Daily Mixes.
+ * listicle playlists ("top 10 ..."), 9m+ mixes/sets, and low-quality edits from Home shelves and Daily Mixes.
  */
 export function isJunkHomeTrack(track: Track): boolean {
   const title = track.title || '';
@@ -467,22 +482,31 @@ export function isJunkHomeTrack(track: Track): boolean {
       : track.durationSec;
   if (!track.isPreview && effectiveDuration > 0 && effectiveDuration < 45) return true;
   if (track.isPreview && track.fullDurationSec && track.fullDurationSec > 0 && track.fullDurationSec < 45) return true;
-  if (effectiveDuration > 900) return true; // >15 min mixes/podcasts
+  if (isOverlongForVibe(track, MAX_CURATED_TRACK_SEC)) return true;
   return false;
 }
 
 /**
- * Computes a normalized core song key that strips remix/lyrics/video suffixes so
- * "Habibi", "Habibi (German Remix)", and "Habibi (Albanian Remix)" deduplicate cleanly.
+ * Computes a normalized core song key that strips remix/lyrics/video/edit suffixes so
+ * "Habibi", "Habibi (German Remix)", and duplicate uploads of the same mashup deduplicate cleanly.
  */
 export function getCoreTrackKey(track: Track): string {
   const cleanTitle = formatDisplayTitle(track.title, track.artist)
-    .replace(/\([^)]*(?:remix|edit|version|lyrics|video|audio|official|hd|4k|live|acoustic|slowed|sped|reverb|visualizer|remaster|radio|clean|explicit|german|albanian|french|spanish|english)[^)]*\)/gi, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\s*[-–—|]\s*(?:remix|official.*|lyrics.*|audio.*|video.*|live.*|remaster.*|german remix|albanian remix).*$/i, ' ')
+    .replace(
+      /\([^)]*(?:remix|edit|version|lyrics?|video|audio|official|hd|4k|live|acoustic|slowed|sped|reverb|visualizer|remaster|radio|clean|explicit|extended|club|dub|original|mashup|bootleg|instrumental|mix|intro|outro|vip|part|pt\.?|feat|ft\.?|with|german|albanian|french|spanish|english|arabic|tiktok|tik tok|bass)[^)]*\)?/gi,
+      ' '
+    )
+    .replace(/\[[^\]]*\]?/g, ' ')
+    .replace(/\([^)]*$/, ' ')
+    .replace(
+      /\s*[-–—|]\s*(?:remix|official.*|lyrics?.*|audio.*|video.*|visualizer.*|live.*|remaster.*|extended.*|slowed.*|sped.*|mashup.*|mix.*|german remix|albanian remix).*$/i,
+      ' '
+    )
     .replace(/\s+/g, ' ')
     .trim();
   const baseArtist = formatDisplayArtist(track.artist)
+    .replace(/\s*-\s*topic$/i, '')
+    .replace(/\s+(?:vevo|official|music)$/i, '')
     .split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)[0]
     ?.trim();
   const tKey = normalizeText(cleanTitle || track.title);

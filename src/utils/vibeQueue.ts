@@ -1,16 +1,30 @@
 import type { Track } from '../types/music';
 import { splitArtistCredits } from './artistMatch';
-import { normalizeText } from './formatters';
-import { getCoreTrackKey, isJunkHomeTrack } from './officialArtwork';
+import { formatDisplayTitle, normalizeText } from './formatters';
+import {
+  getCoreTrackKey,
+  isJunkHomeTrack,
+  isOverlongForVibe,
+  MAX_CURATED_TRACK_SEC,
+} from './officialArtwork';
 import { isArtistBlocked } from './playbackTools';
+import {
+  getTrackQualityScore,
+  isLikelyAiOrSlopTrack,
+  isLowTrustAlgorithmicTrack,
+} from './trackQuality';
+
+export const MAX_VIBE_TRACK_DURATION_SEC = MAX_CURATED_TRACK_SEC;
 
 const NOISE_VERSION_RE =
-  /\b(karaoke|8d\s*audio|nightcore|backing\s*track|tribute|piano\s*tutorial|guitar\s*lesson|drum\s*cover|reaction|lyrics?\s*tutorial|type\s+(?:[\w-]+\s+){0,3}beat)\b/i;
+  /\b(karaoke|8d\s*audio|nightcore|backing\s*track|tribute|piano\s*tutorial|guitar\s*lesson|drum\s*cover|reaction|lyrics?\s*tutorial|type\s+(?:[\w-]+\s+){0,3}beat|full\s*album|dj\s*set|live\s*set|megamix|mega\s*mix|continuous\s+mix|non[\s-]*stop)\b/i;
 
 const EDIT_VIBE_RE = /\b(slowed|reverb|sped\s*up|speed\s*up|nightcore|bass\s*boosted|phonk|lofi|lo-fi|acoustic|live|unplugged|instrumental|remix|extended|club\s*mix|dub\s*mix|radio\s*edit)\b/gi;
 
+const MASHUP_TITLE_RE = /\b(?:mashup|bootleg|cortisol|tiktok\s*remix|mega\s*mix)\b|\s+(?:x|vs\.?)\s+/i;
+
 const GENERIC_GENRES_RE =
-  /\b(unknown|other|general|creative commons|imported|youtube music|music|playlist|spotify|audio|songs?|tracks?)\b/i;
+  /\b(unknown|other|general|creative commons|imported|youtube music|youtube|music|playlist|spotify|deezer|audius|audio|songs?|tracks?|local|trending|popular|hits|recommended|radio|topic|vevo|official|various)\b/i;
 
 const VIBE_KEYWORDS = [
   'phonk',
@@ -160,7 +174,8 @@ export function getPrimaryArtistName(rawArtist: string): string {
 
 export function getCleanGenre(raw?: string): string {
   const clean = (raw || '').trim();
-  if (!clean || GENERIC_GENRES_RE.test(clean) || clean.length > 30) return '';
+  if (!clean || GENERIC_GENRES_RE.test(clean) || clean.length > 28) return '';
+  if (/^\s*all\s*$/i.test(clean) || /^\s*pop music\s*$/i.test(clean)) return '';
   return clean;
 }
 
@@ -444,7 +459,7 @@ export function pickDiverseAnchorSeeds(
 
   // Score remaining playlist tracks by how well they represent the playlist's core centroid
   const scored = sourceTracks
-    .filter((t) => t && t.playable && !t.isLive && !usedIds.has(t.id))
+    .filter((t) => t && t.playable && !t.isLive && !isOverlongForVibe(t, MAX_VIBE_TRACK_DURATION_SEC) && !usedIds.has(t.id))
     .map((track) => {
       const primaryKey = normalizeText(getPrimaryArtistName(track.artist));
       let rep = 0;
@@ -472,6 +487,165 @@ export function pickDiverseAnchorSeeds(
   return seeds;
 }
 
+interface CandidateEvaluation {
+  score: number;
+  affinityHits: number;
+}
+
+function evaluateCandidateForCentroid(
+  candidate: Track,
+  centroid: PlaylistTasteCentroid,
+  options?: {
+    anchorTrack?: Track | null;
+    relatedArtistKeys?: ReadonlySet<string>;
+    skipFeedback?: SkipFeedbackState;
+    automixRankIndex?: number;
+    consensusCount?: number;
+  }
+): CandidateEvaluation {
+  let score = 0;
+  let affinityHits = 0;
+
+  // 1. Artist graph affinity (moderate lift for seed artists, strong lift for related peers)
+  const candCredits = splitArtistCredits(candidate.artist).filter((s) => !/^various artists?$/i.test(s));
+  let artistMatchScore = 0;
+  let matchedRelatedPeer = false;
+  candCredits.forEach((name, idx) => {
+    const key = normalizeText(name);
+    if (!key) return;
+    const share = idx === 0 ? 1 : 0.6;
+    const seedW = centroid.artistWeights.get(key) ?? 0;
+    if (seedW > 0) {
+      affinityHits += 1;
+      artistMatchScore += Math.min(28, seedW * 11) * share;
+    }
+    if (options?.relatedArtistKeys?.has(key)) {
+      affinityHits += 1;
+      matchedRelatedPeer = true;
+      artistMatchScore += 32 * share;
+    }
+  });
+  score += Math.min(52, artistMatchScore);
+
+  // 2. Genre distribution similarity
+  const genreKey = normalizeText(getCleanGenre(candidate.genre));
+  if (genreKey) {
+    const mass = centroid.genreWeights.get(genreKey) ?? 0;
+    if (mass > 0) {
+      affinityHits += 1;
+      score += 20 + mass * 28;
+    } else {
+      for (const [gKey, gMass] of centroid.genreWeights.entries()) {
+        if (gKey && (gKey.includes(genreKey) || genreKey.includes(gKey))) {
+          affinityHits += 1;
+          score += 14 + gMass * 18;
+          break;
+        }
+      }
+    }
+  }
+
+  // 3. Semantic vibe & tag overlap
+  const candTokens = new Set<string>([
+    ...(candidate.tags ?? []).map((t) => normalizeText(t)).filter(Boolean),
+    ...extractVibeTokensFromText(`${candidate.genre || ''} ${candidate.title}`),
+  ]);
+  let vibeScore = 0;
+  for (const tok of candTokens) {
+    const w = centroid.vibeTokens.get(tok) ?? 0;
+    if (w > 0) vibeScore += Math.min(10, w * 4);
+  }
+  if (vibeScore > 0) affinityHits += 1;
+  score += Math.min(30, vibeScore);
+
+  // 4. Energy continuity (blend centroid + anchor track for smooth transition)
+  const targetEnergy =
+    options?.anchorTrack && typeof options.anchorTrack.energy === 'number' && centroid.avgEnergy !== null
+      ? centroid.avgEnergy * 0.6 + options.anchorTrack.energy * 0.4
+      : centroid.avgEnergy ?? (typeof options?.anchorTrack?.energy === 'number' ? options.anchorTrack.energy : null);
+  if (targetEnergy !== null && typeof candidate.energy === 'number') {
+    const energyDiff = Math.abs(targetEnergy - candidate.energy);
+    score += Math.max(0, 20 - energyDiff * 30);
+    if (energyDiff <= 0.22) affinityHits += 1;
+    else if (energyDiff > 0.48) score -= 12;
+  }
+
+  // 5. BPM / tempo stepping
+  const targetBpm =
+    options?.anchorTrack && options.anchorTrack.bpm && options.anchorTrack.bpm > 40 && centroid.avgBpm !== null
+      ? centroid.avgBpm * 0.55 + options.anchorTrack.bpm * 0.45
+      : centroid.avgBpm ?? (options?.anchorTrack?.bpm && options.anchorTrack.bpm > 40 ? options.anchorTrack.bpm : null);
+  if (targetBpm !== null && candidate.bpm && candidate.bpm > 40) {
+    const diff = Math.abs(targetBpm - candidate.bpm);
+    // Account for half-time / double-time feel (e.g. 75 BPM trap vs 150 BPM trap)
+    const harmonicDiff = Math.min(diff, Math.abs(targetBpm - candidate.bpm * 2), Math.abs(targetBpm * 2 - candidate.bpm));
+    if (harmonicDiff <= 12) {
+      affinityHits += 1;
+      score += 18;
+    } else if (harmonicDiff <= 24) {
+      score += 10;
+    } else if (harmonicDiff > 45) {
+      score -= 10;
+    }
+  }
+
+  // 6. Era / year closeness (prevent 1980s tracks randomly jumping into modern vibes)
+  if (centroid.medianYear !== null && typeof candidate.year === 'number' && candidate.year >= 1950) {
+    const yearDiff = Math.abs(centroid.medianYear - candidate.year);
+    if (yearDiff <= 4) score += 10;
+    else if (yearDiff <= 10) score += 5;
+    else if (yearDiff >= 25) score -= 14;
+  }
+
+  // 7. Listener-overlap prior (e.g. YouTube Music getUpNext ordering)
+  if (typeof options?.automixRankIndex === 'number' && options.automixRankIndex >= 0) {
+    affinityHits += 1;
+    score += Math.max(0, 30 - options.automixRankIndex * 1.6);
+  }
+
+  // 7b. Multi-source collaborative consensus lift (confirmed by ≥2 anchors/providers)
+  if (typeof options?.consensusCount === 'number' && options.consensusCount >= 2) {
+    affinityHits += 1;
+    score += Math.min(28, (options.consensusCount - 1) * 14);
+  }
+
+  // Gentle penalty against mashup uploads & overly long tracks (> 6:30) when seed isn't an edit mix
+  const effectiveDuration =
+    candidate.isPreview && candidate.fullDurationSec && candidate.fullDurationSec > 0
+      ? candidate.fullDurationSec
+      : candidate.durationSec;
+  if (effectiveDuration > 390) {
+    score -= Math.min(22, (effectiveDuration - 390) / 8);
+  }
+  if (!centroid.allowsEdits && MASHUP_TITLE_RE.test(candidate.title)) {
+    score -= 18;
+  }
+
+  // Strong anti-drift guardrail: zero similarity/collaborative hits cannot beat on-vibe songs
+  if (affinityHits === 0 && (centroid.topArtists.length > 0 || centroid.topGenres.length > 0)) {
+    score -= 65;
+  }
+
+  // 8. Quality preference: prefer vetted studio tracks over low-play Audius/open dumps without overriding vibe match
+  if (!candidate.isPreview) score += 18;
+  score += Math.round(getTrackQualityScore(candidate) * 0.55);
+
+  // Bonus for introducing fresh related peers instead of repeating only the playlist's lead artist
+  if (matchedRelatedPeer) score += 8;
+
+  // 9. Negative feedback penalty from early skips in this session
+  if (options?.skipFeedback) {
+    if (options.skipFeedback.skippedTrackIds.has(candidate.id)) score -= 140;
+    const primaryKey = normalizeText(getPrimaryArtistName(candidate.artist));
+    const aPen = primaryKey ? options.skipFeedback.artistPenalties.get(primaryKey) ?? 0 : 0;
+    if (aPen > 0) score -= aPen * 28;
+    const gPen = genreKey ? options.skipFeedback.genrePenalties.get(genreKey) ?? 0 : 0;
+    if (gPen > 0) score -= gPen * 18;
+  }
+
+  return { score, affinityHits };
+}
+
 /**
  * Scores a candidate track against the active Playlist Taste Centroid + optional anchor track
  * + related artist graph + multi-source collaborative consensus + early-skip negative feedback.
@@ -489,135 +663,7 @@ export function scoreCandidateForCentroid(
     consensusCount?: number;
   }
 ): number {
-  let score = 0;
-  let affinityHits = 0;
-
-  // 1. Artist graph affinity (moderate lift for seed artists, strong lift for related peers)
-  const candCredits = splitArtistCredits(candidate.artist).filter((s) => !/^various artists?$/i.test(s));
-  let artistMatchScore = 0;
-  let matchedRelatedPeer = false;
-  candCredits.forEach((name, idx) => {
-    const key = normalizeText(name);
-    if (!key) return;
-    const share = idx === 0 ? 1 : 0.6;
-    const seedW = centroid.artistWeights.get(key) ?? 0;
-    if (seedW > 0) {
-      affinityHits += 1;
-      artistMatchScore += Math.min(26, seedW * 9) * share;
-    }
-    if (options?.relatedArtistKeys?.has(key)) {
-      affinityHits += 1;
-      matchedRelatedPeer = true;
-      artistMatchScore += 28 * share;
-    }
-  });
-  score += Math.min(46, artistMatchScore);
-
-  // 2. Genre distribution similarity
-  const genreKey = normalizeText(getCleanGenre(candidate.genre));
-  if (genreKey) {
-    const mass = centroid.genreWeights.get(genreKey) ?? 0;
-    if (mass > 0) {
-      affinityHits += 1;
-      score += 18 + mass * 26;
-    } else {
-      for (const [gKey, gMass] of centroid.genreWeights.entries()) {
-        if (gKey && (gKey.includes(genreKey) || genreKey.includes(gKey))) {
-          affinityHits += 1;
-          score += 12 + gMass * 16;
-          break;
-        }
-      }
-    }
-  }
-
-  // 3. Semantic vibe & tag overlap
-  const candTokens = new Set<string>([
-    ...(candidate.tags ?? []).map((t) => normalizeText(t)).filter(Boolean),
-    ...extractVibeTokensFromText(`${candidate.genre || ''} ${candidate.title}`),
-  ]);
-  let vibeScore = 0;
-  for (const tok of candTokens) {
-    const w = centroid.vibeTokens.get(tok) ?? 0;
-    if (w > 0) vibeScore += Math.min(9, w * 3.5);
-  }
-  if (vibeScore > 0) affinityHits += 1;
-  score += Math.min(28, vibeScore);
-
-  // 4. Energy continuity (blend centroid + anchor track for smooth transition)
-  const targetEnergy =
-    options?.anchorTrack && typeof options.anchorTrack.energy === 'number' && centroid.avgEnergy !== null
-      ? centroid.avgEnergy * 0.6 + options.anchorTrack.energy * 0.4
-      : centroid.avgEnergy ?? (typeof options?.anchorTrack?.energy === 'number' ? options.anchorTrack.energy : null);
-  if (targetEnergy !== null && typeof candidate.energy === 'number') {
-    score += Math.max(0, 18 - Math.abs(targetEnergy - candidate.energy) * 28);
-  }
-
-  // 5. BPM / tempo stepping
-  const targetBpm =
-    options?.anchorTrack && options.anchorTrack.bpm && options.anchorTrack.bpm > 40 && centroid.avgBpm !== null
-      ? centroid.avgBpm * 0.55 + options.anchorTrack.bpm * 0.45
-      : centroid.avgBpm ?? (options?.anchorTrack?.bpm && options.anchorTrack.bpm > 40 ? options.anchorTrack.bpm : null);
-  if (targetBpm !== null && candidate.bpm && candidate.bpm > 40) {
-    const diff = Math.abs(targetBpm - candidate.bpm);
-    // Account for half-time / double-time feel (e.g. 75 BPM trap vs 150 BPM trap)
-    const harmonicDiff = Math.min(diff, Math.abs(targetBpm - candidate.bpm * 2), Math.abs(targetBpm * 2 - candidate.bpm));
-    if (harmonicDiff <= 12) {
-      affinityHits += 1;
-      score += 16;
-    } else if (harmonicDiff <= 24) {
-      score += 9;
-    } else if (harmonicDiff > 45) {
-      score -= 6;
-    }
-  }
-
-  // 6. Era / year closeness
-  if (centroid.medianYear !== null && typeof candidate.year === 'number' && candidate.year >= 1950) {
-    const yearDiff = Math.abs(centroid.medianYear - candidate.year);
-    if (yearDiff <= 4) score += 8;
-    else if (yearDiff <= 10) score += 4;
-  }
-
-  // 7. Listener-overlap prior (e.g. YouTube Music getUpNext ordering)
-  if (typeof options?.automixRankIndex === 'number' && options.automixRankIndex >= 0) {
-    affinityHits += 1;
-    score += Math.max(0, 26 - options.automixRankIndex * 1.6);
-  }
-
-  // 7b. Multi-source collaborative consensus lift (confirmed by ≥2 anchors/providers)
-  if (typeof options?.consensusCount === 'number' && options.consensusCount >= 2) {
-    affinityHits += 1;
-    score += Math.min(28, (options.consensusCount - 1) * 14);
-  }
-
-  // Anti-drift guardrail: gently penalize off-vibe tracks with zero similarity/collaborative hits
-  if (affinityHits === 0 && (centroid.topArtists.length > 0 || centroid.topGenres.length > 0)) {
-    score -= 22;
-  }
-
-  // 8. Quality preference: full playable streams over 30s previews
-  if (!candidate.isPreview) score += 32;
-  if (candidate.source === 'youtube' || candidate.source === 'audius' || candidate.source === 'local') {
-    score += 10;
-  }
-  if (candidate.artwork?.imageUrl) score += 3;
-  if (candidate.plays > 0) score += Math.min(7, Math.log10(candidate.plays + 1) * 1.8);
-
-  // Bonus for introducing fresh related peers instead of repeating only the playlist's lead artist
-  if (matchedRelatedPeer) score += 6;
-
-  // 9. Negative feedback penalty from early skips in this session
-  if (options?.skipFeedback) {
-    if (options.skipFeedback.skippedTrackIds.has(candidate.id)) score -= 120;
-    const primaryKey = normalizeText(getPrimaryArtistName(candidate.artist));
-    const aPen = primaryKey ? options.skipFeedback.artistPenalties.get(primaryKey) ?? 0 : 0;
-    if (aPen > 0) score -= aPen * 26;
-    const gPen = genreKey ? options.skipFeedback.genrePenalties.get(genreKey) ?? 0 : 0;
-    if (gPen > 0) score -= gPen * 16;
-  }
-
-  return score;
+  return evaluateCandidateForCentroid(candidate, centroid, options).score;
 }
 
 /**
@@ -664,9 +710,14 @@ export function rerankWithMMRAndDiversity(
     artistCooldown?: number;
     /** Max tracks allowed from any single primary artist in the selected window */
     maxPerArtist?: number;
+    /** Hard duration ceiling in seconds (default 540s / 9m to block DJ sets & 12m+ uploads) */
+    maxDurationSec?: number;
+    /** When true, drop zero-affinity random tracks if enough matching tracks exist */
+    strictVibe?: boolean;
   } = {}
 ): Track[] {
   const maxCount = options.maxCount ?? 10;
+  const maxDurationSec = options.maxDurationSec ?? MAX_VIBE_TRACK_DURATION_SEC;
   const hasEarlySkips = Boolean(options.skipFeedback && options.skipFeedback.skippedTrackIds.size > 0);
   // Early-skip adaptation: pivot toward wider variety and stricter artist spacing right away
   const lambda = hasEarlySkips ? Math.min(options.lambda ?? 0.72, 0.64) : options.lambda ?? 0.72;
@@ -689,11 +740,13 @@ export function rerankWithMMRAndDiversity(
 
   const seenPoolIds = new Set<string>();
   const seenPoolCores = new Set<string>();
-  const pool: Array<{ track: Track; baseScore: number; artistKey: string }> = [];
+  const rawPool: Array<{ track: Track; baseScore: number; affinityHits: number; artistKey: string }> = [];
 
   for (const track of candidates) {
     if (!track || !track.playable || track.source === 'radio' || track.isLive) continue;
+    if (isOverlongForVibe(track, maxDurationSec)) continue;
     if (isJunkHomeTrack(track)) continue;
+    if (isLikelyAiOrSlopTrack(track)) continue;
     if (excludedIds.has(track.id) || seenPoolIds.has(track.id)) continue;
     if (options.blockedArtistKeys && options.blockedArtistKeys.size > 0) {
       if (isArtistBlocked(track.artist, options.blockedArtistKeys)) continue;
@@ -707,20 +760,35 @@ export function rerankWithMMRAndDiversity(
     seenPoolIds.add(track.id);
     if (ck && ck !== '::') seenPoolCores.add(ck);
 
-    pool.push({
+    const evaluation = evaluateCandidateForCentroid(track, centroid, {
+      anchorTrack: options.anchorTrack,
+      relatedArtistKeys,
+      skipFeedback: options.skipFeedback,
+      automixRankIndex: options.automixRankMap?.get(track.id),
+      consensusCount: options.automixConsensusMap?.get(track.id),
+    });
+
+    rawPool.push({
       track,
-      baseScore: scoreCandidateForCentroid(track, centroid, {
-        anchorTrack: options.anchorTrack,
-        relatedArtistKeys,
-        skipFeedback: options.skipFeedback,
-        automixRankIndex: options.automixRankMap?.get(track.id),
-        consensusCount: options.automixConsensusMap?.get(track.id),
-      }),
+      baseScore: evaluation.score,
+      affinityHits: evaluation.affinityHits,
       artistKey: normalizeText(getPrimaryArtistName(track.artist)),
     });
   }
 
-  if (pool.length === 0) return [];
+  if (rawPool.length === 0) return [];
+
+  // Prefer vetted sources (exclude unvetted Jamendo/Archive/low-play Audius spam) whenever enough clean tracks exist
+  const trustedOnly = rawPool.filter(
+    (item) => !isLowTrustAlgorithmicTrack(item.track, { minAudiusPlays: 250 })
+  );
+  const candidateBase = trustedOnly.length >= Math.min(maxCount, 4) ? trustedOnly : rawPool;
+
+  // Prefer strictly on-vibe candidates (≥1 musical/collaborative affinity hit) whenever enough exist
+  const hasSeedSignals = centroid.topArtists.length > 0 || centroid.topGenres.length > 0 || relatedArtistKeys.size > 0;
+  const onVibeOnly = hasSeedSignals ? candidateBase.filter((item) => item.affinityHits >= 1) : candidateBase;
+  const minOnVibeThreshold = options.strictVibe ? 1 : Math.min(maxCount, 4);
+  const pool = onVibeOnly.length >= minOnVibeThreshold ? onVibeOnly : candidateBase;
 
   // Normalize base scores to 0..1 range for balanced MMR tradeoff
   let minScore = Infinity;
@@ -830,15 +898,15 @@ export function buildContinuationQueries(
   if (centroid.topArtists[0] && topGenre) {
     queries.push(`${centroid.topArtists[0]} ${topGenre}`);
   } else if (centroid.topArtists[0]) {
-    queries.push(`${centroid.topArtists[0]} ${centroid.topArtists[1] || 'mix'}`.trim());
+    queries.push(`${centroid.topArtists[0]} ${centroid.topArtists[1] || 'top songs'}`.trim());
   }
 
   if (topGenre && topVibe && normalizeText(topGenre) !== normalizeText(topVibe)) {
     queries.push(`${topVibe} ${topGenre} songs`);
   } else if (topGenre) {
-    queries.push(`${topGenre} playlist vibe`);
+    queries.push(`best ${topGenre} songs`);
   } else if (topVibe) {
-    queries.push(`${topVibe} music mix`);
+    queries.push(`${topVibe} songs`);
   }
 
   if (anchorArtist && normalizeText(anchorArtist) !== normalizeText(centroid.topArtists[0] || '')) {
@@ -868,23 +936,26 @@ export function buildEnhancedVibeQueries(
 ): string[] {
   const queries: string[] = [];
   const primaryArtist = getPrimaryArtistName(seedTrack.artist);
+  const cleanTitle = formatDisplayTitle(seedTrack.title, seedTrack.artist).trim();
   const genre = getCleanGenre(seedTrack.genre);
-  const vibeTokens = extractVibeTokensFromText(`${seedTrack.title} ${seedTrack.genre || ''} ${(seedTrack.tags ?? []).join(' ')}`);
+  const vibeTokens = extractVibeTokensFromText(`${cleanTitle} ${seedTrack.genre || ''} ${(seedTrack.tags ?? []).join(' ')}`);
 
   if (relatedArtists[0]) {
-    queries.push(`${relatedArtists[0]} ${genre || 'songs'}`.trim());
+    queries.push(`${relatedArtists[0]} ${genre || 'top songs'}`.trim());
   }
   if (primaryArtist && vibeTokens[0]) {
     queries.push(`${primaryArtist} ${vibeTokens[0]} songs`);
   } else if (primaryArtist && genre) {
     queries.push(`${primaryArtist} ${genre} similar songs`);
-  } else if (primaryArtist) {
-    queries.push(`${primaryArtist} ${seedTrack.title} similar vibe`);
+  } else if (primaryArtist && cleanTitle) {
+    queries.push(`${primaryArtist} ${cleanTitle} similar songs`);
   }
   if (genre && vibeTokens[0] && normalizeText(genre) !== normalizeText(vibeTokens[0])) {
-    queries.push(`${vibeTokens[0]} ${genre} mix`);
-  } else if (genre) {
-    queries.push(`songs like ${seedTrack.title} ${genre}`);
+    queries.push(`${vibeTokens[0]} ${genre} songs`);
+  } else if (genre && cleanTitle) {
+    queries.push(`songs like ${cleanTitle} ${genre}`);
+  } else if (relatedArtists[1]) {
+    queries.push(`${relatedArtists[1]} best songs`);
   }
 
   const seen = new Set<string>();

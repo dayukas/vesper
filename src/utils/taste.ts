@@ -9,9 +9,15 @@ import {
 } from './officialArtwork';
 import { isArtistBlocked, type VibeBoostEntry } from './playbackTools';
 import { matchesArtistName, splitArtistCredits } from './artistMatch';
+import {
+  getTrackQualityScore,
+  isCleanMusicTrack,
+  isLikelyAiOrSlopTrack,
+  isSlopArtistName,
+} from './trackQuality';
 
 const GENERIC_GENRES_RE =
-  /\b(unknown|other|general|creative commons|imported|youtube music|music|playlist|spotify|audio)\b/i;
+  /\b(unknown|other|general|creative commons|imported|youtube music|youtube|music|playlist|spotify|deezer|audius|audio|local|radio|topic|vevo|official|various)\b/i;
 
 export interface TasteProfile {
   topArtists: string[];
@@ -79,6 +85,8 @@ export function buildTasteProfile(
   const boostTrack = (track: Track, weight: number, seedBonus = 0) => {
     if (weight <= 0) return;
     if (useRealOnly && isDemoSeedTrack(track)) return;
+    // Never let accidental playback of AI slop, noise farms, or 12m+ junk poison user taste
+    if (isLikelyAiOrSlopTrack(track) || isJunkHomeTrack(track)) return;
 
     const artists = splitArtistNames(track.artist);
     artists.forEach((artist, idx) => {
@@ -125,6 +133,7 @@ export function buildTasteProfile(
   // Followed artists carry strong deliberate intent
   for (const name of followedArtists) {
     const clean = getPrimaryArtist(name);
+    if (isSlopArtistName(clean)) continue;
     const key = normalizeText(clean);
     if (!key) continue;
     artistWeights.set(key, (artistWeights.get(key) ?? 0) + 5.5);
@@ -235,6 +244,20 @@ export function buildTasteProfile(
     if (seedTracks.length >= 4) break;
   }
 
+  // Fallback for desktop / static web catalogs that only have clean official previews so far
+  if (seedTracks.length === 0) {
+    const fallbackSeeds = [...recentIds, ...Array.from(likedTrackIds)]
+      .map((id) => trackById.get(id))
+      .filter((t): t is Track => Boolean(t && isCleanMusicTrack(t) && (!useRealOnly || !isDemoSeedTrack(t))));
+    for (const t of fallbackSeeds) {
+      const ak = normalizeText(getPrimaryArtist(t.artist));
+      if (usedSeedArtists.has(ak) && seedTracks.length < 2) continue;
+      seedTracks.push(t);
+      if (ak) usedSeedArtists.add(ak);
+      if (seedTracks.length >= 3) break;
+    }
+  }
+
   const hasSignal = signalCount > 0 && (topArtists.length > 0 || topGenres.length > 0);
   const labelParts = [topArtists[0], topGenres[0]].filter(Boolean);
   const summaryLabel =
@@ -287,7 +310,7 @@ export function buildTasteDiscoveryQueries(profile: TasteProfile, max = 3): stri
     );
   }
   if (realArtists[1]) {
-    queries.push(`${realArtists[1]} mix`);
+    queries.push(`${realArtists[1]} top songs`);
   }
   if (primaryGenre) {
     queries.push(`best ${primaryGenre} songs`);
@@ -334,11 +357,9 @@ export function scoreTrackForTaste(
 ): number {
   let score = 0;
 
-  // Strongly prefer full playable streams over 30s previews
+  // Strongly prefer full playable streams over 30s previews, calibrated by source trust
   if (!track.isPreview) score += 36;
-  if (track.source === 'youtube' || track.source === 'audius' || track.source === 'local') {
-    score += 10;
-  }
+  score += getTrackQualityScore(track);
 
   // Personal artist affinity (checks collaborators too)
   const artists = splitArtistNames(track.artist);
@@ -385,9 +406,6 @@ export function scoreTrackForTaste(
     score -= Math.max(6, 18 - recentIdx * 2);
   }
 
-  if (track.artwork?.imageUrl) score += 4;
-  if (track.plays > 0) score += Math.min(6, Math.log10(track.plays + 1) * 1.6);
-
   return score;
 }
 
@@ -408,11 +426,8 @@ export function getTasteRecommendations(
   const useRealOnly = hasRealUserMusic(tracks, likedTrackIds, recentIds);
   const candidates = tracks.filter(
     (t) =>
-      t.playable &&
-      t.source !== 'radio' &&
-      !t.isLive &&
+      isCleanMusicTrack(t, { strictSourceTrust: false }) &&
       !excluded.has(t.id) &&
-      !isJunkHomeTrack(t) &&
       (!useRealOnly || !isDemoSeedTrack(t))
   );
 
@@ -533,10 +548,23 @@ const NON_ARTIST_CREDITS = new Set([
   'warner bros',
   'universal music',
   'sony music',
+  'release',
+  'auto generated',
+  'auto-generated',
+  'suno',
+  'udio',
+  'ai music',
+  'ncs',
+  'no copyright sounds',
+  'deep house chill',
+  'lofi beats',
+  'lofi girl',
+  'chill vibes',
+  'true chad',
 ]);
 
 const NON_ARTIST_CREDIT_RE =
-  /(?:^[$@#]|\b(?:topic|vevo|soundtrack|original\s+score|motion\s+picture|grand\s+theft\s+auto|video\s+game|official\s+channel|playlists?|compilation|podcast)\b)/i;
+  /(?:^[$@#]|\b(?:topic|vevo|soundtrack|original\s+score|motion\s+picture|grand\s+theft\s+auto|video\s+game|official\s+channel|playlists?|compilation|podcast|suno\s*ai|udio\s*ai|ai\s+music|no\s*copyright|royalty\s*free)\b)/i;
 
 export function isNonArtistCredit(raw: string): boolean {
   const trimmed = raw.trim();
@@ -546,6 +574,7 @@ export function isNonArtistCredit(raw: string): boolean {
   if (!key || key.length < 2) return true;
   if (NON_ARTIST_CREDITS.has(key)) return true;
   if (isDemoArtistName(trimmed)) return true;
+  if (isSlopArtistName(trimmed)) return true;
   return false;
 }
 
@@ -626,7 +655,7 @@ export function buildLocalArtistMixSeed(
   for (const t of catalog) {
     if (useRealOnly && isDemoSeedTrack(t)) continue;
     if (!matchesArtistName(t.artist, seedArtist)) continue;
-    if (t.playable && t.source !== 'radio' && !t.isLive && !isJunkHomeTrack(t)) {
+    if (isCleanMusicTrack(t) && !isJunkHomeTrack(t)) {
       seedOwnTracks.push(t);
     }
     const g = normalizeText(getValidGenre(t.genre));
@@ -642,7 +671,7 @@ export function buildLocalArtistMixSeed(
     const hasSeed = plItems.some((t) => matchesArtistName(t.artist, seedArtist));
     if (!hasSeed) continue;
     for (const t of plItems) {
-      if (t.playable && t.source !== 'radio' && !t.isLive && !isJunkHomeTrack(t)) {
+      if (isCleanMusicTrack(t)) {
         coTracks.push(t);
       }
     }
@@ -652,7 +681,7 @@ export function buildLocalArtistMixSeed(
   if (seedGenres.size > 0) {
     for (const t of catalog) {
       if (useRealOnly && isDemoSeedTrack(t)) continue;
-      if (!t.playable || t.source === 'radio' || t.isLive || isJunkHomeTrack(t)) continue;
+      if (!isCleanMusicTrack(t)) continue;
       const g = normalizeText(getValidGenre(t.genre));
       if (g && seedGenres.has(g) && !matchesArtistName(t.artist, seedArtist)) {
         genrePeers.push(t);

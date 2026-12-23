@@ -59,6 +59,72 @@ export function isCollectionActivelyPlaying(options: {
   );
 }
 
+function normalizeCollectionText(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function isAutoplayOrVibeLabel(label?: string | null): boolean {
+  if (!label) return false;
+  const norm = normalizeCollectionText(label);
+  return (
+    norm.startsWith('more like ') ||
+    norm.startsWith('continuing from ') ||
+    norm.startsWith('continuing with ') ||
+    norm.startsWith('similar to ') ||
+    norm === 'autoplay' ||
+    norm === 'offline autoplay' ||
+    norm === 'recently played'
+  );
+}
+
+export function shouldClearActiveCollectionForQueuePick(options: {
+  trackId: string;
+  isContinuationTrack: boolean;
+  contextTrackIds: Iterable<string>;
+}): boolean {
+  if (options.isContinuationTrack) return true;
+  for (const id of options.contextTrackIds) {
+    if (id === options.trackId) return false;
+  }
+  return true;
+}
+
+export function sanitizeRestoredActiveCollectionKey(options: {
+  activeCollectionKey: string | null | undefined;
+  currentTrackId: string | null | undefined;
+  queueContextLabel?: string | null;
+  continuationStartTrackId?: string | null;
+  continuationLabel?: string | null;
+  playlists: Pick<Playlist, 'id' | 'name' | 'trackIds'>[];
+}): string | null {
+  const {
+    activeCollectionKey,
+    currentTrackId,
+    queueContextLabel,
+    continuationStartTrackId,
+    continuationLabel,
+    playlists,
+  } = options;
+  if (!activeCollectionKey || !currentTrackId) return null;
+  if (continuationStartTrackId && continuationStartTrackId === currentTrackId) return null;
+  if (isAutoplayOrVibeLabel(continuationLabel) || isAutoplayOrVibeLabel(queueContextLabel)) {
+    return null;
+  }
+  if (activeCollectionKey.startsWith('playlist:')) {
+    const playlistId = activeCollectionKey.slice('playlist:'.length);
+    const playlist = playlists.find((p) => p.id === playlistId);
+    if (!playlist) return null;
+    if (!playlist.trackIds.includes(currentTrackId)) return null;
+    if (
+      queueContextLabel &&
+      normalizeCollectionText(queueContextLabel) !== normalizeCollectionText(playlist.name)
+    ) {
+      return null;
+    }
+  }
+  return activeCollectionKey;
+}
+
 export function isSafeRecentCoverUrl(url?: string): boolean {
   if (!url || typeof url !== 'string') return false;
   return /^https?:\/\//i.test(url) || url.startsWith('/') || url.startsWith('data:image/');

@@ -119,7 +119,9 @@ import {
   loadRecentCollections,
   makeRecentCollectionKey,
   recordRecentCollection,
+  sanitizeRestoredActiveCollectionKey,
   saveRecentCollections,
+  shouldClearActiveCollectionForQueuePick,
   type RecentCollectionEntry,
 } from './utils/recentPlaylists';
 import {
@@ -146,6 +148,14 @@ import {
   type PlaylistBuilderSubmitPayload,
 } from './components/PlaylistBuilderModal';
 import { mergeUniqueTrackIds } from './utils/playlistBuilder';
+import {
+  loadWorkspaceState,
+  resolveRestoredPlaylistRoute,
+  saveWorkspaceState,
+  toPersistableRoute,
+  type PersistedWorkspaceRoute,
+  type WorkspaceState,
+} from './utils/workspaceState';
 import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
 import {
@@ -339,9 +349,26 @@ export default function App() {
     loadFollowedArtistsFromStorage()
   );
 
-  // Navigation history stack (respects user's chosen default start screen)
+  // Restore saved workspace layout (right panel open/tab + last safe view)
+  const initialWorkspaceRef = useRef<WorkspaceState | null>(null);
+  if (initialWorkspaceRef.current === null) {
+    initialWorkspaceRef.current = loadWorkspaceState();
+  }
+  const savedRightPanelOpenRef = useRef<boolean>(initialWorkspaceRef.current.rightPanelOpen);
+  const rightPanelAutoClosedByResizeRef = useRef(false);
+  const lastPersistableRouteRef = useRef<PersistedWorkspaceRoute | null>(
+    initialWorkspaceRef.current.lastRoute
+  );
+
+  // Navigation history stack (restores last safe route, else respects user's chosen default start screen)
   const [startScreen, setStartScreen] = useState<StartScreen>(() => loadStartScreen());
   const [history, setHistory] = useState<NavRoute[]>(() => {
+    const savedRoute = initialWorkspaceRef.current?.lastRoute;
+    const hasInvite =
+      typeof window !== 'undefined' && Boolean(extractPartyCodeFromSearch(window.location.search));
+    if (!hasInvite && savedRoute && savedRoute.view !== 'playlist') {
+      return [savedRoute];
+    }
     const initial = loadStartScreen();
     if (initial === 'explore') return [{ view: 'explore' }];
     if (initial === 'library') return [{ view: 'library', sourceFilter: 'recent' }];
@@ -365,9 +392,15 @@ export default function App() {
   const mixExpandAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => mixExpandAbortRef.current?.abort(), []);
 
-  // Right dock panel starts collapsed so the browsing canvas breathes like Apple Music / Tidal / Roon
-  const [rightPanelOpen, setRightPanelOpen] = useState(false);
-  const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('now_playing');
+  // Right dock panel restores open/tab state on desktop widths
+  const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() => {
+    if (!initialWorkspaceRef.current?.rightPanelOpen) return false;
+    if (typeof window !== 'undefined' && window.innerWidth < 1280) return false;
+    return true;
+  });
+  const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>(
+    () => initialWorkspaceRef.current?.rightPanelTab ?? 'now_playing'
+  );
   const [miniPlayerOpen, setMiniPlayerOpen] = useState(false);
   const [detachedMiniPlayerOpen, setDetachedMiniPlayerOpen] = useState(false);
   const [miniPlayerAlwaysOnTop, setMiniPlayerAlwaysOnTop] = useState(true);
@@ -575,12 +608,34 @@ export default function App() {
     const mq = window.matchMedia('(min-width: 1280px)');
     const onChange = (e: MediaQueryListEvent) => {
       if (!e.matches) {
+        rightPanelAutoClosedByResizeRef.current = true;
         setRightPanelOpen(false);
+      } else if (savedRightPanelOpenRef.current) {
+        setRightPanelOpen(true);
       }
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  // Persist workspace UI state (right panel open/tab + safe route) across reloads
+  useEffect(() => {
+    if (!hydrated) return;
+    if (rightPanelAutoClosedByResizeRef.current) {
+      rightPanelAutoClosedByResizeRef.current = false;
+    } else {
+      savedRightPanelOpenRef.current = rightPanelOpen;
+    }
+    const persistable = toPersistableRoute(currentRoute);
+    if (persistable) {
+      lastPersistableRouteRef.current = persistable;
+    }
+    saveWorkspaceState({
+      rightPanelOpen: savedRightPanelOpenRef.current,
+      rightPanelTab,
+      lastRoute: lastPersistableRouteRef.current,
+    });
+  }, [hydrated, rightPanelOpen, rightPanelTab, currentRoute]);
 
   const showToast = useCallback(
     (message: string, action?: { label: string; onClick: () => void }) => {
@@ -774,6 +829,16 @@ export default function App() {
 
       setTracks(mergedTracks);
       setPlaylists(initial.playlists);
+      const savedRoute = initialWorkspaceRef.current?.lastRoute;
+      const hasInvite =
+        typeof window !== 'undefined' && Boolean(extractPartyCodeFromSearch(window.location.search));
+      if (!hasInvite && savedRoute && savedRoute.view === 'playlist') {
+        const validPlaylistRoute = resolveRestoredPlaylistRoute(savedRoute, initial.playlists);
+        if (validPlaylistRoute) {
+          setHistory([validPlaylistRoute]);
+          setHistoryIndex(0);
+        }
+      }
       setLikedTrackIds(new Set(initial.likedTrackIds));
       setRecentIds(initial.recentlyPlayedIds);
       setEq(initial.eq);
@@ -809,9 +874,15 @@ export default function App() {
           setQueueIds(validQueueIds);
         }
         setQueueContextLabel(restoredSession.queueContextLabel);
-        if (restoredSession.activeCollectionKey) {
-          setActiveCollectionKey(restoredSession.activeCollectionKey);
-        }
+        const sanitizedActiveKey = sanitizeRestoredActiveCollectionKey({
+          activeCollectionKey: restoredSession.activeCollectionKey,
+          currentTrackId: restoredTrack?.id ?? null,
+          queueContextLabel: restoredSession.queueContextLabel,
+          continuationStartTrackId: restoredSession.continuationState.startTrackId,
+          continuationLabel: restoredSession.continuationState.label,
+          playlists: initial.playlists,
+        });
+        setActiveCollectionKey(sanitizedActiveKey);
         if (restoredSession.continuationState.startTrackId || restoredSession.continuationState.label) {
           setContinuationState(restoredSession.continuationState);
         }
@@ -828,8 +899,14 @@ export default function App() {
         }
         queueIdsRef.current = validQueueIds.length > 0 ? validQueueIds : [];
         queueContextLabelRef.current = restoredSession.queueContextLabel;
-        if (restoredSession.activeCollectionKey) {
-          activeCollectionKeyRef.current = restoredSession.activeCollectionKey;
+        activeCollectionKeyRef.current = sanitizedActiveKey;
+        if (sanitizedActiveKey && sanitizedActiveKey.startsWith('playlist:')) {
+          const restoredPl = initial.playlists.find(
+            (p) => p.id === sanitizedActiveKey.slice('playlist:'.length)
+          );
+          activeCollectionTitleRef.current = restoredPl ? normalizeText(restoredPl.name) : '';
+        } else {
+          activeCollectionTitleRef.current = '';
         }
         if (restoredSession.continuationState.startTrackId || restoredSession.continuationState.label) {
           continuationStateRef.current = restoredSession.continuationState;
@@ -1112,30 +1189,35 @@ export default function App() {
     });
 
     Promise.all([
-      youtubeService.fetchTrendingMusic(12, controller.signal),
-      onlineStreamingService.fetchAudiusTrending(24, controller.signal),
-      onlineStreamingService.searchJamendoTracks('', 16, controller.signal),
-      deezerService.fetchCharts(12, controller.signal),
-      catalogSearchService.fetchTopCharts(16, controller.signal),
+      youtubeService.fetchTrendingMusic(16, controller.signal),
+      deezerService.fetchCharts(16, controller.signal),
+      catalogSearchService.fetchTopCharts(20, controller.signal),
     ])
-      .then(([ytRes, audRes, jamRes, dzrRes, chartsRes]) => {
+      .then(async ([ytRes, dzrRes, chartsRes]) => {
         if (controller.signal.aborted) return;
         const incoming = [
           ...ytRes.tracks,
-          ...audRes.tracks,
-          ...jamRes.tracks,
           ...dzrRes.tracks,
           ...chartsRes.tracks,
         ];
+        let usedAudFallback = false;
+        // Only fall back to vetted Audius trending if official charts & YouTube Music came up sparse
+        if (incoming.length < 10) {
+          const audRes = await onlineStreamingService.fetchAudiusTrending(8, controller.signal);
+          if (controller.signal.aborted) return;
+          if (audRes.online && audRes.tracks.length > 0) {
+            incoming.push(...audRes.tracks.filter((t) => (t.plays ?? 0) >= 2000).slice(0, 6));
+            usedAudFallback = true;
+          }
+        }
         if (incoming.length > 0) {
           handleAddOnlineTracks(incoming);
         }
         const anyOnline =
           (ytRes.online && ytRes.tracks.length > 0) ||
-          (audRes.online && audRes.tracks.length > 0) ||
-          (jamRes.online && jamRes.tracks.length > 0) ||
           (dzrRes.online && dzrRes.tracks.length > 0) ||
-          (chartsRes.online && chartsRes.tracks.length > 0);
+          (chartsRes.online && chartsRes.tracks.length > 0) ||
+          usedAudFallback;
         setLiveStatus(anyOnline ? 'online' : 'offline');
         setCacheStats(musicService.getCacheStats());
       })
@@ -1455,13 +1537,17 @@ export default function App() {
     []
   );
 
-  const handleClearRecentCollections = useCallback(() => {
-    setRecentCollections([]);
+  const clearActiveCollection = useCallback(() => {
     activeCollectionKeyRef.current = null;
     activeCollectionTitleRef.current = '';
     setActiveCollectionKey(null);
-    saveRecentCollections([]);
   }, []);
+
+  const handleClearRecentCollections = useCallback(() => {
+    setRecentCollections([]);
+    clearActiveCollection();
+    saveRecentCollections([]);
+  }, [clearActiveCollection]);
 
   const handleRecordRecentMix = useCallback(
     (mix: CuratedMixCard, resolvedCover?: string) => {
@@ -1521,14 +1607,17 @@ export default function App() {
     if (nextRoute.view === 'playlist') {
       const pl = playlistsRef.current.find((p) => p.id === nextRoute.playlistId);
       if (pl) {
-        recordCollection({
-          id: pl.id,
-          kind: 'playlist',
-          title: pl.name,
-          coverUrl: pl.artwork?.imageUrl,
-          artwork: pl.artwork,
-          trackCount: pl.trackIds.length,
-        });
+        recordCollection(
+          {
+            id: pl.id,
+            kind: 'playlist',
+            title: pl.name,
+            coverUrl: pl.artwork?.imageUrl,
+            artwork: pl.artwork,
+            trackCount: pl.trackIds.length,
+          },
+          { setActive: false }
+        );
       }
     }
   }, [recordCollection]);
@@ -1685,6 +1774,17 @@ export default function App() {
             setCurrentTimeSec(0);
             setIsPlaying(true);
             startEngineForTrack(linked, 0);
+            if (
+              !contextTracks ||
+              contextTracks.length === 0 ||
+              shouldClearActiveCollectionForQueuePick({
+                trackId: linked.id,
+                isContinuationTrack: continuationTrackIdsRef.current.has(linked.id),
+                contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+              })
+            ) {
+              clearActiveCollection();
+            }
             setRecentIds((prev) => [linked.id, ...prev.filter((id) => id !== linked.id)].slice(0, 24));
             recordTrackPlay(linked.id);
             showToast(`Matched & playing "${linked.title}"`);
@@ -1778,16 +1878,21 @@ export default function App() {
             trackCount: matchedPl.trackIds.length,
           });
         } else if (normalizedLabel !== activeCollectionTitleRef.current) {
-          activeCollectionKeyRef.current = null;
-          activeCollectionTitleRef.current = '';
-          setActiveCollectionKey(null);
+          clearActiveCollection();
         }
       } else {
-        activeCollectionKeyRef.current = null;
-        activeCollectionTitleRef.current = '';
-        setActiveCollectionKey(null);
+        clearActiveCollection();
       }
     } else {
+      if (
+        shouldClearActiveCollectionForQueuePick({
+          trackId: trackToPlay.id,
+          isContinuationTrack: continuationTrackIdsRef.current.has(trackToPlay.id),
+          contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+        })
+      ) {
+        clearActiveCollection();
+      }
       setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [...prev, trackToPlay]));
       setQueueIds((prev) => {
         const idx = prev.indexOf(trackToPlay.id);
@@ -1831,7 +1936,7 @@ export default function App() {
           // Preview keeps playing cleanly if background resolution fails
         });
     }
-  }, [startEngineForTrack, tracks, showToast, recordTrackPlay, effectiveOffline, recordCollection]);
+  }, [startEngineForTrack, tracks, showToast, recordTrackPlay, effectiveOffline, recordCollection, clearActiveCollection]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -1969,12 +2074,14 @@ export default function App() {
       }
     ): Promise<Track[]> => {
       const mode = options?.mode ?? 'continuation';
-      const sourceList =
-        options?.contextTracks && options.contextTracks.length > 0
-          ? options.contextTracks
-          : seedTrack
-          ? [seedTrack]
-          : [];
+      const isSingleVibe = mode === 'vibe' && Boolean(seedTrack);
+      const sourceList = isSingleVibe && seedTrack
+        ? [seedTrack]
+        : options?.contextTracks && options.contextTracks.length > 0
+        ? options.contextTracks
+        : seedTrack
+        ? [seedTrack]
+        : [];
       const centroid = buildPlaylistTasteCentroid(
         sourceList,
         options?.contextLabel || seedTrack?.title || 'Your vibe',
@@ -1994,14 +2101,21 @@ export default function App() {
           ? [seedTrack]
           : [];
 
+      const seedArtistCredits = seedTrack
+        ? seedTrack.artist
+            .split(/[,&]|feat\.?|ft\.?/i)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
       const relatedSeeds = Array.from(
-        new Set([
-          ...(seedTrack ? [seedTrack.artist.split(/[,&]|feat\.|ft\./i)[0]?.trim() || seedTrack.artist] : []),
-          ...centroid.topArtists.slice(0, 3),
-        ])
+        new Set(
+          isSingleVibe
+            ? seedArtistCredits
+            : [...seedArtistCredits.slice(0, 1), ...centroid.topArtists.slice(0, 3)]
+        )
       )
         .filter(Boolean)
-        .slice(0, mode === 'vibe' ? 2 : 3);
+        .slice(0, isSingleVibe ? 2 : 3);
 
       const [relatedResults, upNextResults] = await Promise.allSettled([
         Promise.allSettled(relatedSeeds.map((artist) => fetchRelatedArtistsPreview(artist))),
@@ -2080,10 +2194,10 @@ export default function App() {
 
       if (needMore && queries.length > 0) {
         const searchLimit = maxCount >= 14 ? 15 : 10;
-        const searchResults = await Promise.allSettled([
-          ...queries.map((q) => youtubeService.searchTracks(q, searchLimit)),
-          onlineStreamingService.searchAudiusTracks(queries[0], maxCount >= 14 ? 12 : 8),
-        ]);
+        const searchResults = await Promise.allSettled(
+          queries.map((q) => youtubeService.searchTracks(q, searchLimit))
+        );
+        let ytAddedCount = 0;
         for (const r of searchResults) {
           if (r.status === 'fulfilled' && r.value.tracks.length > 0) {
             const seenInSearch = new Set<string>();
@@ -2093,7 +2207,23 @@ export default function App() {
                 bumpConsensus(st.id);
               }
               candidatePool.push(st);
+              ytAddedCount += 1;
             }
+          }
+        }
+        // Only fall back to Audius if YouTube Music returned fewer than 6 tracks (never pollute studio vibes)
+        if (ytAddedCount < 6 && candidatePool.length < 10) {
+          const audRes = await onlineStreamingService
+            .searchAudiusTracks(queries[0], 8)
+            .catch(() => ({ tracks: [] as Track[] }));
+          const seenInAud = new Set<string>();
+          for (const st of audRes.tracks) {
+            if ((st.plays ?? 0) < 500) continue;
+            if (!seenInAud.has(st.id)) {
+              seenInAud.add(st.id);
+              bumpConsensus(st.id);
+            }
+            candidatePool.push(st);
           }
         }
       }
@@ -2113,9 +2243,10 @@ export default function App() {
         automixRankMap,
         automixConsensusMap,
         maxCount,
-        lambda: mode === 'vibe' ? 0.78 : 0.7,
+        lambda: mode === 'vibe' ? 0.8 : 0.72,
         artistCooldown: 2,
         maxPerArtist: maxCount >= 14 ? 3 : 2,
+        strictVibe: isSingleVibe,
       });
 
       if (ranked.length > 0) return ranked;
@@ -2131,9 +2262,10 @@ export default function App() {
           relatedArtists,
           skipFeedback: skipFeedbackRef.current,
           maxCount,
-          lambda: 0.72,
+          lambda: isSingleVibe ? 0.8 : 0.72,
           artistCooldown: 2,
           maxPerArtist: maxCount >= 14 ? 3 : 2,
+          strictVibe: isSingleVibe,
         }
       );
     },
@@ -2263,6 +2395,16 @@ export default function App() {
       effectiveOffline
     );
     if (nextTrack) {
+      if (
+        continuationTrackIdsRef.current.has(nextTrack.id) ||
+        shouldClearActiveCollectionForQueuePick({
+          trackId: nextTrack.id,
+          isContinuationTrack: continuationTrackIdsRef.current.has(nextTrack.id),
+          contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+        })
+      ) {
+        clearActiveCollection();
+      }
       setCurrentTrackId(nextTrack.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
@@ -2309,6 +2451,7 @@ export default function App() {
           })[0] ?? pickNextAutoplayTrack(currentTrack, offlinePool, recentIds, queueIds);
 
         if (offlinePick) {
+          clearActiveCollection();
           continuationTrackIdsRef.current.add(offlinePick.id);
           setQueueIds((prev) => (prev.includes(offlinePick.id) ? prev : [...prev, offlinePick.id]));
           setContinuationState((prev) =>
@@ -2351,6 +2494,7 @@ export default function App() {
           .then((picks) => {
             if (picks.length > 0) {
               const first = picks[0];
+              clearActiveCollection();
               handleAddOnlineTracks(picks);
               picks.forEach((p) => continuationTrackIdsRef.current.add(p.id));
               setQueueIds((prev) => [...prev, ...picks.map((t) => t.id).filter((id) => !prev.includes(id))]);
@@ -2395,6 +2539,7 @@ export default function App() {
               setCurrentTimeSec(0);
               return;
             }
+            clearActiveCollection();
             continuationTrackIdsRef.current.add(fallbackPick.id);
             setQueueIds((prev) => (prev.includes(fallbackPick.id) ? prev : [...prev, fallbackPick.id]));
             setContinuationState((prev) =>
@@ -2437,6 +2582,7 @@ export default function App() {
     handleAddOnlineTracks,
     showToast,
     recordTrackPlay,
+    clearActiveCollection,
   ]);
 
   const handlePrev = useCallback(() => {
@@ -2464,6 +2610,15 @@ export default function App() {
       effectiveOffline
     );
     if (prevTrack) {
+      if (
+        shouldClearActiveCollectionForQueuePick({
+          trackId: prevTrack.id,
+          isContinuationTrack: continuationTrackIdsRef.current.has(prevTrack.id),
+          contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+        })
+      ) {
+        clearActiveCollection();
+      }
       setCurrentTrackId(prevTrack.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
@@ -2475,7 +2630,7 @@ export default function App() {
     } else if (effectiveOffline) {
       showToast('No saved offline tracks in this queue.');
     }
-  }, [currentTimeSec, currentTrack, effectiveOffline, queueTracks, currentTrackId, startEngineForTrack, showToast]);
+  }, [currentTimeSec, currentTrack, effectiveOffline, queueTracks, currentTrackId, startEngineForTrack, showToast, clearActiveCollection]);
 
   const handleNextRef = useRef<() => void>(() => {});
   useEffect(() => {
@@ -2613,6 +2768,15 @@ export default function App() {
                 !usesExternalYouTubePlayer(nextTrack, effectiveOffline)
               ) {
                 crossfadeTriggeredIdRef.current = currentTrack.id;
+                if (
+                  shouldClearActiveCollectionForQueuePick({
+                    trackId: nextTrack.id,
+                    isContinuationTrack: continuationTrackIdsRef.current.has(nextTrack.id),
+                    contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+                  })
+                ) {
+                  clearActiveCollection();
+                }
                 setCurrentTrackId(nextTrack.id);
                 setCurrentTimeSec(0);
                 setIsPlaying(true);
@@ -2992,6 +3156,7 @@ export default function App() {
         const trackChanged = currentTrackIdRef.current !== targetTrack.id;
         if (trackChanged) {
           hasUserInteractedPlaybackRef.current = true;
+          clearActiveCollection();
           setCurrentTrackId(targetTrack.id);
           setCurrentTimeSec(expectedPos);
           setIsPlaying(room.isPlaying);
@@ -3643,6 +3808,15 @@ export default function App() {
     const nextId = idx >= 0 ? remainingIds[idx] ?? remainingIds[0] : remainingIds[0];
     const nextTrack = nextId ? trackById.get(nextId) : null;
     if (nextTrack && nextTrack.id !== blocked.id) {
+      if (
+        shouldClearActiveCollectionForQueuePick({
+          trackId: nextTrack.id,
+          isContinuationTrack: continuationTrackIdsRef.current.has(nextTrack.id),
+          contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+        })
+      ) {
+        clearActiveCollection();
+      }
       setCurrentTrackId(nextTrack.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
@@ -3658,7 +3832,7 @@ export default function App() {
       label: 'Undo',
       onClick: () => handleUnblockTrack(blocked.id),
     });
-  }, [currentTrack, queueIds, trackById, settings.autoplay, startEngineForTrack, showToast, handleUnblockTrack]);
+  }, [currentTrack, queueIds, trackById, settings.autoplay, startEngineForTrack, showToast, handleUnblockTrack, clearActiveCollection]);
 
   const handleUnblockArtist = useCallback(
     (artist: string) => {
@@ -3691,6 +3865,15 @@ export default function App() {
     setQueueIds(remainingIds);
     const nextTrack = remainingIds.length > 0 ? trackById.get(remainingIds[0]) : null;
     if (nextTrack && nextTrack.id !== currentTrack.id) {
+      if (
+        shouldClearActiveCollectionForQueuePick({
+          trackId: nextTrack.id,
+          isContinuationTrack: continuationTrackIdsRef.current.has(nextTrack.id),
+          contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+        })
+      ) {
+        clearActiveCollection();
+      }
       setCurrentTrackId(nextTrack.id);
       setCurrentTimeSec(0);
       setIsPlaying(true);
@@ -3706,7 +3889,7 @@ export default function App() {
       label: 'Undo',
       onClick: () => handleUnblockArtist(primary),
     });
-  }, [currentTrack, queueIds, trackById, settings.autoplay, startEngineForTrack, showToast, handleUnblockArtist]);
+  }, [currentTrack, queueIds, trackById, settings.autoplay, startEngineForTrack, showToast, handleUnblockArtist, clearActiveCollection]);
 
   const handleSetStartScreen = useCallback(
     (screen: StartScreen) => {
@@ -3852,7 +4035,11 @@ export default function App() {
           artwork: matchedPl.artwork,
           trackCount: matchedPl.trackIds.length,
         });
+      } else {
+        clearActiveCollection();
       }
+    } else {
+      clearActiveCollection();
     }
 
     const firstId = orderedIds[0];
@@ -3893,6 +4080,12 @@ export default function App() {
       const isSwitchingTrack = Boolean(targetTrack && targetTrack.id !== currentTrackId && targetTrack.playable);
       if (isSwitchingTrack && targetTrack) {
         hasUserInteractedPlaybackRef.current = true;
+        clearActiveCollection();
+        playlistContextTracksRef.current = [targetTrack];
+        playlistContextLabelRef.current = `More like ${targetTrack.title}`;
+        continuationTrackIdsRef.current = new Set();
+        prefetchedContextKeyRef.current = '';
+        setContinuationState({ startTrackId: null, label: null });
         setCurrentTrackId(targetTrack.id);
         setCurrentTimeSec(0);
         setIsPlaying(true);
@@ -3911,6 +4104,7 @@ export default function App() {
           mode: 'vibe',
         });
         if (picks.length > 0) {
+          clearActiveCollection();
           handleAddOnlineTracks(picks);
           const pickIds = picks.map((p) => p.id);
           // Keep the original seed track pure so future refills stay locked to the chosen vibe
@@ -3951,6 +4145,7 @@ export default function App() {
       startEngineForTrack,
       recordTrackPlay,
       showToast,
+      clearActiveCollection,
     ]
   );
 
@@ -4265,7 +4460,7 @@ export default function App() {
         handleTogglePlay();
         return;
       }
-      recordCollection({
+      const entryPayload = {
         id: entry.id,
         kind: entry.kind,
         title: entry.title,
@@ -4277,7 +4472,7 @@ export default function App() {
         shortNumber: entry.shortNumber,
         accentColor: entry.accentColor,
         surfaceColor: entry.surfaceColor,
-      });
+      };
       if (entry.kind === 'playlist') {
         const pl = playlistsRef.current.find((p) => p.id === entry.id);
         if (!pl) return;
@@ -4285,8 +4480,10 @@ export default function App() {
           .map((id) => trackById.get(id))
           .filter((t): t is Track => Boolean(t && t.playable));
         if (plTracks.length > 0) {
+          recordCollection(entryPayload);
           playTrack(plTracks[0], plTracks, pl.name);
         } else {
+          recordCollection(entryPayload, { setActive: false });
           navigate({ view: 'playlist', playlistId: pl.id });
         }
         return;
@@ -4295,8 +4492,10 @@ export default function App() {
         const displayName =
           resolvedMix.kind === 'radio-station' ? `${resolvedMix.title} Radio` : resolvedMix.title;
         if (resolvedMix.tracks.length > 0) {
+          recordCollection(entryPayload);
           playTrack(resolvedMix.tracks[0], resolvedMix.tracks, displayName);
         } else {
+          recordCollection(entryPayload, { setActive: false });
           handleOpenCuratedMix(resolvedMix, resolvedMix.tracks);
         }
       }
@@ -6623,6 +6822,13 @@ export default function App() {
                   onTogglePlaylistAutoSync={handleTogglePlaylistAutoSync}
                   syncingPlaylistId={syncingPlaylistId}
                   onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+                  onPauseMainPlayback={() => {
+                    if (isPlaying) {
+                      setIsPlaying(false);
+                      audioEngine.pause();
+                      youtubePlayerController.pause();
+                    }
+                  }}
                 />
               );
             })()}
@@ -7155,6 +7361,14 @@ export default function App() {
           allTracks={tracks}
           playlists={playlists}
           likedTrackIds={likedTrackIds}
+          isMainPlaying={isPlaying}
+          onPauseMainPlayback={() => {
+            if (isPlaying) {
+              setIsPlaying(false);
+              audioEngine.pause();
+              youtubePlayerController.pause();
+            }
+          }}
           onSubmitCreate={handleCreatePlaylist}
           onClose={() => setCreatePlaylistOpen(false)}
         />

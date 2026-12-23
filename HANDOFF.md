@@ -118,6 +118,22 @@ Last updated: 2026-12-22
       - Clickable `"Change cover"` hover/focus overlay on editable playlist covers, `"Edit cover & details"` in the overflow menu, `"Add songs"` button in the header action bar, and empty-playlist CTAs (`"Add songs"` and `"From other playlists"`).
       - Wired `handleCreatePlaylist`, `handleUpdatePlaylist`, and `handleAddTracksToPlaylist` to persist newly found online tracks into library state, preserve custom covers, and toast exact added/duplicate-skipped counts.
 
+14. **Workspace & Window Auto-Save, Library Header Fix & Queue-Free Song Previews (Dec 22, 2026)**:
+    - **Desktop Window State Persistence** (`src-tauri/src/lib.rs`, zero new Rust crates):
+      - Saves and restores main desktop window `{ width, height, x, y, maximized, fullscreen }` to `app_config_dir()/window-state.json` using `serde_json::Value` + `std::fs`.
+      - Ignores minimized states and preserves the last normal/half-screen size and coordinates when maximized or fullscreen; throttled writes on `Moved`/`Resized` plus forced flush on `CloseRequested`/`Destroyed`.
+    - **Workspace Layout Auto-Save** (`src/utils/workspaceState.ts`, `src/App.tsx`):
+      - Persists `rightPanelOpen`, `rightPanelTab` (`now_playing` / `lyrics` / `queue`), and last safe route (`home`, `explore`, `library`, valid `playlist`, `labs`, `settings`) under `vesper_workspace_state_v1` (while `vesper_sidebar_state_v1` continues persisting sidebar state).
+      - Automatically validates restored playlist routes against loaded playlists and preserves the user's `rightPanelOpen` preference across narrow window resizes (restoring on return to `>= 1280px`).
+    - **Clipped `+ Add Music` Menu Fix & Header Polish** (`src/components/LibraryView.tsx`):
+      - Moved `overflow-hidden` inside a dedicated decorative backdrop layer and elevated header/menu stacking (`z-20` / `z-50`) so the `+ Add Music` dropdown is never clipped on Offline, Liked Songs, Recent, or Unmatched views.
+      - Upgraded header cover badges to show cleanly on mobile as well, and added icon chips + short helper subtitles with `>= 44px` mobile tap heights in the dropdown menu.
+    - **Enhanced Suggestions UI & Queue-Free Preview Player** (`src/utils/formatters.ts`, `src/utils/playlistBuilder.ts`, `src/index.css`, `src/components/PlaylistBuilderModal.tsx`, `src/components/PlaylistView.tsx`, `src/App.tsx`):
+      - Extended `formatDisplayTitle` to strip trailing `- Official Lyric Video` and bare `VISUALIZER` upload noise while keeping meaningful tags like `(Remix)` / `(feat. ...)` and single-word titles intact.
+      - Added `.vesper-thin-scroll` arrow-free dark scrollbar utility for modal song pickers.
+      - Added `getSmartTrackSuggestionItems` returning per-track match reasons (`Same artist`, `Same genre`, `Similar tempo`, `Liked`, `Popular`) plus a `Refresh` control.
+      - Added an isolated **queue-free preview player** across `Playlists`, `Search`, `Library`, and `Suggested` tabs: pauses active main playback via `onPauseMainPlayback` if playing without ever touching `queueIds` or `currentTrackId`, plays direct streams via an isolated `<audio>` element, resolves YouTube-only tracks to matching 30s official Deezer/iTunes previews with an inline YouTube `<iframe>` fallback (`referrerPolicy="strict-origin-when-cross-origin"`), and shows a compact `"Preview · Queue safe"` dock with seek/add/stop controls that cleans up on close.
+
 ## Manual Steps Required
 
 1. **Rebuild Windows Installer (Required for Native Rust & `tauri.conf.json` Changes)**:
@@ -145,5 +161,41 @@ Last updated: 2026-12-22
 - Lockfile check: `bun install --frozen-lockfile --dry-run` (`bun.lock` synced via `bun install` for Cloudflare; `.github/workflows/release-windows.yml` uses `bun install`)
 - Note: `cargo`/`rustc` is not installed in this container, so Rust compilation of `src-tauri/src/desktop_auth.rs`, `src-tauri/src/desktop_youtube.rs`, and the transparent miniplayer changes in `src-tauri/src/lib.rs` runs in the Windows GitHub Actions workflow (`.github/workflows/release-windows.yml`).
 
+## 15. Discovery, Vibe Anti-Drift & Cross-Mix Deduplication (2026-12-22)
 
+- **Hard 9-minute song ceiling (`MAX_CURATED_TRACK_SEC = 540`)**: Added `isOverlongForVibe()` in `src/utils/officialArtwork.ts` and expanded `JUNK_TITLE_RE` to block 12m+ uploads, DJ sets, live sets, full albums, megamixes, continuous mixes, and radio shows across Home shelves, Daily Mixes, Stations, Top Mixes, `More like`, and vibe/continuation queues.
+- **Stronger duplicate & mashup key normalization (`getCoreTrackKey`)**: Strips extended/club/dub/mashup/bootleg/tiktok/unclosed-parenthetical suffixes and `- Topic` / `VEVO` / `Official` artist labels so duplicate uploads like `Titanium x Please Me (` vs `Titanium x Please Me (Official Audio)` deduplicate cleanly.
+- **Smarter "More like this vibe" (`src/utils/vibeQueue.ts`, `src/App.tsx`)**: Single-track `mode: 'vibe'` now anchors centroid and related-artist lookups strictly to the seed song (not unrelated playlist tracks), enables `strictVibe` to drop zero-affinity random songs whenever matching candidates exist, adds era-distance penalties (`>= 25 years`) and mashup penalties, and rebalances musical similarity above raw `source === 'youtube'` / `plays` bonuses.
+- **Cross-playlist exposure budget (`src/utils/discoveryEngine.ts`)**: Added `prioritizeByExposure()` + `MAX_TRACK_MIX_APPEARANCES = 3` (max 2 within Daily Mixes, max 2 within Top Mixes, max 3 globally when fresh songs exist) so songs overlap naturally across 1–3 mixes instead of repeating across every playlist.
+- **Clean shelf labels, era-matched station peers & distinct covers**: Filtered platform strings (`YouTube Music`, `Spotify`, `Deezer`, `Audius`, etc.) via `getCleanGenre()` and mood-channel names (`Deep House Chill`, `Release`, `Topic`, etc.) via `MOOD_CHANNEL_ARTIST_RE`; added era compatibility to `getPeersForArtist()` fallback; deduplicated `More like` shelf track cards & mix covers in both `discoveryEngine.ts` and `HomeView.tsx`; kept unique `mix.coverUrl` on Daily Mixes/Top Mixes in `DiscoveryShelves.tsx`; and bumped `MIX_CACHE_STORAGE_KEY` to `vesper_curated_mix_cache_v4` in `mixExpanderService.ts` while filtering overlong/junk cached entries on read.
+
+## 16. AI-Slop Blocking, Source Trust Calibration & Desktop Vibe/Taste Engine (2026-12-22)
+
+- **New pure quality gate (`src/utils/trackQuality.ts`)**: Added `isLikelyAiOrSlopTrack()`, `isSlopArtistName()`, `isLowTrustAlgorithmicTrack()`, `isCleanMusicTrack()`, `getTrackQualityScore()`, and `filterOutSlopAndJunk()`. Blocks explicit AI generators (Suno, Udio, Boomy, Riffusion, Mubert, AIVA, AI-generated/cover/voice/persona tags), SEO pipe/emoji spam (`Song 🎄 | Beautiful Carol | Channel`), promo tags (`FREE AUDIUS EXCLUSIVE`, `royalty free`, `no copyright`), ambient noise/sleep farms (`432hz`, `binaural`, `rain sounds`, `music for sleeping`), truncated meme mashups (`Titanium x Please Me (`), and generic distributor/mood-farm artist channels (`Release`, `Deep House Chill`, `TRUE CHAD`, `Gaelic Whispers`, `- Topic`). Uses strict word boundaries/compound phrases so legitimate songs (e.g. "Purple Rain", "Midnight") are unaffected.
+- **Desktop YouTube Music & Innertube fixes (`src/utils/innertube.ts`, `src/services/youtubeService.ts`, `src/services/mixExpanderService.ts`)**:
+  - Removed fake `genre: 'YouTube Music'` and `album: 'YouTube Music'` placeholders in `innertube.ts` so platform names never leak into `More like` mix titles (`Youtube Music Finds`), enforced `40s..540s` duration bounds on Music search, Web search, and `music_next` responses, and filtered slop at parse time.
+  - Upgraded desktop `youtubeService.fetchTrendingMusic()` to resolve real current chart tracks via keyless iTunes RSS before matching them to desktop YouTube Music studio tracks (falling back to `billboard hot 100 official audio`).
+  - Upgraded desktop `youtubeService.fetchSimilarTracks()` to resolve a seed video ID when missing and run listener-overlap `music_next` instead of searching noisy `"... mix"` strings.
+  - Added desktop YouTube Music `music_next` related-artist fallback inside `mixExpanderService.fetchRelatedArtistsPreview()` so Windows desktop (without a backend `/api/deezer/*` proxy) gets real related artists & tracks for Stations, Daily Mixes, and Vibe queues.
+  - Bumped `MIX_CACHE_STORAGE_KEY` to `vesper_curated_mix_cache_v5`, `STATION_RELATED_CACHE_KEY` to `vesper_station_related_v2`, and `onlineStreamingService` cache to `vesper_online_cache_v2` so previously polluted caches clear automatically.
+- **Stopped unvetted Audius/Jamendo pollution (`src/App.tsx`, `src/services/onlineStreamingService.ts`)**:
+  - Reordered `fetchTrendingWithFallback()` so verified global charts (Deezer / iTunes) always rank ahead of unvetted Audius/Jamendo trending when YouTube API is unavailable.
+  - Filtered Audius trending/search results with `isCleanMusicTrack()` and engagement thresholds (`>= 1000` plays for trending, `>= 250` for search fallback).
+  - Removed unconditional startup loading of 24 Audius + 16 Jamendo tracks and removed unconditional Audius injection from `fetchSimilarForAutoplay()` (now Audius is only used as a vetted last-resort fallback if official sources/YouTube Music return too few clean tracks).
+- **Taste-poisoning prevention & smarter vibe ranking (`src/utils/taste.ts`, `src/utils/vibeQueue.ts`, `src/utils/discoveryEngine.ts`, `src/utils/playlistBuilder.ts`)**:
+  - `buildTasteProfile()` ignores AI/slop/junk tracks in `boostTrack()` and slop names in `followedArtists`, adds clean preview fallback seeds when no full tracks exist yet, and replaces noisy `"mix"` discovery queries with `"top songs"` across `taste.ts`, `vibeQueue.ts`, and `discoveryEngine.ts`.
+  - Replaced flat `audius === youtube === local` source bonuses with calibrated `getTrackQualityScore()` in both `scoreTrackForTaste()` and `evaluateCandidateForCentroid()` (preserving the exact consensus cap `Math.min(28, (consensusCount - 1) * 14)`).
+  - Filtered AI slop, junk, and unvetted low-trust uploads out of `rerankWithMMRAndDiversity()`, `buildCuratedHomeShelves()`, `mergeAndDiversifyMixTracks()`, `More like` track cards, and Playlist Builder **Suggested** songs.
+
+## 17. Spotify-Like Active Playlist / Random Playback Context Fix (2026-12-22)
+- **Root causes fixed**:
+  - Opening/viewing a playlist via `navigate({ view: 'playlist' })` in `src/App.tsx` previously called `recordCollection(...)` without `{ setActive: false }`, so browsing a playlist (e.g. `Deaduo`) while playing another song (e.g. `After Dark x Sweater Weather`) falsely marked that playlist as actively playing (`|||` + pink Pause) in Home **Recent**.
+  - Starting `"More like <track>"` vibe/random radio (`handleMoreLikeThis`), advancing into autoplay/continuation tracks (`handleNext` queue continuation + offline/online/local autoplay fallbacks), playing a standalone/continuation track from the Queue or Detached Mini Player (`playTrack` `else` branch), switching tracks via a remote Party room, and calling `handleSmartShufflePlay` without a matching playlist never cleared `activeCollectionKey`.
+  - Clicking Play on an empty or offline playlist/mix in Home **Recent** (`handlePlayRecentCollection` in `src/App.tsx` and `handlePlayMix` in `src/components/HomeView.tsx`) set `activeCollectionKey` before verifying playable tracks existed.
+  - Existing sessions saved in `localStorage` could restore a stale `activeCollectionKey` even when the restored track or context label didn't belong to that playlist.
+- **Changes**:
+  - Added pure helpers in `src/utils/recentPlaylists.ts`: `isAutoplayOrVibeLabel()`, `shouldClearActiveCollectionForQueuePick()`, and `sanitizeRestoredActiveCollectionKey()`.
+  - Added `clearActiveCollection()` in `src/App.tsx` and wired it across `playTrack`, `handleNext`, `handleMoreLikeThis`, `handleSmartShufflePlay`, remote Party track sync, and `handleClearRecentCollections`.
+  - Changed `navigate({ view: 'playlist' })` to use `{ setActive: false }`, moved `recordCollection` / `onRecordRecentMix` inside playable-track guards in `handlePlayRecentCollection` and `HomeView.tsx`, and sanitized `restoredSession.activeCollectionKey` on hydration.
+  - Added unit tests in `src/utils/logic.test.ts` covering vibe/autoplay label detection, queue-pick clearing rules, and stale session restore sanitization.
 

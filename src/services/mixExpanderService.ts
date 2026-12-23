@@ -9,9 +9,21 @@ import {
   TARGET_MIX_TRACK_COUNT,
   type CuratedMixCard,
 } from '../utils/discoveryEngine';
+import {
+  isJunkHomeTrack,
+  isOverlongForVibe,
+  MAX_CURATED_TRACK_SEC,
+} from '../utils/officialArtwork';
+import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
+import { extractRelatedArtistNames } from '../utils/taste';
+import { isCleanMusicTrack } from '../utils/trackQuality';
+import {
+  fetchDesktopYouTubeSimilarTracks,
+  searchDesktopYouTubeTracks,
+} from './desktopYoutubeService';
 
-const MIX_CACHE_STORAGE_KEY = 'vesper_curated_mix_cache_v3';
-const STATION_RELATED_CACHE_KEY = 'vesper_station_related_v1';
+const MIX_CACHE_STORAGE_KEY = 'vesper_curated_mix_cache_v5';
+const STATION_RELATED_CACHE_KEY = 'vesper_station_related_v2';
 const STATION_RELATED_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
 const MAX_CACHED_MIXES = 40;
 const MAX_STATION_RELATED = 60;
@@ -144,22 +156,51 @@ export async function fetchRelatedArtistsPreview(
     }
 
     const relatedTracks = res.tracks
-      .filter((t) => t && t.playable && !matchesArtistName(t.artist, clean) && t.source !== 'jamendo')
-      .slice(0, 6)
+      .filter(
+        (t) =>
+          t &&
+          !matchesArtistName(t.artist, clean) &&
+          isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC, strictSourceTrust: true, minAudiusPlays: 500 })
+      )
+      .slice(0, 10)
       .map((t) => ({ ...t, blobUrl: undefined }));
 
-    if (relatedArtists.length > 0 && !signal?.aborted) {
+    // On Tauri desktop (no backend /api/deezer proxy), build genuine listener-overlap peers via YouTube Music `music_next`
+    let finalRelatedArtists = relatedArtists;
+    let finalRelatedTracks = relatedTracks;
+    if (finalRelatedArtists.length === 0 && isTauriDesktopRuntime() && !signal?.aborted) {
+      try {
+        const seedSongs = await searchDesktopYouTubeTracks(`${clean} official audio`, 2, signal);
+        const seedVid = seedSongs.find((t) => t.youtubeVideoId)?.youtubeVideoId;
+        if (seedVid && !signal?.aborted) {
+          const nextTracks = await fetchDesktopYouTubeSimilarTracks(seedVid, 16, signal);
+          const cleanNext = nextTracks.filter(
+            (t) =>
+              !matchesArtistName(t.artist, clean) &&
+              isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC })
+          );
+          if (cleanNext.length > 0) {
+            finalRelatedArtists = extractRelatedArtistNames(clean, cleanNext, 5);
+            finalRelatedTracks = cleanNext.slice(0, 10).map((t) => ({ ...t, blobUrl: undefined }));
+          }
+        }
+      } catch {
+        // Ignore optional desktop fallback error
+      }
+    }
+
+    if ((finalRelatedArtists.length > 0 || finalRelatedTracks.length > 0) && !signal?.aborted) {
       const cache = loadStationRelatedCache();
       cache[key] = {
         updatedAt: Date.now(),
-        relatedArtists,
+        relatedArtists: finalRelatedArtists,
         portraitUpdates,
-        relatedTracks,
+        relatedTracks: finalRelatedTracks,
       };
       saveStationRelatedCache(cache);
     }
 
-    return { relatedArtists, portraitUpdates, relatedTracks };
+    return { relatedArtists: finalRelatedArtists, portraitUpdates, relatedTracks: finalRelatedTracks };
   } catch {
     return { relatedArtists: [], portraitUpdates: {}, relatedTracks: [] };
   }
@@ -171,7 +212,15 @@ export function getCachedMixEntry(mixId: string, refreshKey: string): CachedMixE
   if (!entry || entry.refreshKey !== refreshKey || !Array.isArray(entry.tracks) || entry.tracks.length === 0) {
     return null;
   }
-  return entry;
+  const cleanTracks = entry.tracks.filter(
+    (t) =>
+      t &&
+      !isOverlongForVibe(t, MAX_CURATED_TRACK_SEC) &&
+      !isJunkHomeTrack(t) &&
+      isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC, strictSourceTrust: true, minAudiusPlays: 500 })
+  );
+  if (cleanTracks.length === 0) return null;
+  return { ...entry, tracks: cleanTracks };
 }
 
 export interface ExpandMixOptions {
@@ -212,7 +261,9 @@ function filterRelevantCatalogTracks(
     ...Array.from(relatedSet).filter(Boolean),
   ]);
   const relevant = catalogPool.filter((t) => {
-    if (!t || !t.playable || t.source === 'radio' || t.isLive) return false;
+    if (!isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC, strictSourceTrust: true, minAudiusPlays: 500 })) {
+      return false;
+    }
     if (targetArtists.size > 0 && matchesArtistSet(t, targetArtists)) return true;
     return false;
   });
@@ -333,7 +384,10 @@ export async function expandMixToTarget(
     if (ytQuery.tracks.length < 6) {
       const fallback = await onlineStreamingService.searchWithFallback(query, 18).catch(() => ({ tracks: [] as Track[] }));
       if (signal?.aborted) break;
-      pushIncoming(fallback.tracks);
+      const vettedFallback = fallback.tracks.filter((t) =>
+        isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC, strictSourceTrust: true, minAudiusPlays: 500 })
+      );
+      pushIncoming(vettedFallback);
     }
   }
 

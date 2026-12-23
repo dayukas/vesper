@@ -402,10 +402,17 @@ export function MadeForShelf({
           });
           const loading = loadingMixId === mix.id;
           const leadArtistImg = mix.seedArtists[0] ? getArtistImage(mix.seedArtists[0]) : null;
-          const coverSrc = leadArtistImg ?? mix.coverUrl ?? undefined;
+          const coverSrc =
+            mix.kind === 'release-radar'
+              ? leadArtistImg ?? mix.coverUrl ?? undefined
+              : mix.coverUrl ?? leadArtistImg ?? undefined;
           const fallbackCoverSrc =
-            leadArtistImg && mix.coverUrl && mix.coverUrl !== leadArtistImg
-              ? mix.coverUrl
+            mix.kind === 'release-radar'
+              ? leadArtistImg && mix.coverUrl && mix.coverUrl !== leadArtistImg
+                ? mix.coverUrl
+                : undefined
+              : mix.coverUrl && leadArtistImg && leadArtistImg !== mix.coverUrl
+              ? leadArtistImg
               : undefined;
           const resolvedMix =
             coverSrc && coverSrc !== mix.coverUrl ? { ...mix, coverUrl: coverSrc } : mix;
@@ -780,7 +787,7 @@ export function TopMixesShelf({
           });
           const loading = loadingMixId === mix.id;
           const seedArtistImg = mix.seedArtists[0] ? getArtistImage(mix.seedArtists[0]) : null;
-          const coverSrc = seedArtistImg ?? mix.coverUrl ?? undefined;
+          const coverSrc = mix.coverUrl ?? seedArtistImg ?? undefined;
           const resolvedMix =
             coverSrc && coverSrc !== mix.coverUrl ? { ...mix, coverUrl: coverSrc } : mix;
 

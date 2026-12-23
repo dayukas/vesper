@@ -380,51 +380,49 @@ export const LibraryView = memo(function LibraryView({
   return (
     <div className="vesper-view-enter mx-auto max-w-[1220px] space-y-6 px-4 pb-12 sm:px-5 sm:pb-14 xl:px-6">
       {/* Edge-to-Edge Atmospheric Stage Header */}
-      <header className="relative -mx-4 overflow-hidden px-4 pt-6 pb-6 sm:-mx-5 sm:px-5 sm:pt-7 xl:-mx-6 xl:px-6">
-        {headerBackdropUrl && (
-          <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-[0.16]" aria-hidden="true">
-            <ResilientCoverImg
-              src={headerBackdropUrl}
-              alt=""
-              decorative
-              priority
-              targetPx={160}
-              className="h-full w-full scale-110 object-cover object-center blur-2xl transform-gpu"
-            />
-          </div>
-        )}
-        <div
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background: `radial-gradient(ellipse 68% 95% at 15% 15%, rgba(${ambientRgb}, 0.16) 0%, transparent 65%), linear-gradient(180deg, rgba(16,10,16,0.35) 0%, rgba(7,7,9,0.72) 68%, #070709 100%)`,
-          }}
-          aria-hidden="true"
-        />
-        <div
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-white/[0.08] to-transparent"
-          aria-hidden="true"
-        />
+      <header className="relative z-20 -mx-4 px-4 pt-6 pb-6 sm:-mx-5 sm:px-5 sm:pt-7 xl:-mx-6 xl:px-6">
+        <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+          {headerBackdropUrl && (
+            <div className="absolute inset-0 opacity-[0.18]">
+              <ResilientCoverImg
+                src={headerBackdropUrl}
+                alt=""
+                decorative
+                priority
+                targetPx={160}
+                className="h-full w-full scale-110 object-cover object-center blur-2xl transform-gpu"
+              />
+            </div>
+          )}
+          <div
+            className="absolute inset-0"
+            style={{
+              background: `radial-gradient(ellipse 68% 95% at 15% 15%, rgba(${ambientRgb}, 0.2) 0%, transparent 65%), linear-gradient(180deg, rgba(16,10,16,0.32) 0%, rgba(7,7,9,0.72) 68%, #070709 100%)`,
+            }}
+          />
+          <div className="absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-white/[0.08] to-transparent" />
+        </div>
 
         <div className="relative z-10 flex flex-wrap items-end justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-4">
+          <div className="flex min-w-0 items-center gap-3.5 sm:gap-4">
             {!isSecondaryFilter && activeTab === 'liked' ? (
               <span
-                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#D01840] via-[#8E2468] to-[#4636B8] ring-1 ring-white/[0.08] shadow-lg sm:flex"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#D01840] via-[#8E2468] to-[#4636B8] ring-1 ring-white/[0.14] shadow-[0_14px_30px_-10px_rgba(208,24,64,0.55)] sm:h-15 sm:w-15"
                 aria-hidden="true"
               >
-                <Heart className="h-7 w-7 fill-[#FCFCFC] text-[#FCFCFC]" />
+                <Heart className="h-6 w-6 fill-[#FCFCFC] text-[#FCFCFC] sm:h-7 sm:w-7" />
               </span>
             ) : !isSecondaryFilter && activeTab === 'offline' ? (
               <span
-                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#0f5b66] via-[#0b3e4f] to-[#082230] ring-1 ring-white/[0.08] shadow-lg sm:flex"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#12707c] via-[#0c485c] to-[#082534] ring-1 ring-[#5eead4]/25 shadow-[0_14px_30px_-10px_rgba(20,184,166,0.45)] sm:h-15 sm:w-15"
                 aria-hidden="true"
               >
-                <Download className="h-7 w-7 text-[#5eead4]" />
+                <Download className="h-6 w-6 text-[#5eead4] sm:h-7 sm:w-7" />
               </span>
             ) : null}
             <div className="min-w-0">
               <p
-                className={`mb-1 text-[11.5px] font-semibold tracking-[0.14em] uppercase ${
+                className={`mb-1 text-[11px] font-semibold tracking-[0.14em] uppercase ${
                   !isSecondaryFilter && activeTab === 'offline'
                     ? 'text-[#5eead4]'
                     : 'text-[#F06078]'
@@ -432,16 +430,14 @@ export const LibraryView = memo(function LibraryView({
               >
                 {pageEyebrow}
               </p>
-              <h1 className="font-display text-[clamp(1.7rem,2.7vw,2.25rem)] leading-[1.06] font-bold tracking-[-0.03em] text-[#FCFCFC]">
+              <h1 className="font-display text-[clamp(1.65rem,2.7vw,2.25rem)] leading-[1.06] font-bold tracking-[-0.03em] text-[#FCFCFC]">
                 {pageTitle}
               </h1>
-              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13.5px] text-[#9696a4] tabular-nums">
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#9696a4] tabular-nums sm:text-[13.5px]">
               {activeTab === 'unmatched' && !isSecondaryFilter ? (
-                <>
-                  <span className="whitespace-nowrap">
-                    {filteredTracks.length} {filteredTracks.length === 1 ? 'track' : 'tracks'} waiting for a playable match
-                  </span>
-                </>
+                <span className="whitespace-nowrap">
+                  {filteredTracks.length} {filteredTracks.length === 1 ? 'track' : 'tracks'} waiting for a playable match
+                </span>
               ) : (
                 <>
                   <span className="whitespace-nowrap">
@@ -475,12 +471,16 @@ export const LibraryView = memo(function LibraryView({
                 onClick={() => setImportMenuOpen((o) => !o)}
                 aria-haspopup="menu"
                 aria-expanded={importMenuOpen}
-                className="inline-flex h-9.5 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#E0E0E8] backdrop-blur-md transition-colors hover:bg-white/[0.13] hover:text-[#FCFCFC] whitespace-nowrap"
+                className={`inline-flex h-9.5 shrink-0 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium backdrop-blur-md transition-colors whitespace-nowrap ${
+                  importMenuOpen
+                    ? 'bg-white/[0.16] text-[#FCFCFC] ring-1 ring-white/[0.18]'
+                    : 'bg-white/[0.08] text-[#E4E4EC] hover:bg-white/[0.14] hover:text-[#FCFCFC]'
+                }`}
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Add Music</span>
                 <ChevronDown
-                  className={`h-3.5 w-3.5 text-[#8a8a98] transition-transform ${importMenuOpen ? 'rotate-180' : ''}`}
+                  className={`h-3.5 w-3.5 text-[#9a9aa8] transition-transform duration-150 ${importMenuOpen ? 'rotate-180' : ''}`}
                   aria-hidden="true"
                 />
               </button>
@@ -489,7 +489,7 @@ export const LibraryView = memo(function LibraryView({
                 <div
                   role="menu"
                   aria-label="Add or import music"
-                  className="absolute top-11 left-0 z-30 w-[212px] max-w-[calc(100vw-32px)] rounded-xl border border-white/[0.08] bg-[#121218] p-1.5 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85)] sm:left-auto sm:right-0"
+                  className="absolute top-[calc(100%+8px)] left-0 z-50 w-[248px] max-w-[calc(100vw-32px)] rounded-2xl border border-white/[0.1] bg-[#121218]/98 p-1.5 shadow-[0_24px_56px_-12px_rgba(0,0,0,0.92)] backdrop-blur-xl sm:left-auto sm:right-0"
                 >
                   <button
                     type="button"
@@ -498,10 +498,15 @@ export const LibraryView = memo(function LibraryView({
                       setImportMenuOpen(false);
                       onOpenAddLocal();
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#E0E0E8] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                    className="flex w-full min-h-[44px] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.08] sm:min-h-0"
                   >
-                    <FolderPlus className="h-4 w-4 text-[#9a9aa8]" aria-hidden="true" />
-                    <span>Add Local Files</span>
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.07] text-[#C8C8D4]" aria-hidden="true">
+                      <FolderPlus className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[12.5px] font-semibold text-[#FCFCFC]">Add Local Files</span>
+                      <span className="block text-[11px] text-[#848494]">MP3, FLAC, WAV, or M4A</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -510,10 +515,15 @@ export const LibraryView = memo(function LibraryView({
                       setImportMenuOpen(false);
                       onOpenPasteSpotifyLink();
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#E0E0E8] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                    className="flex w-full min-h-[44px] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.08] sm:min-h-0"
                   >
-                    <Link2 className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
-                    <span>Paste Spotify Link</span>
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#D01840]/18 text-[#F06078]" aria-hidden="true">
+                      <Link2 className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[12.5px] font-semibold text-[#FCFCFC]">Paste Spotify Link</span>
+                      <span className="block text-[11px] text-[#848494]">Import playlist or tracks</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -522,10 +532,15 @@ export const LibraryView = memo(function LibraryView({
                       setImportMenuOpen(false);
                       onOpenImportCsv();
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#E0E0E8] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                    className="flex w-full min-h-[44px] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.08] sm:min-h-0"
                   >
-                    <FileUp className="h-4 w-4 text-[#9a9aa8]" aria-hidden="true" />
-                    <span>Import Exportify CSV</span>
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.07] text-[#C8C8D4]" aria-hidden="true">
+                      <FileUp className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[12.5px] font-semibold text-[#FCFCFC]">Import Exportify CSV</span>
+                      <span className="block text-[11px] text-[#848494]">Match tracks from CSV</span>
+                    </span>
                   </button>
                 </div>
               )}

@@ -162,8 +162,16 @@ export function formatDisplayTitle(rawTitle: string, artist?: string): string {
       /\s*[\(\[]\s*(?:official\s*(?:music\s*|lyric(?:s)?\s*|hd\s*|4k\s*|audio\s*)?(?:video|audio|visualizer|mv|m\/v|version)|lyric(?:s)?\s*(?:video)?|audio\s*(?:only)?|full\s*(?:audio|song|track|album)|music\s*video|visualizer|hd|4k|hq|8k|explicit|clean\s*audio|prod\.?\s*(?:by\s+)?[^\)\]]+|out\s*now|free\s*download)\s*[\)\]]/gi,
       ''
     )
-    // Strip bare trailing "- Official Video" / "- Lyrics"
-    .replace(/\s+[-—–]\s+(?:official\s*(?:music\s*)?(?:video|audio)|lyric(?:s)?\s*video|visualizer|audio|mv)\s*$/i, '')
+    // Strip bare trailing "- Official Video" / "- Official Lyric Video" / "- Lyrics" / "- Visualizer"
+    .replace(
+      /\s+[-—–]\s+(?:official\s*(?:music\s*|lyric(?:s)?\s*|audio\s*)?(?:video|audio|visualizer|mv|m\/v)|lyric(?:s)?\s*video|visualizer|audio|mv)\s*$/i,
+      ''
+    )
+    // Strip bare trailing upload noise with no separator (e.g. "SONG VISUALIZER" or "Song Official Lyric Video")
+    .replace(
+      /\s+(?:official\s+(?:music\s*|lyric(?:s)?\s*|audio\s*)?(?:video|audio|visualizer|mv|m\/v)|lyric(?:s)?\s*video|visualizer)\s*$/i,
+      ''
+    )
     .replace(/\s{2,}/g, ' ')
     .trim();
 
