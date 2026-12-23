@@ -80,10 +80,11 @@ function buildTrackItem(params: {
   artist: string;
   album: string;
   durationSec: number;
+  year?: number;
   imageUrl?: string;
   formatLabel: string;
 }): Track {
-  const { videoId, title, artist, album, durationSec, imageUrl, formatLabel } = params;
+  const { videoId, title, artist, album, durationSec, year, imageUrl, formatLabel } = params;
   const resolvedImage =
     imageUrl || `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
 
@@ -93,6 +94,7 @@ function buildTrackItem(params: {
     artist: artist.trim() || 'Unknown Artist',
     album: sanitizeAlbumName(album),
     durationSec: durationSec > 0 ? Math.round(durationSec) : 180,
+    ...(typeof year === 'number' && year >= 1950 && year <= 2035 ? { year } : {}),
     source: 'youtube',
     playable: true,
     youtubeVideoId: videoId,
@@ -140,6 +142,7 @@ export function buildInnertubeWebSearchBody(query: string): string {
 }
 
 export function buildInnertubeNextBody(videoId: string): string {
+  const cleanId = videoId.trim();
   return JSON.stringify({
     context: {
       client: {
@@ -149,9 +152,14 @@ export function buildInnertubeNextBody(videoId: string): string {
         gl: 'US',
       },
     },
-    videoId: videoId.trim(),
+    videoId: cleanId,
+    // RDAMVM<videoId> triggers YouTube Music's real listener-overlap Radio / Automix queue (~50 tracks)
+    // instead of returning only the seed video itself.
+    ...(isValidVideoId(cleanId) ? { playlistId: `RDAMVM${cleanId}` } : {}),
     enablePersistentPlaylistPanel: true,
     isAudioOnly: true,
+    racyCheckOk: true,
+    contentCheckOk: true,
   });
 }
 
@@ -231,8 +239,9 @@ function parseMusicMetadataParts(parts: string[]): {
   artist: string;
   album: string;
   durationSec: number;
+  year?: number;
 } {
-  // Typical runs: ["Tame Impala", " • ", "Currents", " • ", "7:48"] or ["Song", " • ", "Artist", " • ", "Album", " • ", "3:42"]
+  // Typical runs: ["Tame Impala", " • ", "Currents", " • ", "7:48"] or ["ElGrandeToto", " • ", "Caméléon", " • ", "2021"]
   const cleaned = parts
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && !/^[\s,.;:!?•·|/&+\-–—_]+$/.test(s));
@@ -243,11 +252,14 @@ function parseMusicMetadataParts(parts: string[]): {
       : cleaned;
 
   let durationSec = 0;
+  let year: number | undefined;
   const nonDuration: string[] = [];
   for (const seg of leadingTypeSkipped) {
     const parsed = parseMmSsDuration(seg);
     if (parsed > 0 && durationSec === 0) {
       durationSec = parsed;
+    } else if (/^(?:19|20)\d{2}$/.test(seg) && year === undefined && nonDuration.length >= 1) {
+      year = Number(seg);
     } else if (!/^\d+(?:\.\d+)?[KMB]?\s*(?:plays|views)$/i.test(seg)) {
       nonDuration.push(seg);
     }
@@ -255,7 +267,7 @@ function parseMusicMetadataParts(parts: string[]): {
 
   const artist = nonDuration[0] || '';
   const album = nonDuration[1] || '';
-  return { artist, album, durationSec };
+  return { artist, album, durationSec, year };
 }
 
 /**
@@ -311,6 +323,7 @@ export function parseInnertubeMusicSearchTracks(raw: unknown, limit = 12): Track
             artist: meta.artist,
             album: meta.album,
             durationSec: meta.durationSec,
+            year: meta.year,
             imageUrl: getBestThumbUrl(card.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails),
             formatLabel: 'YouTube Music · Studio',
           });
@@ -370,6 +383,7 @@ export function parseInnertubeMusicSearchTracks(raw: unknown, limit = 12): Track
         artist: meta.artist,
         album: meta.album,
         durationSec,
+        year: meta.year,
         imageUrl: getBestThumbUrl(thumbs),
         formatLabel: 'YouTube Music · Studio',
       });
@@ -542,6 +556,7 @@ export function parseInnertubeNextTracks(
       artist: meta.artist,
       album: meta.album,
       durationSec,
+      year: meta.year,
       imageUrl: getBestThumbUrl(pv.thumbnail?.thumbnails),
       formatLabel: 'YouTube Music · Radio',
     });

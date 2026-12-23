@@ -1,17 +1,18 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  FileUp,
   Home,
+  Link2,
   Loader2,
   LogIn,
   LogOut,
   Menu,
   PanelRightOpen,
-  Pencil,
   Search,
   Settings,
+  User,
   Users,
   WifiOff,
   X,
@@ -46,6 +47,8 @@ interface TopBarProps {
   onSignOut?: () => void;
   onEditProfile?: () => void;
   onOpenAccount?: () => void;
+  onOpenImportLink?: () => void;
+  onOpenImportCsv?: () => void;
   onShowNowPlaying?: () => void;
 }
 
@@ -74,24 +77,28 @@ export const TopBar = memo(function TopBar({
   onSignOut,
   onEditProfile,
   onOpenAccount,
+  onOpenImportLink,
+  onOpenImportCsv,
   onShowNowPlaying,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         inputRef.current?.focus();
-      } else if (e.key === 'Escape') {
+      } else if (e.key === 'Escape' && accountMenuOpen) {
         setAccountMenuOpen(false);
+        menuTriggerRef.current?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [accountMenuOpen]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -105,6 +112,7 @@ export const TopBar = memo(function TopBar({
   }, [accountMenuOpen]);
 
   const effectivelyOffline = offlineMode || !isOnline;
+  const hasImports = Boolean(onOpenImportLink || onOpenImportCsv);
 
   return (
     <header className="vesper-safe-top relative z-20 flex min-h-[58px] shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.04] bg-[#070709]/88 px-2.5 backdrop-blur-md sm:h-[64px] sm:gap-3 sm:px-4 md:min-h-[64px] lg:gap-4 lg:px-5">
@@ -229,8 +237,8 @@ export const TopBar = memo(function TopBar({
         </form>
       </div>
 
-      {/* Right: Quiet utility controls + Account */}
-      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+      {/* Right: Quiet utility controls + Spotify-style Profile Menu */}
+      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
         <PWAInstallButton compact />
 
         {onToggleOfflineMode && (
@@ -280,106 +288,7 @@ export const TopBar = memo(function TopBar({
           </button>
         )}
 
-        {user ? (
-          <div className="relative ml-0.5 sm:ml-1" ref={accountMenuRef}>
-            <button
-              type="button"
-              onClick={() => {
-                if (onEditProfile || onSignOut) {
-                  setAccountMenuOpen((prev) => !prev);
-                } else {
-                  onOpenAccount?.();
-                }
-              }}
-              aria-haspopup={onEditProfile || onSignOut ? 'menu' : undefined}
-              aria-expanded={onEditProfile || onSignOut ? accountMenuOpen : undefined}
-              aria-label={`Account & profile (${user.displayName})`}
-              title={`Signed in as ${user.displayName}${user.username ? ` (${formatUserHandle(user)})` : ''}${cloudSyncing ? ' (syncing...)' : ''}`}
-              className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-white/[0.06] p-1 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.11] whitespace-nowrap sm:h-8.5 sm:pr-2.5"
-            >
-              <UserAvatar
-                photoUrl={user.photoUrl}
-                displayName={user.displayName}
-                sizeClass="h-7 w-7 sm:h-6 sm:w-6"
-                textClass="text-[11px]"
-                iconClass="h-3.5 w-3.5"
-              />
-              <span className="hidden max-w-[92px] truncate sm:inline">
-                {user.username ? `@${user.username}` : user.displayName.split(' ')[0]}
-              </span>
-              {cloudSyncing ? (
-                <Loader2 className="h-3 w-3 animate-spin text-[#F06078]" aria-hidden="true" />
-              ) : (onEditProfile || onSignOut) ? (
-                <ChevronDown className="hidden h-3 w-3 text-[#8E8E9E] sm:inline" aria-hidden="true" />
-              ) : null}
-            </button>
-
-            {accountMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Account menu"
-                className="absolute top-11 right-0 z-50 w-56 rounded-xl border border-white/[0.1] bg-[#13131a] p-1.5 shadow-2xl"
-              >
-                <div className="mb-1 border-b border-white/[0.06] px-2.5 py-2">
-                  <p className="truncate text-[13px] font-semibold text-[#FCFCFC]">
-                    {user.displayName}
-                  </p>
-                  <p className="truncate text-[11.5px] text-[#8E8E9E]">
-                    {user.username ? formatUserHandle(user) : user.email || 'Vesper listener'}
-                  </p>
-                </div>
-
-                {onEditProfile && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      onEditProfile();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
-                  >
-                    <Pencil className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                    <span>Edit profile &amp; icon</span>
-                  </button>
-                )}
-
-                {onOpenAccount && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      onOpenAccount();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
-                  >
-                    <Settings className="h-3.5 w-3.5 text-[#9898a6]" aria-hidden="true" />
-                    <span>Account &amp; Settings</span>
-                  </button>
-                )}
-
-                {onSignOut && (
-                  <>
-                    <div className="my-1 border-t border-white/[0.06]" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        onSignOut();
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#B8B8C0] transition-colors hover:bg-[#F85038]/12 hover:text-[#F85038]"
-                    >
-                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Sign out</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        ) : onSignIn ? (
+        {!user && onSignIn && (
           <button
             type="button"
             onClick={onSignIn}
@@ -387,16 +296,196 @@ export const TopBar = memo(function TopBar({
             aria-label={authBusy ? 'Finish Google sign-in in your browser' : 'Sign in with Google'}
             title={authBusy ? 'Click to view browser sign-in status' : 'Sign in with Google'}
             data-testid="google-signin-btn"
-            className="ml-0.5 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-2.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15] disabled:opacity-55 whitespace-nowrap sm:ml-1 sm:h-8.5 sm:px-3.5"
+            className="hidden h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.16] disabled:opacity-55 whitespace-nowrap sm:inline-flex"
           >
             {authBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
             ) : (
               <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">{authBusy ? 'Waiting…' : 'Sign in'}</span>
+            <span>{authBusy ? 'Waiting…' : 'Sign in'}</span>
           </button>
-        ) : null}
+        )}
+
+        {/* Spotify-style Circular Profile Avatar & Dropdown Menu */}
+        <div className="relative ml-0.5" ref={accountMenuRef}>
+          <button
+            ref={menuTriggerRef}
+            type="button"
+            onClick={() => setAccountMenuOpen((prev) => !prev)}
+            aria-haspopup="menu"
+            aria-expanded={accountMenuOpen}
+            aria-label={user ? `Profile menu (${user.displayName})` : 'Profile & Settings menu'}
+            title={
+              user
+                ? `${user.displayName}${user.username ? ` (${formatUserHandle(user)})` : ''}${cloudSyncing ? ' · Syncing…' : ''}`
+                : 'Profile, Import & Settings'
+            }
+            data-testid="profile-menu-btn"
+            className={`relative flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full transition-all focus-visible:outline-offset-2 ${
+              accountMenuOpen
+                ? 'ring-2 ring-[#F06078]/70 bg-white/[0.14]'
+                : 'bg-white/[0.09] ring-1 ring-white/[0.08] hover:scale-[1.04] hover:bg-white/[0.14] hover:ring-white/[0.22]'
+            }`}
+          >
+            {user ? (
+              <UserAvatar
+                photoUrl={user.photoUrl}
+                displayName={user.displayName}
+                sizeClass="h-8 w-8"
+                textClass="text-[12px]"
+                iconClass="h-4 w-4"
+              />
+            ) : (
+              <User className="h-[17px] w-[17px] text-[#E4E4EC]" aria-hidden="true" />
+            )}
+            {cloudSyncing && (
+              <span
+                className="pointer-events-none absolute -right-0.5 -bottom-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#070709]"
+                aria-hidden="true"
+              >
+                <Loader2 className="h-2.5 w-2.5 animate-spin text-[#F06078]" />
+              </span>
+            )}
+          </button>
+
+          {accountMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Profile menu"
+              className="absolute top-11 right-0 z-50 w-60 rounded-xl border border-white/[0.1] bg-[#16161d] p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.68)]"
+            >
+              {/* Identity Header */}
+              <div className="mb-1 border-b border-white/[0.07] px-3 py-2.5">
+                {user ? (
+                  <>
+                    <p className="truncate text-[13.5px] font-semibold text-[#FCFCFC]">
+                      {user.displayName}
+                    </p>
+                    <p className="truncate text-[11.5px] text-[#9696a4]">
+                      {user.username ? formatUserHandle(user) : user.email || 'Vesper listener'}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[13.5px] font-semibold text-[#FCFCFC]">Guest</p>
+                    <p className="text-[11.5px] text-[#9696a4]">Sign in to sync your library</p>
+                  </>
+                )}
+              </div>
+
+              {/* Profile / Sign in */}
+              {user && onEditProfile ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onEditProfile();
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                >
+                  <User className="h-4 w-4 shrink-0 text-[#B8B8C0]" aria-hidden="true" />
+                  <span>Profile</span>
+                </button>
+              ) : !user && onSignIn ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={authBusy && !isOnline}
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onSignIn();
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.08] disabled:opacity-50"
+                >
+                  {authBusy ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#F06078]" aria-hidden="true" />
+                  ) : (
+                    <LogIn className="h-4 w-4 shrink-0 text-[#F06078]" aria-hidden="true" />
+                  )}
+                  <span>{authBusy ? 'Waiting for browser…' : 'Sign in with Google'}</span>
+                </button>
+              ) : null}
+
+              {/* Import Actions */}
+              {hasImports && (
+                <>
+                  <div className="my-1 border-t border-white/[0.07]" />
+                  {onOpenImportLink && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="profile-menu-import-link"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenImportLink();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                    >
+                      <Link2 className="h-4 w-4 shrink-0 text-[#B8B8C0]" aria-hidden="true" />
+                      <span>Import by link</span>
+                    </button>
+                  )}
+                  {onOpenImportCsv && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="profile-menu-import-csv"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenImportCsv();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                    >
+                      <FileUp className="h-4 w-4 shrink-0 text-[#B8B8C0]" aria-hidden="true" />
+                      <span>Import CSV</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {/* Settings */}
+              {onOpenAccount && (
+                <>
+                  <div className="my-1 border-t border-white/[0.07]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="profile-menu-settings"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onOpenAccount();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                  >
+                    <Settings className="h-4 w-4 shrink-0 text-[#B8B8C0]" aria-hidden="true" />
+                    <span>Settings</span>
+                  </button>
+                </>
+              )}
+
+              {/* Log out */}
+              {user && onSignOut && (
+                <>
+                  <div className="my-1 border-t border-white/[0.07]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onSignOut();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] font-medium text-[#D0D0D8] transition-colors hover:bg-[#F85038]/12 hover:text-[#F85038]"
+                  >
+                    <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Log out</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
 
         {onShowNowPlaying && (
           <button

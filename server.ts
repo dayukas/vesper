@@ -1374,7 +1374,7 @@ async function createApp() {
     const rawVideoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim() : '';
     const artist = sanitizeQuery(req.query.artist);
     const title = sanitizeQuery(req.query.title);
-    const limit = clampLimit(req.query.limit, 12, 25);
+    const limit = clampLimit(req.query.limit, 12, 35);
 
     const validVideoId = /^[a-zA-Z0-9_-]{6,20}$/.test(rawVideoId) ? rawVideoId : '';
     if (!validVideoId && !artist && !title) {
@@ -1810,13 +1810,16 @@ async function createApp() {
 
   app.get('/api/deezer/related', async (req: Request, res: Response) => {
     const artist = sanitizeQuery(req.query.artist);
+    const title = sanitizeQuery(req.query.title);
     const limit = clampLimit(req.query.limit, 5, 10);
     if (!artist) {
       res.json({ relatedArtists: [], tracks: [], online: true });
       return;
     }
 
-    const cacheKey = `related:${artist.toLowerCase()}:${limit}`;
+    const cacheKey = title
+      ? `related:${artist.toLowerCase()}:${title.toLowerCase()}:${limit}`
+      : `related:${artist.toLowerCase()}:${limit}`;
     const cached = deezerCache.get(cacheKey);
     if (cached) {
       res.json(cached);
@@ -1824,9 +1827,12 @@ async function createApp() {
     }
 
     try {
-      const searchResp = await fetchDeezerJson(
-        `${DEEZER_API_BASE}/search/artist?q=${encodeURIComponent(artist)}&limit=6`
-      );
+      const [searchResp, trackSearchResp] = await Promise.all([
+        fetchDeezerJson(`${DEEZER_API_BASE}/search/artist?q=${encodeURIComponent(artist)}&limit=6`),
+        title
+          ? fetchDeezerJson(`${DEEZER_API_BASE}/search/track?q=${encodeURIComponent(`${artist} ${title}`)}&limit=6`)
+          : Promise.resolve(null),
+      ]);
       if (!searchResp.ok) {
         res.json({ relatedArtists: [], tracks: [], online: false, cached: false });
         return;
@@ -1844,17 +1850,43 @@ async function createApp() {
           }>;
         })?.data ?? [];
 
+      let verifiedArtistId: number | null = null;
+      if (title && trackSearchResp?.ok) {
+        const titleNorm = title.toLowerCase().replace(/[^a-z0-9\p{L}]+/gu, ' ').trim();
+        const trackHits =
+          (trackSearchResp.data as {
+            data?: Array<{
+              title?: string;
+              title_short?: string;
+              rank?: number;
+              artist?: { id?: number; name?: string };
+            }>;
+          })?.data ?? [];
+        const matchedTracks = trackHits
+          .filter((t) => {
+            if (!t?.artist?.id || !t.artist.name) return false;
+            if (!matchesArtistName(t.artist.name, artist)) return false;
+            const tn = String(t.title_short || t.title || '').toLowerCase().replace(/[^a-z0-9\p{L}]+/gu, ' ').trim();
+            return Boolean(tn && titleNorm && (tn === titleNorm || tn.includes(titleNorm) || titleNorm.includes(tn)));
+          })
+          .sort((a, b) => (b.rank || 0) - (a.rank || 0));
+        if (matchedTracks[0]?.artist?.id) {
+          verifiedArtistId = Number(matchedTracks[0].artist.id);
+        }
+      }
+
       const exactMatches = candidates.filter((c) => c?.id && c?.name && matchesArtistName(c.name, artist));
       exactMatches.sort((a, b) => (b.nb_fan || 0) - (a.nb_fan || 0));
-      const matched = exactMatches[0] ?? candidates.find((c) => Boolean(c?.id));
-      if (!matched?.id) {
+      const matchedId = verifiedArtistId ?? exactMatches[0]?.id ?? candidates.find((c) => Boolean(c?.id))?.id;
+      if (!matchedId) {
         res.json({ relatedArtists: [], tracks: [], online: true });
         return;
       }
 
-      const [relatedResp, seedTopResp] = await Promise.all([
-        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${matched.id}/related?limit=${limit + 3}`),
-        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${matched.id}/top?limit=5`),
+      const [relatedResp, radioResp, seedTopResp] = await Promise.all([
+        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${matchedId}/related?limit=${limit + 3}`),
+        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${matchedId}/radio?limit=15`),
+        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${matchedId}/top?limit=5`),
       ]);
 
       const rawRelated =
@@ -1900,12 +1932,17 @@ async function createApp() {
         })
       );
 
+      const radioRawTracks = radioResp.ok
+        ? ((radioResp.data as { data?: DeezerTrackRaw[] })?.data ?? [])
+        : [];
+      const radioTracks = radioRawTracks.map(mapDeezerTrack).filter(Boolean) as Array<Record<string, unknown>>;
+
       const seedRawTracks = seedTopResp.ok
         ? ((seedTopResp.data as { data?: DeezerTrackRaw[] })?.data ?? [])
         : [];
       const seedTracks = seedRawTracks.map(mapDeezerTrack).filter(Boolean) as Array<Record<string, unknown>>;
 
-      // Interleave seed & related artist tracks so playback mixes naturally
+      // Interleave curated artist radio, related artist tracks, and seed tracks naturally
       const mergedTracks: Array<Record<string, unknown>> = [];
       const seenIds = new Set<string>();
       const pushUnique = (item: Record<string, unknown> | undefined) => {
@@ -1914,17 +1951,21 @@ async function createApp() {
         mergedTracks.push(item);
       };
 
-      const maxRounds = 4;
+      const maxRounds = 6;
       for (let round = 0; round < maxRounds; round += 1) {
-        pushUnique(seedTracks[round]);
+        pushUnique(radioTracks[round]);
         for (const list of relTrackResults) {
           pushUnique(list[round]);
         }
+        if (round < 2) pushUnique(seedTracks[round]);
+      }
+      for (let i = maxRounds; i < radioTracks.length; i += 1) {
+        pushUnique(radioTracks[i]);
       }
 
       const payload = {
         relatedArtists: relatedArtists.map(({ name, pictureUrl }) => ({ name, pictureUrl })),
-        tracks: mergedTracks.slice(0, 14),
+        tracks: mergedTracks.slice(0, 16),
         online: true,
       };
       if (payload.relatedArtists.length > 0 || payload.tracks.length > 0) {

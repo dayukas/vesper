@@ -788,7 +788,11 @@ export function rerankWithMMRAndDiversity(
   const hasSeedSignals = centroid.topArtists.length > 0 || centroid.topGenres.length > 0 || relatedArtistKeys.size > 0;
   const onVibeOnly = hasSeedSignals ? candidateBase.filter((item) => item.affinityHits >= 1) : candidateBase;
   const minOnVibeThreshold = options.strictVibe ? 1 : Math.min(maxCount, 4);
-  const pool = onVibeOnly.length >= minOnVibeThreshold ? onVibeOnly : candidateBase;
+  const vibePool = onVibeOnly.length >= minOnVibeThreshold ? onVibeOnly : candidateBase;
+
+  // Prefer full-length streams over 30s previews when enough full on-vibe tracks are already available
+  const fullOnVibe = vibePool.filter((item) => !item.track.isPreview);
+  const pool = fullOnVibe.length >= Math.min(maxCount, 6) ? fullOnVibe : vibePool;
 
   // Normalize base scores to 0..1 range for balanced MMR tradeoff
   let minScore = Infinity;

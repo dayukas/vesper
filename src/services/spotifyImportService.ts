@@ -1,5 +1,14 @@
 import type { ExportifyRow, ImportPreview, Track } from '../types/music';
-import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
+import {
+  isJsonApiResponse,
+  resolveApiUrl,
+  shouldPreferDirectKeylessApi,
+} from '../utils/apiBase';
+import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
+import {
+  fetchDesktopSpotifyMetadata,
+  resolveDesktopSpotifyShortLink,
+} from './desktopSpotifyService';
 import { diffImportedPlaylistRows } from '../utils/playlistSync';
 import { buildImportPreview, matchRowToCatalog } from '../utils/trackMatcher';
 import { onlineStreamingService } from './onlineStreamingService';
@@ -184,6 +193,43 @@ export async function fetchSpotifyMetadata(
     return { metadata: cached.data };
   }
 
+  const tryDesktopFallback = async (): Promise<{
+    metadata: SpotifyMetadataResponse | null;
+    error?: string;
+  }> => {
+    let resolvedParsed = parsed;
+    if (!resolvedParsed && shortLink) {
+      const expanded = await resolveDesktopSpotifyShortLink(rawUrl);
+      if (expanded) {
+        resolvedParsed = parseSpotifyUrl(expanded);
+      }
+    }
+    if (!resolvedParsed) {
+      return {
+        metadata: null,
+        error: 'Could not resolve this Spotify short link. Paste the full open.spotify.com URL or use Exportify CSV.',
+      };
+    }
+    const desktopRes = await fetchDesktopSpotifyMetadata(resolvedParsed);
+    if (desktopRes.metadata) {
+      metadataCache.set(`${resolvedParsed.kind}:${resolvedParsed.id}`, {
+        expiresAt: Date.now() + CACHE_TTL_MS,
+        data: desktopRes.metadata,
+      });
+      if (cacheKey !== `${resolvedParsed.kind}:${resolvedParsed.id}`) {
+        metadataCache.set(cacheKey, {
+          expiresAt: Date.now() + CACHE_TTL_MS,
+          data: desktopRes.metadata,
+        });
+      }
+    }
+    return desktopRes;
+  };
+
+  if (isTauriDesktopRuntime() && shouldPreferDirectKeylessApi()) {
+    return tryDesktopFallback();
+  }
+
   try {
     const refreshParam = forceRefresh ? '&refresh=1' : '';
     const resp = await fetch(
@@ -194,11 +240,16 @@ export async function fetchSpotifyMetadata(
       }
     );
 
-    if (!isJsonApiResponse(resp) && resp.ok) {
-      return {
-        metadata: null,
-        error: 'Spotify link import needs a live Vesper backend API. Configure VITE_API_BASE_URL or import an Exportify CSV file.',
-      };
+    if (!isJsonApiResponse(resp)) {
+      if (isTauriDesktopRuntime()) {
+        return tryDesktopFallback();
+      }
+      if (resp.ok) {
+        return {
+          metadata: null,
+          error: 'Spotify link import needs a live Vesper backend API. Configure VITE_API_BASE_URL or import an Exportify CSV file.',
+        };
+      }
     }
 
     const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
@@ -291,6 +342,9 @@ export async function fetchSpotifyMetadata(
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       return { metadata: null, error: 'Metadata lookup cancelled.' };
+    }
+    if (isTauriDesktopRuntime()) {
+      return tryDesktopFallback();
     }
     return {
       metadata: null,

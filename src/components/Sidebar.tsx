@@ -2,16 +2,13 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Download,
-  FileUp,
   FlaskConical,
   Heart,
-  Link2,
   Maximize2,
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  Settings,
   Trash2,
   UserPlus,
   Users,
@@ -69,10 +66,7 @@ interface SidebarProps {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onNavigate: (route: NavRoute) => void;
-  onOpenImportCsv: () => void;
-  onOpenPasteSpotifyLink: () => void;
   onOpenCreatePlaylist: () => void;
-  onOpenAddLocal: () => void;
   onDeletePlaylist?: (playlistId: string) => void;
   onDropTrackToPlaylist?: (trackId: string, playlistId: string) => void;
   onDropTrackToLiked?: (trackId: string) => void;
@@ -95,8 +89,6 @@ export const Sidebar = memo(function Sidebar({
   mobileOpen = false,
   onCloseMobile,
   onNavigate,
-  onOpenImportCsv,
-  onOpenPasteSpotifyLink,
   onOpenCreatePlaylist,
   onDeletePlaylist,
   onDropTrackToPlaylist,
@@ -759,70 +751,6 @@ export const Sidebar = memo(function Sidebar({
               })
             )}
         </div>
-      </div>
-
-      {/* Bottom Anchored Actions */}
-      <div className={`shrink-0 space-y-1.5 border-t border-white/[0.06] ${collapsed ? 'p-2' : 'p-2.5'}`}>
-        <button
-          type="button"
-          onClick={() => onNavigate({ view: 'settings' })}
-          aria-current={route.view === 'settings' ? 'page' : undefined}
-          title="Settings"
-          aria-label="Settings"
-          className={`relative flex w-full items-center rounded-lg py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
-            collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
-          } ${
-            route.view === 'settings'
-              ? 'bg-white/[0.07] text-[#FCFCFC]'
-              : 'text-[#8e8e9a] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
-          }`}
-        >
-          {route.view === 'settings' && !collapsed && (
-            <span
-              aria-hidden="true"
-              className="absolute top-1/2 left-0 h-3.5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
-            />
-          )}
-          <Settings
-            className={`h-4 w-4 shrink-0 ${route.view === 'settings' ? 'text-[#F06078]' : 'text-[#70707c]'}`}
-            aria-hidden="true"
-          />
-          {!collapsed && <span>Settings</span>}
-        </button>
-
-        {collapsed ? (
-          <button
-            type="button"
-            onClick={onOpenPasteSpotifyLink}
-            title="Paste a public Spotify link"
-            aria-label="Paste Spotify link"
-            className="flex h-8.5 w-full items-center justify-center rounded-lg bg-white/[0.05] text-[#9A9AA6] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC]"
-          >
-            <Link2 className="h-4 w-4" aria-hidden="true" />
-          </button>
-        ) : (
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={onOpenPasteSpotifyLink}
-              title="Paste a public Spotify link"
-              className="flex h-10 items-center justify-center gap-1.5 rounded-lg bg-white/[0.045] px-2 text-[11.5px] font-medium text-[#b0b0be] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap md:h-8.5"
-            >
-              <Link2 className="h-3.5 w-3.5 shrink-0 text-[#868696]" aria-hidden="true" />
-              <span>Paste Link</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenImportCsv}
-              title="Import Exportify CSV"
-              className="flex h-10 items-center justify-center gap-1.5 rounded-lg bg-white/[0.045] px-2 text-[11.5px] font-medium text-[#b0b0be] transition-colors hover:bg-white/[0.09] hover:text-[#FCFCFC] whitespace-nowrap md:h-8.5"
-            >
-              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#868696]" aria-hidden="true" />
-              <span>Import CSV</span>
-            </button>
-          </div>
-        )}
       </div>
 
       {/* Draggable Right-Edge Resize Handle (Desktop) */}

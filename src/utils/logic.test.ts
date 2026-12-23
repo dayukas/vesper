@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildSpotifyMetadataFromResponses,
+  extractSpotifyEmbedEntity,
+} from './spotifyEmbed';
+import {
   MOBILE_NAV_DESTINATIONS,
   isMobileNavItemActive,
   getRouteForMobileNavItem,
@@ -360,6 +364,12 @@ import {
   parseMmSsDuration,
   upgradeInnertubeThumbUrl,
 } from './innertube';
+import {
+  interleaveDeezerRelatedTracks,
+  mapDeezerApiTrack,
+  parseDeezerRelatedArtists,
+  pickBestDeezerArtistId,
+} from './deezerPublic';
 import { fetchSpotifyMetadata, isSpotifyShortLink, parseSpotifyUrl, spotifyImportService } from '../services/spotifyImportService';
 import { theAudioDbService } from '../services/theAudioDbService';
 import { internetArchiveService } from '../services/internetArchiveService';
@@ -7797,4 +7807,300 @@ test('collabPlaylist code extraction, role permissions, and reorder updates', ()
   assert.ok(reordered.updates[1].order < reordered.updates[2].order);
   assert.deepEqual(reordered.updates.map((u) => u.trackId), ['t3', 't1', 't2']);
 });
+
+test('spotifyEmbed extracts playlist metadata from __NEXT_DATA__ and omits audio previews', () => {
+  const payload = {
+    props: {
+      pageProps: {
+        state: {
+          data: {
+            entity: {
+              name: 'Late Night Drives',
+              subtitle: 'Vesper User',
+              coverArt: {
+                sources: [
+                  { url: 'https://i.scdn.co/image/small', width: 300 },
+                  { url: 'https://i.scdn.co/image/large', width: 640 },
+                ],
+              },
+              trackList: [
+                {
+                  entityType: 'track',
+                  uri: 'spotify:track:1234567890abcdefghij',
+                  title: 'Midnight City',
+                  subtitle: 'M83',
+                  duration: 243000,
+                  audioPreview: { url: 'https://p.scdn.co/mp3-preview/secret' },
+                },
+                {
+                  entityType: 'episode',
+                  uri: 'spotify:episode:1234567890abcdefghij',
+                  title: 'Skip Podcast',
+                  subtitle: 'Host',
+                  duration: 900000,
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+  const html = `<html><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(payload)}</script></html>`;
+  const entity = extractSpotifyEmbedEntity(html);
+  assert.ok(entity);
+
+  const result = buildSpotifyMetadataFromResponses({
+    parsed: {
+      kind: 'playlist',
+      id: '1nrQdIAa3BRRp7woNh4N7z',
+      canonicalUrl: 'https://open.spotify.com/playlist/1nrQdIAa3BRRp7woNh4N7z',
+    },
+    embedHtml: html,
+  });
+
+  assert.ok(result);
+  assert.equal(result.name, 'Late Night Drives');
+  assert.equal(result.coverUrl, 'https://i.scdn.co/image/large');
+  assert.equal(result.tracks.length, 1);
+  assert.equal(result.tracks[0].trackName, 'Midnight City');
+  assert.equal(result.tracks[0].artistNames, 'M83');
+  assert.equal(result.tracks[0].durationMs, 243000);
+  assert.equal('audioPreview' in (result.tracks[0] as unknown as Record<string, unknown>), false);
+});
+
+test('spotifyEmbed falls back gracefully to oEmbed JSON and rejects invalid HTML', () => {
+  assert.equal(extractSpotifyEmbedEntity('<html>no data</html>'), null);
+  assert.equal(
+    extractSpotifyEmbedEntity('<script id="__NEXT_DATA__">{bad json</script>'),
+    null
+  );
+
+  const oembedOnly = buildSpotifyMetadataFromResponses({
+    parsed: {
+      kind: 'track',
+      id: '1234567890abcdefghij',
+      canonicalUrl: 'https://open.spotify.com/track/1234567890abcdefghij',
+    },
+    embedHtml: '<html>broken</html>',
+    oembedJson: JSON.stringify({
+      title: 'Let It Happen',
+      thumbnail_url: 'https://i.scdn.co/image/cover640',
+    }),
+  });
+
+  assert.ok(oembedOnly);
+  assert.equal(oembedOnly.partial, true);
+  assert.equal(oembedOnly.name, 'Let It Happen');
+  assert.equal(oembedOnly.coverUrl, 'https://i.scdn.co/image/cover640');
+  assert.equal(oembedOnly.tracks.length, 1);
+
+  assert.equal(
+    buildSpotifyMetadataFromResponses({
+      parsed: {
+        kind: 'playlist',
+        id: '1nrQdIAa3BRRp7woNh4N7z',
+        canonicalUrl: 'https://open.spotify.com/playlist/1nrQdIAa3BRRp7woNh4N7z',
+      },
+      embedHtml: null,
+      oembedJson: 'not json',
+    }),
+    null
+  );
+});
+
+test('buildInnertubeNextBody enables RDAMVM radio and parseInnertubeNextTracks preserves release year', () => {
+  const nextBody = JSON.parse(buildInnertubeNextBody('hVAFYXNcCRA')) as {
+    videoId: string;
+    playlistId?: string;
+    isAudioOnly?: boolean;
+    enablePersistentPlaylistPanel?: boolean;
+    racyCheckOk?: boolean;
+    contentCheckOk?: boolean;
+  };
+  assert.equal(nextBody.videoId, 'hVAFYXNcCRA');
+  assert.equal(nextBody.playlistId, 'RDAMVMhVAFYXNcCRA');
+  assert.equal(nextBody.isAudioOnly, true);
+  assert.equal(nextBody.enablePersistentPlaylistPanel, true);
+  assert.equal(nextBody.racyCheckOk, true);
+  assert.equal(nextBody.contentCheckOk, true);
+
+  const parsed = parseInnertubeNextTracks(
+    {
+      contents: {
+        singleColumnMusicWatchNextResultsRenderer: {
+          tabbedRenderer: {
+            watchNextTabbedResultsRenderer: {
+              tabs: [
+                {
+                  tabRenderer: {
+                    content: {
+                      musicQueueRenderer: {
+                        content: {
+                          playlistPanelRenderer: {
+                            contents: [
+                              {
+                                playlistPanelVideoRenderer: {
+                                  videoId: 'hVAFYXNcCRA',
+                                  title: { runs: [{ text: 'KILOWAT' }] },
+                                  longBylineText: { runs: [{ text: 'Stormy' }, { text: ' • ' }, { text: 'KILOWAT' }, { text: ' • ' }, { text: '2026' }] },
+                                  lengthText: { runs: [{ text: '2:44' }] },
+                                },
+                              },
+                              {
+                                playlistPanelVideoRenderer: {
+                                  videoId: 'nAfLiP6TwHc',
+                                  title: { runs: [{ text: 'Mghayer' }] },
+                                  longBylineText: { runs: [{ text: 'ElGrandeToto' }, { text: ' • ' }, { text: 'Caméléon' }, { text: ' • ' }, { text: '2021' }] },
+                                  lengthText: { runs: [{ text: '3:35' }] },
+                                },
+                              },
+                              {
+                                automixPreviewVideoRenderer: {},
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+    10,
+    'hVAFYXNcCRA'
+  );
+
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].artist, 'ElGrandeToto');
+  assert.equal(parsed[0].title, 'Mghayer');
+  assert.equal(parsed[0].album, 'Caméléon');
+  assert.equal(parsed[0].year, 2021);
+  assert.equal(parsed[0].durationSec, 215);
+});
+
+test('deezerPublic disambiguates homonyms by trackTitle, parses related artists, and interleaves radio tracks', () => {
+  const matchedId = pickBestDeezerArtistId(
+    'Stormy',
+    'KILOWAT',
+    [
+      { id: 9999, name: 'Stormy', nb_fan: 999999 },
+      { id: 3615211, name: 'Stormy', nb_fan: 176850 },
+    ],
+    [
+      { id: 4020135561, title: 'KILOWAT', title_short: 'KILOWAT', rank: 638394, artist: { id: 3615211, name: 'Stormy' } },
+    ]
+  );
+  assert.equal(matchedId, 3615211);
+
+  const peers = parseDeezerRelatedArtists(
+    [
+      { id: 3615211, name: 'Stormy', picture_big: 'https://cdn-images.dzcdn.net/images/artist/seed/500x500.jpg' },
+      { id: 101, name: 'Draganov', picture_big: 'https://cdn-images.dzcdn.net/images/artist/drag/500x500.jpg' },
+      { id: 102, name: 'Shaw', picture_big: 'https://cdn-images.dzcdn.net/images/artist/d41d8cd98f00b204e9800998ecf8427e/500x500.jpg' },
+      { id: 103, name: 'Draganov' },
+    ],
+    'Stormy',
+    5
+  );
+  assert.deepEqual(peers.map((p) => p.name), ['Draganov', 'Shaw']);
+  assert.equal(peers[0].pictureUrl, 'https://cdn-images.dzcdn.net/images/artist/drag/500x500.jpg');
+  assert.equal(peers[1].pictureUrl, undefined);
+
+  const t1 = mapDeezerApiTrack({
+    id: 11,
+    title: 'Bidaoui',
+    duration: 192,
+    rank: 500000,
+    preview: 'https://cdnt-preview.dzcdn.net/a.mp3',
+    artist: { id: 52463032, name: 'ElGrandeToto' },
+    album: { title: 'Caméléon', cover_big: 'https://cdn-images.dzcdn.net/cover1.jpg' },
+  });
+  const t2 = mapDeezerApiTrack({
+    id: 12,
+    title: 'Pavarotti',
+    duration: 210,
+    preview: 'https://cdnt-preview.dzcdn.net/b.mp3',
+    artist: { id: 101, name: 'Draganov' },
+    album: { title: 'Single' },
+  });
+  const t3 = mapDeezerApiTrack({
+    id: 13,
+    title: 'No Preview',
+    artist: { id: 102, name: 'Shaw' },
+  });
+  assert.ok(t1 && t2);
+  assert.equal(t3, null);
+  assert.equal(t1.isPreview, true);
+  assert.equal(t1.fullDurationSec, 192);
+
+  const interleaved = interleaveDeezerRelatedTracks([], [t1], [[t2]], 6);
+  assert.deepEqual(interleaved.map((t) => t.artist), ['ElGrandeToto', 'Draganov']);
+});
+
+test('rerankWithMMRAndDiversity prefers full-length scene-matched tracks over 30s previews when enough full tracks exist', () => {
+  const seed = makeTrack({
+    id: 'yt-hVAFYXNcCRA',
+    title: 'KILOWAT',
+    artist: 'Stormy',
+    source: 'youtube',
+    youtubeVideoId: 'hVAFYXNcCRA',
+    genre: '',
+    durationSec: 164,
+  });
+  const centroid = buildPlaylistTasteCentroid([seed], 'KILOWAT', { anchorTrack: seed });
+  const fullTracks = [
+    ['yt-t1', 'Mghayer', 'ElGrandeToto'],
+    ['yt-t2', 'Couci Couca', 'Draganov'],
+    ['yt-t3', 'PILLAVE', 'Shaw'],
+    ['yt-t4', 'Nadi Canadi', 'Tagne'],
+    ['yt-t5', 'LAMARA', 'Dizzy DROS'],
+    ['yt-t6', 'WARDA', 'Inkonnu'],
+  ].map(([id, title, artist]) =>
+    makeTrack({ id, title, artist, source: 'youtube', youtubeVideoId: id.slice(3), genre: '', durationSec: 200 })
+  );
+  const previewPeer = makeTrack({
+    id: 'dz-999',
+    title: 'Bidaoui',
+    artist: 'ElGrandeToto',
+    source: 'preview',
+    isPreview: true,
+    durationSec: 30,
+    fullDurationSec: 192,
+  });
+  const unrelatedTrending = makeTrack({
+    id: 'yt-generic',
+    title: 'Generic Pop Hit',
+    artist: 'Random Pop Star',
+    source: 'youtube',
+    youtubeVideoId: 'generic123',
+    genre: 'Pop',
+    durationSec: 195,
+  });
+
+  const automixRankMap = new Map(fullTracks.map((t, i) => [t.id, i]));
+  const picked = rerankWithMMRAndDiversity(
+    [previewPeer, unrelatedTrending, ...fullTracks],
+    centroid,
+    {
+      anchorTrack: seed,
+      relatedArtists: ['ElGrandeToto', 'Draganov', 'Shaw', 'Dizzy DROS', 'Inkonnu'],
+      automixRankMap,
+      maxCount: 6,
+      strictVibe: true,
+    }
+  );
+
+  assert.equal(picked.length, 6);
+  assert.ok(picked.every((t) => !t.isPreview));
+  assert.ok(!picked.some((t) => t.id === 'yt-generic'));
+  assert.ok(picked.some((t) => t.artist === 'ElGrandeToto'));
+  assert.ok(picked.some((t) => t.artist === 'Draganov'));
+});
+
+
 

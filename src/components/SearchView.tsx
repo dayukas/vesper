@@ -469,7 +469,7 @@ export function SearchView({
           type="button"
           onClick={() => {
             if (isCurrent) onTogglePlay();
-            else onPlayTrack(tr, visibleTracks, contextLabel);
+            else onPlayTrack(tr, [tr], '');
           }}
           aria-label={showPause ? `Pause ${tr.title}` : `Play ${tr.title}`}
           className="absolute inset-0 z-0 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
@@ -504,7 +504,7 @@ export function SearchView({
           type="button"
           onClick={() => {
             if (isCurrent) onTogglePlay();
-            else onPlayTrack(tr, visibleTracks, contextLabel);
+            else onPlayTrack(tr, [tr], '');
           }}
           aria-label={showPause ? `Pause ${tr.title} track` : `Play ${tr.title} track`}
           className="absolute right-5 bottom-5 z-20 flex h-12 w-12 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC] shadow-[0_8px_24px_rgba(208,24,64,0.45)] transition-transform duration-150 hover:scale-105 hover:bg-[#e01e4a]"
@@ -714,7 +714,7 @@ export function SearchView({
                                 type="button"
                                 onClick={() => {
                                   if (isCurrent) onTogglePlay();
-                                  else onPlayTrack(track, visibleTracks, contextLabel);
+                                  else onPlayTrack(track, [track], '');
                                 }}
                                 aria-label={
                                   isCurrent && isPlaying
@@ -910,7 +910,7 @@ export function SearchView({
                   isPlaying={isPlaying}
                   likedTrackIds={likedTrackIds}
                   playlists={playlists}
-                  onPlayTrack={(track, list) => onPlayTrack(track, list, contextLabel)}
+                  onPlayTrack={(track) => onPlayTrack(track, [track], '')}
                   onTogglePlay={onTogglePlay}
                   onToggleLike={onToggleLike}
                   onPlayNext={onPlayNext}

@@ -107,8 +107,15 @@ function saveStationRelatedCache(cache: StationRelatedCacheMap): void {
   }
 }
 
-export function getCachedStationRelated(artist: string): RelatedArtistsPreview | null {
-  const key = normalizeText(artist);
+function buildStationRelatedCacheKey(artist: string, trackTitle?: string): string {
+  const artistKey = normalizeText(artist);
+  if (!artistKey) return '';
+  const titleKey = trackTitle ? normalizeText(trackTitle) : '';
+  return titleKey ? `${artistKey}::${titleKey}` : artistKey;
+}
+
+export function getCachedStationRelated(artist: string, trackTitle?: string): RelatedArtistsPreview | null {
+  const key = buildStationRelatedCacheKey(artist, trackTitle);
   if (!key) return null;
   const cache = loadStationRelatedCache();
   const entry = cache[key];
@@ -127,18 +134,21 @@ export function getCachedStationRelated(artist: string): RelatedArtistsPreview |
  */
 export async function fetchRelatedArtistsPreview(
   artist: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { trackTitle?: string }
 ): Promise<RelatedArtistsPreview> {
   const clean = artist.trim();
-  const key = normalizeText(clean);
-  if (!clean || !key) return { relatedArtists: [], portraitUpdates: {} };
+  const trackTitle = options?.trackTitle?.trim() || '';
+  const artistKey = normalizeText(clean);
+  const key = buildStationRelatedCacheKey(clean, trackTitle);
+  if (!clean || !artistKey || !key) return { relatedArtists: [], portraitUpdates: {} };
 
-  const cached = getCachedStationRelated(clean);
+  const cached = getCachedStationRelated(clean, trackTitle);
   if (cached) return cached;
 
   try {
-    const res = await deezerService.fetchRelatedMix(clean, 6, signal);
-    const seen = new Set<string>([key]);
+    const res = await deezerService.fetchRelatedMix(clean, 6, signal, trackTitle || undefined);
+    const seen = new Set<string>([artistKey]);
     const relatedArtists: string[] = [];
     const portraitUpdates: Record<string, string> = {};
 
@@ -152,7 +162,7 @@ export async function fetchRelatedArtistsPreview(
       if (item.pictureUrl) {
         portraitUpdates[name] = item.pictureUrl;
       }
-      if (relatedArtists.length >= 5) break;
+      if (relatedArtists.length >= 6) break;
     }
 
     const relatedTracks = res.tracks
@@ -162,26 +172,27 @@ export async function fetchRelatedArtistsPreview(
           !matchesArtistName(t.artist, clean) &&
           isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC, strictSourceTrust: true, minAudiusPlays: 500 })
       )
-      .slice(0, 10)
+      .slice(0, 14)
       .map((t) => ({ ...t, blobUrl: undefined }));
 
-    // On Tauri desktop (no backend /api/deezer proxy), build genuine listener-overlap peers via YouTube Music `music_next`
+    // On Tauri desktop (if Deezer was unavailable or returned no peers), build genuine listener-overlap peers via YouTube Music `RDAMVM`
     let finalRelatedArtists = relatedArtists;
     let finalRelatedTracks = relatedTracks;
     if (finalRelatedArtists.length === 0 && isTauriDesktopRuntime() && !signal?.aborted) {
       try {
-        const seedSongs = await searchDesktopYouTubeTracks(`${clean} official audio`, 2, signal);
+        const seedQuery = trackTitle ? `${clean} ${trackTitle}` : `${clean} official audio`;
+        const seedSongs = await searchDesktopYouTubeTracks(seedQuery, 2, signal);
         const seedVid = seedSongs.find((t) => t.youtubeVideoId)?.youtubeVideoId;
         if (seedVid && !signal?.aborted) {
-          const nextTracks = await fetchDesktopYouTubeSimilarTracks(seedVid, 16, signal);
+          const nextTracks = await fetchDesktopYouTubeSimilarTracks(seedVid, 20, signal);
           const cleanNext = nextTracks.filter(
             (t) =>
               !matchesArtistName(t.artist, clean) &&
               isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC })
           );
           if (cleanNext.length > 0) {
-            finalRelatedArtists = extractRelatedArtistNames(clean, cleanNext, 5);
-            finalRelatedTracks = cleanNext.slice(0, 10).map((t) => ({ ...t, blobUrl: undefined }));
+            finalRelatedArtists = extractRelatedArtistNames(clean, cleanNext, 6);
+            finalRelatedTracks = cleanNext.slice(0, 12).map((t) => ({ ...t, blobUrl: undefined }));
           }
         }
       } catch {

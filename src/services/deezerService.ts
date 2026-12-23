@@ -1,7 +1,9 @@
 import type { AlbumSummary, AlbumTrackItem, Track } from '../types/music';
-import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
+import { isJsonApiResponse, resolveApiUrl, shouldPreferDirectKeylessApi } from '../utils/apiBase';
+import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 import { normalizeText } from '../utils/formatters';
 import { matchesArtistName } from '../utils/artistMatch';
+import { fetchDesktopDeezerRelatedMix } from './desktopDeezerService';
 
 const CACHE_KEY = 'vesper_deezer_cache_v1';
 const CACHE_TTL_MS = 1000 * 60 * 30; // 30 minutes
@@ -82,7 +84,8 @@ export interface DeezerService {
   fetchRelatedMix(
     artistName: string,
     limit?: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    trackTitle?: string
   ): Promise<{ relatedArtists: DeezerRelatedArtistItem[]; tracks: Track[]; online: boolean }>;
   clearCache(): void;
 }
@@ -245,21 +248,46 @@ export function createDeezerService(): DeezerService {
       };
     },
 
-    async fetchRelatedMix(artistName: string, limit = 5, signal?: AbortSignal) {
+    async fetchRelatedMix(artistName: string, limit = 5, signal?: AbortSignal, trackTitle?: string) {
       const clean = artistName.trim();
+      const cleanTitle = (trackTitle || '').trim();
       if (!clean) return { relatedArtists: [], tracks: [], online: true };
 
-      const cacheKey = `dzr:related:${normalizeText(clean)}:${limit}`;
+      const cacheKey = cleanTitle
+        ? `dzr:related:${normalizeText(clean)}:${normalizeText(cleanTitle)}:${limit}`
+        : `dzr:related:${normalizeText(clean)}:${limit}`;
       const cached = readCache<{ relatedArtists: DeezerRelatedArtistItem[]; tracks: Track[] }>(cacheKey);
       if (cached) return { ...cached, online: true };
 
+      const tryDesktop = async () => {
+        if (!isTauriDesktopRuntime()) return null;
+        const desktopRes = await fetchDesktopDeezerRelatedMix(clean, limit, signal, cleanTitle);
+        if (desktopRes.relatedArtists.length > 0 || desktopRes.tracks.length > 0) {
+          writeCache(cacheKey, {
+            relatedArtists: desktopRes.relatedArtists,
+            tracks: desktopRes.tracks,
+          });
+          return desktopRes;
+        }
+        return desktopRes.online ? desktopRes : null;
+      };
+
+      if (isTauriDesktopRuntime() && shouldPreferDirectKeylessApi()) {
+        const desktopRes = await tryDesktop();
+        if (desktopRes) return desktopRes;
+      }
+
       try {
         const params = new URLSearchParams({ artist: clean, limit: String(limit) });
+        if (cleanTitle) params.set('title', cleanTitle);
         const res = await fetch(resolveApiUrl(`/api/deezer/related?${params.toString()}`), {
           signal,
           headers: { Accept: 'application/json' },
         });
-        if (!isJsonApiResponse(res)) return { relatedArtists: [], tracks: [], online: false };
+        if (!isJsonApiResponse(res)) {
+          const desktopRes = await tryDesktop();
+          return desktopRes ?? { relatedArtists: [], tracks: [], online: false };
+        }
         const json = (await res.json()) as {
           relatedArtists?: DeezerRelatedArtistItem[];
           tracks?: Track[];
@@ -272,7 +300,8 @@ export function createDeezerService(): DeezerService {
         }
         return { relatedArtists, tracks, online: json.online !== false };
       } catch {
-        return { relatedArtists: [], tracks: [], online: false };
+        const desktopRes = await tryDesktop();
+        return desktopRes ?? { relatedArtists: [], tracks: [], online: false };
       }
     },
 

@@ -2189,15 +2189,17 @@ export default function App() {
 
       // Forward-only queue: do NOT wrap around earlier tracks to replay when a playlist finishes
       const orderedIds = buildForwardQueueIds(playableContext, track.id, trackToPlay.id);
-      const resolvedLabel = contextLabel || trackToPlay.artist;
+      const isSingleTrackLaunch = playableContext.length === 1 && !contextLabel;
+      const resolvedLabel = contextLabel || (isSingleTrackLaunch ? trackToPlay.title : trackToPlay.artist);
 
       setQueueIds(orderedIds);
       setQueueContextLabel(resolvedLabel);
 
-      // Remember the full source playlist/mix/album so Autoplay continues with its complete vibe
+      // Remember the full source playlist/mix/album (or single seed track for Track Radio)
       playlistContextTracksRef.current = playableContext;
       playlistContextLabelRef.current = contextLabel || '';
       continuationTrackIdsRef.current = new Set();
+      manualQueueTrackIdsRef.current = new Set();
       prefetchedContextKeyRef.current = '';
       setContinuationState({ startTrackId: null, label: null });
 
@@ -2231,7 +2233,9 @@ export default function App() {
       ) {
         clearActiveCollection();
       }
+      manualQueueTrackIdsRef.current.delete(trackToPlay.id);
       setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [...prev, trackToPlay]));
+      const wasInCurrentQueue = queueIdsRef.current.includes(trackToPlay.id);
       setQueueIds((prev) => {
         const idx = prev.indexOf(trackToPlay.id);
         if (idx >= 0) {
@@ -2239,6 +2243,15 @@ export default function App() {
         }
         return [trackToPlay.id, ...prev];
       });
+      if (!wasInCurrentQueue) {
+        // Playing a standalone song outside the current queue starts fresh Track Radio from that song
+        playlistContextTracksRef.current = [trackToPlay];
+        playlistContextLabelRef.current = '';
+        continuationTrackIdsRef.current = new Set();
+        prefetchedContextKeyRef.current = '';
+        setContinuationState({ startTrackId: null, label: null });
+        setQueueContextLabel(trackToPlay.title);
+      }
     }
 
     // Background Smart Full-Track Upgrade for 30s previews (seamless swap if user is still listening)
@@ -2325,6 +2338,7 @@ export default function App() {
   const playlistContextTracksRef = useRef<Track[]>([]);
   const playlistContextLabelRef = useRef<string>('');
   const continuationTrackIdsRef = useRef<Set<string>>(new Set());
+  const manualQueueTrackIdsRef = useRef<Set<string>>(new Set());
   const skipFeedbackRef = useRef<SkipFeedbackState>(createEmptySkipFeedback());
   const isAutoAdvanceRef = useRef(false);
 
@@ -2446,14 +2460,22 @@ export default function App() {
         .slice(0, isSingleVibe ? 2 : 3);
 
       const [relatedResults, upNextResults] = await Promise.allSettled([
-        Promise.allSettled(relatedSeeds.map((artist) => fetchRelatedArtistsPreview(artist))),
+        Promise.allSettled(
+          relatedSeeds.map((artist, idx) =>
+            fetchRelatedArtistsPreview(
+              artist,
+              undefined,
+              idx === 0 && seedTrack?.title ? { trackTitle: seedTrack.title } : undefined
+            )
+          )
+        ),
         Promise.allSettled(
           anchorSeeds.map((anchor) =>
             youtubeService.fetchSimilarTracks({
               videoId: anchor.youtubeVideoId,
               artist: anchor.artist,
               title: anchor.title,
-              limit: 20,
+              limit: 30,
             })
           )
         ),
@@ -2516,9 +2538,12 @@ export default function App() {
           ? buildEnhancedVibeQueries(seedTrack, relatedArtists, 3)
           : buildContinuationQueries(centroid, seedTrack, relatedArtists, 4);
 
+      const fullUpNextCount = candidatePool.filter((t) => t.playable && !t.isPreview).length;
       const needMore =
-        candidatePool.length < Math.max(14, maxCount * 2) ||
-        (mode === 'continuation' && sourceList.length >= 2);
+        isSingleVibe
+          ? fullUpNextCount < Math.max(16, maxCount) && candidatePool.length < Math.max(24, maxCount * 1.5)
+          : candidatePool.length < Math.max(14, maxCount * 2) ||
+            (mode === 'continuation' && sourceList.length >= 2);
 
       if (needMore && queries.length > 0) {
         const searchLimit = maxCount >= 14 ? 15 : 10;
@@ -2578,7 +2603,7 @@ export default function App() {
         automixRankMap,
         automixConsensusMap,
         maxCount,
-        lambda: mode === 'vibe' ? 0.8 : 0.72,
+        lambda: mode === 'vibe' ? 0.78 : 0.72,
         artistCooldown: 2,
         maxPerArtist: maxCount >= 14 ? 3 : 2,
         strictVibe: isSingleVibe,
@@ -2586,25 +2611,41 @@ export default function App() {
 
       if (ranked.length > 0) return ranked;
 
-      // Graceful local fallback against saved catalog if external lookups return nothing
-      return rerankWithMMRAndDiversity(
-        filterHiddenTracks(tracks, blockedTrackIdSet, blockedArtistKeySet, blockedTrackKeySet).filter(
-          (t) => !mergedExclude.has(t.id)
-        ),
-        centroid,
-        {
-          excludeIds: mergedExclude,
-          blockedArtistKeys: blockedArtistKeySet,
-          anchorTrack: seedTrack,
-          relatedArtists,
-          skipFeedback: skipFeedbackRef.current,
-          maxCount,
-          lambda: isSingleVibe ? 0.8 : 0.72,
-          artistCooldown: 2,
-          maxPerArtist: maxCount >= 14 ? 3 : 2,
-          strictVibe: isSingleVibe,
-        }
-      );
+      // Graceful local fallback: require vibe match first so generic trending tracks
+      // only play when zero related songs exist anywhere in memory or online.
+      const localPool = filterHiddenTracks(
+        tracks,
+        blockedTrackIdSet,
+        blockedArtistKeySet,
+        blockedTrackKeySet
+      ).filter((t) => !mergedExclude.has(t.id));
+
+      const strictLocal = rerankWithMMRAndDiversity(localPool, centroid, {
+        excludeIds: mergedExclude,
+        blockedArtistKeys: blockedArtistKeySet,
+        anchorTrack: seedTrack,
+        relatedArtists,
+        skipFeedback: skipFeedbackRef.current,
+        maxCount,
+        lambda: isSingleVibe ? 0.8 : 0.72,
+        artistCooldown: 2,
+        maxPerArtist: maxCount >= 14 ? 3 : 2,
+        strictVibe: true,
+      });
+      if (strictLocal.length > 0) return strictLocal;
+
+      return rerankWithMMRAndDiversity(localPool, centroid, {
+        excludeIds: mergedExclude,
+        blockedArtistKeys: blockedArtistKeySet,
+        anchorTrack: seedTrack,
+        relatedArtists,
+        skipFeedback: skipFeedbackRef.current,
+        maxCount,
+        lambda: isSingleVibe ? 0.8 : 0.72,
+        artistCooldown: 2,
+        maxPerArtist: maxCount >= 14 ? 3 : 2,
+        strictVibe: false,
+      });
     },
     [blockedTrackIdSet, blockedTrackKeySet, blockedArtistKeySet, likedTrackIds, tracks]
   );
@@ -2663,7 +2704,7 @@ export default function App() {
           const additions = picks.map((t) => t.id).filter((id) => !prev.includes(id));
           return additions.length > 0 ? [...prev, ...additions] : prev;
         });
-        const anchorTitle = currentTrack.title;
+        const anchorTitle = sourceTracks.length === 1 ? sourceTracks[0].title : currentTrack.title;
         setContinuationState((prev) =>
           prev.startTrackId
             ? prev
@@ -2732,6 +2773,7 @@ export default function App() {
       effectiveOffline
     );
     if (nextTrack) {
+      manualQueueTrackIdsRef.current.delete(nextTrack.id);
       if (
         continuationTrackIdsRef.current.has(nextTrack.id) ||
         shouldClearActiveCollectionForQueuePick({
@@ -2826,7 +2868,7 @@ export default function App() {
         fetchSimilarForAutoplay(seedTrack, existingIds, TARGET_QUEUE_UP_NEXT, {
           contextTracks: sourceTracks,
           contextLabel: sourceLabel,
-          mode: 'continuation',
+          mode: sourceTracks.length >= 2 ? 'continuation' : 'vibe',
         })
           .then((picks) => {
             if (picks.length > 0) {
@@ -4953,6 +4995,8 @@ export default function App() {
   const handlePlayNext = (trackId: string) => {
     const track = trackById.get(trackId);
     if (!track || !track.playable) return;
+    manualQueueTrackIdsRef.current.add(trackId);
+    continuationTrackIdsRef.current.delete(trackId);
     setQueueIds((prev) => {
       const filtered = prev.filter((id) => id !== trackId);
       if (currentTrackId && filtered[0] === currentTrackId) {
@@ -4973,7 +5017,11 @@ export default function App() {
   };
 
   const handleRemoveQueueItem = (index: number) => {
-    setQueueIds((prev) => prev.filter((_, i) => i !== index));
+    setQueueIds((prev) => {
+      const removedId = prev[index];
+      if (removedId) manualQueueTrackIdsRef.current.delete(removedId);
+      return prev.filter((_, i) => i !== index);
+    });
   };
 
   const handleClearQueue = () => {
@@ -4981,6 +5029,7 @@ export default function App() {
       prefetchedContextKeyRef.current = `${currentTrackId}|${playlistContextLabelRef.current}`;
     }
     continuationTrackIdsRef.current = new Set();
+    manualQueueTrackIdsRef.current = new Set();
     setContinuationState({ startTrackId: null, label: null });
     setQueueIds(currentTrackId ? [currentTrackId] : []);
   };
@@ -7832,11 +7881,6 @@ export default function App() {
     setMobileSidebarOpen(false);
     setCreatePlaylistOpen(true);
   }, []);
-  const handleSidebarOpenAddLocal = useCallback(() => {
-    setMobileSidebarOpen(false);
-    setAddLocalMode('files');
-    setAddLocalOpen(true);
-  }, []);
   const handleSidebarDeletePlaylist = useCallback(
     (playlistId: string) => {
       setMobileSidebarOpen(false);
@@ -7948,15 +7992,12 @@ export default function App() {
           playlistDownloadProgress={playlistDownloadProgress}
           onCloseMobile={handleCloseMobileSidebar}
           onNavigate={navigate}
-          onOpenImportCsv={handleSidebarOpenImportCsv}
-          onOpenPasteSpotifyLink={handleSidebarOpenImportLink}
           onOpenCreatePlaylist={handleSidebarOpenCreatePlaylist}
           onOpenJoinCollab={() => {
             setMobileSidebarOpen(false);
             setJoinCollabCodeError(null);
             setJoinCollabCodeOpen(true);
           }}
-          onOpenAddLocal={handleSidebarOpenAddLocal}
           onDeletePlaylist={handleSidebarDeletePlaylist}
           onDropTrackToPlaylist={handleAddToPlaylist}
           onDropTrackToLiked={handleDropTrackToLiked}
@@ -7989,6 +8030,8 @@ export default function App() {
             onSignIn={handleTopBarSignIn}
             onOpenAccount={handleTopBarOpenAccount}
             onEditProfile={user ? () => setProfileEditOpen(true) : undefined}
+            onOpenImportLink={handleSidebarOpenImportLink}
+            onOpenImportCsv={handleSidebarOpenImportCsv}
             onSignOut={user ? () => void handleSignOutAccount() : undefined}
             onShowNowPlaying={
               !rightPanelOpen && currentTrack

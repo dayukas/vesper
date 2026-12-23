@@ -223,6 +223,10 @@ fn snapshot_main_window_bounds(window: &tauri::Window, force_write: bool) {
 #[cfg(desktop)]
 mod desktop_auth;
 #[cfg(desktop)]
+mod desktop_deezer;
+#[cfg(desktop)]
+mod desktop_spotify;
+#[cfg(desktop)]
 mod desktop_youtube;
 #[cfg(desktop)]
 mod discord_rpc;
@@ -418,6 +422,8 @@ pub fn run() {
             desktop_auth::start_desktop_google_auth,
             desktop_auth::reopen_desktop_google_auth,
             desktop_auth::cancel_desktop_google_auth,
+            desktop_deezer::desktop_deezer_public_get,
+            desktop_spotify::desktop_spotify_public_fetch,
             desktop_youtube::desktop_youtube_innertube_request,
             discord_rpc::set_discord_rpc_enabled,
             discord_rpc::update_discord_rpc_presence
