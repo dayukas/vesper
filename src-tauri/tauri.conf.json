@@ -60,7 +60,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZGMDRCODIwMjA4MDg5NzgKUldSNGlZQWdJTGdFLzl6M0xiMXdpZXYrSXVIQ1pCMWhlR0hmRWxtODRmblRpWDJ6aXFHNFVPa0EK",
       "endpoints": [
         "https://github.com/dayukas/vesper/releases/latest/download/latest.json"
       ],

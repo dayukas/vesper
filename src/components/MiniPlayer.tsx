@@ -362,7 +362,7 @@ export function MiniPlayer({
       top: Math.max(0, targetTop),
       behavior: isInteracting ? 'auto' : 'smooth',
     });
-  }, [activeLyricIdx, state.tab, currentTrack?.id, pipWindow, state.height, state.width, isInteracting]);
+  }, [activeLyricIdx, state.tab, currentTrack?.id, pipWindow, state.height, state.width, nativeViewport.h, nativeViewport.w, isInteracting]);
 
   // Reset scroll pause whenever track or tab changes
   useEffect(() => {
@@ -417,10 +417,10 @@ export function MiniPlayer({
   const lyricShadowStyle: React.CSSProperties | undefined = isPureClear
     ? {
         textShadow:
-          '0 2px 14px rgba(0, 0, 0, 0.98), 0 1px 4px rgba(0, 0, 0, 0.95), 0 0 2px rgba(0, 0, 0, 0.9)',
+          '0 1px 6px rgba(0, 0, 0, 0.96), 0 0 14px rgba(0, 0, 0, 0.78)',
       }
     : isSeeThrough
-    ? { textShadow: '0 2px 12px rgba(0, 0, 0, 0.92), 0 1px 3px rgba(0, 0, 0, 0.9)' }
+    ? { textShadow: '0 1px 8px rgba(0, 0, 0, 0.88), 0 0 4px rgba(0, 0, 0, 0.78)' }
     : undefined;
 
   const currentIdx = currentTrack ? queueTracks.findIndex((t) => t.id === currentTrack.id) : -1;
@@ -660,7 +660,7 @@ export function MiniPlayer({
         className={`${
           isLyricsOnlyCapable
             ? isPureClear
-              ? 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/42 via-black/14 to-transparent'
+              ? 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/62 via-black/30 to-transparent'
               : isSeeThrough
               ? 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/60 via-black/30 to-transparent'
               : 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-[#070709]/92 via-[#070709]/70 to-transparent'
@@ -821,14 +821,14 @@ export function MiniPlayer({
               WebkitMaskImage:
                 safeLyrics.length > 0
                   ? chromeVisible && isLyricsOnlyCapable
-                    ? 'linear-gradient(to bottom, transparent 0%, transparent 9%, #000 18%, #000 72%, transparent 82%, transparent 100%)'
-                    : 'linear-gradient(to bottom, transparent 0%, #000 10%, #000 90%, transparent 100%)'
+                    ? 'linear-gradient(to bottom, transparent 0px, transparent 36px, #000 58px, #000 calc(100% - 142px), transparent calc(100% - 114px), transparent 100%)'
+                    : 'linear-gradient(to bottom, transparent 0px, #000 28px, #000 calc(100% - 28px), transparent 100%)'
                   : undefined,
               maskImage:
                 safeLyrics.length > 0
                   ? chromeVisible && isLyricsOnlyCapable
-                    ? 'linear-gradient(to bottom, transparent 0%, transparent 9%, #000 18%, #000 72%, transparent 82%, transparent 100%)'
-                    : 'linear-gradient(to bottom, transparent 0%, #000 10%, #000 90%, transparent 100%)'
+                    ? 'linear-gradient(to bottom, transparent 0px, transparent 36px, #000 58px, #000 calc(100% - 142px), transparent calc(100% - 114px), transparent 100%)'
+                    : 'linear-gradient(to bottom, transparent 0px, #000 28px, #000 calc(100% - 28px), transparent 100%)'
                   : undefined,
             }}
           >
@@ -946,19 +946,8 @@ export function MiniPlayer({
                     isActive && activeLyricProgress
                       ? Math.round(activeLyricProgress.progress * 1000) / 10
                       : 100;
-                  const activeSweepStyle: React.CSSProperties | undefined =
-                    isActive && isPlaying && activeLyricProgress
-                      ? {
-                          ...lyricShadowStyle,
-                          backgroundImage: `linear-gradient(90deg, #FCFCFC ${fillPct}%, rgba(255, 255, 255, 0.56) ${Math.min(
-                            100,
-                            fillPct + 14
-                          )}%)`,
-                          WebkitBackgroundClip: 'text',
-                          backgroundClip: 'text',
-                          WebkitTextFillColor: 'transparent',
-                        }
-                      : lyricShadowStyle;
+                  const showKaraokeSweep = Boolean(isActive && isPlaying && activeLyricProgress);
+                  const clampedFillPct = Math.min(100, Math.max(0, fillPct));
 
                   return (
                     <div key={`${line.timeSec}-${idx}`} className="flex w-full flex-col items-center">
@@ -969,24 +958,41 @@ export function MiniPlayer({
                           userScrolledUntilRef.current = 0;
                           onSeek(line.timeSec);
                         }}
-                        style={activeSweepStyle}
+                        style={lyricShadowStyle}
                         className={`max-w-full cursor-pointer rounded-md px-2 py-0.5 text-center font-display font-bold tracking-[-0.02em] transition-[color,opacity,transform] duration-200 ${
                           isActive
                             ? `${activeLyricClass} scale-[1.02] text-[#FCFCFC]`
                             : isPast
                             ? `${inactiveLyricClass} ${
                                 isSeeThrough
-                                  ? 'text-[#d8d8e4]/55 hover:text-[#FCFCFC]/85'
+                                  ? 'text-[#e2e2ee]/62 hover:text-[#FCFCFC]/90'
                                   : 'text-[#646472] hover:text-[#c4c4d0]'
                               }`
                             : `${inactiveLyricClass} ${
                                 isSeeThrough
-                                  ? 'text-[#ececf6]/72 hover:text-[#FCFCFC]'
+                                  ? 'text-[#f0f0f8]/78 hover:text-[#FCFCFC]'
                                   : 'text-[#8f8fa0] hover:text-[#FCFCFC]'
                               }`
                         }`}
                       >
-                        {line.text}
+                        {showKaraokeSweep ? (
+                          <span className="relative inline-block max-w-full align-top">
+                            <span className="block text-white/55">{line.text}</span>
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 block text-[#FCFCFC]"
+                              style={{
+                                clipPath: `inset(0 ${100 - clampedFillPct}% 0 0)`,
+                                WebkitClipPath: `inset(0 ${100 - clampedFillPct}% 0 0)`,
+                                textShadow: 'none',
+                              }}
+                            >
+                              {line.text}
+                            </span>
+                          </span>
+                        ) : (
+                          line.text
+                        )}
                       </button>
                       {isActive && gapInfo?.kind === 'interlude' && (
                         <button
@@ -1144,7 +1150,7 @@ export function MiniPlayer({
         className={`${
           isLyricsOnlyCapable
             ? isPureClear
-              ? 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/50 via-black/20 to-transparent pt-6'
+              ? 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/76 via-black/46 to-transparent pt-6'
               : isSeeThrough
               ? 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/70 via-black/38 to-transparent pt-6'
               : 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#070709]/96 via-[#070709]/88 to-transparent pt-6'
@@ -1157,7 +1163,12 @@ export function MiniPlayer({
       >
         {/* Scrub Bar with crisp visible white thumb */}
         <div className="flex items-center gap-2.5">
-          <span className="w-8 text-right font-mono text-[10.5px] text-[#8a8a98] tabular-nums">
+          <span
+            className={`w-8 text-right font-mono text-[10.5px] tabular-nums ${
+              isSeeThrough ? 'text-[#d8d8e4]' : 'text-[#8a8a98]'
+            }`}
+            style={lyricShadowStyle}
+          >
             {isLive ? 'LIVE' : formatTime(currentTimeSec)}
           </span>
           <div className="group/range relative flex h-4 flex-1 items-center">
@@ -1183,7 +1194,12 @@ export function MiniPlayer({
               />
             )}
           </div>
-          <span className="w-8 font-mono text-[10.5px] text-[#8a8a98] tabular-nums">
+          <span
+            className={`w-8 font-mono text-[10.5px] tabular-nums ${
+              isSeeThrough ? 'text-[#d8d8e4]' : 'text-[#8a8a98]'
+            }`}
+            style={lyricShadowStyle}
+          >
             {isLive ? 'LIVE' : formatTime(effectiveDuration)}
           </span>
         </div>
