@@ -340,7 +340,7 @@ fn build_activity_json(
                 let paused = format!("{} · {} (Paused)", a.trim_end(), al.trim_end());
                 clean_text(Some(&paused)).unwrap_or_else(|| "Paused".to_string())
             }
-            (false, Some(a), _) => {
+            (false, Some(a), Some(_)) | (false, Some(a), None) => {
                 let paused = format!("{} (Paused)", a.trim_end());
                 clean_text(Some(&paused)).unwrap_or_else(|| "Paused".to_string())
             }
