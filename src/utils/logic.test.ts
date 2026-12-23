@@ -59,17 +59,29 @@ import {
   computeDownloadProgressPct,
   formatUpdateErrorMessage,
   formatUpdateNotesPreview,
+  isTauriAndroidRuntime,
   isTauriDesktopRuntime,
+  isTauriRuntime,
   isValidSemverVersion,
   shouldAutoCheckForUpdates,
 } from './desktopUpdater';
+import { resolveMobileBackAction, type MobileBackState } from './mobileBack';
 import {
+  buildDiscordPartyUrl,
+  buildDiscordPresenceKey,
+  buildDiscordTrackUrl,
   DEFAULT_CLOSE_TO_TRAY,
+  DEFAULT_DISCORD_RPC_ENABLED,
   formatTrayTooltip,
   getTrayPlayPauseLabel,
   isValidTrayAction,
   loadCloseToTrayPreference,
+  loadDiscordRpcPreference,
+  sanitizeDiscordArtworkUrl,
+  sanitizeDiscordButtonUrl,
   saveCloseToTrayPreference,
+  saveDiscordRpcPreference,
+  shouldPushDiscordPresenceUpdate,
 } from './desktopShell';
 import {
   buildHomeRecentShortcuts,
@@ -5438,9 +5450,63 @@ test('backgroundAudio helpers generate silent WAV anchor, detect involuntary bac
 });
 
 test('desktopUpdater gates update checks to Tauri desktop runtime and compares semver cleanly', () => {
+  assert.equal(isTauriRuntime(null), false);
+  assert.equal(isTauriRuntime({}), false);
+  assert.equal(isTauriRuntime({ __TAURI_INTERNALS__: {} }), true);
+
   assert.equal(isTauriDesktopRuntime(null), false);
   assert.equal(isTauriDesktopRuntime({}), false);
   assert.equal(isTauriDesktopRuntime({ __TAURI_INTERNALS__: {} }), true);
+  assert.equal(
+    isTauriDesktopRuntime({ __TAURI_INTERNALS__: {} }, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'),
+    true
+  );
+  assert.equal(
+    isTauriDesktopRuntime({ __TAURI_INTERNALS__: {} }, 'Mozilla/5.0 (Linux; Android 14; Pixel 8)'),
+    false
+  );
+  assert.equal(
+    isTauriDesktopRuntime({ __TAURI_INTERNALS__: {} }, 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)'),
+    false
+  );
+
+  assert.equal(isTauriAndroidRuntime({ __TAURI_INTERNALS__: {} }, 'Mozilla/5.0 (Linux; Android 14; Pixel 8)'), true);
+  assert.equal(isTauriAndroidRuntime({ __TAURI_INTERNALS__: {} }, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), false);
+  assert.equal(isTauriAndroidRuntime({}, 'Mozilla/5.0 (Linux; Android 14; Pixel 8)'), false);
+
+  const baseBackState: MobileBackState = {
+    fullscreenLyricsOpen: false,
+    mobileSidebarOpen: false,
+    partyOpen: false,
+    createPlaylistOpen: false,
+    importModalOpen: false,
+    addLocalOpen: false,
+    addAudioUrlOpen: false,
+    spotifyModalOpen: false,
+    linkTrackOpen: false,
+    deletePlaylistOpen: false,
+    sharePlaylistOpen: false,
+    sharedPlaylistPreviewOpen: false,
+    shareTrackOpen: false,
+    sharedTrackPreviewOpen: false,
+    clearOfflineOpen: false,
+    miniPlayerOpen: false,
+    historyIndex: 0,
+  };
+  assert.equal(resolveMobileBackAction(baseBackState), 'allow-exit');
+  assert.equal(resolveMobileBackAction({ ...baseBackState, historyIndex: 2 }), 'navigate-back');
+  assert.equal(
+    resolveMobileBackAction({ ...baseBackState, historyIndex: 2, miniPlayerOpen: true }),
+    'close-mini-player'
+  );
+  assert.equal(
+    resolveMobileBackAction({ ...baseBackState, historyIndex: 2, partyOpen: true, mobileSidebarOpen: true }),
+    'close-mobile-sidebar'
+  );
+  assert.equal(
+    resolveMobileBackAction({ ...baseBackState, historyIndex: 2, mobileSidebarOpen: true, fullscreenLyricsOpen: true }),
+    'close-fullscreen-lyrics'
+  );
 
   assert.equal(isValidSemverVersion('1.2.3'), true);
   assert.equal(isValidSemverVersion('v1.2.3-beta.1'), true);
@@ -5517,6 +5583,123 @@ test('desktopShell persists close-to-tray preference, validates tray actions, an
   });
   assert.equal(longTooltip.length <= 120, true);
   assert.equal(longTooltip.endsWith('…'), true);
+});
+
+test('desktopShell persists Discord RPC preference, sanitizes artwork URLs, and throttles updates cleanly', () => {
+  const map = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+  assert.equal(loadDiscordRpcPreference(store), DEFAULT_DISCORD_RPC_ENABLED);
+  saveDiscordRpcPreference(false, store);
+  assert.equal(loadDiscordRpcPreference(store), false);
+  saveDiscordRpcPreference(true, store);
+  assert.equal(loadDiscordRpcPreference(store), true);
+
+  assert.equal(sanitizeDiscordArtworkUrl('https://cdn.example.com/cover.jpg'), 'https://cdn.example.com/cover.jpg');
+  assert.equal(sanitizeDiscordArtworkUrl('http://cdn.example.com/cover.jpg'), null);
+  assert.equal(sanitizeDiscordArtworkUrl('data:image/png;base64,abc'), null);
+  assert.equal(sanitizeDiscordArtworkUrl('blob:http://tauri.localhost/123'), null);
+  assert.equal(sanitizeDiscordArtworkUrl('https://tauri.localhost/assets/cover.png'), null);
+  assert.equal(sanitizeDiscordArtworkUrl('https://localhost:3000/cover.png'), null);
+  assert.equal(sanitizeDiscordArtworkUrl('https://127.0.0.1:3000/cover.png'), null);
+  assert.equal(sanitizeDiscordArtworkUrl(`https://cdn.example.com/${'a'.repeat(260)}`), null);
+
+  const keyA = buildDiscordPresenceKey({
+    isPlaying: true,
+    trackId: 't1',
+    trackTitle: 'After Dark',
+    trackArtist: 'Mr.Kitty',
+    trackAlbum: 'Time',
+    artworkUrl: 'https://cdn.example.com/cover.jpg',
+    durationSec: 259,
+  });
+  const keyPaused = buildDiscordPresenceKey({
+    isPlaying: false,
+    trackId: 't1',
+    trackTitle: 'After Dark',
+    trackArtist: 'Mr.Kitty',
+    trackAlbum: 'Time',
+    artworkUrl: 'https://cdn.example.com/cover.jpg',
+    durationSec: 259,
+  });
+  const snap = { key: keyA, isPlaying: true, positionSec: 10, sentAtMs: 10_000 };
+  assert.equal(
+    shouldPushDiscordPresenceUpdate(null, { key: keyA, isPlaying: true, positionSec: 0, nowMs: 10_000 }),
+    true
+  );
+  assert.equal(
+    shouldPushDiscordPresenceUpdate(snap, { key: keyA, isPlaying: true, positionSec: 15, nowMs: 15_000 }),
+    false
+  );
+  assert.equal(
+    shouldPushDiscordPresenceUpdate(snap, { key: keyA, isPlaying: true, positionSec: 45, nowMs: 15_000 }),
+    true
+  );
+  assert.equal(
+    shouldPushDiscordPresenceUpdate(snap, { key: keyPaused, isPlaying: false, positionSec: 15, nowMs: 15_000 }),
+    true
+  );
+
+  // Clickable button URL validation & builders
+  assert.equal(
+    sanitizeDiscordButtonUrl('https://vesper.ds-yukas.workers.dev'),
+    'https://vesper.ds-yukas.workers.dev'
+  );
+  assert.equal(
+    sanitizeDiscordButtonUrl('https://vesper.ds-yukas.workers.dev/?q=After%20Dark'),
+    'https://vesper.ds-yukas.workers.dev/?q=After%20Dark'
+  );
+  assert.equal(
+    sanitizeDiscordButtonUrl('https://vesper.ds-yukas.workers.dev/?party=ABCD12'),
+    'https://vesper.ds-yukas.workers.dev/?party=ABCD12'
+  );
+  assert.equal(sanitizeDiscordButtonUrl('http://vesper.ds-yukas.workers.dev'), null);
+  assert.equal(sanitizeDiscordButtonUrl('https://evil.example/?q=song'), null);
+  assert.equal(sanitizeDiscordButtonUrl('https://tauri.localhost/?q=song'), null);
+  assert.equal(sanitizeDiscordButtonUrl('https://localhost:3000/?q=song'), null);
+  assert.equal(sanitizeDiscordButtonUrl('https://127.0.0.1:3000/?q=song'), null);
+  assert.equal(sanitizeDiscordButtonUrl('https://vesper.ds-yukas.workers.dev/?q=has space'), null);
+  assert.equal(
+    sanitizeDiscordButtonUrl(`https://vesper.ds-yukas.workers.dev/?q=${'a'.repeat(500)}`),
+    null
+  );
+
+  const trackUrl = buildDiscordTrackUrl({ trackTitle: 'After Dark', trackArtist: 'Mr.Kitty' });
+  assert.equal(trackUrl, 'https://vesper.ds-yukas.workers.dev/?q=After%20Dark%20Mr.Kitty');
+  assert.equal(buildDiscordTrackUrl({ trackTitle: '   ', trackArtist: 'Artist' }), null);
+
+  const partyUrl = buildDiscordPartyUrl('ab-cd12');
+  assert.equal(partyUrl, 'https://vesper.ds-yukas.workers.dev/?party=ABCD12');
+  assert.equal(buildDiscordPartyUrl('ab'), null);
+  assert.equal(buildDiscordPartyUrl(null), null);
+
+  const keyWithTrackBtn = buildDiscordPresenceKey({
+    isPlaying: true,
+    trackId: 't1',
+    trackTitle: 'After Dark',
+    trackArtist: 'Mr.Kitty',
+    trackAlbum: 'Time',
+    artworkUrl: 'https://cdn.example.com/cover.jpg',
+    trackUrl,
+    durationSec: 259,
+  });
+  const keyWithPartyBtn = buildDiscordPresenceKey({
+    isPlaying: true,
+    trackId: 't1',
+    trackTitle: 'After Dark',
+    trackArtist: 'Mr.Kitty',
+    trackAlbum: 'Time',
+    artworkUrl: 'https://cdn.example.com/cover.jpg',
+    trackUrl,
+    partyUrl,
+    durationSec: 259,
+  });
+  assert.notEqual(keyA, keyWithTrackBtn);
+  assert.notEqual(keyWithTrackBtn, keyWithPartyBtn);
 });
 
 test('Jamendo remains strictly stream-only and excluded from offline providers and direct downloads', () => {

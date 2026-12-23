@@ -197,18 +197,33 @@ import {
 } from './services/desktopUpdateService';
 import {
   createInitialDesktopUpdateState,
+  isTauriAndroidRuntime,
   isTauriDesktopRuntime,
   shouldAutoCheckForUpdates,
   UPDATE_CHECK_STORAGE_KEY,
   type DesktopUpdateState,
 } from './utils/desktopUpdater';
 import {
+  resolveMobileBackAction,
+  type MobileBackState,
+} from './utils/mobileBack';
+import {
+  buildDiscordPartyUrl,
+  buildDiscordPresenceKey,
+  buildDiscordTrackUrl,
   loadCloseToTrayPreference,
+  loadDiscordRpcPreference,
+  sanitizeDiscordArtworkUrl,
   saveCloseToTrayPreference,
+  saveDiscordRpcPreference,
+  shouldPushDiscordPresenceUpdate,
+  type DiscordPresenceSnapshot,
 } from './utils/desktopShell';
 import {
   subscribeToTrayActions,
   syncCloseToTraySetting,
+  syncDiscordRpcEnabled,
+  syncDiscordRpcPresence,
   syncTrayPlaybackState,
 } from './services/desktopShellService';
 import {
@@ -590,6 +605,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
   const isDesktopRuntime = useMemo(() => isTauriDesktopRuntime(), []);
+  const isAndroidRuntime = useMemo(() => isTauriAndroidRuntime(), []);
   const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdateState>(
     createInitialDesktopUpdateState
   );
@@ -598,6 +614,10 @@ export default function App() {
   const [closeToTray, setCloseToTray] = useState<boolean>(() =>
     isDesktopRuntime ? loadCloseToTrayPreference() : false
   );
+  const [discordRpcEnabled, setDiscordRpcEnabled] = useState<boolean>(() =>
+    isDesktopRuntime ? loadDiscordRpcPreference() : false
+  );
+  const lastDiscordPresenceRef = useRef<DiscordPresenceSnapshot | null>(null);
 
   useEffect(() => {
     try {
@@ -684,6 +704,19 @@ export default function App() {
       setCloseToTray(enabled);
       saveCloseToTrayPreference(enabled);
       void syncCloseToTraySetting(enabled);
+    },
+    [isDesktopRuntime]
+  );
+
+  const handleToggleDiscordRpc = useCallback(
+    (enabled: boolean) => {
+      if (!isDesktopRuntime) return;
+      setDiscordRpcEnabled(enabled);
+      saveDiscordRpcPreference(enabled);
+      if (enabled) {
+        lastDiscordPresenceRef.current = null;
+      }
+      void syncDiscordRpcEnabled(enabled);
     },
     [isDesktopRuntime]
   );
@@ -2705,6 +2738,74 @@ export default function App() {
     void syncCloseToTraySetting(closeToTray);
   }, [isDesktopRuntime, closeToTray]);
 
+  // Sync Discord Rich Presence preference & live listening status strictly on Tauri desktop
+  useEffect(() => {
+    if (!isDesktopRuntime) return;
+    void syncDiscordRpcEnabled(discordRpcEnabled);
+  }, [isDesktopRuntime, discordRpcEnabled]);
+
+  useEffect(() => {
+    if (!isDesktopRuntime || !discordRpcEnabled) return;
+    const artworkUrl = sanitizeDiscordArtworkUrl(
+      currentTrack?.artwork?.imageUrl || null
+    );
+    const trackUrl = currentTrack
+      ? buildDiscordTrackUrl({
+          trackTitle: currentTrack.title,
+          trackArtist: currentTrack.artist,
+        })
+      : null;
+    const partyUrl = buildDiscordPartyUrl(partyRoom?.code ?? null);
+    const durationSec = currentTrack?.durationSec ?? null;
+    const positionSec = Number.isFinite(currentTimeSec) ? currentTimeSec : 0;
+    const key = buildDiscordPresenceKey({
+      isPlaying,
+      trackId: currentTrack?.id ?? null,
+      trackTitle: currentTrack?.title ?? null,
+      trackArtist: currentTrack?.artist ?? null,
+      trackAlbum: currentTrack?.album ?? null,
+      artworkUrl,
+      trackUrl,
+      partyUrl,
+      durationSec,
+    });
+    const nowMs = Date.now();
+    if (
+      !shouldPushDiscordPresenceUpdate(lastDiscordPresenceRef.current, {
+        key,
+        isPlaying,
+        positionSec,
+        nowMs,
+      })
+    ) {
+      return;
+    }
+    lastDiscordPresenceRef.current = { key, isPlaying, positionSec, sentAtMs: nowMs };
+    void syncDiscordRpcPresence({
+      isPlaying,
+      trackTitle: currentTrack?.title ?? null,
+      trackArtist: currentTrack?.artist ?? null,
+      trackAlbum: currentTrack?.album ?? null,
+      artworkUrl,
+      trackUrl,
+      partyUrl,
+      positionSec,
+      durationSec,
+    });
+  }, [
+    isDesktopRuntime,
+    discordRpcEnabled,
+    isPlaying,
+    currentTrack?.id,
+    currentTrack?.title,
+    currentTrack?.artist,
+    currentTrack?.album,
+    currentTrack?.artwork?.imageUrl,
+    currentTrack?.durationSec,
+    partyRoom?.code,
+    currentTimeSec,
+  ]);
+
   useEffect(() => {
     if (!isDesktopRuntime) return;
     void syncTrayPlaybackState({
@@ -2731,6 +2832,121 @@ export default function App() {
       cleanup?.();
     };
   }, [isDesktopRuntime]);
+
+  // Android Tauri hardware back button / edge-back handler (no-op on web & desktop)
+  const mobileBackState: MobileBackState = {
+    fullscreenLyricsOpen,
+    mobileSidebarOpen,
+    partyOpen,
+    createPlaylistOpen,
+    importModalOpen: Boolean(importModalTab),
+    addLocalOpen,
+    addAudioUrlOpen,
+    spotifyModalOpen: Boolean(spotifyTrack),
+    linkTrackOpen: Boolean(linkTrackTarget),
+    deletePlaylistOpen: Boolean(deletePlaylistTarget),
+    sharePlaylistOpen: Boolean(sharePlaylistTarget),
+    sharedPlaylistPreviewOpen: incomingSharedState.open,
+    shareTrackOpen: Boolean(shareTrackTarget),
+    sharedTrackPreviewOpen: incomingSharedTrackState.open,
+    clearOfflineOpen: Boolean(clearOfflineConfirmTarget),
+    miniPlayerOpen,
+    historyIndex,
+  };
+  const canInterceptAndroidBack = resolveMobileBackAction(mobileBackState) !== 'allow-exit';
+  const mobileBackStateRef = useRef<MobileBackState>(mobileBackState);
+  mobileBackStateRef.current = mobileBackState;
+  const androidBackGuardActiveRef = useRef(false);
+  const [androidBackGuardTick, setAndroidBackGuardTick] = useState(0);
+
+  useEffect(() => {
+    if (!isAndroidRuntime || typeof window === 'undefined') return;
+    if (canInterceptAndroidBack && !androidBackGuardActiveRef.current) {
+      try {
+        window.history.pushState({ vesperBackGuard: true }, '');
+        androidBackGuardActiveRef.current = true;
+      } catch {
+        // Ignore History API restrictions
+      }
+    }
+  }, [isAndroidRuntime, canInterceptAndroidBack, androidBackGuardTick]);
+
+  useEffect(() => {
+    if (!isAndroidRuntime || typeof window === 'undefined') return;
+    const handleAndroidPopState = () => {
+      const action = resolveMobileBackAction(mobileBackStateRef.current);
+      androidBackGuardActiveRef.current = false;
+      if (action === 'allow-exit') {
+        return;
+      }
+      switch (action) {
+        case 'close-fullscreen-lyrics':
+          setFullscreenLyricsOpen(false);
+          break;
+        case 'close-mobile-sidebar':
+          setMobileSidebarOpen(false);
+          break;
+        case 'close-party':
+          setPartyOpen(false);
+          break;
+        case 'close-create-playlist':
+          setCreatePlaylistOpen(false);
+          break;
+        case 'close-import-modal':
+          setImportModalTab(null);
+          setPendingCsvFile(null);
+          break;
+        case 'close-add-local':
+          setAddLocalOpen(false);
+          break;
+        case 'close-add-audio-url':
+          setAddAudioUrlOpen(false);
+          break;
+        case 'close-spotify-modal':
+          setSpotifyTrack(null);
+          break;
+        case 'close-link-track':
+          setLinkTrackTarget(null);
+          break;
+        case 'close-delete-playlist':
+          setDeletePlaylistTarget(null);
+          break;
+        case 'close-share-playlist':
+          setSharePlaylistTarget(null);
+          break;
+        case 'close-shared-playlist-preview':
+          setIncomingSharedState({ open: false, shared: null, loading: false, error: null });
+          clearSharedPlaylistQueryParam();
+          break;
+        case 'close-share-track':
+          setShareTrackTarget(null);
+          break;
+        case 'close-shared-track-preview':
+          setIncomingSharedTrackState({ open: false, shared: null, loading: false, error: null });
+          clearSharedTrackQueryParam();
+          break;
+        case 'close-clear-offline':
+          setClearOfflineConfirmTarget(null);
+          break;
+        case 'close-mini-player':
+          setMiniPlayerOpen(false);
+          break;
+        case 'navigate-back': {
+          const nextIdx = Math.max(0, historyIndexRef.current - 1);
+          if (nextIdx !== historyIndexRef.current) {
+            historyIndexRef.current = nextIdx;
+            setHistoryIndex(nextIdx);
+          }
+          break;
+        }
+      }
+      setAndroidBackGuardTick((n) => n + 1);
+    };
+    window.addEventListener('popstate', handleAndroidPopState);
+    return () => {
+      window.removeEventListener('popstate', handleAndroidPopState);
+    };
+  }, [isAndroidRuntime]);
 
   const handleTrackEndedRef = useRef<() => void>(() => {});
   useEffect(() => {
@@ -3337,6 +3553,22 @@ export default function App() {
     if (inviteCode) {
       setPartyInitialJoinCode(inviteCode);
       setPartyOpen(true);
+    }
+
+    // Support safe `?q=<song>` deep links (e.g. from Discord "Play on Vesper" button)
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const deepQuery = (params.get('q') || '').trim().slice(0, 120);
+      if (deepQuery && !inviteCode && !extractSharedPlaylistIdFromSearch(window.location.search) && !extractSharedTrackIdFromSearch(window.location.search)) {
+        setSearchQuery(deepQuery);
+        navigate({ view: 'search', query: deepQuery });
+        params.delete('q');
+        const nextUrl = new URL(window.location.href);
+        nextUrl.search = params.toString();
+        window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+      }
+    } catch {
+      // Ignore malformed URLs
     }
 
     let cancelled = false;
@@ -7370,6 +7602,8 @@ export default function App() {
                 isDesktopRuntime={isDesktopRuntime}
                 closeToTray={closeToTray}
                 onToggleCloseToTray={handleToggleCloseToTray}
+                discordRpcEnabled={discordRpcEnabled}
+                onToggleDiscordRpc={handleToggleDiscordRpc}
                 desktopUpdateState={desktopUpdateState}
                 onCheckForDesktopUpdates={() => void handleCheckDesktopUpdates({ manual: true })}
                 onInstallDesktopUpdate={() => void handleInstallDesktopUpdate()}

@@ -57,3 +57,58 @@ export async function subscribeToTrayActions(
     return () => {};
   }
 }
+
+/**
+ * Enables or disables Discord Rich Presence in the Tauri desktop backend.
+ * Complete no-op on web / Cloudflare / Android builds.
+ */
+export async function syncDiscordRpcEnabled(enabled: boolean): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_discord_rpc_enabled', { enabled });
+  } catch {
+    // Non-fatal if Discord RPC command is unavailable
+  }
+}
+
+/**
+ * Updates the active track/idle presence shown on Discord.
+ * Complete no-op on web / Cloudflare / Android builds and when Discord is closed.
+ */
+export async function syncDiscordRpcPresence(payload: {
+  isPlaying: boolean;
+  trackTitle?: string | null;
+  trackArtist?: string | null;
+  trackAlbum?: string | null;
+  artworkUrl?: string | null;
+  trackUrl?: string | null;
+  partyUrl?: string | null;
+  positionSec?: number | null;
+  durationSec?: number | null;
+}): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('update_discord_rpc_presence', {
+      isPlaying: payload.isPlaying,
+      trackTitle: payload.trackTitle ?? null,
+      trackArtist: payload.trackArtist ?? null,
+      trackAlbum: payload.trackAlbum ?? null,
+      artworkUrl: payload.artworkUrl ?? null,
+      trackUrl: payload.trackUrl ?? null,
+      partyUrl: payload.partyUrl ?? null,
+      positionSec:
+        typeof payload.positionSec === 'number' && Number.isFinite(payload.positionSec)
+          ? payload.positionSec
+          : null,
+      durationSec:
+        typeof payload.durationSec === 'number' && Number.isFinite(payload.durationSec)
+          ? payload.durationSec
+          : null,
+    });
+  } catch {
+    // Non-fatal if Discord is not running or IPC is unavailable
+  }
+}
+

@@ -42,10 +42,10 @@ export function createInitialDesktopUpdateState(): DesktopUpdateState {
 }
 
 /**
- * Returns true strictly inside the Tauri v2 desktop WebView runtime.
+ * Returns true inside any Tauri v2 native WebView runtime (desktop, Android, or iOS).
  * Always false on Cloudflare Pages/Workers, normal browsers, PWAs, and Node tests.
  */
-export function isTauriDesktopRuntime(
+export function isTauriRuntime(
   win?: { __TAURI_INTERNALS__?: unknown } | null
 ): boolean {
   const target =
@@ -54,7 +54,44 @@ export function isTauriDesktopRuntime(
       : typeof window !== 'undefined'
         ? (window as unknown as { __TAURI_INTERNALS__?: unknown })
         : null;
-  return Boolean(target && typeof target === 'object' && '__TAURI_INTERNALS__' in target && target.__TAURI_INTERNALS__);
+  return Boolean(
+    target && typeof target === 'object' && '__TAURI_INTERNALS__' in target && target.__TAURI_INTERNALS__
+  );
+}
+
+function getNavigatorUserAgent(explicitUa?: string): string {
+  if (explicitUa !== undefined) return explicitUa;
+  if (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string') {
+    return navigator.userAgent;
+  }
+  return '';
+}
+
+/**
+ * Returns true strictly inside the Tauri v2 Android WebView runtime.
+ */
+export function isTauriAndroidRuntime(
+  win?: { __TAURI_INTERNALS__?: unknown } | null,
+  userAgent?: string
+): boolean {
+  if (!isTauriRuntime(win)) return false;
+  return /\bandroid\b/i.test(getNavigatorUserAgent(userAgent));
+}
+
+/**
+ * Returns true strictly inside the Tauri v2 desktop WebView runtime (Windows/macOS/Linux).
+ * Returns false on Android/iOS Tauri, Cloudflare Pages/Workers, browsers, PWAs, and Node tests.
+ */
+export function isTauriDesktopRuntime(
+  win?: { __TAURI_INTERNALS__?: unknown } | null,
+  userAgent?: string
+): boolean {
+  if (!isTauriRuntime(win)) return false;
+  const ua = getNavigatorUserAgent(userAgent);
+  if (ua && /\b(?:android|iphone|ipad|ipod)\b/i.test(ua)) {
+    return false;
+  }
+  return true;
 }
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;

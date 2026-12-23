@@ -3,6 +3,7 @@
   "identifier": "miniplayer",
   "description": "Least-privilege capability for the detached always-on-top Vesper Mini Player window",
   "windows": ["miniplayer"],
+  "platforms": ["linux", "macOS", "windows"],
   "permissions": [
     "core:default",
     "core:event:allow-emit",

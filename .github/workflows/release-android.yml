@@ -1,0 +1,293 @@
+name: Build Android APK (Tauri v2)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Also publish Vesper.apk to a GitHub Release'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Release tag (only used when creating a release, e.g. v0.1.5)'
+        required: false
+        type: string
+        default: ''
+      build_type:
+        description: 'APK signing mode when Android release keystore secrets are not set'
+        required: false
+        type: choice
+        default: 'debug'
+        options:
+          - debug
+          - unsigned
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Android APK (arm64-v8a & armeabi-v7a)
+    runs-on: ubuntu-latest
+
+    env:
+      NDK_VERSION: '27.2.12479018'
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools build-tools;35.0.0 platforms;android-35'
+
+      - name: Install Android NDK and accept licenses
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;${NDK_VERSION}"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust stable toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: android
+
+      - name: Install JavaScript dependencies
+        run: bun install
+
+      - name: Resolve APK version, release tag & signing mode
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const confPath = "src-tauri/tauri.conf.json";
+            const cargoPath = "src-tauri/Cargo.toml";
+            const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
+            const eventName = process.env.EVENT_NAME || "";
+            const refName = process.env.REF_NAME || "";
+            const inputTag = (process.env.INPUT_TAG || "").trim();
+            const createRelease = process.env.CREATE_RELEASE === "true";
+            const buildType = process.env.BUILD_TYPE === "unsigned" ? "unsigned" : "debug";
+            const hasKeystore = process.env.HAS_KEYSTORE === "true";
+
+            const tag = eventName === "push"
+              ? refName
+              : (inputTag || `v${conf.version}`);
+            const cleanVer = tag.replace(/^v/, "");
+            if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(cleanVer)) {
+              console.error(`Invalid semantic version tag "${tag}". Expected format like v0.1.5.`);
+              process.exit(1);
+            }
+
+            if (conf.version !== cleanVer) {
+              conf.version = cleanVer;
+              fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n", "utf8");
+              const cargo = fs.readFileSync(cargoPath, "utf8");
+              const updatedCargo = cargo.replace(/^version\s*=\s*"[^"]+"/m, `version = "${cleanVer}"`);
+              fs.writeFileSync(cargoPath, updatedCargo, "utf8");
+            }
+
+            const shouldRelease = eventName === "push" || createRelease;
+            const signingMode = hasKeystore ? "signed-release" : buildType;
+            if (!hasKeystore) {
+              console.log(`::notice::Building Android APK in "${signingMode}" mode (optional ANDROID_KEYSTORE_* secrets not configured).`);
+            }
+
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(
+              out,
+              `tag=${tag}\nversion=${cleanVer}\nshould_release=${shouldRelease}\nsigning_mode=${signingMode}\n`
+            );
+            console.log(`Building Vesper Android ${cleanVer} (tag: ${tag}, release: ${shouldRelease}, mode: ${signingMode})`);
+          '
+
+      - name: Initialize Tauri v2 Android project (CI)
+        env:
+          TAURI_ENV_PLATFORM: android
+        run: bun run tauri android init --ci
+
+      - name: Apply Soundwave "V" launcher icons, app name & manifest defaults
+        run: |
+          bun run tauri icon public/pwa-maskable-512x512.png
+          if [ -d "src-tauri/icons/android" ]; then
+            cp -R src-tauri/icons/android/* src-tauri/gen/android/app/src/main/res/
+          fi
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            // Ensure launcher label is "Vesper"
+            const stringsPath = "src-tauri/gen/android/app/src/main/res/values/strings.xml";
+            if (fs.existsSync(stringsPath)) {
+              let xml = fs.readFileSync(stringsPath, "utf8");
+              xml = xml.replace(
+                /<string name="app_name">[^<]*<\/string>/,
+                `<string name="app_name">Vesper</string>`
+              );
+              xml = xml.replace(
+                /<string name="main_activity_title">[^<]*<\/string>/,
+                `<string name="main_activity_title">Vesper</string>`
+              );
+              fs.writeFileSync(stringsPath, xml, "utf8");
+            }
+
+            // Ensure adaptive icon background matches obsidian #070709
+            const bgPath = "src-tauri/gen/android/app/src/main/res/values/ic_launcher_background.xml";
+            if (fs.existsSync(bgPath)) {
+              let xml = fs.readFileSync(bgPath, "utf8");
+              xml = xml.replace(
+                /<color name="ic_launcher_background">[^<]*<\/color>/,
+                `<color name="ic_launcher_background">#070709</color>`
+              );
+              fs.writeFileSync(bgPath, xml, "utf8");
+            }
+
+            // Ensure INTERNET permission is declared in AndroidManifest.xml
+            const manifestPath = "src-tauri/gen/android/app/src/main/AndroidManifest.xml";
+            if (fs.existsSync(manifestPath)) {
+              let manifest = fs.readFileSync(manifestPath, "utf8");
+              if (!manifest.includes("android.permission.INTERNET")) {
+                manifest = manifest.replace(
+                  /<manifest([^>]*)>/,
+                  `<manifest$1>\n    <uses-permission android:name="android.permission.INTERNET" />`
+                );
+                fs.writeFileSync(manifestPath, manifest, "utf8");
+              }
+            }
+
+            // Ensure versionName / minSdk safety logging
+            const gradlePath = path.join("src-tauri/gen/android/app/build.gradle.kts");
+            console.log("Android scaffold ready:", {
+              strings: fs.existsSync(stringsPath),
+              manifest: fs.existsSync(manifestPath),
+              gradle: fs.existsSync(gradlePath),
+            });
+          '
+
+      - name: Build signed release APK (when keystore secrets are configured)
+        if: steps.meta.outputs.signing_mode == 'signed-release'
+        env:
+          TAURI_ENV_PLATFORM: android
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          bun run tauri android build --apk --target aarch64 --target armv7
+
+      - name: Build debug-signed installable APK (no secrets required)
+        if: steps.meta.outputs.signing_mode == 'debug'
+        env:
+          TAURI_ENV_PLATFORM: android
+        run: bun run tauri android build --apk --debug --target aarch64 --target armv7
+
+      - name: Build unsigned release APK
+        if: steps.meta.outputs.signing_mode == 'unsigned'
+        env:
+          TAURI_ENV_PLATFORM: android
+        run: bun run tauri android build --apk --target aarch64 --target armv7
+
+      - name: Package output as Vesper.apk (and sign when keystore secrets are configured)
+        env:
+          SIGNING_MODE: ${{ steps.meta.outputs.signing_mode }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const root = "src-tauri/gen/android/app/build/outputs/apk";
+            const apks = [];
+            const walk = (dir) => {
+              if (!fs.existsSync(dir)) return;
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else if (entry.name.toLowerCase().endsWith(".apk")) apks.push(full);
+              }
+            };
+            walk(root);
+            if (apks.length === 0) {
+              console.error("No APK files found under " + root);
+              process.exit(1);
+            }
+            console.log("Found APK outputs:", apks);
+            const preferred =
+              apks.find((p) => p.includes("universal")) ||
+              apks.find((p) => p.includes("arm64")) ||
+              apks[0];
+            fs.mkdirSync("dist-android", { recursive: true });
+            fs.copyFileSync(preferred, "dist-android/Vesper.apk");
+            console.log(`Selected ${preferred} -> dist-android/Vesper.apk`);
+          '
+          if [ "$SIGNING_MODE" = "signed-release" ]; then
+            KEYSTORE_PATH="/tmp/vesper-release.jks"
+            ALIGNED_APK="/tmp/vesper-aligned.apk"
+            trap 'rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"' EXIT
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)"
+            "${BUILD_TOOLS_DIR}/zipalign" -P 16 -f 4 dist-android/Vesper.apk "$ALIGNED_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              --out dist-android/Vesper.apk \
+              "$ALIGNED_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" verify dist-android/Vesper.apk
+          fi
+          ls -lh dist-android/Vesper.apk
+
+      - name: Upload Vesper.apk as Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vesper-Android-${{ steps.meta.outputs.version }}
+          if-no-files-found: error
+          retention-days: 30
+          path: dist-android/Vesper.apk
+
+      - name: Publish Vesper.apk to GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Vesper ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          draft: false
+          fail_on_unmatched_files: true
+          files: dist-android/Vesper.apk

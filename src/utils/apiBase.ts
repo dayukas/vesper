@@ -1,4 +1,4 @@
-import { isTauriDesktopRuntime } from './desktopUpdater';
+import { isTauriRuntime } from './desktopUpdater';
 
 export const DEFAULT_DESKTOP_API_BASE_URL = 'https://vesper.ds-yukas.workers.dev';
 
@@ -68,7 +68,7 @@ export function getApiBaseUrl(options?: {
   if (configured) return configured;
 
   const isDesktop =
-    options?.isDesktop !== undefined ? options.isDesktop : isTauriDesktopRuntime();
+    options?.isDesktop !== undefined ? options.isDesktop : isTauriRuntime();
   if (isDesktop) return DEFAULT_DESKTOP_API_BASE_URL;
 
   return '';
@@ -152,7 +152,7 @@ export function shouldPreferDirectKeylessApi(options?: {
   if (available === true) return false;
 
   const isDesktop =
-    options?.isDesktop !== undefined ? options.isDesktop : isTauriDesktopRuntime();
+    options?.isDesktop !== undefined ? options.isDesktop : isTauriRuntime();
   const configured =
     options?.configuredBase !== undefined
       ? normalizeApiBaseUrl(options.configuredBase)
@@ -169,9 +169,9 @@ export function formatGoogleSignInError(
   options?: { isDesktop?: boolean }
 ): string {
   const isDesktop =
-    options?.isDesktop !== undefined ? options.isDesktop : isTauriDesktopRuntime();
+    options?.isDesktop !== undefined ? options.isDesktop : isTauriRuntime();
   if (errorCode === 'auth/unauthorized-domain' && isDesktop) {
-    return 'Google sign-in blocked for desktop origin (tauri.localhost). Add "tauri.localhost" in Firebase Console → Authentication → Settings → Authorized domains.';
+    return 'Google sign-in blocked for app origin (tauri.localhost / localhost). Add it in Firebase Console → Authentication → Settings → Authorized domains.';
   }
   if (errorCode === 'auth/unauthorized-domain') {
     return 'This domain is not authorized for Google sign-in in Firebase Console.';

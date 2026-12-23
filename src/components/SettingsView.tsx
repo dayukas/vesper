@@ -90,6 +90,8 @@ interface SettingsViewProps {
   isDesktopRuntime?: boolean;
   closeToTray?: boolean;
   onToggleCloseToTray?: (enabled: boolean) => void;
+  discordRpcEnabled?: boolean;
+  onToggleDiscordRpc?: (enabled: boolean) => void;
   desktopUpdateState?: DesktopUpdateState;
   onCheckForDesktopUpdates?: () => void;
   onInstallDesktopUpdate?: () => void;
@@ -336,6 +338,8 @@ export function SettingsView({
   isDesktopRuntime = false,
   closeToTray = true,
   onToggleCloseToTray,
+  discordRpcEnabled = true,
+  onToggleDiscordRpc,
   desktopUpdateState,
   onCheckForDesktopUpdates,
   onInstallDesktopUpdate,
@@ -517,8 +521,8 @@ export function SettingsView({
   );
   const showDesktopTrayCard =
     isDesktopRuntime &&
-    Boolean(onToggleCloseToTray) &&
-    showCard('general', 'desktop close system tray background windows quit');
+    (Boolean(onToggleCloseToTray) || Boolean(onToggleDiscordRpc)) &&
+    showCard('general', 'desktop close system tray background windows quit discord rich presence activity status profile listening');
   const showDesktopUpdatesCard =
     isDesktopRuntime &&
     Boolean(desktopUpdateState) &&
@@ -1102,25 +1106,40 @@ export function SettingsView({
             </SectionCard>
           )}
 
-          {/* ───────────── GENERAL (Desktop only): System Tray ───────────── */}
-          {showDesktopTrayCard && onToggleCloseToTray && (
+          {/* ───────────── GENERAL (Desktop only): Desktop Behavior ───────────── */}
+          {showDesktopTrayCard && (
             <SectionCard
               headingId="settings-desktop-tray-heading"
               title="Desktop Behavior"
               description="Windows desktop integration and background playback controls."
               icon={Minimize2}
             >
-              <SettingRow
-                title="Close to System Tray"
-                description="Keep music playing when you close the window. Right-click the Vesper tray icon for quick controls or to quit."
-                control={
-                  <ToggleSwitch
-                    checked={closeToTray}
-                    onChange={() => onToggleCloseToTray(!closeToTray)}
-                    ariaLabel="Close to System Tray"
-                  />
-                }
-              />
+              {onToggleCloseToTray && (
+                <SettingRow
+                  title="Close to System Tray"
+                  description="Keep music playing when you close the window. Right-click the Vesper tray icon for quick controls or to quit."
+                  control={
+                    <ToggleSwitch
+                      checked={closeToTray}
+                      onChange={() => onToggleCloseToTray(!closeToTray)}
+                      ariaLabel="Close to System Tray"
+                    />
+                  }
+                />
+              )}
+              {onToggleDiscordRpc && (
+                <SettingRow
+                  title="Show activity on Discord"
+                  description="Display Vesper and the song you're listening to on your Discord profile when the Discord app is running."
+                  control={
+                    <ToggleSwitch
+                      checked={discordRpcEnabled}
+                      onChange={() => onToggleDiscordRpc(!discordRpcEnabled)}
+                      ariaLabel="Show activity on Discord"
+                    />
+                  }
+                />
+              )}
             </SectionCard>
           )}
 

@@ -199,3 +199,49 @@ Last updated: 2026-12-22
   - Changed `navigate({ view: 'playlist' })` to use `{ setActive: false }`, moved `recordCollection` / `onRecordRecentMix` inside playable-track guards in `handlePlayRecentCollection` and `HomeView.tsx`, and sanitized `restoredSession.activeCollectionKey` on hydration.
   - Added unit tests in `src/utils/logic.test.ts` covering vibe/autoplay label detection, queue-pick clearing rules, and stale session restore sanitization.
 
+## 18. Tauri v2 Android APK Support (2026-12-23)
+- **Non-breaking desktop & mobile separation (`src-tauri/`)**:
+  - `src-tauri/Cargo.toml`: Moved desktop-only `tauri` features (`tray-icon`, `image-png`) and `tauri-plugin-process = "2"` into `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]` alongside `tauri-plugin-updater = "2"`, keeping `tauri = { version = "2" }` and `serde_json = "1"` universal.
+  - `src-tauri/src/lib.rs`: Moved `.plugin(tauri_plugin_process::init())` inside `#[cfg(desktop)]` so Android compiles cleanly without desktop-only tray, miniplayer, updater, loopback auth, or `curl.exe` Innertube code.
+  - `src-tauri/capabilities/`: Scoped `default.json` and `miniplayer.json` with `"platforms": ["linux", "macOS", "windows"]`, and added least-privilege `mobile.json` (`"platforms": ["android", "iOS"]`, `"core:default"`, `"core:event:allow-emit"`, `"core:event:allow-listen"`).
+  - `src-tauri/tauri.android.conf.json`: Android-only override setting `bundle.android.minSdkVersion: 24` without modifying `src-tauri/tauri.conf.json` or its `plugins.updater.pubkey`.
+- **Frontend mobile runtime & back-button safety**:
+  - `src/utils/desktopUpdater.ts`: Added `isTauriRuntime()` and `isTauriAndroidRuntime()`; updated `isTauriDesktopRuntime()` to return `false` on Android/iOS user agents so Android never calls desktop-only Rust commands (tray, updater, detached miniplayer, loopback auth, or `desktop_youtube`).
+  - `src/utils/apiBase.ts`: Switched default runtime check to `isTauriRuntime()` so Android Tauri also resolves `/api/*` & `/ws/party` to `https://vesper.ds-yukas.workers.dev` and falls back directly to keyless CORS APIs (**TheAudioDB**, **iTunes**, **Audius**, **Internet Archive**, **MusicBrainz**, **LRCLIB**).
+  - `src/utils/mobileBack.ts` + `src/App.tsx`: Added pure `resolveMobileBackAction()` and Android-only `popstate` guard listener (with re-arming tick for nested overlays) so hardware Back / edge-swipe closes fullscreen lyrics, drawers, modals, and pops navigation history cleanly before exiting at root Home. Web/Cloudflare and desktop behavior are unchanged.
+- **GitHub Actions Android workflow (`.github/workflows/release-android.yml`)**:
+  - Runs on `ubuntu-latest` with its own concurrency group (`android-apk-${{ github.ref }}`) so it never collides with `.github/workflows/release-windows.yml`.
+  - Initializes the Android project in CI (`TAURI_ENV_PLATFORM=android bun run tauri android init --ci`), installs `platform-tools`, `build-tools;35.0.0`, `platforms;android-35`, and NDK `27.2.12479018` (`NDK_HOME`), applies the full-bleed Soundwave "V" icon (`public/pwa-maskable-512x512.png`) with obsidian `#070709` adaptive background, sets `app_name` to `Vesper`, and ensures `android.permission.INTERNET`.
+  - Builds universal `arm64-v8a` + `armeabi-v7a` APK as `Vesper.apk` (default: directly installable **debug-signed** APK requiring zero secrets; `workflow_dispatch` also supports `unsigned`).
+  - When all 4 optional GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are configured, builds a release APK, 16KB-page `zipalign`s it, and signs it via `apksigner` using env-var passwords (no keystore committed to the repo).
+  - Uploads `Vesper.apk` as an Artifact and attaches `Vesper.apk` to the GitHub Release on `v*` tag pushes or when `create_release: true` (`softprops/action-gh-release@v2` appends without deleting Windows `.exe`/`.msi`/`latest.json`).
+- **Manual steps to build & distribute `Vesper.apk`**:
+  1. Push/sync these changes to `dayukas/vesper`.
+  2. Go to **GitHub → Actions → Build Android APK (Tauri v2) → Run workflow** (leave `build_type: debug` to get an installable APK immediately; optionally check `create_release` and set `release_tag`, e.g. `v0.1.5`, or push a `v*` tag to build Windows + Android together).
+  3. *(Optional release signing)* Generate a `.jks` keystore locally (`keytool -genkeypair ...`), base64-encode it without newlines, and add GitHub Secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Never commit the keystore to git.
+  4. *(Android Google Sign-In)* Ensure `localhost` and `tauri.localhost` are listed under **Firebase Console → Authentication → Settings → Authorized domains** if using in-WebView Google Sign-In on Android.
+
+## 19. Desktop-Only Discord Rich Presence (2026-12-23)
+- **Strictly desktop-only Rust crate & worker (`src-tauri/`)**:
+  - `src-tauri/Cargo.toml`: Added `discord-rich-presence = "1.1"` strictly under `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]` so Android and Cloudflare web builds are completely unaffected.
+  - `src-tauri/src/discord_rpc.rs` (compiled strictly via `#[cfg(desktop)] mod discord_rpc;` in `src-tauri/src/lib.rs`):
+    - Connects to Discord Application ID `1585377115266617348` via a dedicated background thread (`vesper-discord-rpc`) using `DiscordIpcClient::new(DISCORD_APP_ID)` (v1.1 returns `Self` directly) — zero blocking on the UI thread.
+    - Note: `discord-rich-presence = "1.1"` does not expose a Rust `ActivityType::Listening` enum on `Activity`, so frames are sent cleanly via `DiscordIpc::send(payload, 1)` + `client.recv().is_ok()` (drains ACK frames and detects broken Windows named pipes immediately) with exact Discord IPC `"type": 2` (`Listening`) and `"status_display_type"` (`2` = track title while playing, `0` = `"Listening to Vesper"` when paused/idle).
+    - **Track playing**: `details` = track title, `state` = `artist · album` (skips `"Single"`, `"Unknown Album"`, or albums duplicating the title), live Unix-second `{ start, end }` progress bar timestamps (or `{ start }` only when duration is unavailable), `assets.large_image` = safe HTTPS cover URL with `assets.small_image: "vesper_logo"` badge (`"Vesper"`), falling back to `large_image: "vesper_logo"` when artwork is missing/invalid/local.
+    - **Track paused**: Clears both `start` and `end` timestamps (omits `timestamps` completely so the bar stops cleanly), appends `(Paused)` to `state`, sets `small_text: "Paused"` on live artwork, and switches `status_display_type` back to `0` (`"Listening to Vesper"`).
+    - **Idle (nothing playing)**: Switches cleanly to `details: "Listening to Vesper"`, `state: "Browsing library"`, `large_image: "vesper_logo"`, no timestamps.
+    - **Clickable buttons (max 2, strict HTTPS origin validation)**:
+      - `Play on Vesper` → `https://vesper.ds-yukas.workers.dev/?q=<encoded title artist>` (only shown when a track is active and passes `sanitize_button_url()`).
+      - `Listen Along` → `https://vesper.ds-yukas.workers.dev/?party=<CODE>` when the user is hosting/in a Listening Party (otherwise falls back to `Open Vesper` → `https://vesper.ds-yukas.workers.dev`).
+      - Both Rust (`src-tauri/src/discord_rpc.rs`) and TypeScript (`src/utils/desktopShell.ts`) enforce Discord's limits: max 2 buttons, labels `<= 32` chars, HTTPS-only URLs `<= 512` chars with no whitespace/control chars, restricted strictly to `https://vesper.ds-yukas.workers.dev` (rejects `tauri.localhost`, `localhost`, `127.0.0.1`, and external origins).
+    - **Rate-limit & resilience**: Starts disabled until the frontend sends the persisted preference (default **ON**), dedupes identical frames via `PresenceFingerprint` (including `track_url`/`party_url` and ignoring `< 3s` drift), enforces a `800ms` minimum update interval on-thread, silently retries every `15s` when Discord isn't running, and clears activity + closes the pipe immediately on toggle OFF, tray **Quit**, or main window destruction.
+- **Desktop Settings toggle, `?q=` deep link & drift-throttled sync**:
+  - `src/utils/desktopShell.ts`: Added `vesper_desktop_discord_rpc_v1` preference helpers (`DEFAULT_DISCORD_RPC_ENABLED = true`), `sanitizeDiscordArtworkUrl()`, `sanitizeDiscordButtonUrl()`, `buildDiscordTrackUrl()`, `buildDiscordPartyUrl()`, `buildDiscordPresenceKey()`, and `shouldPushDiscordPresenceUpdate()`.
+  - `src/services/desktopShellService.ts`: Added `syncDiscordRpcEnabled()` and `syncDiscordRpcPresence()` (including `trackUrl`/`partyUrl`) strictly guarded by `isTauriDesktopRuntime()`.
+  - `src/components/SettingsView.tsx` & `src/App.tsx`: Added **"Show activity on Discord"** toggle inside the desktop-only **Desktop Behavior** card (default **ON**), wired live track + Listening Party room sync (`currentTrack?.artwork?.imageUrl`, `partyRoom?.code`) without touching web or Android behavior, and added startup `?q=<song>` deep-link handling in `src/App.tsx` (navigates to Search with the query and strips `?q=` via `replaceState`) so `Play on Vesper` links work on static Cloudflare with no backend required.
+- **Manual steps**:
+  1. Upload Vesper's Soundwave "V" PNG in **Discord Developer Portal → App `1585377115266617348` → Rich Presence → Art Assets** with the exact key **`vesper_logo`** (used for the idle card, missing-cover fallback, and corner badge).
+  2. Push these changes and run `.github/workflows/release-windows.yml` to compile and ship the Windows installer. *(Note: `cargo` is not installed in this container, so Rust compilation runs in GitHub Actions.)*
+  3. *(Testing buttons)* Discord intentionally disables clicking Rich Presence buttons on your **own** profile preview — ask a friend or use a second Discord account to verify clicking **Play on Vesper**, **Listen Along**, and **Open Vesper**.
+
+

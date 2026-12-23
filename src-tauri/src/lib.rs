@@ -224,6 +224,8 @@ fn snapshot_main_window_bounds(window: &tauri::Window, force_write: bool) {
 mod desktop_auth;
 #[cfg(desktop)]
 mod desktop_youtube;
+#[cfg(desktop)]
+mod discord_rpc;
 
 #[cfg(desktop)]
 pub(crate) fn show_main_window(app: &AppHandle) {
@@ -384,10 +386,11 @@ pub fn run() {
         std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "0");
     }
 
-    let builder = tauri::Builder::default().plugin(tauri_plugin_process::init());
+    let builder = tauri::Builder::default();
 
     #[cfg(desktop)]
     let builder = builder
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(MainWindowBoundsState {
             ready: AtomicBool::new(false),
@@ -399,6 +402,7 @@ pub fn run() {
             tray_icon: Mutex::new(None),
         })
         .manage(desktop_auth::DesktopAuthState::default())
+        .manage(discord_rpc::DiscordRpcState::default())
         .invoke_handler(tauri::generate_handler![
             set_close_to_tray,
             update_tray_playback_state,
@@ -409,7 +413,9 @@ pub fn run() {
             desktop_auth::start_desktop_google_auth,
             desktop_auth::reopen_desktop_google_auth,
             desktop_auth::cancel_desktop_google_auth,
-            desktop_youtube::desktop_youtube_innertube_request
+            desktop_youtube::desktop_youtube_innertube_request,
+            discord_rpc::set_discord_rpc_enabled,
+            discord_rpc::update_discord_rpc_presence
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show Vesper", true, None::<&str>)?;
@@ -448,6 +454,7 @@ pub fn run() {
                         let _ = app.emit(TRAY_ACTION_EVENT, "next");
                     }
                     "quit" => {
+                        app.state::<discord_rpc::DiscordRpcState>().shutdown();
                         app.exit(0);
                     }
                     _ => {}
@@ -511,6 +518,10 @@ pub fn run() {
                     }
                     WindowEvent::Destroyed => {
                         snapshot_main_window_bounds(window, true);
+                        window
+                            .app_handle()
+                            .state::<discord_rpc::DiscordRpcState>()
+                            .shutdown();
                         if let Some(mini) = window.app_handle().get_webview_window(MINI_PLAYER_LABEL)
                         {
                             let _ = mini.close();
