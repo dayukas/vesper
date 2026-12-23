@@ -1955,12 +1955,14 @@ export function LinkUnmatchedModal({
 
 interface DeletePlaylistModalProps {
   playlist: Playlist;
+  mode?: 'delete-local' | 'delete-collab' | 'leave-collab';
   onConfirm: (playlistId: string) => void;
   onClose: () => void;
 }
 
 export function DeletePlaylistModal({
   playlist,
+  mode = 'delete-local',
   onConfirm,
   onClose,
 }: DeletePlaylistModalProps) {
@@ -1971,6 +1973,9 @@ export function DeletePlaylistModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const isLeave = mode === 'leave-collab';
+  const isDeleteCollab = mode === 'delete-collab';
 
   return (
     <div
@@ -1985,7 +1990,11 @@ export function DeletePlaylistModal({
       <div className="w-full max-w-[400px] overflow-hidden rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
           <h2 id="delete-playlist-title" className="font-display text-[16.5px] font-bold text-[#FCFCFC]">
-            Remove playlist?
+            {isLeave
+              ? 'Leave shared playlist?'
+              : isDeleteCollab
+              ? 'Delete shared playlist?'
+              : 'Remove playlist?'}
           </h2>
           <button
             type="button"
@@ -1999,8 +2008,23 @@ export function DeletePlaylistModal({
 
         <div className="space-y-3 px-5 py-5">
           <p className="text-[13.5px] leading-relaxed text-[#B8B8C0]">
-            <span className="font-semibold text-[#FCFCFC]">&ldquo;{playlist.name}&rdquo;</span> ({playlist.trackIds.length}{' '}
-            {playlist.trackIds.length === 1 ? 'track' : 'tracks'}) will be removed from your playlists. Your liked and local tracks stay untouched.
+            {isLeave ? (
+              <>
+                You will leave{' '}
+                <span className="font-semibold text-[#FCFCFC]">&ldquo;{playlist.name}&rdquo;</span>.
+                Other collaborators keep their access, and you can rejoin later with an invite link.
+              </>
+            ) : isDeleteCollab ? (
+              <>
+                <span className="font-semibold text-[#FCFCFC]">&ldquo;{playlist.name}&rdquo;</span> ({playlist.trackIds.length}{' '}
+                {playlist.trackIds.length === 1 ? 'track' : 'tracks'}) will be permanently deleted for you and all collaborators.
+              </>
+            ) : (
+              <>
+                <span className="font-semibold text-[#FCFCFC]">&ldquo;{playlist.name}&rdquo;</span> ({playlist.trackIds.length}{' '}
+                {playlist.trackIds.length === 1 ? 'track' : 'tracks'}) will be removed from your playlists. Your liked and local tracks stay untouched.
+              </>
+            )}
           </p>
         </div>
 
@@ -2022,7 +2046,9 @@ export function DeletePlaylistModal({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#D01840] px-4 py-2 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F85038]"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Remove Playlist</span>
+            <span>
+              {isLeave ? 'Leave Playlist' : isDeleteCollab ? 'Delete Shared' : 'Remove Playlist'}
+            </span>
           </button>
         </div>
       </div>

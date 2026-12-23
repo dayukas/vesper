@@ -203,6 +203,19 @@ export function saveBlockedTracks(entries: BlockedTrackEntry[]): void {
   }
 }
 
+export function unblockTrackEntries(
+  entries: BlockedTrackEntry[],
+  trackId: string
+): BlockedTrackEntry[] {
+  const target = entries.find((entry) => entry.id === trackId);
+  const targetKey = target ? getNormalizedTrackBlockKey(target) : '';
+  return entries.filter((entry) => {
+    if (entry.id === trackId) return false;
+    if (targetKey && getNormalizedTrackBlockKey(entry) === targetKey) return false;
+    return true;
+  });
+}
+
 export function loadShuffleMode(): ShuffleMode {
   if (typeof window === 'undefined') return 'smart';
   try {
@@ -329,6 +342,32 @@ export function saveBlockedArtists(artists: string[]): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function unblockArtistEntries(artists: string[], targetArtist: string): string[] {
+  const targetLower = targetArtist.trim().toLowerCase();
+  const targetFull = normalizeSingleArtistSlot(targetArtist);
+  const targetPrimary = normalizeArtistKey(targetArtist);
+  const targetNoThe = targetFull.replace(/^the\s+/, '');
+  const targetPrimaryNoThe = targetPrimary.replace(/^the\s+/, '');
+
+  return artists.filter((entry) => {
+    if (entry.trim().toLowerCase() === targetLower) return false;
+    const entryFull = normalizeSingleArtistSlot(entry);
+    if (targetFull && entryFull === targetFull) return false;
+    const entryPrimary = normalizeArtistKey(entry);
+    if (targetPrimary && entryPrimary === targetPrimary) return false;
+    const entryNoThe = entryFull.replace(/^the\s+/, '');
+    const entryPrimaryNoThe = entryPrimary.replace(/^the\s+/, '');
+    if (targetNoThe.length >= 3 && entryNoThe === targetNoThe) return false;
+    if (
+      targetPrimaryNoThe.length >= 3 &&
+      (entryPrimaryNoThe === targetPrimaryNoThe || entryNoThe === targetPrimaryNoThe)
+    ) {
+      return false;
+    }
+    return true;
+  });
 }
 
 /* -------------------------------------------------------------------------- */

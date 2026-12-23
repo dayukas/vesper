@@ -10,7 +10,7 @@ import {
   isVideoThumbnailUrl,
   MAX_CURATED_TRACK_SEC,
 } from './officialArtwork';
-import { isArtistBlocked } from './playbackTools';
+import { isArtistBlocked, isTrackHidden } from './playbackTools';
 import { scoreTrackForTaste, type TasteProfile } from './taste';
 import { getCleanGenre } from './vibeQueue';
 import {
@@ -400,6 +400,7 @@ export function mergeAndDiversifyMixTracks(
     targetCount?: number;
     excludeIds?: Set<string>;
     blockedTrackIds?: Set<string>;
+    blockedTrackKeys?: ReadonlySet<string>;
     blockedArtistKeys?: Set<string>;
     seedKey?: string;
     maxTotalPerArtist?: number;
@@ -409,15 +410,15 @@ export function mergeAndDiversifyMixTracks(
   const targetCount = options.targetCount ?? TARGET_MIX_TRACK_COUNT;
   const excludeIds = options.excludeIds;
   const blockedTrackIds = options.blockedTrackIds;
+  const blockedTrackKeys = options.blockedTrackKeys;
   const blockedArtistKeys = options.blockedArtistKeys;
+  const emptyIds = blockedTrackIds ?? new Set<string>();
+  const emptyArtists = blockedArtistKeys ?? new Set<string>();
 
   const usable = prioritizeRealPlayable(
     [...existing, ...incoming].filter((t) => {
       if (!isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC })) return false;
-      if (blockedTrackIds?.has(t.id)) return false;
-      if (blockedArtistKeys && blockedArtistKeys.size > 0 && isArtistBlocked(t.artist, blockedArtistKeys)) {
-        return false;
-      }
+      if (isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys)) return false;
       if (excludeIds?.has(t.id)) return false;
       return true;
     })
@@ -448,6 +449,7 @@ export interface BuildCuratedShelvesInput {
   followedArtists: string[];
   playCounts: Record<string, number>;
   blockedTrackIds?: Set<string>;
+  blockedTrackKeys?: ReadonlySet<string>;
   blockedArtistKeys?: Set<string>;
   tasteProfile?: TasteProfile;
   personalizedArtists: string[];
@@ -553,6 +555,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     followedArtists,
     playCounts,
     blockedTrackIds,
+    blockedTrackKeys,
     blockedArtistKeys,
     tasteProfile,
     personalizedArtists,
@@ -563,14 +566,13 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
   const fridayKey = input.weekKey ? `R-${input.weekKey}` : getFridayReleaseSeedKey();
   const nonceSuffix = input.refreshNonce ? `-r${input.refreshNonce}` : '';
 
+  const emptyIds = blockedTrackIds ?? new Set<string>();
+  const emptyArtists = blockedArtistKeys ?? new Set<string>();
   const useRealOnly = hasRealUserMusic(tracks, likedTrackIds, recentIds);
   const rawPool = tracks.filter((t) => {
     if (!isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC })) return false;
     if (useRealOnly && isDemoSeedTrack(t)) return false;
-    if (blockedTrackIds?.has(t.id)) return false;
-    if (blockedArtistKeys && blockedArtistKeys.size > 0 && isArtistBlocked(t.artist, blockedArtistKeys)) {
-      return false;
-    }
+    if (isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys)) return false;
     return true;
   });
 
@@ -586,7 +588,8 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
             t.source !== 'radio' &&
             !t.isLive &&
             !isOverlongForVibe(t, MAX_CURATED_TRACK_SEC) &&
-            !isLikelyAiOrSlopTrack(t)
+            !isLikelyAiOrSlopTrack(t) &&
+            !isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys)
         )
   );
 

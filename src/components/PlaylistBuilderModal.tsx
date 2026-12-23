@@ -18,6 +18,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
@@ -63,6 +64,7 @@ export interface PlaylistBuilderSubmitPayload {
   useAutoCollage: boolean;
   trackIds: string[];
   newTracks: Track[];
+  makeCollaborative?: boolean;
 }
 
 export interface PlaylistBuilderModalProps {
@@ -73,6 +75,9 @@ export interface PlaylistBuilderModalProps {
   playlists: Playlist[];
   likedTrackIds: Set<string>;
   isMainPlaying?: boolean;
+  canCreateCollab?: boolean;
+  isCollaborativeTarget?: boolean;
+  onOpenJoinCollab?: () => void;
   onPauseMainPlayback?: () => void;
   onSubmitCreate?: (payload: PlaylistBuilderSubmitPayload) => void;
   onSubmitEdit?: (
@@ -96,6 +101,9 @@ export function PlaylistBuilderModal({
   playlists,
   likedTrackIds,
   isMainPlaying = false,
+  canCreateCollab = false,
+  isCollaborativeTarget = false,
+  onOpenJoinCollab,
   onPauseMainPlayback,
   onSubmitCreate,
   onSubmitEdit,
@@ -144,6 +152,8 @@ export function PlaylistBuilderModal({
   });
 
   const [formError, setFormError] = useState<string | null>(null);
+  const [makeCollaborative, setMakeCollaborative] = useState(false);
+  const isCollabCloud = Boolean(isCollaborativeTarget || (isCreateMode && makeCollaborative));
 
   // Track picker state
   const [pickerTab, setPickerTab] = useState<PlaylistPickerTab>(
@@ -694,6 +704,7 @@ export function PlaylistBuilderModal({
     onSubmitCreate?.({
       ...draft,
       newTracks,
+      ...(makeCollaborative ? { makeCollaborative: true } : {}),
     });
     onClose();
   };
@@ -1069,7 +1080,9 @@ export function PlaylistBuilderModal({
           </button>
           {coverImageUrl && !isCloudSyncableCoverUrl(coverImageUrl) && (
             <p className="text-[11px] leading-snug text-[#8D8D9E]">
-              Uploaded images are saved on this device. Use Style or an HTTPS link to sync your cover everywhere.
+              {isCollabCloud
+                ? 'Uploaded device photos stay local to you. Use Style or an HTTPS link to share this cover with collaborators.'
+                : 'Uploaded images are saved on this device. Use Style or an HTTPS link to sync your cover everywhere.'}
             </p>
           )}
         </div>
@@ -1158,6 +1171,58 @@ export function PlaylistBuilderModal({
           className="w-full resize-none rounded-lg bg-[#15151d] px-3.5 py-2.5 text-[16px] text-[#FCFCFC] placeholder-[#6d6d7d] ring-1 ring-white/[0.09] transition-colors focus:ring-[#F06078]/70 focus:outline-none sm:text-[13px]"
         />
       </div>
+
+      {isCreateMode && canCreateCollab && (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={makeCollaborative}
+          onClick={() => setMakeCollaborative((v) => !v)}
+          className={`flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left ring-1 transition-colors ${
+            makeCollaborative
+              ? 'bg-[#D01840]/12 ring-[#F06078]/45'
+              : 'bg-white/[0.03] ring-white/[0.08] hover:bg-white/[0.06]'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Users className={`h-4 w-4 shrink-0 ${makeCollaborative ? 'text-[#F06078]' : 'text-[#8E8E9E]'}`} aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-[12.5px] font-semibold text-[#FCFCFC]">Make collaborative</p>
+              <p className="truncate text-[11px] text-[#8A8A9A]">
+                Get an invite link so friends can add &amp; reorder songs together
+              </p>
+            </div>
+          </div>
+          <span
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+              makeCollaborative ? 'bg-[#D01840]' : 'bg-white/[0.15]'
+            }`}
+            aria-hidden="true"
+          >
+            <span
+              className={`h-3.5 w-3.5 rounded-full bg-[#FCFCFC] transition-transform ${
+                makeCollaborative ? 'translate-x-[18px]' : 'translate-x-[3px]'
+              }`}
+            />
+          </span>
+        </button>
+      )}
+
+      {isCreateMode && onOpenJoinCollab && (
+        <div className="flex items-center justify-between pt-0.5 text-[11.5px] text-[#8E8E9E]">
+          <span>Have a friend&apos;s invite code?</span>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenJoinCollab();
+            }}
+            className="font-semibold text-[#F06078] transition-colors hover:text-[#FCFCFC]"
+          >
+            Join shared playlist
+          </button>
+        </div>
+      )}
 
       {formError && (
         <p className="text-[12px] text-[#F85038]" role="alert">

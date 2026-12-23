@@ -83,7 +83,13 @@ export async function syncDiscordRpcPresence(payload: {
   trackAlbum?: string | null;
   artworkUrl?: string | null;
   trackUrl?: string | null;
+  artistUrl?: string | null;
   partyUrl?: string | null;
+  partyId?: string | null;
+  partySize?: number | null;
+  partyMax?: number | null;
+  listenerName?: string | null;
+  displayMode?: string | null;
   positionSec?: number | null;
   durationSec?: number | null;
 }): Promise<void> {
@@ -97,7 +103,19 @@ export async function syncDiscordRpcPresence(payload: {
       trackAlbum: payload.trackAlbum ?? null,
       artworkUrl: payload.artworkUrl ?? null,
       trackUrl: payload.trackUrl ?? null,
+      artistUrl: payload.artistUrl ?? null,
       partyUrl: payload.partyUrl ?? null,
+      partyId: payload.partyId ?? null,
+      partySize:
+        typeof payload.partySize === 'number' && Number.isFinite(payload.partySize)
+          ? Math.max(1, Math.round(payload.partySize))
+          : null,
+      partyMax:
+        typeof payload.partyMax === 'number' && Number.isFinite(payload.partyMax)
+          ? Math.max(1, Math.round(payload.partyMax))
+          : null,
+      listenerName: payload.listenerName ?? null,
+      displayMode: payload.displayMode ?? null,
       positionSec:
         typeof payload.positionSec === 'number' && Number.isFinite(payload.positionSec)
           ? payload.positionSec

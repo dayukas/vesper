@@ -67,22 +67,59 @@ import {
 } from './desktopUpdater';
 import { resolveMobileBackAction, type MobileBackState } from './mobileBack';
 import {
+  buildDiscordArtistUrl,
   buildDiscordPartyUrl,
   buildDiscordPresenceKey,
   buildDiscordTrackUrl,
+  computeDiscordDeepLinkSeekSec,
   DEFAULT_CLOSE_TO_TRAY,
+  DEFAULT_DISCORD_DISPLAY_MODE,
   DEFAULT_DISCORD_RPC_ENABLED,
+  formatSyncTimestamp,
   formatTrayTooltip,
   getTrayPlayPauseLabel,
   isValidTrayAction,
   loadCloseToTrayPreference,
+  loadDiscordDisplayModePreference,
   loadDiscordRpcPreference,
+  parseDiscordDeepLink,
   sanitizeDiscordArtworkUrl,
   sanitizeDiscordButtonUrl,
   saveCloseToTrayPreference,
+  saveDiscordDisplayModePreference,
   saveDiscordRpcPreference,
   shouldPushDiscordPresenceUpdate,
 } from './desktopShell';
+import {
+  AVATAR_PRESETS,
+  clearLocalProfileOverride,
+  formatUserHandle,
+  getAvatarPreset,
+  loadLocalProfileOverride,
+  normalizeUsername,
+  sanitizeAvatarChoice,
+  saveLocalProfileOverride,
+  toAvatarPresetUrl,
+  validateDisplayName,
+  validateUsername,
+} from './userProfile';
+import {
+  buildCollabInviteUrl,
+  buildCollabPlaylistPayload,
+  buildCollabReorderUpdates,
+  buildCollabTrackPayload,
+  canMemberRemoveCollabTrack,
+  collabPlaylistToPlaylist,
+  collabTrackToTrack,
+  extractCollabCodeFromInput,
+  extractCollabCodeFromSearch,
+  formatCollabExpiryLabel,
+  generateCollabInviteCode,
+  isCollabInviteExpired,
+  isCollabOwner,
+  normalizeCollabInviteCode,
+} from './collabPlaylist';
+import { sanitizeAvatarUrlForCloud } from './cloudSync';
 import {
   buildHomeRecentShortcuts,
   formatRecentCollectionMeta,
@@ -282,6 +319,8 @@ import {
   recordVibeBoost,
   removeDuplicateTrackIds,
   shouldLoopAb,
+  unblockArtistEntries,
+  unblockTrackEntries,
 } from './playbackTools';
 import {
   getCoreTrackKey,
@@ -5700,6 +5739,48 @@ test('desktopShell persists Discord RPC preference, sanitizes artwork URLs, and 
   });
   assert.notEqual(keyA, keyWithTrackBtn);
   assert.notEqual(keyWithTrackBtn, keyWithPartyBtn);
+
+  // Paused seek >= 3s refreshes Discord ?t= link without spamming when paused position is unchanged
+  const pausedSnap = { key: keyPaused, isPlaying: false, positionSec: 40, sentAtMs: 10_000 };
+  assert.equal(
+    shouldPushDiscordPresenceUpdate(pausedSnap, { key: keyPaused, isPlaying: false, positionSec: 41, nowMs: 25_000 }),
+    false
+  );
+  assert.equal(
+    shouldPushDiscordPresenceUpdate(pausedSnap, { key: keyPaused, isPlaying: false, positionSec: 65, nowMs: 25_000 }),
+    true
+  );
+
+  // Deep-link parsing & synced Listen Along seek calculation
+  const nowSec = 1_766_522_233;
+  const liveLink = parseDiscordDeepLink('?q=Last%20Christmas%20Wham!&at=1766522000&listen=1', nowSec);
+  assert.deepEqual(liveLink, {
+    query: 'Last Christmas Wham!',
+    listenAlong: true,
+    autoplay: false,
+    startAtSec: 1_766_522_000,
+    targetPositionSec: null,
+  });
+  assert.equal(computeDiscordDeepLinkSeekSec(liveLink!, 263, nowSec), 233);
+  // Ended song restarts cleanly from 0:00 instead of seeking into silence
+  assert.equal(computeDiscordDeepLinkSeekSec(liveLink!, 200, nowSec), 0);
+
+  const staleLink = parseDiscordDeepLink('?q=Old%20Song&at=1766500000&listen=1', nowSec);
+  assert.equal(staleLink?.startAtSec, null);
+  assert.equal(computeDiscordDeepLinkSeekSec(staleLink!, 200, nowSec), 0);
+
+  const pausedLink = parseDiscordDeepLink('?q=Paused%20Song&t=95&listen=1', nowSec);
+  assert.equal(pausedLink?.targetPositionSec, 95);
+  assert.equal(computeDiscordDeepLinkSeekSec(pausedLink!, 200, nowSec), 95);
+
+  const autoplayLink = parseDiscordDeepLink('?q=Solo%20Track&autoplay=1', nowSec);
+  assert.equal(autoplayLink?.autoplay, true);
+  assert.equal(autoplayLink?.listenAlong, false);
+  assert.equal(parseDiscordDeepLink('?at=1766522000&listen=1', nowSec), null);
+
+  assert.equal(formatSyncTimestamp(233), '3:53');
+  assert.equal(formatSyncTimestamp(0), '0:00');
+  assert.equal(formatSyncTimestamp(-5), '0:00');
 });
 
 test('Jamendo remains strictly stream-only and excluded from offline providers and direct downloads', () => {
@@ -7424,3 +7505,296 @@ test('isDirectDownloadableTrack accepts HTTPS local URLs and open providers, and
   assert.equal(inferAudioExtension('audio/x-m4p'), 'm4a');
   assert.equal(inferAudioExtension('https://audio-ssl.itunes.apple.com/sample.m4p?x=1'), 'm4a');
 });
+
+test('userProfile helpers validate usernames, display names, avatar presets, and local overrides', () => {
+  assert.ok(AVATAR_PRESETS.length >= 8);
+  assert.equal(toAvatarPresetUrl('vinyl'), 'avatar:vinyl');
+  assert.equal(toAvatarPresetUrl('unknown-preset'), '');
+  assert.equal(getAvatarPreset('avatar:obsidian')?.id, 'obsidian');
+  assert.equal(getAvatarPreset('https://example.com/pic.png'), null);
+
+  assert.equal(normalizeUsername('  @My.User_01!! '), 'my.user_01');
+  assert.equal(validateUsername('').valid, true);
+  assert.equal(validateUsername('ab').valid, false);
+  assert.equal(validateUsername('a'.repeat(25)).valid, false);
+  assert.equal(validateUsername('@vesper.fan_1').valid, true);
+  assert.equal(validateUsername('@vesper.fan_1').normalized, 'vesper.fan_1');
+
+  assert.equal(validateDisplayName('   ').valid, false);
+  assert.equal(validateDisplayName('Alex Rivera').cleaned, 'Alex Rivera');
+
+  assert.equal(sanitizeAvatarChoice('avatar:aurora'), 'avatar:aurora');
+  assert.equal(sanitizeAvatarChoice('avatar:not_real'), '');
+  assert.equal(sanitizeAvatarChoice('https://cdn.example.com/me.png'), 'https://cdn.example.com/me.png');
+  assert.equal(sanitizeAvatarChoice('http://cdn.example.com/me.png'), '');
+  assert.equal(sanitizeAvatarChoice('data:image/png;base64,abc'), '');
+  assert.equal(formatUserHandle({ username: 'dayukas', displayName: 'Alex' }), '@dayukas');
+  assert.equal(formatUserHandle({ username: '', displayName: 'Alex' }), 'Alex');
+
+  const bag = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => bag.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      bag.set(k, v);
+    },
+    removeItem: (k: string) => {
+      bag.delete(k);
+    },
+  };
+  saveLocalProfileOverride(
+    { uid: 'u1', displayName: 'Alex', username: 'Alex_99', photoUrl: 'avatar:cobalt' },
+    store
+  );
+  assert.deepEqual(loadLocalProfileOverride('u1', store), {
+    uid: 'u1',
+    displayName: 'Alex',
+    username: 'alex_99',
+    photoUrl: 'avatar:cobalt',
+  });
+  assert.equal(loadLocalProfileOverride('other-uid', store), null);
+  clearLocalProfileOverride(store);
+  assert.equal(loadLocalProfileOverride('u1', store), null);
+});
+
+test('cloudSync preserves avatar presets and optional username cleanly', () => {
+  assert.equal(sanitizeAvatarUrlForCloud('avatar:ember', 500), 'avatar:ember');
+  assert.equal(sanitizeAvatarUrlForCloud('http://insecure.example/a.png', 500), '');
+  assert.equal(sanitizeAvatarUrlForCloud('https://cdn.example.com/a.png', 500), 'https://cdn.example.com/a.png');
+
+  const payload = buildUserPublicProfilePayload({
+    uid: 'user_123',
+    displayName: 'Alex',
+    photoUrl: 'avatar:prism',
+    username: '@alex.music',
+  });
+  assert.equal(payload.photoUrl, 'avatar:prism');
+  assert.equal(payload.username, 'alex.music');
+
+  const invalidHandle = buildUserPublicProfilePayload({
+    uid: 'user_123',
+    displayName: 'Alex',
+    photoUrl: '',
+    username: 'x',
+  });
+  assert.equal('username' in invalidHandle, false);
+});
+
+test('collabPlaylist helpers generate/parse invite codes, expiry labels, and track attribution', () => {
+  const code = generateCollabInviteCode(8);
+  assert.match(code, /^[A-Z0-9]{8}$/);
+  assert.equal(normalizeCollabInviteCode(`  ${code.toLowerCase()}  `), code);
+  assert.equal(normalizeCollabInviteCode('bad'), null);
+
+  const url = buildCollabInviteUrl(code);
+  assert.equal(url, `https://vesper.ds-yukas.workers.dev/?collab=${code}`);
+  assert.equal(extractCollabCodeFromSearch(`?collab=${code}`), code);
+  assert.equal(extractCollabCodeFromSearch('?collab=x'), null);
+
+  const now = 1_700_000_000_000;
+  assert.equal(isCollabInviteExpired(now - 1000, now), true);
+  assert.equal(isCollabInviteExpired(now + 1000, now), false);
+  assert.equal(formatCollabExpiryLabel(now - 5000, now), 'Expired');
+  assert.equal(formatCollabExpiryLabel(now + 3 * 24 * 60 * 60 * 1000, now), 'Expires in 3 days');
+
+  const plDoc = buildCollabPlaylistPayload({
+    collabId: 'collab_roadtrip',
+    ownerId: 'uid_owner',
+    ownerName: 'Alex',
+    name: 'Road Trip',
+    description: 'Shared drive mix',
+    inviteCode: code,
+    memberIds: ['uid_owner', 'uid_friend'],
+  });
+  assert.equal(plDoc.memberIds.length, 2);
+  const plView = collabPlaylistToPlaylist(plDoc, ['trk_1']);
+  assert.equal(plView.id, 'collab_roadtrip');
+  assert.deepEqual(plView.trackIds, ['trk_1']);
+
+  const trackDoc = buildCollabTrackPayload({
+    collabId: 'collab_roadtrip',
+    track: {
+      id: 'yt_abc123',
+      title: 'Midnight City',
+      artist: 'M83',
+      album: 'Hurry Up',
+      durationSec: 243,
+      source: 'youtube',
+      playable: true,
+      youtubeVideoId: 'dX3k_QDnzHE',
+      formatLabel: 'YouTube',
+      genre: 'Electronic',
+      plays: 0,
+      addedAt: '2026-12-23',
+      artwork: {
+        imageUrl: 'https://i.scdn.co/image/cover',
+        palette: ['#111', '#222', '#333'],
+        motif: 'waves',
+        monogram: 'MC',
+      },
+    },
+    addedBy: {
+      uid: 'uid_friend',
+      displayName: 'Sam',
+      username: 'sam.beats',
+      photoUrl: 'avatar:sage',
+    },
+    order: 100,
+  });
+  assert.equal(trackDoc.addedByUsername, 'sam.beats');
+  assert.equal(trackDoc.addedByPhotoUrl, 'avatar:sage');
+  const hydrated = collabTrackToTrack(trackDoc);
+  assert.equal(hydrated.title, 'Midnight City');
+  assert.equal(hydrated.playable, true);
+});
+
+test('Discord RPC display mode preference, artist URL, and enriched presence key work cleanly', () => {
+  const bag = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => bag.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      bag.set(k, v);
+    },
+  };
+  assert.equal(loadDiscordDisplayModePreference(store), DEFAULT_DISCORD_DISPLAY_MODE);
+  saveDiscordDisplayModePreference('artist', store);
+  assert.equal(loadDiscordDisplayModePreference(store), 'artist');
+  saveDiscordDisplayModePreference('app', store);
+  assert.equal(loadDiscordDisplayModePreference(store), 'app');
+
+  assert.equal(
+    buildDiscordArtistUrl('Daft Punk, Pharrell Williams'),
+    'https://vesper.ds-yukas.workers.dev/?q=Daft%20Punk'
+  );
+  assert.equal(buildDiscordArtistUrl(''), null);
+
+  const baseKey = buildDiscordPresenceKey({
+    isPlaying: true,
+    trackId: 't1',
+    trackTitle: 'Track',
+    trackArtist: 'Artist',
+    displayMode: 'track',
+    listenerName: '@alex',
+    partyId: 'ABCD12',
+    partySize: 2,
+    partyMax: 25,
+  });
+  const artistModeKey = buildDiscordPresenceKey({
+    isPlaying: true,
+    trackId: 't1',
+    trackTitle: 'Track',
+    trackArtist: 'Artist',
+    displayMode: 'artist',
+    listenerName: '@alex',
+    partyId: 'ABCD12',
+    partySize: 2,
+    partyMax: 25,
+  });
+  const biggerPartyKey = buildDiscordPresenceKey({
+    isPlaying: true,
+    trackId: 't1',
+    trackTitle: 'Track',
+    trackArtist: 'Artist',
+    displayMode: 'track',
+    listenerName: '@alex',
+    partyId: 'ABCD12',
+    partySize: 3,
+    partyMax: 25,
+  });
+  assert.notEqual(baseKey, artistModeKey);
+  assert.notEqual(baseKey, biggerPartyKey);
+});
+
+test('hide and restore helpers clear track and artist blocks cleanly across variants', () => {
+  const trackA = { id: 'yt_1', title: 'Blinding Lights (Official Audio)', artist: 'The Weeknd' };
+  const trackADupe = { id: 'dz_1', title: 'Blinding Lights', artist: 'The Weeknd - Topic' };
+  const trackOther = { id: 'yt_2', title: 'Starboy', artist: 'Daft Punk' };
+
+  const blockedEntries = [
+    { id: 'yt_1', title: trackA.title, artist: trackA.artist, blockedAt: '2026-12-23T00:00:00Z' },
+    { id: 'it_1', title: 'Blinding Lights (Radio Edit)', artist: 'The Weeknd', blockedAt: '2026-12-23T00:00:00Z' },
+    { id: 'yt_2', title: 'Starboy', artist: 'Daft Punk', blockedAt: '2026-12-23T00:00:00Z' },
+  ];
+
+  // Hidden before restore
+  const blockedIdsBefore = new Set(blockedEntries.map((e) => e.id));
+  const blockedKeysBefore = new Set(
+    blockedEntries.map((e) => getNormalizedTrackBlockKey(e)).filter(Boolean)
+  );
+  assert.equal(isTrackHidden(trackA, blockedIdsBefore, new Set(), blockedKeysBefore), true);
+  assert.equal(isTrackHidden(trackADupe, blockedIdsBefore, new Set(), blockedKeysBefore), true);
+
+  // Restore yt_1 -> also removes duplicate normalized entry it_1, keeps yt_2
+  const afterTrackRestore = unblockTrackEntries(blockedEntries, 'yt_1');
+  assert.deepEqual(afterTrackRestore.map((e) => e.id), ['yt_2']);
+
+  const blockedIdsAfter = new Set(afterTrackRestore.map((e) => e.id));
+  const blockedKeysAfter = new Set(
+    afterTrackRestore.map((e) => getNormalizedTrackBlockKey(e)).filter(Boolean)
+  );
+  assert.equal(isTrackHidden(trackA, blockedIdsAfter, new Set(), blockedKeysAfter), false);
+  assert.equal(isTrackHidden(trackOther, blockedIdsAfter, new Set(), blockedKeysAfter), true);
+
+  // Artist unblock handles case, accents, feat variants, and leading "The"
+  const blockedArtists = ['The Weeknd', 'Weeknd feat. Ari', 'beyoncé', 'Daft Punk'];
+  const afterWeekndRestore = unblockArtistEntries(blockedArtists, 'the weeknd');
+  assert.deepEqual(afterWeekndRestore, ['beyoncé', 'Daft Punk']);
+
+  const artistKeysAfter = new Set(afterWeekndRestore.map((a) => normalizeArtistKey(a)).filter(Boolean));
+  assert.equal(isTrackHidden(trackA, new Set(), artistKeysAfter), false);
+  assert.equal(isTrackHidden(trackOther, new Set(), artistKeysAfter), true);
+});
+
+test('collabPlaylist code extraction, role permissions, and reorder updates', () => {
+  assert.equal(extractCollabCodeFromInput('  ab12-cd34 '), 'AB12CD34');
+  assert.equal(
+    extractCollabCodeFromInput('https://vesper.ds-yukas.workers.dev/?collab=xy78zw90'),
+    'XY78ZW90'
+  );
+  assert.equal(extractCollabCodeFromInput('?collab=PQ23RS45'), 'PQ23RS45');
+  assert.equal(
+    extractCollabCodeFromInput('https://vesper.ds-yukas.workers.dev/collab/MN56KL78'),
+    'MN56KL78'
+  );
+  assert.equal(extractCollabCodeFromInput('bad'), null);
+  assert.equal(extractCollabCodeFromInput('   '), null);
+
+  assert.equal(isCollabOwner({ ownerId: 'user_owner' }, 'user_owner'), true);
+  assert.equal(isCollabOwner({ ownerId: 'user_owner' }, 'user_friend'), false);
+  assert.equal(isCollabOwner(null, 'user_owner'), false);
+
+  assert.equal(
+    canMemberRemoveCollabTrack({ ownerId: 'uid_1', addedByUid: 'uid_2', userUid: 'uid_1' }),
+    true
+  );
+  assert.equal(
+    canMemberRemoveCollabTrack({ ownerId: 'uid_1', addedByUid: 'uid_2', userUid: 'uid_2' }),
+    true
+  );
+  assert.equal(
+    canMemberRemoveCollabTrack({ ownerId: 'uid_1', addedByUid: 'uid_2', userUid: 'uid_3' }),
+    false
+  );
+  assert.equal(
+    canMemberRemoveCollabTrack({ ownerId: 'uid_1', addedByUid: 'uid_2', userUid: null }),
+    false
+  );
+
+  const docs = [
+    { trackId: 't1', order: 10 },
+    { trackId: 't2', order: 20 },
+    { trackId: 't3', order: 30 },
+  ];
+  const sameIndex = buildCollabReorderUpdates(docs, 1, 1);
+  assert.equal(sameIndex.updates.length, 0);
+
+  const outOfBounds = buildCollabReorderUpdates(docs, 0, 9);
+  assert.equal(outOfBounds.updates.length, 0);
+
+  const reordered = buildCollabReorderUpdates(docs, 2, 0);
+  assert.deepEqual(reordered.nextDocs.map((d) => d.trackId), ['t3', 't1', 't2']);
+  assert.deepEqual(docs.map((d) => d.trackId), ['t1', 't2', 't3']);
+  assert.ok(reordered.updates[0].order < reordered.updates[1].order);
+  assert.ok(reordered.updates[1].order < reordered.updates[2].order);
+  assert.deepEqual(reordered.updates.map((u) => u.trackId), ['t3', 't1', 't2']);
+});
+

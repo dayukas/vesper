@@ -48,6 +48,7 @@ export interface CloudUserInfo {
   email: string;
   photoUrl: string;
   emailVerified: boolean;
+  username?: string;
 }
 
 export interface SerializedCloudSettings {
@@ -207,18 +208,38 @@ export function sanitizeHttpUrlForCloud(url: string | undefined, maxLen: number)
   return '';
 }
 
+export function sanitizeAvatarUrlForCloud(raw: string | undefined, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > maxLen) return '';
+  if (/^avatar:[a-z0-9_-]+$/.test(trimmed)) return trimmed;
+  if (!trimmed.startsWith('https://')) return '';
+  return sanitizeHttpUrlForCloud(trimmed, maxLen);
+}
+
 export function buildUserPublicProfilePayload(user: {
   uid: string;
   displayName?: string | null;
   photoUrl?: string | null;
+  username?: string | null;
 }) {
   const uid = toSafeFirestoreId(user.uid, 'user');
   const displayName = truncateStr(user.displayName, BLUEPRINT_LIMITS.displayNameMax) || 'Vesper Listener';
-  const photoUrl = sanitizeHttpUrlForCloud(user.photoUrl ?? undefined, BLUEPRINT_LIMITS.photoUrlMax);
+  const photoUrl = sanitizeAvatarUrlForCloud(user.photoUrl ?? undefined, BLUEPRINT_LIMITS.photoUrlMax);
+  const rawUsername = typeof user.username === 'string'
+    ? user.username.trim().toLowerCase().replace(/^@+/, '')
+    : undefined;
+  const username =
+    rawUsername === undefined
+      ? undefined
+      : rawUsername === '' || /^[a-z0-9_.]{3,24}$/.test(rawUsername)
+      ? rawUsername
+      : undefined;
   return {
     uid,
     displayName,
     photoUrl,
+    ...(username !== undefined ? { username } : {}),
   };
 }
 

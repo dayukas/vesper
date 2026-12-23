@@ -7,6 +7,7 @@ import {
   ImagePlus,
   ListMusic,
   Loader2,
+  LogOut,
   MoreHorizontal,
   Pencil,
   Play,
@@ -17,9 +18,11 @@ import {
   Shuffle,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
+import type { CollabMemberDoc, CollabTrackContributor } from '../utils/collabPlaylist';
 import { formatTotalDuration, normalizeText } from '../utils/formatters';
 import {
   formatBytes,
@@ -33,6 +36,7 @@ import { Artwork } from './Artwork';
 import { PlaylistBuilderModal, type PlaylistPickerTab } from './PlaylistBuilderModal';
 import { ResilientCoverImg } from './ResilientCoverImg';
 import { TrackTable } from './TrackTable';
+import { UserAvatar } from './UserAvatar';
 
 interface PlaylistViewProps {
   playlist: Playlist;
@@ -91,6 +95,13 @@ interface PlaylistViewProps {
   blockedTrackIds?: ReadonlySet<string>;
   blockedTrackKeys?: ReadonlySet<string>;
   blockedArtistKeys?: ReadonlySet<string>;
+  isCollab?: boolean;
+  isCollabOwner?: boolean;
+  canEditDetails?: boolean;
+  canRemoveTrack?: (trackId: string) => boolean;
+  collabMembers?: CollabMemberDoc[];
+  collabTrackContributors?: Record<string, CollabTrackContributor>;
+  onOpenCollaborate?: (playlist: Playlist, orderedTracks: Track[]) => void;
 }
 
 export function PlaylistView({
@@ -142,7 +153,15 @@ export function PlaylistView({
   blockedTrackIds,
   blockedTrackKeys,
   blockedArtistKeys,
+  isCollab = false,
+  isCollabOwner = true,
+  canEditDetails = true,
+  canRemoveTrack,
+  collabMembers = [],
+  collabTrackContributors,
+  onOpenCollaborate,
 }: PlaylistViewProps) {
+  const editableDetails = !isEphemeralMix && Boolean(onUpdatePlaylist) && canEditDetails && (!isCollab || isCollabOwner);
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
   const [trackFilterQuery, setTrackFilterQuery] = useState('');
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -320,7 +339,7 @@ export function PlaylistView({
                 className="ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)]"
               />
             )}
-            {!isEphemeralMix && onUpdatePlaylist && (
+            {editableDetails && (
               <button
                 type="button"
                 onClick={openEditor}
@@ -338,6 +357,8 @@ export function PlaylistView({
               <span className="text-[#F06078]">
                 {isEphemeralMix
                   ? 'Mix For You'
+                  : isCollab
+                  ? 'Collaborative Playlist'
                   : playlist.origin === 'exportify'
                   ? 'Exportify CSV Playlist'
                   : playlist.origin === 'spotify_link'
@@ -418,6 +439,33 @@ export function PlaylistView({
               )}
               <span aria-hidden="true">·</span>
               <span>{formatTotalDuration(orderedTracks)}</span>
+              {isCollab && collabMembers.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenCollaborate?.(playlist, orderedTracks)}
+                    className="inline-flex items-center gap-1.5 text-[#D0D0D8] transition-colors hover:text-[#FCFCFC]"
+                  >
+                    <span className="flex -space-x-1.5">
+                      {collabMembers.slice(0, 4).map((m) => (
+                        <UserAvatar
+                          key={m.uid}
+                          photoUrl={m.photoUrl}
+                          displayName={m.displayName}
+                          sizeClass="h-5 w-5"
+                          textClass="text-[9px]"
+                          iconClass="h-3 w-3"
+                          className="ring-[#070709]"
+                        />
+                      ))}
+                    </span>
+                    <span>
+                      {collabMembers.length} {collabMembers.length === 1 ? 'collaborator' : 'collaborators'}
+                    </span>
+                  </button>
+                </>
+              )}
             </div>
 
             {/* Streamlined Action Bar */}
@@ -520,6 +568,17 @@ export function PlaylistView({
                 </button>
               )}
 
+              {!isEphemeralMix && onOpenCollaborate && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCollaborate(playlist, orderedTracks)}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+                >
+                  <Users className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  <span>{isCollab ? 'Collaborators' : 'Collaborate'}</span>
+                </button>
+              )}
+
               {isEphemeralMix && mixExpanding && (
                 <span className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#221218] px-3.5 text-[12.5px] font-medium text-[#F06078] tabular-nums whitespace-nowrap">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -582,7 +641,7 @@ export function PlaylistView({
                         aria-label="Playlist options"
                         className="fixed inset-x-4 bottom-[calc(env(safe-area-inset-bottom,0px)+84px)] z-50 max-h-[65dvh] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#131319] p-1.5 shadow-2xl sm:absolute sm:inset-x-auto sm:top-11 sm:right-0 sm:bottom-auto sm:z-40 sm:w-56 sm:rounded-xl sm:border-white/[0.1]"
                       >
-                      {onUpdatePlaylist && (
+                      {editableDetails && (
                         <button
                           type="button"
                           role="menuitem"
@@ -706,8 +765,12 @@ export function PlaylistView({
                         }}
                         className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] font-medium text-[#F85038] transition-colors hover:bg-[#F85038]/12"
                       >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Delete playlist</span>
+                        {isCollab && !isCollabOwner ? (
+                          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{isCollab && !isCollabOwner ? 'Leave playlist' : 'Delete playlist'}</span>
                       </button>
                       </div>
                     </>
@@ -846,6 +909,8 @@ export function PlaylistView({
           onDownloadTrackFile={onDownloadTrackFile}
           downloadingTrackId={downloadingTrackId}
           onOpenArtist={onOpenArtist}
+          trackContributors={isCollab ? collabTrackContributors : undefined}
+          canRemoveTrack={isCollab ? canRemoveTrack : undefined}
           emptyMessage={
             trackFilterQuery.trim()
               ? 'No tracks in this playlist match your search.'
@@ -854,13 +919,14 @@ export function PlaylistView({
         />
       )}
 
-      {editModalOpen && onUpdatePlaylist && (
+      {editModalOpen && editableDetails && onUpdatePlaylist && (
         <PlaylistBuilderModal
           mode="edit"
           initialPlaylist={playlist}
           allTracks={allTracks}
           playlists={playlists}
           likedTrackIds={likedTrackIds}
+          isCollaborativeTarget={isCollab}
           onSubmitEdit={onUpdatePlaylist}
           onClose={() => setEditModalOpen(false)}
         />

@@ -23,7 +23,13 @@ struct PresencePayload {
     track_album: Option<String>,
     artwork_url: Option<String>,
     track_url: Option<String>,
+    artist_url: Option<String>,
     party_url: Option<String>,
+    party_id: Option<String>,
+    party_size: Option<u32>,
+    party_max: Option<u32>,
+    listener_name: Option<String>,
+    display_mode: Option<String>,
     position_sec: Option<f64>,
     duration_sec: Option<f64>,
 }
@@ -37,7 +43,13 @@ impl Default for PresencePayload {
             track_album: None,
             artwork_url: None,
             track_url: None,
+            artist_url: None,
             party_url: None,
+            party_id: None,
+            party_size: None,
+            party_max: None,
+            listener_name: None,
+            display_mode: None,
             position_sec: None,
             duration_sec: None,
         }
@@ -52,11 +64,19 @@ struct PresenceFingerprint {
     track_album: Option<String>,
     artwork_url: Option<String>,
     track_url: Option<String>,
+    artist_url: Option<String>,
     party_url: Option<String>,
+    party_id: Option<String>,
+    party_size: Option<u32>,
+    party_max: Option<u32>,
+    listener_name: Option<String>,
+    display_mode: Option<String>,
     duration_sec: i64,
     // Anchor epoch second when playing so seek jumps (>= 3s) invalidate the fingerprint
     // while natural playback progression does not spam Discord IPC.
     started_at_sec: Option<i64>,
+    // Track position while paused so seeking while paused updates the ?t= Listen Along link.
+    paused_pos_sec: Option<i64>,
 }
 
 enum RpcCommand {
@@ -207,16 +227,47 @@ fn clean_button_label(label: &str) -> String {
     }
 }
 
-fn build_buttons(payload: &PresencePayload, has_track: bool) -> Vec<serde_json::Value> {
-    let mut buttons = Vec::with_capacity(2);
+fn append_button_params(base_url: &str, params: &str) -> String {
+    let sep = if base_url.contains('?') { '&' } else { '?' };
+    let candidate = format!("{}{}{}", base_url, sep, params);
+    sanitize_button_url(Some(&candidate)).unwrap_or_else(|| base_url.to_string())
+}
 
-    if has_track {
-        if let Some(url) = sanitize_button_url(payload.track_url.as_deref()) {
-            buttons.push(serde_json::json!({
-                "label": clean_button_label("Play on Vesper"),
-                "url": url
-            }));
-        }
+fn compute_paused_pos_sec(payload: &PresencePayload) -> i64 {
+    let raw_pos = payload
+        .position_sec
+        .filter(|p| p.is_finite() && *p >= 0.0)
+        .map(|p| p.round() as i64)
+        .unwrap_or(0);
+    if let Some(dur) = payload
+        .duration_sec
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map(|d| d.round() as i64)
+        .filter(|d| *d > 0)
+    {
+        raw_pos.min(dur)
+    } else {
+        raw_pos
+    }
+}
+
+fn build_buttons(
+    payload: &PresencePayload,
+    has_track: bool,
+    timestamps: Option<(i64, Option<i64>)>,
+) -> Vec<serde_json::Value> {
+    let mut buttons = Vec::with_capacity(2);
+    let safe_track_url = if has_track {
+        sanitize_button_url(payload.track_url.as_deref())
+    } else {
+        None
+    };
+
+    if let Some(ref url) = safe_track_url {
+        buttons.push(serde_json::json!({
+            "label": clean_button_label("Play Track"),
+            "url": append_button_params(url, "autoplay=1")
+        }));
     }
 
     if let Some(party_url) = sanitize_button_url(payload.party_url.as_deref()) {
@@ -224,9 +275,22 @@ fn build_buttons(payload: &PresencePayload, has_track: bool) -> Vec<serde_json::
             "label": clean_button_label("Listen Along"),
             "url": party_url
         }));
+    } else if let Some(ref url) = safe_track_url {
+        // Without a manual party, anchor the Listen Along link to the constant start
+        // epoch second while playing (zero per-second IPC spam) or the paused position.
+        let sync_url = if let Some((start, _)) = timestamps {
+            append_button_params(url, &format!("at={}&listen=1", start))
+        } else {
+            let pos = compute_paused_pos_sec(payload);
+            append_button_params(url, &format!("t={}&listen=1", pos))
+        };
+        buttons.push(serde_json::json!({
+            "label": clean_button_label("Listen Along"),
+            "url": sync_url
+        }));
     } else {
         buttons.push(serde_json::json!({
-            "label": clean_button_label("Open Vesper"),
+            "label": clean_button_label("Explore Music"),
             "url": VESPER_WEB_URL
         }));
     }
@@ -263,6 +327,29 @@ fn compute_timestamps(payload: &PresencePayload) -> Option<(i64, Option<i64>)> {
     Some((now - raw_pos, None))
 }
 
+fn normalize_party_id(raw: Option<&str>) -> Option<String> {
+    let cleaned: String = raw?
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect();
+    if cleaned.len() >= 2 {
+        Some(cleaned)
+    } else {
+        None
+    }
+}
+
+fn normalize_display_mode(raw: Option<&str>) -> &'static str {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("artist") => "artist",
+        Some("app") => "app",
+        _ => "track",
+    }
+}
+
 fn build_fingerprint(payload: &PresencePayload, timestamps: Option<(i64, Option<i64>)>) -> PresenceFingerprint {
     let duration_sec = payload
         .duration_sec
@@ -276,9 +363,20 @@ fn build_fingerprint(payload: &PresencePayload, timestamps: Option<(i64, Option<
         track_album: clean_text(payload.track_album.as_deref()),
         artwork_url: sanitize_artwork_url(payload.artwork_url.as_deref()),
         track_url: sanitize_button_url(payload.track_url.as_deref()),
+        artist_url: sanitize_button_url(payload.artist_url.as_deref()),
         party_url: sanitize_button_url(payload.party_url.as_deref()),
+        party_id: normalize_party_id(payload.party_id.as_deref()),
+        party_size: payload.party_size,
+        party_max: payload.party_max,
+        listener_name: clean_text(payload.listener_name.as_deref()),
+        display_mode: Some(normalize_display_mode(payload.display_mode.as_deref()).to_string()),
         duration_sec,
         started_at_sec: timestamps.map(|(start, _)| start),
+        paused_pos_sec: if payload.is_playing {
+            None
+        } else {
+            Some(compute_paused_pos_sec(payload))
+        },
     }
 }
 
@@ -292,10 +390,21 @@ fn is_duplicate_update(prev: Option<&PresenceFingerprint>, next: &PresenceFinger
         || p.track_album != next.track_album
         || p.artwork_url != next.artwork_url
         || p.track_url != next.track_url
+        || p.artist_url != next.artist_url
         || p.party_url != next.party_url
+        || p.party_id != next.party_id
+        || p.party_size != next.party_size
+        || p.party_max != next.party_max
+        || p.listener_name != next.listener_name
+        || p.display_mode != next.display_mode
         || p.duration_sec != next.duration_sec
     {
         return false;
+    }
+    match (p.paused_pos_sec, next.paused_pos_sec) {
+        (Some(a), Some(b)) if (a - b).abs() < 3 => {}
+        (None, None) => {}
+        _ => return false,
     }
     match (p.started_at_sec, next.started_at_sec) {
         (Some(a), Some(b)) => (a - b).abs() < 3,
@@ -319,15 +428,34 @@ fn build_activity_json(
     activity.insert("type".to_string(), serde_json::json!(2));
 
     let has_track = title.is_some();
+    let safe_track_url = sanitize_button_url(payload.track_url.as_deref());
+    let safe_artist_url = sanitize_button_url(payload.artist_url.as_deref());
+    let safe_listener = clean_text(payload.listener_name.as_deref());
+    let mode = normalize_display_mode(payload.display_mode.as_deref());
+
     if let Some(track_title) = title {
-        // Show "Listening to <Track Title>" in member lists while playing,
-        // and fall back to "Listening to Vesper" when paused.
-        let status_display_type = if payload.is_playing { 2 } else { 0 };
+        // Respect the user's preferred member-list display mode while playing,
+        // and fall back cleanly to "Listening to Vesper" (0) when paused.
+        let status_display_type = if payload.is_playing {
+            match mode {
+                "artist" => 1,
+                "app" => 0,
+                _ => 2,
+            }
+        } else {
+            0
+        };
         activity.insert(
             "status_display_type".to_string(),
             serde_json::json!(status_display_type),
         );
         activity.insert("details".to_string(), serde_json::json!(track_title));
+        if let Some(ref url) = safe_track_url {
+            activity.insert(
+                "details_url".to_string(),
+                serde_json::json!(append_button_params(url, "autoplay=1")),
+            );
+        }
 
         let meaningful_album = album
             .as_deref()
@@ -356,6 +484,9 @@ fn build_activity_json(
             (true, None, None) => "Listening on Vesper".to_string(),
         };
         activity.insert("state".to_string(), serde_json::json!(state_text));
+        if let Some(ref url) = safe_artist_url {
+            activity.insert("state_url".to_string(), serde_json::json!(url));
+        }
 
         if let Some((start, end_opt)) = timestamps {
             let mut ts = serde_json::Map::new();
@@ -370,42 +501,77 @@ fn build_activity_json(
             .map(|al| al.to_string())
             .unwrap_or_else(|| "Vesper".to_string());
 
-        let assets = if let Some(url) = artwork {
-            // Live HTTPS album art with a small Vesper badge in the corner.
-            let small_text = if payload.is_playing {
-                "Vesper"
-            } else {
-                "Paused"
-            };
-            serde_json::json!({
-                "large_image": url,
-                "large_text": large_text,
-                "small_image": VESPER_LOGO_ASSET,
-                "small_text": small_text
-            })
-        } else {
-            // Graceful fallback to the uploaded `vesper_logo` Discord asset.
-            serde_json::json!({
-                "large_image": VESPER_LOGO_ASSET,
-                "large_text": large_text
-            })
+        let small_text = match (payload.is_playing, safe_listener.as_deref()) {
+            (true, Some(listener)) => {
+                let combined = format!("Vesper · {}", listener.trim());
+                clean_text(Some(&combined)).unwrap_or_else(|| "Vesper".to_string())
+            }
+            (false, Some(listener)) => {
+                let combined = format!("Paused · {}", listener.trim());
+                clean_text(Some(&combined)).unwrap_or_else(|| "Paused".to_string())
+            }
+            (true, None) => "Vesper".to_string(),
+            (false, None) => "Paused".to_string(),
         };
-        activity.insert("assets".to_string(), assets);
+
+        let mut assets_map = serde_json::Map::new();
+        if let Some(url) = artwork {
+            assets_map.insert("large_image".to_string(), serde_json::json!(url));
+            assets_map.insert("large_text".to_string(), serde_json::json!(large_text));
+            assets_map.insert("small_image".to_string(), serde_json::json!(VESPER_LOGO_ASSET));
+            assets_map.insert("small_text".to_string(), serde_json::json!(small_text));
+            assets_map.insert("small_url".to_string(), serde_json::json!(VESPER_WEB_URL));
+        } else {
+            assets_map.insert("large_image".to_string(), serde_json::json!(VESPER_LOGO_ASSET));
+            assets_map.insert("large_text".to_string(), serde_json::json!(large_text));
+        }
+        if let Some(ref url) = safe_track_url {
+            assets_map.insert(
+                "large_url".to_string(),
+                serde_json::json!(append_button_params(url, "autoplay=1")),
+            );
+        } else {
+            assets_map.insert("large_url".to_string(), serde_json::json!(VESPER_WEB_URL));
+        }
+        activity.insert("assets".to_string(), serde_json::Value::Object(assets_map));
     } else {
         // Idle state when app is open with no active track: "Listening to Vesper".
+        let idle_state = if let Some(ref listener) = safe_listener {
+            clean_text(Some(&format!("Browsing library · {}", listener.trim())))
+                .unwrap_or_else(|| "Browsing library".to_string())
+        } else {
+            "Browsing library".to_string()
+        };
         activity.insert("status_display_type".to_string(), serde_json::json!(0));
         activity.insert("details".to_string(), serde_json::json!("Listening to Vesper"));
-        activity.insert("state".to_string(), serde_json::json!("Browsing library"));
+        activity.insert("state".to_string(), serde_json::json!(idle_state));
         activity.insert(
             "assets".to_string(),
             serde_json::json!({
                 "large_image": VESPER_LOGO_ASSET,
-                "large_text": "Vesper Music Player"
+                "large_text": "Vesper Music Player",
+                "large_url": VESPER_WEB_URL
             }),
         );
     }
 
-    let buttons = build_buttons(payload, has_track);
+    if let (Some(pid), Some(cur), Some(max)) = (
+        normalize_party_id(payload.party_id.as_deref()),
+        payload.party_size,
+        payload.party_max,
+    ) {
+        if cur >= 1 && max >= cur && max <= 100 {
+            activity.insert(
+                "party".to_string(),
+                serde_json::json!({
+                    "id": format!("vesper-party-{}", pid),
+                    "size": [cur, max]
+                }),
+            );
+        }
+    }
+
+    let buttons = build_buttons(payload, has_track, timestamps);
     if !buttons.is_empty() {
         activity.insert("buttons".to_string(), serde_json::Value::Array(buttons));
     }
@@ -562,6 +728,7 @@ pub fn set_discord_rpc_enabled(enabled: bool, state: State<'_, DiscordRpcState>)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn update_discord_rpc_presence(
     is_playing: bool,
     track_title: Option<String>,
@@ -569,7 +736,13 @@ pub fn update_discord_rpc_presence(
     track_album: Option<String>,
     artwork_url: Option<String>,
     track_url: Option<String>,
+    artist_url: Option<String>,
     party_url: Option<String>,
+    party_id: Option<String>,
+    party_size: Option<u32>,
+    party_max: Option<u32>,
+    listener_name: Option<String>,
+    display_mode: Option<String>,
     position_sec: Option<f64>,
     duration_sec: Option<f64>,
     state: State<'_, DiscordRpcState>,
@@ -581,7 +754,13 @@ pub fn update_discord_rpc_presence(
         track_album,
         artwork_url,
         track_url,
+        artist_url,
         party_url,
+        party_id,
+        party_size,
+        party_max,
+        listener_name,
+        display_mode,
         position_sec,
         duration_sec,
     });

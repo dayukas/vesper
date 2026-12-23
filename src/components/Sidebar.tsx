@@ -13,6 +13,8 @@ import {
   Plus,
   Settings,
   Trash2,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import type { NavRoute, Playlist, Track } from '../types/music';
@@ -80,6 +82,9 @@ interface SidebarProps {
     target: { kind: 'playlist'; playlistId: string } | { kind: 'liked' } | { kind: 'offline' }
   ) => void;
   playlistDownloadProgress?: PlaylistDownloadProgress;
+  collabMemberCounts?: Record<string, number>;
+  collabRoleById?: Record<string, 'owner' | 'collaborator'>;
+  onOpenJoinCollab?: () => void;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -99,6 +104,9 @@ export const Sidebar = memo(function Sidebar({
   onDropTrackToOffline,
   onDropFilesToTarget,
   playlistDownloadProgress,
+  collabMemberCounts,
+  collabRoleById,
+  onOpenJoinCollab,
 }: SidebarProps) {
   const [sidebarState, setSidebarState] = useState<SavedSidebarState>(() => loadSidebarState());
   const [dragging, setDragging] = useState(false);
@@ -394,6 +402,17 @@ export const Sidebar = memo(function Sidebar({
             >
               <Plus className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>
+            {onOpenJoinCollab && (
+              <button
+                type="button"
+                onClick={onOpenJoinCollab}
+                title="Join shared playlist"
+                aria-label="Join shared playlist"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+              >
+                <UserPlus className="h-[17px] w-[17px]" aria-hidden="true" />
+              </button>
+            )}
           </div>
         ) : (
           <div className="shrink-0 space-y-2.5 pb-2.5">
@@ -415,6 +434,17 @@ export const Sidebar = memo(function Sidebar({
               </button>
 
               <div className="flex shrink-0 items-center gap-0.5">
+                {onOpenJoinCollab && (
+                  <button
+                    type="button"
+                    onClick={onOpenJoinCollab}
+                    title="Join shared playlist by code or link"
+                    aria-label="Join shared playlist"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onOpenCreatePlaylist}
@@ -569,12 +599,15 @@ export const Sidebar = memo(function Sidebar({
                   playlistDownloadProgress?.running && playlistDownloadProgress.playlistId === pl.id
                 );
 
-                const originLabel =
-                  pl.origin === 'exportify'
-                    ? 'CSV'
-                    : pl.origin === 'spotify_link'
-                    ? 'Spotify'
-                    : 'Playlist';
+                const collabCount = collabMemberCounts?.[pl.id] ?? 0;
+                const isCollab = collabCount > 0;
+                const originLabel = isCollab
+                  ? 'Shared'
+                  : pl.origin === 'exportify'
+                  ? 'CSV'
+                  : pl.origin === 'spotify_link'
+                  ? 'Spotify'
+                  : 'Playlist';
 
                 return (
                   <div key={pl.id} className={collapsed ? 'relative' : 'group/pl relative'}>
@@ -641,7 +674,16 @@ export const Sidebar = memo(function Sidebar({
                             {pl.name}
                           </p>
                           <p className="mt-0.5 flex items-center gap-1 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
+                            {isCollab && (
+                              <Users className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
+                            )}
                             <span>{originLabel}</span>
+                            {isCollab && collabCount > 1 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{collabCount}</span>
+                              </>
+                            )}
                             <span aria-hidden="true">·</span>
                             <span>{pl.trackIds.length} tracks</span>
                             {isDownloadingPl ? (
@@ -694,20 +736,24 @@ export const Sidebar = memo(function Sidebar({
                       )}
                     </button>
 
-                    {!collapsed && onDeletePlaylist && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeletePlaylist(pl.id);
-                        }}
-                        title={`Remove ${pl.name}`}
-                        aria-label={`Remove playlist ${pl.name}`}
-                        className="absolute top-1/2 right-1 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[#787884] opacity-75 transition-all duration-150 hover:bg-[#F85038]/15 hover:text-[#F85038] focus-visible:opacity-100 md:right-1.5 md:h-6 md:w-6 md:opacity-0 md:group-hover/pl:opacity-100 md:group-focus-within/pl:opacity-100"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    )}
+                    {!collapsed && onDeletePlaylist && (() => {
+                      const isCollaborator = collabRoleById?.[pl.id] === 'collaborator';
+                      const actionVerb = isCollaborator ? 'Leave' : 'Remove';
+                      return (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeletePlaylist(pl.id);
+                          }}
+                          title={`${actionVerb} ${pl.name}`}
+                          aria-label={`${actionVerb} playlist ${pl.name}`}
+                          className="absolute top-1/2 right-1 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[#787884] opacity-75 transition-all duration-150 hover:bg-[#F85038]/15 hover:text-[#F85038] focus-visible:opacity-100 md:right-1.5 md:h-6 md:w-6 md:opacity-0 md:group-hover/pl:opacity-100 md:group-focus-within/pl:opacity-100"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      );
+                    })()}
                   </div>
                 );
               })

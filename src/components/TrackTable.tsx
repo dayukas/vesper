@@ -35,8 +35,11 @@ import {
   VESPER_TRACK_DRAG_MIME,
   type DropPosition,
 } from '../utils/dragLogic';
+import type { CollabTrackContributor } from '../utils/collabPlaylist';
+import { formatUserHandle } from '../utils/userProfile';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
+import { UserAvatar } from './UserAvatar';
 
 interface TrackTableProps {
   tracks: Track[];
@@ -70,6 +73,8 @@ interface TrackTableProps {
   onDirectRemoveTrack?: (trackId: string) => void;
   directRemoveLabel?: string;
   emptyMessage?: string;
+  trackContributors?: Record<string, CollabTrackContributor>;
+  canRemoveTrack?: (trackId: string) => boolean;
 }
 
 export function TrackTable({
@@ -104,6 +109,8 @@ export function TrackTable({
   onDirectRemoveTrack,
   directRemoveLabel = 'Remove',
   emptyMessage = 'No tracks match your current filter.',
+  trackContributors,
+  canRemoveTrack,
 }: TrackTableProps) {
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
   const [downloadMenuTrackId, setDownloadMenuTrackId] = useState<string | null>(null);
@@ -183,7 +190,8 @@ export function TrackTable({
           const isActivePlaying = isCurrent && isPlaying;
           const liked = likedTrackIds.has(track.id);
           const isUnmatched = !track.playable;
-          const hasPlaylistOrderBar = Boolean(showPlaylistOrderControls && onMoveTrack && onRemoveTrack);
+          const rowCanRemove = Boolean(onRemoveTrack && (canRemoveTrack ? canRemoveTrack(track.id) : true));
+          const hasPlaylistOrderBar = Boolean(showPlaylistOrderControls && onMoveTrack);
 
           const isDragging = draggedIdx === index;
           const isDropBefore =
@@ -374,6 +382,26 @@ export function TrackTable({
                         formatDisplayArtist(track.artist)
                       )}
                     </span>
+                    {trackContributors?.[track.id] && (() => {
+                      const contributor = trackContributors[track.id];
+                      const handle = formatUserHandle(contributor);
+                      return (
+                        <span
+                          title={`Added by ${contributor.displayName}${contributor.username ? ` (${handle})` : ''}`}
+                          className="hidden shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-[#8a8a98] @md:inline-flex"
+                        >
+                          <span className="text-[#52525c]" aria-hidden="true">·</span>
+                          <UserAvatar
+                            photoUrl={contributor.photoUrl}
+                            displayName={contributor.displayName}
+                            sizeClass="h-4 w-4"
+                            textClass="text-[8px]"
+                            iconClass="h-2.5 w-2.5"
+                          />
+                          <span className="max-w-[100px] truncate">{handle}</span>
+                        </span>
+                      );
+                    })()}
                     {track.offlineCached && (
                       <span
                         title={
@@ -427,7 +455,7 @@ export function TrackTable({
                       : 'flex shrink-0 items-center gap-1'
                   }
                 >
-                  {hasPlaylistOrderBar && onMoveTrack && onRemoveTrack && (
+                  {hasPlaylistOrderBar && onMoveTrack && (
                     <div className="mr-0.5 hidden items-center gap-0.5 border-r border-white/[0.1] pr-1 @xl:group-hover:flex @xl:group-focus-within:flex">
                       <button
                         type="button"
@@ -449,15 +477,17 @@ export function TrackTable({
                       >
                         <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveTrack(track.id)}
-                        title="Remove from playlist"
-                        aria-label={`Remove ${track.title} from playlist`}
-                        className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#F85038]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                      {rowCanRemove && onRemoveTrack && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveTrack(track.id)}
+                          title="Remove from playlist"
+                          aria-label={`Remove ${track.title} from playlist`}
+                          className="rounded-full p-1 text-[#B8B8C0] transition-colors hover:bg-white/[0.1] hover:text-[#F85038]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   )}
                   {isUnmatched ? (
@@ -717,7 +747,7 @@ export function TrackTable({
                                 <span>Share song link</span>
                               </button>
                             )}
-                            {hasPlaylistOrderBar && onMoveTrack && onRemoveTrack && (
+                            {hasPlaylistOrderBar && onMoveTrack && (
                               <div className="mb-1 border-b border-white/[0.06] pb-1 @xl:hidden">
                                 <button
                                   type="button"
@@ -745,18 +775,20 @@ export function TrackTable({
                                   <ArrowDown className="h-3.5 w-3.5 shrink-0 text-[#9898a6]" aria-hidden="true" />
                                   <span>Move down</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    onRemoveTrack(track.id);
-                                    setMenuTrackId(null);
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#F85038] transition-colors hover:bg-[#242428]"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                  <span>Remove from playlist</span>
-                                </button>
+                                {rowCanRemove && onRemoveTrack && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      onRemoveTrack(track.id);
+                                      setMenuTrackId(null);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#F85038] transition-colors hover:bg-[#242428]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                    <span>Remove from playlist</span>
+                                  </button>
+                                )}
                               </div>
                             )}
                             <p className="px-2.5 py-1.5 text-[11px] font-medium text-[#707070]">

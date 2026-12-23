@@ -56,7 +56,7 @@ import {
   isCollectionActivelyPlaying,
   type RecentCollectionEntry,
 } from '../utils/recentPlaylists';
-import { isArtistBlocked, type VibeBoostEntry } from '../utils/playbackTools';
+import { isArtistBlocked, isTrackHidden, type VibeBoostEntry } from '../utils/playbackTools';
 import { getPlaylistOfflineSummary, isTrackAvailableOffline } from '../utils/offline';
 
 const POPULAR_ARTISTS = [
@@ -84,6 +84,7 @@ interface HomeViewProps {
   followedArtists?: string[];
   playCounts?: Record<string, number>;
   blockedTrackIds?: Set<string>;
+  blockedTrackKeys?: ReadonlySet<string>;
   blockedArtistKeys?: Set<string>;
   vibeBoosts?: VibeBoostEntry[];
   userName?: string;
@@ -131,6 +132,7 @@ export const HomeView = memo(function HomeView({
   followedArtists = [],
   playCounts = {},
   blockedTrackIds,
+  blockedTrackKeys,
   blockedArtistKeys,
   vibeBoosts = [],
   userName,
@@ -348,6 +350,7 @@ export const HomeView = memo(function HomeView({
         followedArtists,
         playCounts,
         blockedTrackIds,
+        blockedTrackKeys,
         blockedArtistKeys,
         tasteProfile,
         personalizedArtists,
@@ -360,6 +363,7 @@ export const HomeView = memo(function HomeView({
       followedArtists,
       playCounts,
       blockedTrackIds,
+      blockedTrackKeys,
       blockedArtistKeys,
       tasteProfile,
       personalizedArtists,
@@ -407,9 +411,14 @@ export const HomeView = memo(function HomeView({
           ? cached.relatedArtists.slice(0, 3)
           : card.featuredArtists;
       const safeFeatured = featured.length > 0 ? featured : card.featuredArtists;
+      const emptyIds = blockedTrackIds ?? new Set<string>();
+      const emptyArtists = blockedArtistKeys ?? new Set<string>();
+      const visibleCachedTracks = cached.tracks
+        .filter((t) => !isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys))
+        .slice(0, card.targetCount);
       return {
         ...card,
-        tracks: cached.tracks.slice(0, card.targetCount),
+        tracks: visibleCachedTracks,
         featuredArtists: safeFeatured,
         subtitle:
           card.kind === 'radio-station'
@@ -419,11 +428,19 @@ export const HomeView = memo(function HomeView({
             : card.subtitle,
       };
     };
+    const emptyIds = blockedTrackIds ?? new Set<string>();
+    const emptyArtists = blockedArtistKeys ?? new Set<string>();
     const moreLikeArtists = baseCuratedShelves.moreLikeArtists.map((shelf) => {
       const cachedRel = getCachedStationRelated(shelf.artistName);
       const livePeers = stationRelatedMap[shelf.artistKey] ?? cachedRel?.relatedArtists ?? [];
       const liveTracksRaw = stationRelatedTracksMap[shelf.artistKey] ?? cachedRel?.relatedTracks ?? [];
-      const liveTracks = liveTracksRaw.filter((t) => t && t.playable && (t.durationSec ?? 0) <= 540);
+      const liveTracks = liveTracksRaw.filter(
+        (t) =>
+          t &&
+          t.playable &&
+          (t.durationSec ?? 0) <= 540 &&
+          !isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys)
+      );
       const effectivePeers =
         livePeers.length > 0
           ? Array.from(new Set([...livePeers, ...shelf.relatedArtists])).slice(0, 6)
@@ -431,7 +448,7 @@ export const HomeView = memo(function HomeView({
       const existingIds = new Set(shelf.allTracks.map((t) => t.id));
       const mergedTracks = [
         ...liveTracks.filter((t) => !existingIds.has(t.id)),
-        ...shelf.allTracks,
+        ...shelf.allTracks.filter((t) => !isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys)),
       ].slice(0, 50);
 
       if (livePeers.length === 0 && liveTracks.length === 0) return shelf;
@@ -546,7 +563,7 @@ export const HomeView = memo(function HomeView({
     };
     // curatedCacheVersion triggers refresh after quick-playing a newly expanded mix
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseCuratedShelves, stationRelatedMap, stationRelatedTracksMap, curatedCacheVersion]);
+  }, [baseCuratedShelves, stationRelatedMap, stationRelatedTracksMap, curatedCacheVersion, blockedTrackIds, blockedTrackKeys, blockedArtistKeys]);
 
   // Enrich Recommended Stations in throttled batches of 3 with real related artists + portraits
   useEffect(() => {
@@ -723,12 +740,13 @@ export const HomeView = memo(function HomeView({
         onTogglePlay();
         return;
       }
+      const emptyIds = blockedTrackIds ?? new Set<string>();
+      const emptyArtists = blockedArtistKeys ?? new Set<string>();
       const existing = mix.tracks.filter(
         (t) =>
           t.playable &&
           (!effectiveOffline || isTrackAvailableOffline(t) || t.source === 'local') &&
-          !blockedTrackIds?.has(t.id) &&
-          !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys))
+          !isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys)
       );
       if (existing.length > 0) {
         onRecordRecentMix?.(mix, resolvedCover);
@@ -763,6 +781,7 @@ export const HomeView = memo(function HomeView({
       likedTrackIds,
       recentIds,
       blockedTrackIds,
+      blockedTrackKeys,
       blockedArtistKeys,
       activeCollectionKey,
       isPlaying,
@@ -800,18 +819,17 @@ export const HomeView = memo(function HomeView({
     [mergedTracks, likedTrackIds, recentIds]
   );
 
-  const cleanTracks = useMemo(
-    () =>
-      mergedTracks.filter(
-        (t) =>
-          t.source !== 'radio' &&
-          !isJunkHomeTrack(t) &&
-          !blockedTrackIds?.has(t.id) &&
-          !(blockedArtistKeys && isArtistBlocked(t.artist, blockedArtistKeys)) &&
-          (!useRealOnly || !isDemoSeedTrack(t))
-      ),
-    [mergedTracks, useRealOnly, blockedTrackIds, blockedArtistKeys]
-  );
+  const cleanTracks = useMemo(() => {
+    const emptyIds = blockedTrackIds ?? new Set<string>();
+    const emptyArtists = blockedArtistKeys ?? new Set<string>();
+    return mergedTracks.filter(
+      (t) =>
+        t.source !== 'radio' &&
+        !isJunkHomeTrack(t) &&
+        !isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys) &&
+        (!useRealOnly || !isDemoSeedTrack(t))
+    );
+  }, [mergedTracks, useRealOnly, blockedTrackIds, blockedTrackKeys, blockedArtistKeys]);
 
   // Unified prioritized playable pool (never exposing provider names on Home)
   const playableCatalog = useMemo(() => {
@@ -924,9 +942,14 @@ export const HomeView = memo(function HomeView({
       if (entry.kind === 'playlist') {
         const pl = playlists.find((p) => p.id === entry.id);
         if (!pl) return;
+        const emptyIds = blockedTrackIds ?? new Set<string>();
+        const emptyArtists = blockedArtistKeys ?? new Set<string>();
         const plTracks = pl.trackIds
           .map((id) => trackById.get(id))
-          .filter((t): t is Track => Boolean(t && t.playable));
+          .filter(
+            (t): t is Track =>
+              Boolean(t && t.playable && !isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys))
+          );
         if (plTracks.length > 0) {
           onPlayTrack(plTracks[0], plTracks, pl.name);
         } else {
@@ -938,7 +961,18 @@ export const HomeView = memo(function HomeView({
         void handlePlayCuratedCard(liveMix);
       }
     },
-    [curatedMixById, onPlayRecentCollection, playlists, trackById, onPlayTrack, onNavigate, handlePlayCuratedCard]
+    [
+      curatedMixById,
+      onPlayRecentCollection,
+      playlists,
+      trackById,
+      blockedTrackIds,
+      blockedTrackKeys,
+      blockedArtistKeys,
+      onPlayTrack,
+      onNavigate,
+      handlePlayCuratedCard,
+    ]
   );
 
   // Unified "Trending Now" shelf blending top taste-aligned full tracks & global releases

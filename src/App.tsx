@@ -99,6 +99,8 @@ import {
   saveStartScreen,
   saveVibeBoosts,
   shouldLoopAb,
+  unblockArtistEntries,
+  unblockTrackEntries,
   type BlockedTrackEntry,
   type ShuffleHistoryMap,
   type ShuffleMode,
@@ -161,7 +163,7 @@ import {
   type WorkspaceState,
 } from './utils/workspaceState';
 import { SearchView } from './components/SearchView';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, type SettingsSectionId } from './components/SettingsView';
 import {
   DEFAULT_LAB_STATE,
   labStateToEq,
@@ -208,15 +210,23 @@ import {
   type MobileBackState,
 } from './utils/mobileBack';
 import {
+  buildDiscordArtistUrl,
   buildDiscordPartyUrl,
   buildDiscordPresenceKey,
   buildDiscordTrackUrl,
+  computeDiscordDeepLinkSeekSec,
+  formatSyncTimestamp,
   loadCloseToTrayPreference,
+  loadDiscordDisplayModePreference,
   loadDiscordRpcPreference,
+  parseDiscordDeepLink,
   sanitizeDiscordArtworkUrl,
   saveCloseToTrayPreference,
+  saveDiscordDisplayModePreference,
   saveDiscordRpcPreference,
   shouldPushDiscordPresenceUpdate,
+  type DiscordDeepLink,
+  type DiscordDisplayMode,
   type DiscordPresenceSnapshot,
 } from './utils/desktopShell';
 import {
@@ -262,13 +272,57 @@ import {
 import {
   deleteCloudPlaylist,
   loadCloudSnapshot,
+  loadUserProfile,
   saveCloudLibraryState,
+  saveUserProfile,
   signInWithGoogle,
   signInWithGoogleCredential,
   signOutAccount,
   subscribeAuthState,
   syncCloudPlaylistsAndTracks,
 } from './services/firebaseService';
+import {
+  addTrackToCollabPlaylist,
+  createCollabPlaylist,
+  deleteCollabPlaylistCompletely,
+  fetchCollabInvitePreview,
+  fetchCollabTracksSnapshot,
+  joinCollabPlaylist,
+  leaveCollabPlaylist,
+  regenerateCollabInviteCode,
+  removeCollaboratorFromCollab,
+  removeTrackFromCollabPlaylist,
+  reorderCollabTracks,
+  subscribeCollabDetails,
+  subscribeMyCollabPlaylists,
+  syncMemberProfileAcrossCollabs,
+  updateCollabInviteEnabled,
+  updateCollabPlaylistDetails,
+} from './services/collabPlaylistService';
+import {
+  buildCollabReorderUpdates,
+  canMemberRemoveCollabTrack,
+  collabPlaylistToPlaylist,
+  collabTrackToTrack,
+  extractCollabCodeFromSearch,
+  isCollabOwner,
+  type CollabInviteDoc,
+  type CollabMemberDoc,
+  type CollabPlaylistDoc,
+  type CollabTrackContributor,
+  type CollabTrackDoc,
+} from './utils/collabPlaylist';
+import {
+  formatUserHandle,
+  loadLocalProfileOverride,
+  saveLocalProfileOverride,
+} from './utils/userProfile';
+import { ProfileEditModal } from './components/ProfileEditModal';
+import {
+  CollabInviteJoinModal,
+  CollabJoinByCodeModal,
+  CollabManageModal,
+} from './components/CollabPlaylistModal';
 import {
   cancelDesktopGoogleAuthFlow,
   reopenDesktopGoogleAuthBrowser,
@@ -617,7 +671,40 @@ export default function App() {
   const [discordRpcEnabled, setDiscordRpcEnabled] = useState<boolean>(() =>
     isDesktopRuntime ? loadDiscordRpcPreference() : false
   );
+  const [discordDisplayMode, setDiscordDisplayMode] = useState<DiscordDisplayMode>(() =>
+    isDesktopRuntime ? loadDiscordDisplayModePreference() : 'track'
+  );
   const lastDiscordPresenceRef = useRef<DiscordPresenceSnapshot | null>(null);
+  const pendingDiscordDeepLinkRef = useRef<DiscordDeepLink | null>(null);
+
+  // Custom Profile & Collaborative Playlists state
+  const googlePhotoUrlRef = useRef<string>('');
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
+  const [settingsSectionRequest, setSettingsSectionRequest] = useState<{
+    section: SettingsSectionId;
+    nonce: number;
+  } | null>(null);
+  const [collabPlaylists, setCollabPlaylists] = useState<CollabPlaylistDoc[]>([]);
+  const [collabMembersById, setCollabMembersById] = useState<Record<string, CollabMemberDoc[]>>({});
+  const [collabTracksById, setCollabTracksById] = useState<Record<string, CollabTrackDoc[]>>({});
+  const fetchedCollabTrackIdsRef = useRef<Set<string>>(new Set());
+  const [activeCollabManageId, setActiveCollabManageId] = useState<string | null>(null);
+  const [joinCollabCodeOpen, setJoinCollabCodeOpen] = useState(false);
+  const [joinCollabCodeLoading, setJoinCollabCodeLoading] = useState(false);
+  const [joinCollabCodeError, setJoinCollabCodeError] = useState<string | null>(null);
+  const [incomingCollabState, setIncomingCollabState] = useState<{
+    open: boolean;
+    loading: boolean;
+    invite: CollabInviteDoc | null;
+    error: string | null;
+    joining: boolean;
+  }>({
+    open: false,
+    loading: false,
+    invite: null,
+    error: null,
+    joining: false,
+  });
 
   useEffect(() => {
     try {
@@ -717,6 +804,16 @@ export default function App() {
         lastDiscordPresenceRef.current = null;
       }
       void syncDiscordRpcEnabled(enabled);
+    },
+    [isDesktopRuntime]
+  );
+
+  const handleChangeDiscordDisplayMode = useCallback(
+    (mode: DiscordDisplayMode) => {
+      if (!isDesktopRuntime) return;
+      setDiscordDisplayMode(mode);
+      saveDiscordDisplayModePreference(mode);
+      lastDiscordPresenceRef.current = null;
     },
     [isDesktopRuntime]
   );
@@ -986,14 +1083,132 @@ export default function App() {
     [savedOfflineTracks]
   );
 
-  // Firebase Authentication listener
+  // Firebase Authentication listener (preserves custom profile icon, display name & @username)
   useEffect(() => {
     const unsub = subscribeAuthState((nextUser) => {
-      setUser(nextUser);
+      if (!nextUser) {
+        googlePhotoUrlRef.current = '';
+        setUser(null);
+        setCollabPlaylists([]);
+        setCollabMembersById({});
+        setCollabTracksById({});
+        fetchedCollabTrackIdsRef.current.clear();
+        setAuthReady(true);
+        return;
+      }
+      googlePhotoUrlRef.current = nextUser.photoUrl || '';
+      const localOverride = loadLocalProfileOverride(nextUser.uid);
+      const mergedInitial = localOverride
+        ? {
+            ...nextUser,
+            displayName: localOverride.displayName || nextUser.displayName,
+            username: localOverride.username ?? nextUser.username,
+            photoUrl:
+              typeof localOverride.photoUrl === 'string' && localOverride.photoUrl !== ''
+                ? localOverride.photoUrl
+                : nextUser.photoUrl,
+          }
+        : nextUser;
+      setUser(mergedInitial);
       setAuthReady(true);
+
+      void loadUserProfile(nextUser.uid)
+        .then((saved) => {
+          if (!saved) return;
+          setUser((prev) => {
+            if (!prev || prev.uid !== nextUser.uid) return prev;
+            const resolved = {
+              ...prev,
+              displayName: saved.displayName || prev.displayName,
+              username: saved.username || prev.username || '',
+              photoUrl: saved.photoUrl || prev.photoUrl,
+            };
+            saveLocalProfileOverride({
+              uid: prev.uid,
+              displayName: resolved.displayName,
+              username: resolved.username,
+              photoUrl: resolved.photoUrl,
+            });
+            return resolved;
+          });
+        })
+        .catch(() => {
+          // Keep local/auth profile cleanly if offline
+        });
     });
     return unsub;
   }, []);
+
+  // Subscribe to collaborative playlists the signed-in user belongs to
+  useEffect(() => {
+    if (!user || !user.uid || settings.offlineMode || !isOnline) return;
+    const unsub = subscribeMyCollabPlaylists(
+      user.uid,
+      (items) => setCollabPlaylists(items),
+      () => {}
+    );
+    return unsub;
+  }, [user?.uid, settings.offlineMode, isOnline]);
+
+  // Subscribe live to members & tracks for the currently viewed or managed collaborative playlist
+  const focusedCollabId = useMemo(() => {
+    if (activeCollabManageId) return activeCollabManageId;
+    if (
+      currentRoute.view === 'playlist' &&
+      collabPlaylists.some((c) => c.collabId === currentRoute.playlistId)
+    ) {
+      return currentRoute.playlistId;
+    }
+    return null;
+  }, [activeCollabManageId, currentRoute, collabPlaylists]);
+
+  useEffect(() => {
+    if (!focusedCollabId || !user || settings.offlineMode || !isOnline) return;
+    const unsub = subscribeCollabDetails(
+      focusedCollabId,
+      (members) => {
+        setCollabMembersById((prev) => ({ ...prev, [focusedCollabId]: members }));
+      },
+      (collabTracks) => {
+        setCollabTracksById((prev) => ({ ...prev, [focusedCollabId]: collabTracks }));
+        if (collabTracks.length > 0) {
+          handleAddOnlineTracks(collabTracks.map((ct) => collabTrackToTrack(ct)));
+        }
+      },
+      () => {}
+    );
+    return unsub;
+  }, [focusedCollabId, user?.uid, settings.offlineMode, isOnline]);
+
+  // Warm-fetch tracks for joined collaborative playlists so Sidebar counts stay accurate
+  useEffect(() => {
+    if (!user || settings.offlineMode || !isOnline || collabPlaylists.length === 0) return;
+    const missing = collabPlaylists.filter(
+      (c) => !collabTracksById[c.collabId] && !fetchedCollabTrackIdsRef.current.has(c.collabId)
+    );
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    for (const c of missing) {
+      fetchedCollabTrackIdsRef.current.add(c.collabId);
+      void fetchCollabTracksSnapshot(c.collabId)
+        .then((collabTracks) => {
+          if (cancelled) return;
+          setCollabTracksById((prev) =>
+            prev[c.collabId] ? prev : { ...prev, [c.collabId]: collabTracks }
+          );
+          if (collabTracks.length > 0) {
+            handleAddOnlineTracks(collabTracks.map((ct) => collabTrackToTrack(ct)));
+          }
+        })
+        .catch(() => {
+          // Non-fatal; focused subscription will retry when opened
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [collabPlaylists, collabTracksById, user?.uid, settings.offlineMode, isOnline]);
 
   // Merge ephemeral online tracks without duplicating IDs, upgrading to official studio covers when available
   const handleAddOnlineTracks = useCallback((newTracks: Track[]) => {
@@ -1042,11 +1257,16 @@ export default function App() {
       const openPlaylist = playlists.find((p) => p.id === currentRoute.playlistId);
       if (openPlaylist) {
         for (const tid of openPlaylist.trackIds) ids.add(tid);
+      } else {
+        const openCollabTracks = collabTracksById[currentRoute.playlistId];
+        if (openCollabTracks) {
+          for (const ct of openCollabTracks) ids.add(ct.trackId);
+        }
       }
     }
     for (const rId of recentIds.slice(0, 12)) ids.add(rId);
     return ids;
-  }, [currentTrackId, queueIds, currentRoute, playlists, recentIds]);
+  }, [currentTrackId, queueIds, currentRoute, playlists, collabTracksById, recentIds]);
 
   const priorityCoverTrackIdsRef = useRef(priorityCoverTrackIds);
   priorityCoverTrackIdsRef.current = priorityCoverTrackIds;
@@ -1498,6 +1718,7 @@ export default function App() {
   tracksRef.current = tracks;
   const playlistsRef = useRef(playlists);
   playlistsRef.current = playlists;
+  const combinedPlaylistsRef = useRef(playlists);
 
   // Progressive parallel unified search across ALL legal music providers (or strictly offline saved library when offline)
   const activeSearchQuery = currentRoute.view === 'search' ? currentRoute.query : '';
@@ -1516,7 +1737,7 @@ export default function App() {
         const hay = `${t.title} ${t.artist} ${t.album} ${t.genre}`.toLowerCase();
         return hay.includes(needle);
       });
-      const matchingPlaylists = playlistsRef.current.filter((pl) =>
+      const matchingPlaylists = combinedPlaylistsRef.current.filter((pl) =>
         `${pl.name} ${pl.description}`.toLowerCase().includes(needle)
       );
       setSearchSnapshot({
@@ -1540,7 +1761,7 @@ export default function App() {
       runUnifiedSearch({
         query: q,
         localTracks: tracksRef.current,
-        playlists: playlistsRef.current,
+        playlists: combinedPlaylistsRef.current,
         signal: controller.signal,
         onDiscoveredTracks: handleAddOnlineTracks,
         onUpdate: (snap) => {
@@ -1589,6 +1810,8 @@ export default function App() {
       isTrackHidden(track, blockedTrackIdSet, blockedArtistKeySet, blockedTrackKeySet),
     [blockedTrackIdSet, blockedArtistKeySet, blockedTrackKeySet]
   );
+  const isHiddenTrackRef = useRef(isHiddenTrack);
+  isHiddenTrackRef.current = isHiddenTrack;
 
   const queueTracks = useMemo(
     () =>
@@ -1690,7 +1913,7 @@ export default function App() {
       setSearchQuery(nextRoute.query);
     }
     if (nextRoute.view === 'playlist') {
-      const pl = playlistsRef.current.find((p) => p.id === nextRoute.playlistId);
+      const pl = combinedPlaylistsRef.current.find((p) => p.id === nextRoute.playlistId);
       if (pl) {
         recordCollection(
           {
@@ -1706,6 +1929,14 @@ export default function App() {
       }
     }
   }, [recordCollection]);
+
+  const openSettingsSection = useCallback(
+    (section: SettingsSectionId) => {
+      setSettingsSectionRequest((prev) => ({ section, nonce: (prev?.nonce ?? 0) + 1 }));
+      navigate({ view: 'settings' });
+    },
+    [navigate]
+  );
 
   const goBack = () => {
     const nextIdx = Math.max(0, historyIndexRef.current - 1);
@@ -1830,9 +2061,12 @@ export default function App() {
   }, [hydrated, tracks, autoMatchProgress.running]);
 
   // Playback helpers
-  const playTrack = useCallback((track: Track, contextTracks?: Track[], contextLabel?: string) => {
-    if (!track.isLive && isHiddenTrack(track)) {
-      showToast('This song or artist is hidden — restore it in Settings.');
+  const playTrack = useCallback((track: Track, contextTracks?: Track[], contextLabel?: string, initialPositionSec?: number) => {
+    if (!track.isLive && isHiddenTrackRef.current(track)) {
+      showToast('This song or artist is hidden — restore it in Settings.', {
+        label: 'Open Settings',
+        onClick: () => openSettingsSection('privacy'),
+      });
       return;
     }
     if (effectiveOffline && !isTrackAvailableOffline(track) && track.source !== 'local') {
@@ -1903,11 +2137,24 @@ export default function App() {
       }
     }
 
+    const startSec =
+      typeof initialPositionSec === 'number' &&
+      Number.isFinite(initialPositionSec) &&
+      initialPositionSec > 0 &&
+      !trackToPlay.isLive
+        ? Math.max(
+            0,
+            trackToPlay.durationSec > 0
+              ? Math.min(Math.max(0, trackToPlay.durationSec - 1), initialPositionSec)
+              : initialPositionSec
+          )
+        : 0;
+
     hasUserInteractedPlaybackRef.current = true;
     setCurrentTrackId(trackToPlay.id);
-    setCurrentTimeSec(0);
+    setCurrentTimeSec(startSec);
     setIsPlaying(true);
-    startEngineForTrack(trackToPlay, 0);
+    startEngineForTrack(trackToPlay, startSec);
 
     if (upgradedFromPreview) {
       showToast(`Playing full version of "${track.title}"`);
@@ -1920,7 +2167,7 @@ export default function App() {
       if (!partyRoomRef.current.hostOnly || partyRoomRef.current.hostId === partySelfIdRef.current) {
         const pt = trackToPartyTrack(trackToPlay);
         if (pt) {
-          partyClient.sendSetTrack(pt, 0, true);
+          partyClient.sendSetTrack(pt, startSec, true);
         } else {
           showToast('Playing locally — only online tracks sync with your party.');
         }
@@ -1931,7 +2178,7 @@ export default function App() {
 
     if (contextTracks && contextTracks.length > 0) {
       const playableContext = contextTracks.filter(
-        (t) => t.playable && (t.id === trackToPlay.id || !isHiddenTrack(t))
+        (t) => t.playable && (t.id === trackToPlay.id || !isHiddenTrackRef.current(t))
       );
       // Ensure any just-fetched tracks exist in global state so Queue never drops them
       setTracks((prev) => {
@@ -1956,7 +2203,7 @@ export default function App() {
 
       if (contextLabel) {
         const normalizedLabel = normalizeText(contextLabel);
-        const matchedPl = playlistsRef.current.find(
+        const matchedPl = combinedPlaylistsRef.current.find(
           (p) => normalizeText(p.name) === normalizedLabel
         );
         if (matchedPl) {
@@ -2027,7 +2274,7 @@ export default function App() {
           // Preview keeps playing cleanly if background resolution fails
         });
     }
-  }, [startEngineForTrack, tracks, showToast, recordTrackPlay, effectiveOffline, recordCollection, clearActiveCollection]);
+  }, [startEngineForTrack, tracks, showToast, recordTrackPlay, effectiveOffline, recordCollection, clearActiveCollection, isHiddenTrack, openSettingsSection]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -2755,7 +3002,14 @@ export default function App() {
           trackArtist: currentTrack.artist,
         })
       : null;
+    const artistUrl = currentTrack ? buildDiscordArtistUrl(currentTrack.artist) : null;
     const partyUrl = buildDiscordPartyUrl(partyRoom?.code ?? null);
+    const partyId = partyRoom?.code ?? null;
+    const partySize = partyRoom ? Math.max(1, partyRoom.members.length) : null;
+    const partyMax = partyRoom ? Math.max(partySize ?? 1, 25) : null;
+    const listenerName = user
+      ? formatUserHandle({ username: user.username, displayName: user.displayName })
+      : null;
     const durationSec = currentTrack?.durationSec ?? null;
     const positionSec = Number.isFinite(currentTimeSec) ? currentTimeSec : 0;
     const key = buildDiscordPresenceKey({
@@ -2766,7 +3020,13 @@ export default function App() {
       trackAlbum: currentTrack?.album ?? null,
       artworkUrl,
       trackUrl,
+      artistUrl,
       partyUrl,
+      partyId,
+      partySize,
+      partyMax,
+      listenerName,
+      displayMode: discordDisplayMode,
       durationSec,
     });
     const nowMs = Date.now();
@@ -2788,13 +3048,20 @@ export default function App() {
       trackAlbum: currentTrack?.album ?? null,
       artworkUrl,
       trackUrl,
+      artistUrl,
       partyUrl,
+      partyId,
+      partySize,
+      partyMax,
+      listenerName,
+      displayMode: discordDisplayMode,
       positionSec,
       durationSec,
     });
   }, [
     isDesktopRuntime,
     discordRpcEnabled,
+    discordDisplayMode,
     isPlaying,
     currentTrack?.id,
     currentTrack?.title,
@@ -2803,6 +3070,9 @@ export default function App() {
     currentTrack?.artwork?.imageUrl,
     currentTrack?.durationSec,
     partyRoom?.code,
+    partyRoom?.members.length,
+    user?.username,
+    user?.displayName,
     currentTimeSec,
   ]);
 
@@ -3555,16 +3825,63 @@ export default function App() {
       setPartyOpen(true);
     }
 
-    // Support safe `?q=<song>` deep links (e.g. from Discord "Play on Vesper" button)
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const deepQuery = (params.get('q') || '').trim().slice(0, 120);
-      if (deepQuery && !inviteCode && !extractSharedPlaylistIdFromSearch(window.location.search) && !extractSharedTrackIdFromSearch(window.location.search)) {
-        setSearchQuery(deepQuery);
-        navigate({ view: 'search', query: deepQuery });
-        params.delete('q');
+    const collabInviteCode = extractCollabCodeFromSearch(window.location.search);
+    if (collabInviteCode) {
+      setIncomingCollabState({ open: true, loading: true, invite: null, error: null, joining: false });
+      try {
         const nextUrl = new URL(window.location.href);
-        nextUrl.search = params.toString();
+        nextUrl.searchParams.delete('collab');
+        window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+      } catch {
+        // Ignore history errors
+      }
+      fetchCollabInvitePreview(collabInviteCode)
+        .then((invite) => {
+          if (!invite) {
+            setIncomingCollabState({
+              open: true,
+              loading: false,
+              invite: null,
+              error: 'This collaborative playlist invite link was not found or has been revoked.',
+              joining: false,
+            });
+            return;
+          }
+          setIncomingCollabState({
+            open: true,
+            loading: false,
+            invite,
+            error: null,
+            joining: false,
+          });
+        })
+        .catch(() => {
+          setIncomingCollabState({
+            open: true,
+            loading: false,
+            invite: null,
+            error: 'Could not load this collaborative playlist invite.',
+            joining: false,
+          });
+        });
+    }
+
+    // Support safe `?q=<song>` (+ `?at=<unixStart>`, `?t=<posSec>`, `?listen=1`, `?autoplay=1`)
+    // deep links from Discord Rich Presence ("Play Track" & "Listen Along").
+    try {
+      const deepLink = parseDiscordDeepLink(window.location.search);
+      if (deepLink && !inviteCode && !collabInviteCode && !extractSharedPlaylistIdFromSearch(window.location.search) && !extractSharedTrackIdFromSearch(window.location.search)) {
+        setSearchQuery(deepLink.query);
+        navigate({ view: 'search', query: deepLink.query });
+        if (deepLink.listenAlong || deepLink.autoplay) {
+          pendingDiscordDeepLinkRef.current = deepLink;
+        }
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete('q');
+        nextUrl.searchParams.delete('at');
+        nextUrl.searchParams.delete('t');
+        nextUrl.searchParams.delete('listen');
+        nextUrl.searchParams.delete('autoplay');
         window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
       }
     } catch {
@@ -3644,6 +3961,57 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // Resolve one-click Discord "Listen Along" / "Play Track" deep links once search results arrive
+  useEffect(() => {
+    const pending = pendingDiscordDeepLinkRef.current;
+    if (!pending || !searchSnapshot) return;
+    if (searchSnapshot.query.trim().toLowerCase() !== pending.query.trim().toLowerCase()) return;
+
+    const playableTracks = searchSnapshot.tracks.filter((t) => t.playable && !t.isLive && !isHiddenTrack(t));
+    const topTrack =
+      searchSnapshot.topResult?.kind === 'track' &&
+      searchSnapshot.topResult.track.playable &&
+      !searchSnapshot.topResult.track.isLive &&
+      !isHiddenTrack(searchSnapshot.topResult.track)
+        ? searchSnapshot.topResult.track
+        : null;
+    const ordered = topTrack
+      ? [topTrack, ...playableTracks.filter((t) => t.id !== topTrack.id)]
+      : playableTracks;
+    const fullMatch = ordered.find((t) => !t.isPreview && t.source !== 'preview') ?? null;
+
+    // Wait for remaining sources if we haven't found a full-length playable track yet
+    if (!fullMatch && searchSnapshot.pendingSources > 0) return;
+
+    const bestTrack = fullMatch ?? ordered[0] ?? null;
+    if (!bestTrack) {
+      if (searchSnapshot.pendingSources === 0) {
+        pendingDiscordDeepLinkRef.current = null;
+      }
+      return;
+    }
+
+    pendingDiscordDeepLinkRef.current = null;
+    const seekSec = pending.listenAlong
+      ? computeDiscordDeepLinkSeekSec(pending, bestTrack.durationSec, Date.now() / 1000)
+      : 0;
+    playTrack(
+      bestTrack,
+      ordered.slice(0, 12),
+      pending.listenAlong ? 'Listen Along' : 'Search',
+      seekSec
+    );
+    if (pending.listenAlong) {
+      showToast(
+        seekSec > 0
+          ? `Listening along to "${bestTrack.title}" (${formatSyncTimestamp(seekSec)})`
+          : `Listening along to "${bestTrack.title}"`
+      );
+    } else {
+      showToast(`Playing "${bestTrack.title}"`);
+    }
+  }, [searchSnapshot, isHiddenTrack, playTrack, showToast]);
 
   useEffect(() => {
     partyClient.setCallbacks({
@@ -3758,7 +4126,7 @@ export default function App() {
       };
 
       if (opts.source === 'playlist') {
-        const pl = playlistsRef.current.find((p) => p.id === opts.playlistId);
+        const pl = combinedPlaylistsRef.current.find((p) => p.id === opts.playlistId);
         if (!pl) {
           return { ok: false, playlistName: 'Playlist', partyTracks: [], message: 'Choose a playlist first.' };
         }
@@ -3840,7 +4208,11 @@ export default function App() {
     roomName?: string,
     source?: PartyCreateSourceOptions
   ) => {
-    const safeName = partyDisplayName.trim() || 'Host';
+    const safeName =
+      partyDisplayName.trim() ||
+      user?.displayName?.trim() ||
+      (user?.username ? `@${user.username}` : '') ||
+      'Host';
     savePartyDisplayName(safeName);
     setPartyDisplayName(safeName);
     setPartyError(null);
@@ -3917,7 +4289,11 @@ export default function App() {
   );
 
   const handleJoinParty = (code: string) => {
-    const safeName = partyDisplayName.trim() || 'Guest';
+    const safeName =
+      partyDisplayName.trim() ||
+      user?.displayName?.trim() ||
+      (user?.username ? `@${user.username}` : '') ||
+      'Guest';
     savePartyDisplayName(safeName);
     setPartyDisplayName(safeName);
     setPartyError(null);
@@ -4069,13 +4445,18 @@ export default function App() {
 
   const handleUnblockTrack = useCallback(
     (trackId: string) => {
-      setBlockedTracks((prev) => prev.filter((entry) => entry.id !== trackId));
+      setBlockedTracks((prev) => {
+        const next = unblockTrackEntries(prev, trackId);
+        saveBlockedTracks(next);
+        return next;
+      });
       showToast('Track restored.');
     },
     [showToast]
   );
 
   const handleClearBlockedTracks = useCallback(() => {
+    saveBlockedTracks([]);
     setBlockedTracks([]);
     showToast('All hidden tracks restored.');
   }, [showToast]);
@@ -4177,16 +4558,18 @@ export default function App() {
 
   const handleUnblockArtist = useCallback(
     (artist: string) => {
-      const targetKey = normalizeArtistKey(artist);
-      setBlockedArtists((prev) =>
-        prev.filter((name) => name !== artist && (!targetKey || normalizeArtistKey(name) !== targetKey))
-      );
+      setBlockedArtists((prev) => {
+        const next = unblockArtistEntries(prev, artist);
+        saveBlockedArtists(next);
+        return next;
+      });
       showToast(`Restored artist "${artist}".`);
     },
     [showToast]
   );
 
   const handleClearBlockedArtists = useCallback(() => {
+    saveBlockedArtists([]);
     setBlockedArtists([]);
     showToast('All hidden artists restored.');
   }, [showToast]);
@@ -4412,7 +4795,7 @@ export default function App() {
     setContinuationState({ startTrackId: null, label: null });
 
     if (contextLabel) {
-      const matchedPl = playlistsRef.current.find(
+      const matchedPl = combinedPlaylistsRef.current.find(
         (p) => normalizeText(p.name) === normalizeText(contextLabel)
       );
       if (matchedPl) {
@@ -4628,6 +5011,34 @@ export default function App() {
       artwork: payload.artwork,
       useAutoCollage: payload.useAutoCollage,
     };
+
+    if (payload.makeCollaborative && user && isOnline && !settings.offlineMode) {
+      const trackLookup = new Map(tracksRef.current.map((t) => [t.id, t]));
+      for (const nt of payload.newTracks) {
+        if (!trackLookup.has(nt.id)) trackLookup.set(nt.id, nt);
+      }
+      const seedTracks = payload.trackIds
+        .map((id) => trackLookup.get(id))
+        .filter((t): t is Track => Boolean(t));
+      setCreatePlaylistOpen(false);
+      showToast('Creating collaborative playlist…');
+      void createCollabPlaylist({ user, playlist: pl, seedTracks })
+        .then((created) => {
+          setCollabPlaylists((prev) =>
+            prev.some((c) => c.collabId === created.collabId) ? prev : [...prev, created]
+          );
+          navigate({ view: 'playlist', playlistId: created.collabId });
+          setActiveCollabManageId(created.collabId);
+          showToast('Collaborative playlist ready — copy the invite link!');
+        })
+        .catch(() => {
+          setPlaylists((prev) => [pl, ...prev]);
+          navigate({ view: 'playlist', playlistId: pl.id });
+          showToast(`Saved "${pl.name}" locally (could not create shared playlist online).`);
+        });
+      return;
+    }
+
     setPlaylists((prev) => [pl, ...prev]);
     setCreatePlaylistOpen(false);
     navigate({ view: 'playlist', playlistId: pl.id });
@@ -4666,6 +5077,34 @@ export default function App() {
   );
 
   const handleAddToPlaylist = (trackId: string, playlistId: string) => {
+    const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+    if (collabTarget && user) {
+      const incoming = trackById.get(trackId);
+      if (!incoming) return;
+      const existingTracks = collabTracksById[playlistId] ?? [];
+      const incomingCore = getCoreTrackKey(incoming);
+      const alreadyInCollab = existingTracks.some(
+        (t) =>
+          t.trackId === incoming.id ||
+          (incomingCore &&
+            incomingCore !== '::' &&
+            getCoreTrackKey({ title: t.title, artist: t.artist }) === incomingCore)
+      );
+      if (alreadyInCollab) {
+        showToast(`Already in ${collabTarget.name}.`);
+        return;
+      }
+      void addTrackToCollabPlaylist({
+        user,
+        collabId: playlistId,
+        track: incoming,
+        order: Date.now(),
+      })
+        .then(() => showToast(`Added to ${collabTarget.name}.`))
+        .catch(() => showToast('Could not add song to shared playlist.'));
+      return;
+    }
+
     const incoming = trackById.get(trackId);
     const incomingCore = incoming ? getCoreTrackKey(incoming) : '';
     let duplicateFound = false;
@@ -4695,7 +5134,7 @@ export default function App() {
         };
       })
     );
-    const plName = playlists.find((p) => p.id === playlistId)?.name ?? 'playlist';
+    const plName = combinedPlaylistsRef.current.find((p) => p.id === playlistId)?.name ?? 'playlist';
     showToast(duplicateFound ? `Already in ${plName}.` : `Added to ${plName}.`);
   };
 
@@ -4863,11 +5302,11 @@ export default function App() {
         surfaceColor: entry.surfaceColor,
       };
       if (entry.kind === 'playlist') {
-        const pl = playlistsRef.current.find((p) => p.id === entry.id);
+        const pl = combinedPlaylistsRef.current.find((p) => p.id === entry.id);
         if (!pl) return;
         const plTracks = pl.trackIds
           .map((id) => trackById.get(id))
-          .filter((t): t is Track => Boolean(t && t.playable));
+          .filter((t): t is Track => Boolean(t && t.playable && !isHiddenTrackRef.current(t)));
         if (plTracks.length > 0) {
           recordCollection(entryPayload);
           playTrack(plTracks[0], plTracks, pl.name);
@@ -4880,9 +5319,10 @@ export default function App() {
       if (entry.kind === 'mix' && resolvedMix) {
         const displayName =
           resolvedMix.kind === 'radio-station' ? `${resolvedMix.title} Radio` : resolvedMix.title;
-        if (resolvedMix.tracks.length > 0) {
+        const visibleMixTracks = resolvedMix.tracks.filter((t) => !isHiddenTrackRef.current(t));
+        if (visibleMixTracks.length > 0) {
           recordCollection(entryPayload);
-          playTrack(resolvedMix.tracks[0], resolvedMix.tracks, displayName);
+          playTrack(visibleMixTracks[0], visibleMixTracks, displayName);
         } else {
           recordCollection(entryPayload, { setActive: false });
           handleOpenCuratedMix(resolvedMix, resolvedMix.tracks);
@@ -4909,6 +5349,19 @@ export default function App() {
   }, [activeCuratedMix, effectiveOffline, mixExpandNonce, runCuratedMixExpansion, showToast]);
 
   const handleMovePlaylistTrack = (playlistId: string, index: number, direction: 'up' | 'down') => {
+    const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+    if (collabTarget) {
+      const currentDocs = collabTracksById[playlistId] ?? [];
+      const targetIndex = direction === 'up' ? index - 1 : index + 1;
+      const { nextDocs, updates } = buildCollabReorderUpdates(currentDocs, index, targetIndex);
+      if (updates.length === 0) return;
+      setCollabTracksById((prev) => ({ ...prev, [playlistId]: nextDocs }));
+      void reorderCollabTracks({ collabId: playlistId, updates }).catch(() => {
+        showToast('Could not save track order.');
+      });
+      return;
+    }
+
     setPlaylists((prev) =>
       prev.map((pl) => {
         if (pl.id !== playlistId) return pl;
@@ -4922,6 +5375,18 @@ export default function App() {
   };
 
   const handleReorderPlaylistTrack = (playlistId: string, fromIndex: number, toIndex: number) => {
+    const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+    if (collabTarget) {
+      const currentDocs = collabTracksById[playlistId] ?? [];
+      const { nextDocs, updates } = buildCollabReorderUpdates(currentDocs, fromIndex, toIndex);
+      if (updates.length === 0) return;
+      setCollabTracksById((prev) => ({ ...prev, [playlistId]: nextDocs }));
+      void reorderCollabTracks({ collabId: playlistId, updates }).catch(() => {
+        showToast('Could not save track order.');
+      });
+      return;
+    }
+
     setPlaylists((prev) =>
       prev.map((pl) => {
         if (pl.id !== playlistId) return pl;
@@ -4940,6 +5405,31 @@ export default function App() {
       useAutoCollage?: boolean;
     }
   ) => {
+    const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+    if (collabTarget) {
+      if (!user || !isCollabOwner(collabTarget, user.uid)) {
+        showToast('Only the playlist owner can edit shared playlist details.');
+        return;
+      }
+      void updateCollabPlaylistDetails({
+        collab: collabTarget,
+        name: patch.name,
+        description: patch.description,
+        artwork: patch.artwork,
+        useAutoCollage: patch.useAutoCollage,
+      })
+        .then((updated) => {
+          setCollabPlaylists((prev) =>
+            prev.map((c) => (c.collabId === playlistId ? updated : c))
+          );
+          showToast(`Saved changes to "${updated.name}".`);
+        })
+        .catch(() => {
+          showToast('Could not update shared playlist details.');
+        });
+      return;
+    }
+
     setPlaylists((prev) =>
       prev.map((pl) =>
         pl.id === playlistId
@@ -4963,6 +5453,53 @@ export default function App() {
     (playlistId: string, incomingTracks: Track[]) => {
       if (incomingTracks.length === 0) return;
       handleAddOnlineTracks(incomingTracks);
+
+      const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+      if (collabTarget && user) {
+        const baseOrder = Date.now();
+        const existingDocs = collabTracksById[playlistId] ?? [];
+        const existingIds = new Set(existingDocs.map((t) => t.trackId));
+        const existingCores = new Set(
+          existingDocs
+            .map((t) => getCoreTrackKey({ title: t.title, artist: t.artist }))
+            .filter((k) => k && k !== '::')
+        );
+        const toAdd: Track[] = [];
+        let skippedCount = 0;
+        for (const t of incomingTracks) {
+          const core = getCoreTrackKey(t);
+          if (existingIds.has(t.id) || (core && core !== '::' && existingCores.has(core))) {
+            skippedCount += 1;
+            continue;
+          }
+          existingIds.add(t.id);
+          if (core && core !== '::') existingCores.add(core);
+          toAdd.push(t);
+        }
+        if (toAdd.length === 0) {
+          showToast(`All selected songs are already in ${collabTarget.name}.`);
+          return;
+        }
+        Promise.all(
+          toAdd.map((t, idx) =>
+            addTrackToCollabPlaylist({
+              user,
+              collabId: playlistId,
+              track: t,
+              order: baseOrder + idx,
+            })
+          )
+        )
+          .then(() =>
+            showToast(
+              skippedCount > 0
+                ? `Added ${toAdd.length} ${toAdd.length === 1 ? 'song' : 'songs'} to ${collabTarget.name} (${skippedCount} skipped as duplicates).`
+                : `Added ${toAdd.length} ${toAdd.length === 1 ? 'song' : 'songs'} to ${collabTarget.name}.`
+            )
+          )
+          .catch(() => showToast('Could not add songs to shared playlist.'));
+        return;
+      }
 
       const lookup = new Map<string, Track>(trackById);
       for (const t of incomingTracks) {
@@ -5005,10 +5542,17 @@ export default function App() {
         );
       }
     },
-    [handleAddOnlineTracks, trackById, showToast]
+    [collabPlaylists, collabTracksById, handleAddOnlineTracks, trackById, showToast, user]
   );
 
   const handleRemovePlaylistTrack = (playlistId: string, trackId: string) => {
+    const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+    if (collabTarget) {
+      void removeTrackFromCollabPlaylist({ collabId: playlistId, trackId })
+        .then(() => showToast('Removed from shared playlist.'))
+        .catch(() => showToast('Only the sender or owner can remove this song.'));
+      return;
+    }
     setPlaylists((prev) =>
       prev.map((pl) =>
         pl.id === playlistId
@@ -5020,6 +5564,40 @@ export default function App() {
 
   const handleRemovePlaylistDuplicates = useCallback(
     (playlistId: string) => {
+      const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+      if (collabTarget) {
+        const docs = collabTracksById[playlistId] ?? [];
+        const docIds = docs.map((d) => d.trackId);
+        const { cleanedIds, removedCount } = removeDuplicateTrackIds(docIds, trackById);
+        if (removedCount === 0) {
+          showToast('No duplicate tracks found.');
+          return;
+        }
+        const keptSet = new Set(cleanedIds);
+        const dupDocs = docs.filter((d) => !keptSet.has(d.trackId));
+        const removable = dupDocs.filter((d) =>
+          canMemberRemoveCollabTrack({
+            ownerId: collabTarget.ownerId,
+            addedByUid: d.addedByUid,
+            userUid: user?.uid,
+          })
+        );
+        if (removable.length === 0) {
+          showToast('Only the playlist owner or contributor can remove these duplicates.');
+          return;
+        }
+        void Promise.all(
+          removable.map((d) =>
+            removeTrackFromCollabPlaylist({ collabId: playlistId, trackId: d.trackId })
+          )
+        )
+          .then(() =>
+            showToast(`Removed ${removable.length} duplicate${removable.length === 1 ? '' : 's'}.`)
+          )
+          .catch(() => showToast('Could not remove duplicates from shared playlist.'));
+        return;
+      }
+
       const target = playlists.find((pl) => pl.id === playlistId);
       if (!target) return;
       const originalIds = target.trackIds;
@@ -5044,19 +5622,48 @@ export default function App() {
         },
       });
     },
-    [playlists, trackById, showToast]
+    [collabPlaylists, collabTracksById, playlists, trackById, showToast, user?.uid]
   );
 
   const requestDeletePlaylist = useCallback(
     (playlistId: string) => {
-      const target = playlists.find((p) => p.id === playlistId);
+      const target = combinedPlaylistsRef.current.find((p) => p.id === playlistId);
       if (target) setDeletePlaylistTarget(target);
     },
-    [playlists]
+    []
   );
 
   const handleDeletePlaylist = useCallback(
     (playlistId: string) => {
+      const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+      if (collabTarget) {
+        if (!user) return;
+        const owner = isCollabOwner(collabTarget, user.uid);
+        if (owner) {
+          const tIds = (collabTracksById[collabTarget.collabId] ?? []).map((t) => t.trackId);
+          void deleteCollabPlaylistCompletely({ collab: collabTarget, trackIds: tIds })
+            .then(() => {
+              setCollabPlaylists((prev) => prev.filter((c) => c.collabId !== collabTarget.collabId));
+              if (currentRoute.view === 'playlist' && currentRoute.playlistId === collabTarget.collabId) {
+                navigate({ view: 'home' });
+              }
+              showToast(`Deleted "${collabTarget.name}".`);
+            })
+            .catch(() => showToast('Could not delete shared playlist.'));
+        } else {
+          void leaveCollabPlaylist({ uid: user.uid, collabId: collabTarget.collabId })
+            .then(() => {
+              setCollabPlaylists((prev) => prev.filter((c) => c.collabId !== collabTarget.collabId));
+              if (currentRoute.view === 'playlist' && currentRoute.playlistId === collabTarget.collabId) {
+                navigate({ view: 'home' });
+              }
+              showToast(`Left "${collabTarget.name}".`);
+            })
+            .catch(() => showToast('Could not leave shared playlist.'));
+        }
+        return;
+      }
+
       const targetIndex = playlists.findIndex((p) => p.id === playlistId);
       if (targetIndex < 0) return;
       const target = playlists[targetIndex];
@@ -5081,7 +5688,7 @@ export default function App() {
         },
       });
     },
-    [playlists, currentRoute, navigate, showToast, user, effectiveOffline]
+    [collabPlaylists, collabTracksById, playlists, currentRoute, navigate, showToast, user, effectiveOffline]
   );
 
   const handleExportCsv = (playlist: Playlist) => {
@@ -5327,7 +5934,33 @@ export default function App() {
   const handleAddSharedTrackToPlaylist = useCallback(
     (shared: SharedTrackPayload, playlistId: string) => {
       const track = ensureSharedTrackInCatalog(shared);
-      const targetName = playlistsRef.current.find((p) => p.id === playlistId)?.name ?? 'playlist';
+      const collabTarget = collabPlaylists.find((c) => c.collabId === playlistId);
+      if (collabTarget && user) {
+        const existingTracks = collabTracksById[playlistId] ?? [];
+        const incomingCore = getCoreTrackKey(track);
+        const alreadyInCollab = existingTracks.some(
+          (t) =>
+            t.trackId === track.id ||
+            (incomingCore &&
+              incomingCore !== '::' &&
+              getCoreTrackKey({ title: t.title, artist: t.artist }) === incomingCore)
+        );
+        if (alreadyInCollab) {
+          showToast(`Already in ${collabTarget.name}.`);
+          return;
+        }
+        void addTrackToCollabPlaylist({
+          user,
+          collabId: playlistId,
+          track,
+          order: Date.now(),
+        })
+          .then(() => showToast(`Added "${track.title}" to "${collabTarget.name}".`))
+          .catch(() => showToast('Could not add song to shared playlist.'));
+        return;
+      }
+
+      const targetName = combinedPlaylistsRef.current.find((p) => p.id === playlistId)?.name ?? 'playlist';
       setPlaylists((prev) =>
         prev.map((pl) => {
           if (pl.id !== playlistId) return pl;
@@ -5341,7 +5974,7 @@ export default function App() {
       );
       showToast(`Added "${track.title}" to "${targetName}".`);
     },
-    [ensureSharedTrackInCatalog, showToast]
+    [collabPlaylists, collabTracksById, ensureSharedTrackInCatalog, showToast, user]
   );
 
   const handleStartPartyWithPlaylistTarget = useCallback(
@@ -6662,17 +7295,20 @@ export default function App() {
               blockedTracksRef.current.map((b) => b.id),
               200
             );
+            const lookupTracks = [...tracksRef.current, ...snap.tracks];
             const existingMap = new Map(blockedTracksRef.current.map((b) => [b.id, b]));
             setBlockedTracks(
-              mergedIds.map(
-                (id) =>
-                  existingMap.get(id) ?? {
-                    id,
-                    title: tracksRef.current.find((t) => t.id === id)?.title || id,
-                    artist: tracksRef.current.find((t) => t.id === id)?.artist || 'Artist',
-                    blockedAt: new Date().toISOString().slice(0, 10),
-                  }
-              )
+              mergedIds.map((id) => {
+                const existing = existingMap.get(id);
+                if (existing) return existing;
+                const found = lookupTracks.find((t) => t.id === id);
+                return {
+                  id,
+                  title: found?.title || id,
+                  artist: found?.artist || 'Artist',
+                  blockedAt: new Date().toISOString().slice(0, 10),
+                };
+              })
             );
           }
           if (lib.eq) {
@@ -7042,14 +7678,126 @@ export default function App() {
     }
   }, [currentRoute.view, navigate, searchQuery]);
 
+  const collabPlaylistViews = useMemo(
+    () =>
+      collabPlaylists.map((doc) => {
+        const docs = collabTracksById[doc.collabId] ?? [];
+        return collabPlaylistToPlaylist(
+          doc,
+          docs.map((t) => t.trackId)
+        );
+      }),
+    [collabPlaylists, collabTracksById]
+  );
+
+  const combinedPlaylists = useMemo(
+    () => [...playlists, ...collabPlaylistViews],
+    [playlists, collabPlaylistViews]
+  );
+  combinedPlaylistsRef.current = combinedPlaylists;
+
+  const collabMemberCounts = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const c of collabPlaylists) {
+      out[c.collabId] = Math.max(1, c.memberIds.length);
+    }
+    return out;
+  }, [collabPlaylists]);
+
+  const collabRoleById = useMemo(() => {
+    const out: Record<string, 'owner' | 'collaborator'> = {};
+    if (!user) return out;
+    for (const c of collabPlaylists) {
+      out[c.collabId] = isCollabOwner(c, user.uid) ? 'owner' : 'collaborator';
+    }
+    return out;
+  }, [collabPlaylists, user]);
+
+  const handleSaveUserProfile = useCallback(
+    async (updates: { displayName: string; username: string; photoUrl: string }) => {
+      if (!user) return;
+      const saved = await saveUserProfile(user, updates);
+      const nextUser = {
+        ...user,
+        displayName: saved.displayName,
+        username: saved.username,
+        photoUrl: saved.photoUrl,
+      };
+      saveLocalProfileOverride({
+        uid: user.uid,
+        displayName: saved.displayName,
+        username: saved.username,
+        photoUrl: saved.photoUrl,
+      });
+      setUser(nextUser);
+      lastDiscordPresenceRef.current = null;
+      if (collabPlaylists.length > 0) {
+        void syncMemberProfileAcrossCollabs({
+          user: nextUser,
+          collabIds: collabPlaylists.map((c) => c.collabId),
+        });
+      }
+      showToast('Profile updated.');
+    },
+    [collabPlaylists, showToast, user]
+  );
+
+  const handleOpenCollaborate = useCallback(
+    async (pl: Playlist, orderedTracks: Track[]) => {
+      const existing = collabPlaylists.find((c) => c.collabId === pl.id);
+      if (existing) {
+        setActiveCollabManageId(existing.collabId);
+        return;
+      }
+      if (!user) {
+        showToast('Sign in with Google to start a collaborative playlist.');
+        void handleSignInWithGoogle();
+        return;
+      }
+      if (!isOnline || settings.offlineMode) {
+        showToast('Go online to create a collaborative playlist.');
+        return;
+      }
+      try {
+        showToast('Creating shared playlist…');
+        const created = await createCollabPlaylist({
+          user,
+          playlist: pl,
+          seedTracks: orderedTracks,
+        });
+        // Remove the old local copy so only the single live collaborative playlist remains
+        setPlaylists((prev) => prev.filter((item) => item.id !== pl.id));
+        deletedCloudPlaylistIdsRef.current.add(pl.id);
+        if (user.emailVerified) {
+          void deleteCloudPlaylist(user.uid, pl.id).catch(() => {});
+        }
+        setCollabPlaylists((prev) =>
+          prev.some((c) => c.collabId === created.collabId) ? prev : [...prev, created]
+        );
+        navigate({ view: 'playlist', playlistId: created.collabId });
+        setActiveCollabManageId(created.collabId);
+        showToast('Collaborative playlist ready — copy the invite link!');
+      } catch (err) {
+        showToast(
+          err instanceof Error && err.message
+            ? 'Could not create collaborative playlist.'
+            : 'Please try again when online.'
+        );
+      }
+    },
+    [collabPlaylists, handleSignInWithGoogle, isOnline, navigate, settings.offlineMode, showToast, user]
+  );
+
   const activePlaylist =
     currentRoute.view === 'playlist'
-      ? playlists.find((p) => p.id === currentRoute.playlistId) ?? null
+      ? combinedPlaylists.find((p) => p.id === currentRoute.playlistId) ?? null
       : null;
 
   const homeUserName = useMemo(
-    () => user?.displayName?.trim().split(/\s+/)[0],
-    [user?.displayName]
+    () =>
+      user?.displayName?.trim().split(/\s+/)[0] ||
+      (user?.username ? `@${user.username}` : undefined),
+    [user?.displayName, user?.username]
   );
   const handleHomeMoreLikeThis = useCallback(
     (t: Track) => void handleMoreLikeThis(t),
@@ -7192,7 +7940,9 @@ export default function App() {
         <Sidebar
           route={currentRoute}
           tracks={tracks}
-          playlists={playlists}
+          playlists={combinedPlaylists}
+          collabMemberCounts={collabMemberCounts}
+          collabRoleById={collabRoleById}
           likedCount={likedTrackIds.size}
           mobileOpen={mobileSidebarOpen}
           playlistDownloadProgress={playlistDownloadProgress}
@@ -7201,6 +7951,11 @@ export default function App() {
           onOpenImportCsv={handleSidebarOpenImportCsv}
           onOpenPasteSpotifyLink={handleSidebarOpenImportLink}
           onOpenCreatePlaylist={handleSidebarOpenCreatePlaylist}
+          onOpenJoinCollab={() => {
+            setMobileSidebarOpen(false);
+            setJoinCollabCodeError(null);
+            setJoinCollabCodeOpen(true);
+          }}
           onOpenAddLocal={handleSidebarOpenAddLocal}
           onDeletePlaylist={handleSidebarDeletePlaylist}
           onDropTrackToPlaylist={handleAddToPlaylist}
@@ -7233,6 +7988,8 @@ export default function App() {
             cloudSyncing={cloudSyncing}
             onSignIn={handleTopBarSignIn}
             onOpenAccount={handleTopBarOpenAccount}
+            onEditProfile={user ? () => setProfileEditOpen(true) : undefined}
+            onSignOut={user ? () => void handleSignOutAccount() : undefined}
             onShowNowPlaying={
               !rightPanelOpen && currentTrack
                 ? () => {
@@ -7254,12 +8011,13 @@ export default function App() {
             {currentRoute.view === 'home' && (
               <HomeView
                 tracks={tracks}
-                playlists={playlists}
+                playlists={combinedPlaylists}
                 recentIds={recentIds}
                 likedTrackIds={likedTrackIds}
                 followedArtists={followedArtists}
                 playCounts={playCounts}
                 blockedTrackIds={blockedTrackIdSet}
+                blockedTrackKeys={blockedTrackKeySet}
                 blockedArtistKeys={blockedArtistKeySet}
                 vibeBoosts={vibeBoosts}
                 userName={homeUserName}
@@ -7293,7 +8051,7 @@ export default function App() {
             {currentRoute.view === 'explore' && (
               <ExploreView
                 tracks={tracks}
-                playlists={playlists}
+                playlists={combinedPlaylists}
                 recentIds={recentIds}
                 followedArtists={followedArtists}
                 playCounts={playCounts}
@@ -7325,7 +8083,7 @@ export default function App() {
             {currentRoute.view === 'labs' && (
               <LabsView
                 tracks={tracks}
-                playlists={playlists}
+                playlists={combinedPlaylists}
                 likedTrackIds={likedTrackIds}
                 currentTrack={currentTrack}
                 isPlaying={isPlaying}
@@ -7348,7 +8106,7 @@ export default function App() {
               <LibraryView
                 tracks={tracks}
                 recentIds={recentIds}
-                playlists={playlists}
+                playlists={combinedPlaylists}
                 likedTrackIds={likedTrackIds}
                 sourceFilter={currentRoute.sourceFilter ?? 'recent'}
                 currentTrackId={currentTrackId}
@@ -7400,7 +8158,7 @@ export default function App() {
               <ArtistView
                 artistName={currentRoute.artistName}
                 catalog={tracks}
-                playlists={playlists}
+                playlists={combinedPlaylists}
                 likedTrackIds={likedTrackIds}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
@@ -7443,11 +8201,23 @@ export default function App() {
                       }
                     : currentRoute.playlist
                   : activePlaylist!;
+              const activeCollabDoc =
+                currentRoute.view === 'playlist'
+                  ? collabPlaylists.find((c) => c.collabId === resolvedPlaylist.id) ?? null
+                  : null;
+              const isResolvedCollab = Boolean(activeCollabDoc);
+              const isResolvedCollabOwner = isResolvedCollab
+                ? isCollabOwner(activeCollabDoc, user?.uid)
+                : true;
+              const activeCollabDocs = isResolvedCollab
+                ? collabTracksById[resolvedPlaylist.id] ?? []
+                : [];
+              const addedByUidMap = new Map(activeCollabDocs.map((ct) => [ct.trackId, ct.addedByUid]));
               return (
                 <PlaylistView
                   playlist={resolvedPlaylist}
                   allTracks={tracks}
-                  playlists={playlists}
+                  playlists={combinedPlaylists}
                   likedTrackIds={likedTrackIds}
                   currentTrackId={currentTrackId}
                   isPlaying={isPlaying}
@@ -7520,6 +8290,35 @@ export default function App() {
                   blockedTrackIds={blockedTrackIdSet}
                   blockedTrackKeys={blockedTrackKeySet}
                   blockedArtistKeys={blockedArtistKeySet}
+                  isCollab={isResolvedCollab}
+                  isCollabOwner={isResolvedCollabOwner}
+                  canEditDetails={!isResolvedCollab || isResolvedCollabOwner}
+                  canRemoveTrack={
+                    isResolvedCollab
+                      ? (tid) =>
+                          canMemberRemoveCollabTrack({
+                            ownerId: activeCollabDoc?.ownerId,
+                            addedByUid: addedByUidMap.get(tid),
+                            userUid: user?.uid,
+                          })
+                      : undefined
+                  }
+                  collabMembers={collabMembersById[resolvedPlaylist.id] ?? []}
+                  collabTrackContributors={(() => {
+                    const cTracks = collabTracksById[resolvedPlaylist.id];
+                    if (!cTracks || cTracks.length === 0) return undefined;
+                    const map: Record<string, CollabTrackContributor> = {};
+                    for (const ct of cTracks) {
+                      map[ct.trackId] = {
+                        uid: ct.addedByUid,
+                        displayName: ct.addedByName,
+                        username: ct.addedByUsername,
+                        photoUrl: ct.addedByPhotoUrl,
+                      };
+                    }
+                    return map;
+                  })()}
+                  onOpenCollaborate={handleOpenCollaborate}
                 />
               );
             })()}
@@ -7539,7 +8338,7 @@ export default function App() {
                   )
                   .sort((a, b) => (b.plays || 0) - (a.plays || 0))
                   .slice(0, 12)}
-                playlists={playlists}
+                playlists={combinedPlaylists}
                 likedTrackIds={likedTrackIds}
                 currentTrackId={currentTrackId}
                 isPlaying={isPlaying}
@@ -7604,6 +8403,10 @@ export default function App() {
                 onToggleCloseToTray={handleToggleCloseToTray}
                 discordRpcEnabled={discordRpcEnabled}
                 onToggleDiscordRpc={handleToggleDiscordRpc}
+                discordDisplayMode={discordDisplayMode}
+                onChangeDiscordDisplayMode={handleChangeDiscordDisplayMode}
+                onEditProfile={user ? () => setProfileEditOpen(true) : undefined}
+                requestedSection={settingsSectionRequest}
                 desktopUpdateState={desktopUpdateState}
                 onCheckForDesktopUpdates={() => void handleCheckDesktopUpdates({ manual: true })}
                 onInstallDesktopUpdate={() => void handleInstallDesktopUpdate()}
@@ -8065,9 +8868,14 @@ export default function App() {
         <PlaylistBuilderModal
           mode="create"
           allTracks={tracks}
-          playlists={playlists}
+          playlists={combinedPlaylists}
           likedTrackIds={likedTrackIds}
           isMainPlaying={isPlaying}
+          canCreateCollab={Boolean(user && isOnline && !settings.offlineMode)}
+          onOpenJoinCollab={() => {
+            setJoinCollabCodeError(null);
+            setJoinCollabCodeOpen(true);
+          }}
           onPauseMainPlayback={() => {
             if (isPlaying) {
               setIsPlaying(false);
@@ -8083,7 +8891,7 @@ export default function App() {
       {addLocalOpen && (
         <AddLocalFilesModal
           existingTracks={tracks}
-          playlists={playlists}
+          playlists={combinedPlaylists}
           initialMode={addLocalMode}
           onImportFiles={handleImportLocalFiles}
           onClose={() => setAddLocalOpen(false)}
@@ -8092,7 +8900,7 @@ export default function App() {
 
       {addAudioUrlOpen && (
         <AddAudioUrlModal
-          playlists={playlists}
+          playlists={combinedPlaylists}
           onAddTrack={handleAddAudioUrlTrack}
           onClose={() => setAddAudioUrlOpen(false)}
         />
@@ -8124,6 +8932,13 @@ export default function App() {
       {deletePlaylistTarget && (
         <DeletePlaylistModal
           playlist={deletePlaylistTarget}
+          mode={
+            collabRoleById[deletePlaylistTarget.id] === 'owner'
+              ? 'delete-collab'
+              : collabRoleById[deletePlaylistTarget.id] === 'collaborator'
+              ? 'leave-collab'
+              : 'delete-local'
+          }
           onConfirm={handleDeletePlaylist}
           onClose={() => setDeletePlaylistTarget(null)}
         />
@@ -8196,7 +9011,7 @@ export default function App() {
           shared={incomingSharedTrackState.shared}
           loading={incomingSharedTrackState.loading}
           error={incomingSharedTrackState.error}
-          playlists={playlists}
+          playlists={combinedPlaylists}
           likedTrackIds={likedTrackIds}
           onPlayNow={handlePlaySharedTrack}
           onQueueNext={handleQueueSharedTrack}
@@ -8237,7 +9052,7 @@ export default function App() {
         displayName={partyDisplayName}
         initialJoinCode={partyInitialJoinCode}
         currentTrack={currentTrack}
-        playlists={playlists}
+        playlists={combinedPlaylists}
         errorMessage={partyError}
         onDisplayNameChange={handlePartyDisplayNameChange}
         onCreateParty={handleCreateParty}
@@ -8265,6 +9080,134 @@ export default function App() {
         onSendChat={(text) => partyClient.sendChat(text)}
         onClearError={() => setPartyError(null)}
       />
+
+      {profileEditOpen && user && (
+        <ProfileEditModal
+          user={user}
+          googlePhotoUrl={googlePhotoUrlRef.current}
+          onSave={handleSaveUserProfile}
+          onClose={() => setProfileEditOpen(false)}
+        />
+      )}
+
+      {activeCollabManageId && user && (() => {
+        const managedCollab = collabPlaylists.find((c) => c.collabId === activeCollabManageId);
+        if (!managedCollab) return null;
+        return (
+          <CollabManageModal
+            collab={managedCollab}
+            members={collabMembersById[managedCollab.collabId] ?? []}
+            currentUser={user}
+            onToggleInvites={async (enabled) => {
+              await updateCollabInviteEnabled({
+                collabId: managedCollab.collabId,
+                inviteCode: managedCollab.inviteCode,
+                enabled,
+              });
+              showToast(enabled ? 'Invite link enabled.' : 'Invite link paused.');
+            }}
+            onRegenerateInvite={async () => {
+              await regenerateCollabInviteCode({ collab: managedCollab });
+              showToast('Created a fresh 7-day invite link.');
+            }}
+            onRemoveMember={async (memberUid) => {
+              await removeCollaboratorFromCollab({
+                collabId: managedCollab.collabId,
+                memberUid,
+              });
+              showToast('Collaborator removed.');
+            }}
+            onLeave={async () => {
+              await leaveCollabPlaylist({ uid: user.uid, collabId: managedCollab.collabId });
+              setCollabPlaylists((prev) => prev.filter((c) => c.collabId !== managedCollab.collabId));
+              if (currentRoute.view === 'playlist' && currentRoute.playlistId === managedCollab.collabId) {
+                navigate({ view: 'home' });
+              }
+              showToast(`Left "${managedCollab.name}".`);
+            }}
+            onDelete={async () => {
+              const tIds = (collabTracksById[managedCollab.collabId] ?? []).map((t) => t.trackId);
+              await deleteCollabPlaylistCompletely({ collab: managedCollab, trackIds: tIds });
+              setCollabPlaylists((prev) => prev.filter((c) => c.collabId !== managedCollab.collabId));
+              if (currentRoute.view === 'playlist' && currentRoute.playlistId === managedCollab.collabId) {
+                navigate({ view: 'home' });
+              }
+              showToast(`Deleted "${managedCollab.name}".`);
+            }}
+            onClose={() => setActiveCollabManageId(null)}
+          />
+        );
+      })()}
+
+      {joinCollabCodeOpen && (
+        <CollabJoinByCodeModal
+          loading={joinCollabCodeLoading}
+          error={joinCollabCodeError}
+          onSubmitCode={(code) => {
+            if (!isOnline || settings.offlineMode) {
+              setJoinCollabCodeError('Go online to look up a shared playlist invite.');
+              return;
+            }
+            setJoinCollabCodeLoading(true);
+            setJoinCollabCodeError(null);
+            void fetchCollabInvitePreview(code)
+              .then((invite) => {
+                setJoinCollabCodeLoading(false);
+                if (!invite) {
+                  setJoinCollabCodeError('No shared playlist found for that invite link or code.');
+                  return;
+                }
+                setJoinCollabCodeOpen(false);
+                setIncomingCollabState({
+                  open: true,
+                  loading: false,
+                  invite,
+                  error: null,
+                  joining: false,
+                });
+              })
+              .catch(() => {
+                setJoinCollabCodeLoading(false);
+                setJoinCollabCodeError('Could not load invite details. Check the link or try again.');
+              });
+          }}
+          onClose={() => {
+            setJoinCollabCodeOpen(false);
+            setJoinCollabCodeError(null);
+          }}
+        />
+      )}
+
+      {incomingCollabState.open && (
+        <CollabInviteJoinModal
+          loading={incomingCollabState.loading}
+          invite={incomingCollabState.invite}
+          error={incomingCollabState.error}
+          user={user}
+          joining={incomingCollabState.joining}
+          onSignIn={() => void handleSignInWithGoogle()}
+          onJoin={() => {
+            if (!user || !incomingCollabState.invite) return;
+            setIncomingCollabState((prev) => ({ ...prev, joining: true, error: null }));
+            void joinCollabPlaylist({ user, invite: incomingCollabState.invite })
+              .then((joinedCollabId) => {
+                setIncomingCollabState({ open: false, loading: false, invite: null, error: null, joining: false });
+                navigate({ view: 'playlist', playlistId: joinedCollabId });
+                showToast(`Joined "${incomingCollabState.invite?.name}"!`);
+              })
+              .catch(() => {
+                setIncomingCollabState((prev) => ({
+                  ...prev,
+                  joining: false,
+                  error: 'Could not join this playlist. The invite may have expired or been paused.',
+                }));
+              });
+          }}
+          onClose={() =>
+            setIncomingCollabState({ open: false, loading: false, invite: null, error: null, joining: false })
+          }
+        />
+      )}
 
       {/* Subtle Action Toast */}
       {toast && (

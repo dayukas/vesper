@@ -1,19 +1,25 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Home,
   Loader2,
   LogIn,
+  LogOut,
   Menu,
   PanelRightOpen,
+  Pencil,
   Search,
+  Settings,
   Users,
   WifiOff,
   X,
 } from 'lucide-react';
 import type { CloudUserInfo } from '../utils/cloudSync';
+import { formatUserHandle } from '../utils/userProfile';
 import { PWAInstallButton } from './PWAInstallButton';
+import { UserAvatar } from './UserAvatar';
 
 interface TopBarProps {
   searchQuery: string;
@@ -37,6 +43,8 @@ interface TopBarProps {
   authBusy?: boolean;
   cloudSyncing?: boolean;
   onSignIn?: () => void;
+  onSignOut?: () => void;
+  onEditProfile?: () => void;
   onOpenAccount?: () => void;
   onShowNowPlaying?: () => void;
 }
@@ -63,26 +71,38 @@ export const TopBar = memo(function TopBar({
   authBusy = false,
   cloudSyncing = false,
   onSignIn,
+  onSignOut,
+  onEditProfile,
   onOpenAccount,
   onShowNowPlaying,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [avatarFailed, setAvatarFailed] = useState(false);
-
-  useEffect(() => {
-    setAvatarFailed(false);
-  }, [user?.photoUrl]);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         inputRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        setAccountMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [accountMenuOpen]);
 
   const effectivelyOffline = offlineMode || !isOnline;
 
@@ -261,29 +281,104 @@ export const TopBar = memo(function TopBar({
         )}
 
         {user ? (
-          <button
-            type="button"
-            onClick={onOpenAccount}
-            aria-label={`Account & sync (${user.displayName})`}
-            title={`Signed in as ${user.displayName}${cloudSyncing ? ' (syncing...)' : ''}`}
-            className="ml-0.5 inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-white/[0.06] p-1 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.11] whitespace-nowrap sm:ml-1 sm:h-8.5 sm:pr-3"
-          >
-            {user.photoUrl && !avatarFailed ? (
-              <img
-                src={user.photoUrl}
-                alt={user.displayName}
-                referrerPolicy="no-referrer"
-                onError={() => setAvatarFailed(true)}
-                className="h-7 w-7 rounded-full object-cover sm:h-6 sm:w-6"
+          <div className="relative ml-0.5 sm:ml-1" ref={accountMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                if (onEditProfile || onSignOut) {
+                  setAccountMenuOpen((prev) => !prev);
+                } else {
+                  onOpenAccount?.();
+                }
+              }}
+              aria-haspopup={onEditProfile || onSignOut ? 'menu' : undefined}
+              aria-expanded={onEditProfile || onSignOut ? accountMenuOpen : undefined}
+              aria-label={`Account & profile (${user.displayName})`}
+              title={`Signed in as ${user.displayName}${user.username ? ` (${formatUserHandle(user)})` : ''}${cloudSyncing ? ' (syncing...)' : ''}`}
+              className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-white/[0.06] p-1 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.11] whitespace-nowrap sm:h-8.5 sm:pr-2.5"
+            >
+              <UserAvatar
+                photoUrl={user.photoUrl}
+                displayName={user.displayName}
+                sizeClass="h-7 w-7 sm:h-6 sm:w-6"
+                textClass="text-[11px]"
+                iconClass="h-3.5 w-3.5"
               />
-            ) : (
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#D01840] text-[11px] font-bold text-[#FCFCFC] sm:h-6 sm:w-6">
-                {user.displayName.slice(0, 1).toUpperCase()}
+              <span className="hidden max-w-[92px] truncate sm:inline">
+                {user.username ? `@${user.username}` : user.displayName.split(' ')[0]}
               </span>
+              {cloudSyncing ? (
+                <Loader2 className="h-3 w-3 animate-spin text-[#F06078]" aria-hidden="true" />
+              ) : (onEditProfile || onSignOut) ? (
+                <ChevronDown className="hidden h-3 w-3 text-[#8E8E9E] sm:inline" aria-hidden="true" />
+              ) : null}
+            </button>
+
+            {accountMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Account menu"
+                className="absolute top-11 right-0 z-50 w-56 rounded-xl border border-white/[0.1] bg-[#13131a] p-1.5 shadow-2xl"
+              >
+                <div className="mb-1 border-b border-white/[0.06] px-2.5 py-2">
+                  <p className="truncate text-[13px] font-semibold text-[#FCFCFC]">
+                    {user.displayName}
+                  </p>
+                  <p className="truncate text-[11.5px] text-[#8E8E9E]">
+                    {user.username ? formatUserHandle(user) : user.email || 'Vesper listener'}
+                  </p>
+                </div>
+
+                {onEditProfile && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onEditProfile();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                    <span>Edit profile &amp; icon</span>
+                  </button>
+                )}
+
+                {onOpenAccount && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onOpenAccount();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                  >
+                    <Settings className="h-3.5 w-3.5 text-[#9898a6]" aria-hidden="true" />
+                    <span>Account &amp; Settings</span>
+                  </button>
+                )}
+
+                {onSignOut && (
+                  <>
+                    <div className="my-1 border-t border-white/[0.06]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onSignOut();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-[#B8B8C0] transition-colors hover:bg-[#F85038]/12 hover:text-[#F85038]"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Sign out</span>
+                    </button>
+                  </>
+                )}
+              </div>
             )}
-            <span className="hidden max-w-[92px] truncate sm:inline">{user.displayName.split(' ')[0]}</span>
-            {cloudSyncing && <Loader2 className="h-3 w-3 animate-spin text-[#F06078]" aria-hidden="true" />}
-          </button>
+          </div>
         ) : onSignIn ? (
           <button
             type="button"

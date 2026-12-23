@@ -17,6 +17,7 @@ import {
   LogOut,
   Minimize2,
   Palette,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Search,
@@ -39,9 +40,12 @@ import { AUDIO_OUTPUT_DEVICES } from '../services/musicService';
 import { formatCacheSize } from '../utils/cacheSharding';
 import type { CloudUserInfo } from '../utils/cloudSync';
 import { formatBytes } from '../utils/offline';
+import type { DiscordDisplayMode } from '../utils/desktopShell';
 import type { DesktopUpdateState } from '../utils/desktopUpdater';
 import type { BlockedTrackEntry, ShuffleMode, StartScreen } from '../utils/playbackTools';
+import { formatUserHandle } from '../utils/userProfile';
 import { PWAInstallButton } from './PWAInstallButton';
+import { UserAvatar } from './UserAvatar';
 import {
   DEFAULT_GLASS_ACCENT,
   DEFAULT_MINI_PLAYER_THEME,
@@ -52,7 +56,7 @@ import {
   MINI_PLAYER_THEME_OPTIONS,
 } from '../utils/theme';
 
-type SettingsSectionId = 'general' | 'library' | 'playback' | 'sources' | 'privacy';
+export type SettingsSectionId = 'general' | 'library' | 'playback' | 'sources' | 'privacy';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -92,9 +96,13 @@ interface SettingsViewProps {
   onToggleCloseToTray?: (enabled: boolean) => void;
   discordRpcEnabled?: boolean;
   onToggleDiscordRpc?: (enabled: boolean) => void;
+  discordDisplayMode?: DiscordDisplayMode;
+  onChangeDiscordDisplayMode?: (mode: DiscordDisplayMode) => void;
+  onEditProfile?: () => void;
   desktopUpdateState?: DesktopUpdateState;
   onCheckForDesktopUpdates?: () => void;
   onInstallDesktopUpdate?: () => void;
+  requestedSection?: { section: SettingsSectionId; nonce: number } | null;
 }
 
 const CACHE_LIMIT_OPTIONS: Array<{ value: DiskCacheLimitMb; label: string }> = [
@@ -340,20 +348,27 @@ export function SettingsView({
   onToggleCloseToTray,
   discordRpcEnabled = true,
   onToggleDiscordRpc,
+  discordDisplayMode = 'track',
+  onChangeDiscordDisplayMode,
+  onEditProfile,
   desktopUpdateState,
   onCheckForDesktopUpdates,
   onInstallDesktopUpdate,
+  requestedSection = null,
 }: SettingsViewProps) {
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>('general');
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
+    () => requestedSection?.section ?? 'general'
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [newFolderPath, setNewFolderPath] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
   const backupFileRef = useRef<HTMLInputElement>(null);
-  const [avatarFailed, setAvatarFailed] = useState(false);
 
   useEffect(() => {
-    setAvatarFailed(false);
-  }, [user?.photoUrl]);
+    if (!requestedSection) return;
+    setActiveSection(requestedSection.section);
+    setSearchQuery('');
+  }, [requestedSection?.nonce, requestedSection?.section]);
 
   const query = searchQuery.trim();
   const isSearching = query.length > 0;
@@ -773,22 +788,21 @@ export function SettingsView({
                 {user ? (
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="flex min-w-0 items-center gap-3.5">
-                      {user.photoUrl && !avatarFailed ? (
-                        <img
-                          src={user.photoUrl}
-                          alt={user.displayName}
-                          referrerPolicy="no-referrer"
-                          onError={() => setAvatarFailed(true)}
-                          className="h-11 w-11 shrink-0 rounded-full object-cover ring-1 ring-white/[0.12]"
-                        />
-                      ) : (
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#D01840] font-display text-[15px] font-bold text-[#FCFCFC]">
-                          {user.displayName.slice(0, 1).toUpperCase()}
-                        </div>
-                      )}
+                      <UserAvatar
+                        photoUrl={user.photoUrl}
+                        displayName={user.displayName}
+                        sizeClass="h-11 w-11"
+                        textClass="text-[15px]"
+                        iconClass="h-5 w-5"
+                      />
                       <div className="min-w-0">
                         <p className="truncate text-[14px] font-semibold text-[#FCFCFC]">
                           {user.displayName}
+                          {user.username ? (
+                            <span className="ml-1.5 font-normal text-[#9696a4]">
+                              {formatUserHandle(user)}
+                            </span>
+                          ) : null}
                         </p>
                         <p className="truncate text-[12.5px] text-[#9696a4]">
                           {user.email} · <span className="text-[#70d69c]">Cloud connected</span>
@@ -801,7 +815,17 @@ export function SettingsView({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {onEditProfile && (
+                        <button
+                          type="button"
+                          onClick={onEditProfile}
+                          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                          <span>Edit profile</span>
+                        </button>
+                      )}
                       {onSyncNow && (
                         <button
                           type="button"
@@ -1137,6 +1161,37 @@ export function SettingsView({
                       onChange={() => onToggleDiscordRpc(!discordRpcEnabled)}
                       ariaLabel="Show activity on Discord"
                     />
+                  }
+                />
+              )}
+              {onToggleDiscordRpc && discordRpcEnabled && onChangeDiscordDisplayMode && (
+                <SettingRow
+                  title="Discord member-list status"
+                  description="Choose what friends see next to your name in Discord server lists while playing."
+                  control={
+                    <div className="inline-flex rounded-lg bg-white/[0.05] p-0.5" role="group" aria-label="Discord status display mode">
+                      {(
+                        [
+                          { value: 'track', label: 'Track' },
+                          { value: 'artist', label: 'Artist' },
+                          { value: 'app', label: 'Vesper' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={discordDisplayMode === opt.value}
+                          onClick={() => onChangeDiscordDisplayMode(opt.value)}
+                          className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                            discordDisplayMode === opt.value
+                              ? 'bg-[#D01840] text-[#FCFCFC]'
+                              : 'text-[#9696a4] hover:text-[#FCFCFC]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   }
                 />
               )}

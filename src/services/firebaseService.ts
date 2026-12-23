@@ -41,6 +41,12 @@ import {
   type SerializedCloudTrack,
 } from '../utils/cloudSync';
 import { isDesktopAuthBridgeRequest } from '../utils/desktopAuth';
+import {
+  normalizeUsername,
+  sanitizeAvatarChoice,
+  validateDisplayName,
+  validateUsername,
+} from '../utils/userProfile';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -256,11 +262,13 @@ export async function signOutAccount(): Promise<void> {
 /**
  * Ensures both `/users/{uid}` and isolated `/users/{uid}/private/account` exist cleanly
  * so Master Gate checks in Firestore rules succeed for all child collections.
+ * Preserves any user-customized displayName, username, or avatar photoUrl already saved.
  */
-export async function ensureUserRootDocuments(user: CloudUserInfo): Promise<void> {
+export async function ensureUserRootDocuments(user: CloudUserInfo): Promise<CloudUserInfo> {
   const uid = toSafeFirestoreId(user.uid, 'user');
   const rootPath = `users/${uid}`;
   const privatePath = `users/${uid}/private/account`;
+  let resolvedUser: CloudUserInfo = { ...user };
 
   try {
     const rootRef = doc(db, 'users', uid);
@@ -269,19 +277,56 @@ export async function ensureUserRootDocuments(user: CloudUserInfo): Promise<void
     if (!rootSnap.exists()) {
       await setDoc(rootRef, {
         ...publicPayload,
+        ...(user.username ? { username: normalizeUsername(user.username) } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(
-        rootRef,
-        {
-          ...publicPayload,
-          createdAt: rootSnap.data().createdAt ?? serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const existingData = rootSnap.data() as {
+        displayName?: string;
+        username?: string;
+        photoUrl?: string;
+        createdAt?: unknown;
+      };
+      const nextDisplayName =
+        (typeof existingData.displayName === 'string' && existingData.displayName.trim()) ||
+        publicPayload.displayName;
+      const nextPhotoUrl =
+        typeof existingData.photoUrl === 'string' && existingData.photoUrl.trim()
+          ? sanitizeAvatarChoice(existingData.photoUrl) || existingData.photoUrl
+          : publicPayload.photoUrl;
+      const nextUsername =
+        typeof existingData.username === 'string'
+          ? normalizeUsername(existingData.username)
+          : user.username
+          ? normalizeUsername(user.username)
+          : undefined;
+
+      resolvedUser = {
+        ...user,
+        displayName: nextDisplayName,
+        photoUrl: nextPhotoUrl,
+        ...(nextUsername !== undefined ? { username: nextUsername } : {}),
+      };
+
+      const needsSeedUpdate =
+        !existingData.displayName ||
+        existingData.photoUrl === undefined ||
+        (existingData.photoUrl === '' && publicPayload.photoUrl !== '');
+      if (needsSeedUpdate) {
+        await setDoc(
+          rootRef,
+          {
+            uid,
+            displayName: nextDisplayName,
+            photoUrl: nextPhotoUrl,
+            ...(nextUsername !== undefined ? { username: nextUsername } : {}),
+            createdAt: existingData.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
     }
 
     const privRef = doc(db, 'users', uid, 'private', 'account');
@@ -304,8 +349,82 @@ export async function ensureUserRootDocuments(user: CloudUserInfo): Promise<void
         { merge: true }
       );
     }
+    return resolvedUser;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${rootPath} | ${privatePath}`);
+  }
+}
+
+export interface SavedUserProfile {
+  displayName: string;
+  username: string;
+  photoUrl: string;
+}
+
+export async function loadUserProfile(uidRaw: string): Promise<SavedUserProfile | null> {
+  const uid = toSafeFirestoreId(uidRaw, 'user');
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      displayName?: string;
+      username?: string;
+      photoUrl?: string;
+    };
+    return {
+      displayName: typeof data.displayName === 'string' ? data.displayName.trim() : '',
+      username: typeof data.username === 'string' ? normalizeUsername(data.username) : '',
+      photoUrl: typeof data.photoUrl === 'string' ? sanitizeAvatarChoice(data.photoUrl) : '',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveUserProfile(
+  user: CloudUserInfo,
+  updates: {
+    displayName: string;
+    username: string;
+    photoUrl: string;
+  }
+): Promise<SavedUserProfile> {
+  const uid = toSafeFirestoreId(user.uid, 'user');
+  const path = `users/${uid}`;
+  const nameCheck = validateDisplayName(updates.displayName);
+  if (!nameCheck.valid) {
+    throw new Error(nameCheck.error || 'Display name is invalid.');
+  }
+  const usernameCheck = validateUsername(updates.username);
+  if (!usernameCheck.valid) {
+    throw new Error(usernameCheck.error || 'Username is invalid.');
+  }
+  const cleanPhotoUrl = sanitizeAvatarChoice(updates.photoUrl);
+
+  try {
+    const rootRef = doc(db, 'users', uid);
+    const snap = await getDoc(rootRef);
+    const createdAt = snap.exists() ? snap.data().createdAt ?? serverTimestamp() : serverTimestamp();
+    await setDoc(
+      rootRef,
+      {
+        uid,
+        displayName: nameCheck.cleaned,
+        username: usernameCheck.normalized,
+        photoUrl: cleanPhotoUrl,
+        createdAt,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return {
+      displayName: nameCheck.cleaned,
+      username: usernameCheck.normalized,
+      photoUrl: cleanPhotoUrl,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 

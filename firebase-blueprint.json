@@ -19,6 +19,11 @@
           "type": "string",
           "maxLength": 500
         },
+        "username": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_.]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -309,6 +314,339 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CollabPlaylist": {
+      "title": "CollabPlaylist",
+      "description": "Shared Spotify-style collaborative playlist synced live across members.",
+      "type": "object",
+      "properties": {
+        "collabId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "artworkImageUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "artworkPalette": {
+          "type": "array"
+        },
+        "artworkMotif": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "artworkMonogram": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "invitesEnabled": {
+          "type": "boolean"
+        },
+        "memberIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "collabId",
+        "ownerId",
+        "ownerName",
+        "name",
+        "description",
+        "artworkImageUrl",
+        "artworkPalette",
+        "artworkMotif",
+        "artworkMonogram",
+        "inviteCode",
+        "invitesEnabled",
+        "memberIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CollabMember": {
+      "title": "CollabMember",
+      "description": "Collaborator profile & role inside a shared playlist.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "collaborator"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "username", "photoUrl", "role", "joinedAt"]
+    },
+    "CollabTrack": {
+      "title": "CollabTrack",
+      "description": "Track metadata and collaborator attribution inside a shared playlist.",
+      "type": "object",
+      "properties": {
+        "collabId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "playable": {
+          "type": "boolean"
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "spotifyUri": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isrc": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "streamUrl": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "formatLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "year": {
+          "type": "number"
+        },
+        "isPreview": {
+          "type": "boolean"
+        },
+        "artworkUrl": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "artworkPalette": {
+          "type": "array"
+        },
+        "artworkMotif": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "artworkMonogram": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "addedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "addedByUsername": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "addedByPhotoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "order": {
+          "type": "number"
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "collabId",
+        "trackId",
+        "title",
+        "artist",
+        "album",
+        "durationSec",
+        "source",
+        "playable",
+        "youtubeVideoId",
+        "spotifyUri",
+        "isrc",
+        "streamUrl",
+        "formatLabel",
+        "genre",
+        "year",
+        "isPreview",
+        "artworkUrl",
+        "artworkPalette",
+        "artworkMotif",
+        "artworkMonogram",
+        "addedByUid",
+        "addedByName",
+        "addedByUsername",
+        "addedByPhotoUrl",
+        "order",
+        "addedAt"
+      ]
+    },
+    "CollabInvite": {
+      "title": "CollabInvite",
+      "description": "Non-PII expiring invite lookup document for joining a collaborative playlist.",
+      "type": "object",
+      "properties": {
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "collabId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "artworkImageUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "artworkPalette": {
+          "type": "array"
+        },
+        "artworkMotif": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "artworkMonogram": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "inviteCode",
+        "collabId",
+        "ownerId",
+        "ownerName",
+        "name",
+        "description",
+        "artworkImageUrl",
+        "artworkPalette",
+        "artworkMotif",
+        "artworkMonogram",
+        "enabled",
+        "expiresAt",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -341,6 +679,30 @@
         "$ref": "#/entities/CloudTrack"
       },
       "description": "Synced track metadata belonging to the authenticated user."
+    },
+    "/collabPlaylists/{collabId}": {
+      "schema": {
+        "$ref": "#/entities/CollabPlaylist"
+      },
+      "description": "Shared collaborative playlists keyed by collabId."
+    },
+    "/collabPlaylists/{collabId}/members/{memberId}": {
+      "schema": {
+        "$ref": "#/entities/CollabMember"
+      },
+      "description": "Member profiles and roles for each collaborative playlist."
+    },
+    "/collabPlaylists/{collabId}/tracks/{trackId}": {
+      "schema": {
+        "$ref": "#/entities/CollabTrack"
+      },
+      "description": "Shared track entries with contributor attribution inside a collaborative playlist."
+    },
+    "/collabInvites/{inviteCode}": {
+      "schema": {
+        "$ref": "#/entities/CollabInvite"
+      },
+      "description": "Expiring invite preview documents (non-PII, get-only, no list)."
     }
   }
 }

@@ -490,7 +490,7 @@ export function isJunkHomeTrack(track: Track): boolean {
  * Computes a normalized core song key that strips remix/lyrics/video/edit suffixes so
  * "Habibi", "Habibi (German Remix)", and duplicate uploads of the same mashup deduplicate cleanly.
  */
-export function getCoreTrackKey(track: Track): string {
+export function getCoreTrackKey(track: Pick<Track, 'title' | 'artist'>): string {
   const cleanTitle = formatDisplayTitle(track.title, track.artist)
     .replace(
       /\([^)]*(?:remix|edit|version|lyrics?|video|audio|official|hd|4k|live|acoustic|slowed|sped|reverb|visualizer|remaster|radio|clean|explicit|extended|club|dub|original|mashup|bootleg|instrumental|mix|intro|outro|vip|part|pt\.?|feat|ft\.?|with|german|albanian|french|spanish|english|arabic|tiktok|tik tok|bass)[^)]*\)?/gi,
