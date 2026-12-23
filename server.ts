@@ -29,6 +29,19 @@ import {
   SlidingWindowRateLimiter,
   validatePublicHttpsUrlSyntax,
 } from './src/utils/serverSecurity.ts';
+import {
+  hasAiDisclosureText,
+  isLikelyAiOrSlopTrack,
+  isSlopEditVariant,
+} from './src/utils/trackQuality.ts';
+import { MAX_CURATED_TRACK_SEC } from './src/utils/officialArtwork.ts';
+
+function sanitizeCleanAlbum(raw: string | undefined | null): string {
+  const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned === 'YouTube Music') return 'Single';
+  if (/^[\s,.;:!?•·|/&+\-–—_]+$/.test(cleaned)) return 'Single';
+  return cleaned;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -195,27 +208,41 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
   ) => {
     if (!videoId || !title || !/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) return;
     if (seenIds.has(videoId)) return;
-    if (durationSec > 0 && durationSec < 25) return;
+    if (durationSec > 0 && (durationSec < 25 || durationSec > MAX_CURATED_TRACK_SEC)) return;
+
+    const cleanArtist = artist.trim() || 'YouTube Music';
+    const cleanAlbum = sanitizeCleanAlbum(album);
+    if (
+      isLikelyAiOrSlopTrack({
+        title,
+        artist: cleanArtist,
+        album: cleanAlbum,
+        durationSec: durationSec || 180,
+      })
+    ) {
+      return;
+    }
+
     seenIds.add(videoId);
 
     items.push({
       id: `yt-${videoId}`,
       title,
-      artist: artist || 'YouTube Music',
-      album: album || 'YouTube Music',
+      artist: cleanArtist,
+      album: cleanAlbum,
       durationSec: durationSec || 180,
       source: 'youtube',
       playable: true,
       youtubeVideoId: videoId,
       formatLabel,
-      genre: 'YouTube Music',
+      genre: '',
       plays: 0,
       addedAt: new Date().toISOString().slice(0, 10),
       artwork: {
         imageUrl,
         palette: ['#180b12', '#D01840', '#F06078'],
         motif: deterministicMotif(videoId),
-        monogram: (artist[0] || title[0] || 'Y').toUpperCase(),
+        monogram: (cleanArtist[0] || title[0] || 'Y').toUpperCase(),
       },
     });
   };
@@ -306,7 +333,7 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
             const durationSec = Math.round(
               Number(entry.duration?.seconds || parseMmSsDuration(entry.duration?.text) || 0)
             );
-            if (durationSec > 1200) continue; // skip hour-long compilations
+            if (durationSec > MAX_CURATED_TRACK_SEC) continue; // skip long mixes/compilations (> 9m)
             const rawChannel =
               entry.artists?.map((a) => String(a?.name || '').trim()).filter(Boolean).join(', ') ||
               String(entry.author?.name || '').trim();
@@ -366,7 +393,7 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
           const durationSec = Math.round(
             Number(entry.duration?.seconds || parseMmSsDuration(entry.duration?.text) || 0)
           );
-          if (durationSec > 1200) continue;
+          if (durationSec > MAX_CURATED_TRACK_SEC) continue;
           const parsed = parseYouTubeTitle(rawTitle, String(entry.author?.name || '').trim());
           const thumbs = Array.isArray(entry.thumbnails) ? entry.thumbnails : [];
           const bestThumb = [...thumbs].sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url;
@@ -390,7 +417,7 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
       }
     }
 
-    // Bubble strong query matches to the top while preserving studio-song priority on ties
+    // Bubble strong query matches to the top while preferring studio originals over slowed/reverb edits
     if (queryWords.length > 0 && strongTier1Hits < 2) {
       items.sort((a, b) => {
         const scoreItem = (it: Record<string, unknown>) => {
@@ -400,7 +427,8 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
             .replace(/[\u0300-\u036f]/g, '');
           const hits = queryWords.filter((w) => hay.includes(w)).length;
           const studioBonus = String(it.formatLabel || '').includes('Studio') ? 0.25 : 0;
-          return hits + studioBonus;
+          const editPenalty = isSlopEditVariant(String(it.title || '')) ? -0.6 : 0;
+          return hits + studioBonus + editPenalty;
         };
         return scoreItem(b) - scoreItem(a);
       });
@@ -447,15 +475,18 @@ async function getYouTubeMusicSimilar(
       const durationSec = Math.round(
         Number(entry.duration?.seconds || parseMmSsDuration(entry.duration?.text) || 0)
       );
-      if (durationSec > 0 && durationSec < 25) continue;
-
-      seenIds.add(videoId);
-      if (titleKey) seenTitles.add(titleKey);
+      if (durationSec > 0 && (durationSec < 40 || durationSec > MAX_CURATED_TRACK_SEC)) continue;
 
       const artist =
         entry.artists?.map((a) => String(a?.name || '').trim()).filter(Boolean).join(', ') ||
         'YouTube Music';
-      const album = String(entry.album?.name || '').trim() || 'YouTube Music';
+      const album = sanitizeCleanAlbum(String(entry.album?.name || '').trim());
+      if (isSlopEditVariant(title)) continue;
+      if (isLikelyAiOrSlopTrack({ title, artist, album, durationSec: durationSec || 180 })) continue;
+
+      seenIds.add(videoId);
+      if (titleKey) seenTitles.add(titleKey);
+
       const yearNum = Number(entry.album?.year || 0);
       const thumbs = Array.isArray(entry.thumbnail) ? entry.thumbnail : [];
       const bestThumb = [...thumbs].sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url;
@@ -473,7 +504,7 @@ async function getYouTubeMusicSimilar(
         playable: true,
         youtubeVideoId: videoId,
         formatLabel: 'YouTube Music · Studio',
-        genre: 'YouTube Music',
+        genre: '',
         year: Number.isFinite(yearNum) && yearNum > 1900 ? yearNum : undefined,
         plays: 0,
         addedAt: new Date().toISOString().slice(0, 10),
@@ -933,6 +964,7 @@ interface YouTubeSearchItem {
   id?: { videoId?: string } | string;
   snippet?: {
     title?: string;
+    description?: string;
     channelTitle?: string;
     publishedAt?: string;
     thumbnails?: {
@@ -958,8 +990,24 @@ function mapYouTubeVideo(item: YouTubeVideoDetail) {
   if (item.status && item.status.embeddable === false) return null;
 
   const snippet = item.snippet ?? {};
+  const description = typeof snippet.description === 'string' ? snippet.description.slice(0, 800) : '';
+  if (description && hasAiDisclosureText(description)) return null;
+
   const { artist, title } = parseYouTubeTitle(snippet.title || '', snippet.channelTitle || '');
   const durationSec = parseIsoDurationSec(item.contentDetails?.duration);
+  if (durationSec > 0 && (durationSec < 40 || durationSec > MAX_CURATED_TRACK_SEC)) return null;
+  if (
+    isLikelyAiOrSlopTrack({
+      title,
+      artist,
+      album: 'Single',
+      subtitle: description,
+      durationSec: durationSec || 210,
+    })
+  ) {
+    return null;
+  }
+
   const views = Number(item.statistics?.viewCount || 0);
   const yearMatch = snippet.publishedAt?.match(/\d{4}/);
   const thumb =
@@ -972,12 +1020,12 @@ function mapYouTubeVideo(item: YouTubeVideoDetail) {
     youtubeVideoId: videoId,
     title,
     artist,
-    album: 'YouTube Music',
+    album: 'Single',
     durationSec: durationSec > 0 ? durationSec : 210,
     source: 'youtube',
     playable: true,
     formatLabel: 'YouTube · Full Song',
-    genre: 'Music',
+    genre: '',
     year: yearMatch ? Number(yearMatch[0]) : undefined,
     energy: 0.65,
     plays: Number.isFinite(views) && views > 0 ? views : 0,

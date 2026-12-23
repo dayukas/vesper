@@ -1,5 +1,5 @@
 import type { Track } from '../types/music';
-import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
+import { isJsonApiResponse, resolveApiUrl, shouldPreferDirectKeylessApi } from '../utils/apiBase';
 import { normalizeText } from '../utils/formatters';
 
 const CACHE_TTL_MS = 1000 * 60 * 20;
@@ -29,22 +29,24 @@ export function createInternetArchiveService() {
         return { tracks: cached.tracks, online: true };
       }
 
-      // 1. Prefer server proxy route
-      try {
-        const res = await fetch(
-          resolveApiUrl(`/api/archive/search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`),
-          { signal, headers: { Accept: 'application/json' } }
-        );
-        if (isJsonApiResponse(res)) {
-          const json = (await res.json()) as { tracks?: Track[]; online?: boolean };
-          const tracks = Array.isArray(json.tracks) ? json.tracks : [];
-          if (json.online !== false && tracks.length > 0) {
-            memCache.set(cacheKey, { ts: Date.now(), tracks });
+      // 1. Prefer server proxy route when a live backend is available
+      if (!shouldPreferDirectKeylessApi()) {
+        try {
+          const res = await fetch(
+            resolveApiUrl(`/api/archive/search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`),
+            { signal, headers: { Accept: 'application/json' } }
+          );
+          if (isJsonApiResponse(res)) {
+            const json = (await res.json()) as { tracks?: Track[]; online?: boolean };
+            const tracks = Array.isArray(json.tracks) ? json.tracks : [];
+            if (json.online !== false && tracks.length > 0) {
+              memCache.set(cacheKey, { ts: Date.now(), tracks });
+            }
+            return { tracks, online: json.online !== false };
           }
-          return { tracks, online: json.online !== false };
+        } catch {
+          // Fall through to direct public archive.org lookup
         }
-      } catch {
-        // Fall through to direct public archive.org lookup
       }
 
       // 2. Direct keyless fallback (archive.org supports CORS)

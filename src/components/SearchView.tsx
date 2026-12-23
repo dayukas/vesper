@@ -16,6 +16,7 @@ import type { NavRoute, Playlist, Track } from '../types/music';
 import type { UnifiedSearchSnapshot } from '../services/unifiedSearchService';
 import { formatDisplayTitle, formatTime } from '../utils/formatters';
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
+import { filterHiddenTracks, isArtistBlocked, isTrackHidden } from '../utils/playbackTools';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
@@ -48,6 +49,9 @@ interface SearchViewProps {
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
+  blockedTrackIds?: ReadonlySet<string>;
+  blockedTrackKeys?: ReadonlySet<string>;
+  blockedArtistKeys?: ReadonlySet<string>;
 }
 
 const BROWSE_GENRES: Array<{ label: string; query: string; gradient: string }> = [
@@ -119,23 +123,52 @@ export function SearchView({
   onRemoveOfflineTrack,
   onDownloadTrackFile,
   downloadingTrackId = null,
+  blockedTrackIds,
+  blockedTrackKeys,
+  blockedArtistKeys,
 }: SearchViewProps) {
   const [activeTab, setActiveTab] = useState<SearchTab>('all');
   const [fullTracksOnly, setFullTracksOnly] = useState(false);
+
+  const emptySet = useMemo(() => new Set<string>(), []);
+  const activeBlockedTrackIds = blockedTrackIds ?? emptySet;
+  const activeBlockedTrackKeys = blockedTrackKeys ?? emptySet;
+  const activeBlockedArtistKeys = blockedArtistKeys ?? emptySet;
 
   const trimmedQuery = query.trim();
   const contextLabel = trimmedQuery ? `Search: ${trimmedQuery}` : 'Search';
   const openArtist = (artistName: string) => onNavigate({ view: 'artist', artistName });
 
+  const unblockedSnapshotTracks = useMemo(
+    () =>
+      filterHiddenTracks(
+        snapshot?.tracks ?? [],
+        activeBlockedTrackIds,
+        activeBlockedArtistKeys,
+        activeBlockedTrackKeys
+      ),
+    [snapshot?.tracks, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys]
+  );
+
+  const unblockedGlobalHits = useMemo(
+    () =>
+      filterHiddenTracks(
+        globalHits,
+        activeBlockedTrackIds,
+        activeBlockedArtistKeys,
+        activeBlockedTrackKeys
+      ),
+    [globalHits, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys]
+  );
+
   const visibleTracks = useMemo(() => {
-    const raw = snapshot?.tracks ?? [];
-    if (!fullTracksOnly) return raw;
-    return raw.filter((t) => t.playable && !t.isPreview);
-  }, [snapshot?.tracks, fullTracksOnly]);
+    if (!fullTracksOnly) return unblockedSnapshotTracks;
+    return unblockedSnapshotTracks.filter((t) => t.playable && !t.isPreview);
+  }, [unblockedSnapshotTracks, fullTracksOnly]);
 
   const previewCount = useMemo(
-    () => (snapshot?.tracks ?? []).filter((t) => t.isPreview).length,
-    [snapshot?.tracks]
+    () => unblockedSnapshotTracks.filter((t) => t.isPreview).length,
+    [unblockedSnapshotTracks]
   );
 
   // Empty-query Browse & Fresh Releases Hub
@@ -196,7 +229,7 @@ export function SearchView({
           </section>
         )}
 
-        {globalHits.length > 0 && (
+        {unblockedGlobalHits.length > 0 && (
           <section aria-labelledby="search-global-hits-heading" className="space-y-3.5">
             <div className="flex items-end justify-between gap-2">
               <div>
@@ -219,7 +252,7 @@ export function SearchView({
               </button>
             </div>
             <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
-              {globalHits.slice(0, 8).map((track, idx) => {
+              {unblockedGlobalHits.slice(0, 8).map((track, idx) => {
                 const isCurrent = track.id === currentTrackId;
                 return (
                   <div
@@ -232,7 +265,7 @@ export function SearchView({
                       type="button"
                       onClick={() => {
                         if (isCurrent) onTogglePlay();
-                        else onPlayTrack(track, globalHits, 'Global Top Hits');
+                        else onPlayTrack(track, unblockedGlobalHits, 'Global Top Hits');
                       }}
                       aria-label={isCurrent && isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
                       className="absolute inset-0 z-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
@@ -315,18 +348,30 @@ export function SearchView({
     );
   }
 
-  const artists = snapshot?.artists ?? [];
+  const artists = (snapshot?.artists ?? []).filter(
+    (artist) => !isArtistBlocked(artist.name, activeBlockedArtistKeys)
+  );
   const matchingPlaylists = snapshot?.playlists ?? [];
   const pendingSources = snapshot?.pendingSources ?? 0;
   const isSearchingMore = pendingSources > 0;
   const offline = snapshot?.offline ?? false;
   const rawTopResult = snapshot?.topResult ?? null;
-  const topResult =
-    rawTopResult && rawTopResult.kind === 'album'
-      ? visibleTracks[0]
-        ? ({ kind: 'track', track: visibleTracks[0] } as const)
-        : null
-      : rawTopResult;
+  const topResult = (() => {
+    if (!rawTopResult) return null;
+    if (rawTopResult.kind === 'album') {
+      return visibleTracks[0] ? ({ kind: 'track', track: visibleTracks[0] } as const) : null;
+    }
+    if (rawTopResult.kind === 'artist' && isArtistBlocked(rawTopResult.artist.name, activeBlockedArtistKeys)) {
+      return visibleTracks[0] ? ({ kind: 'track', track: visibleTracks[0] } as const) : null;
+    }
+    if (
+      rawTopResult.kind === 'track' &&
+      isTrackHidden(rawTopResult.track, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys)
+    ) {
+      return visibleTracks[0] ? ({ kind: 'track', track: visibleTracks[0] } as const) : null;
+    }
+    return rawTopResult;
+  })();
 
   const totalMatches =
     visibleTracks.length +

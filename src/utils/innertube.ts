@@ -67,6 +67,13 @@ function isValidVideoId(videoId: string): boolean {
   return /^[a-zA-Z0-9_-]{6,20}$/.test(videoId);
 }
 
+function sanitizeAlbumName(raw: string | undefined | null): string {
+  const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned === 'YouTube Music') return 'Single';
+  if (/^[\s,.;:!?•·|/&+\-–—_]+$/.test(cleaned)) return 'Single';
+  return cleaned;
+}
+
 function buildTrackItem(params: {
   videoId: string;
   title: string;
@@ -84,7 +91,7 @@ function buildTrackItem(params: {
     id: `yt-${videoId}`,
     title: title.trim() || 'Untitled Track',
     artist: artist.trim() || 'Unknown Artist',
-    album: album.trim() && album.trim() !== 'YouTube Music' ? album.trim() : 'Single',
+    album: sanitizeAlbumName(album),
     durationSec: durationSec > 0 ? Math.round(durationSec) : 180,
     source: 'youtube',
     playable: true,
@@ -228,7 +235,7 @@ function parseMusicMetadataParts(parts: string[]): {
   // Typical runs: ["Tame Impala", " • ", "Currents", " • ", "7:48"] or ["Song", " • ", "Artist", " • ", "Album", " • ", "3:42"]
   const cleaned = parts
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && s !== '•' && s !== '·' && s !== '|');
+    .filter((s) => s.length > 0 && !/^[\s,.;:!?•·|/&+\-–—_]+$/.test(s));
 
   const leadingTypeSkipped =
     cleaned.length >= 2 && /^(?:song|video|single|ep|episode)$/i.test(cleaned[0])

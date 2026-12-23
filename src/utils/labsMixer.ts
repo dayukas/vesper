@@ -1,5 +1,5 @@
 import type { EQSettings, Track } from '../types/music';
-import { resolveApiUrl } from './apiBase';
+import { resolveApiUrl, shouldPreferDirectKeylessApi } from './apiBase';
 import { splitArtistCredits } from './artistMatch';
 import { normalizeText } from './formatters';
 import { getCoreTrackKey } from './officialArtwork';
@@ -1034,11 +1034,22 @@ export function buildProxiedStreamUrl(url: string): string {
  * Returns a same-origin proxy URL upfront for hosts known to omit CORS headers,
  * while leaving CORS-enabled CDNs, `blob:`, and `/api/...` routes untouched.
  */
-export function resolveWebAudioStreamUrl(url: string): string {
+export function resolveWebAudioStreamUrl(
+  url: string,
+  options?: { preferDirect?: boolean }
+): string {
   const clean = String(url || '').trim();
   if (!clean) return '';
-  if (clean.startsWith('/api/') || clean.startsWith('blob:') || clean.startsWith('data:')) {
-    return resolveApiUrl(clean);
+  if (clean.startsWith('blob:') || clean.startsWith('data:')) {
+    return clean;
+  }
+  const preferDirect =
+    options?.preferDirect !== undefined ? options.preferDirect : shouldPreferDirectKeylessApi();
+  if (clean.startsWith('/api/')) {
+    return preferDirect ? '' : resolveApiUrl(clean);
+  }
+  if (preferDirect) {
+    return clean;
   }
   try {
     const parsed = new URL(clean);

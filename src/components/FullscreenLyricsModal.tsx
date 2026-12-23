@@ -10,13 +10,13 @@ import {
   Play,
   Repeat,
   Repeat1,
+  Settings2,
   Share2,
   Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
   Sparkles,
-  Timer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -34,7 +34,11 @@ import {
 } from '../utils/playbackTools';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
-import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
+import {
+  getAmbientRgbFromArtwork,
+  sampleAmbientPaletteFromImage,
+  type AmbientCoverPalette,
+} from '../utils/accentColor';
 import {
   computeSwipeDismissState,
   detectHorizontalSkipSwipe,
@@ -85,7 +89,7 @@ interface FullscreenLyricsModalProps {
   onClearLoop?: () => void;
   onSetShuffleMode?: (mode: ShuffleMode) => void;
   onBlockCurrentTrack?: () => void;
-  onBlockCurrentArtist?: () => void;
+  onBlockCurrentArtist?: (artistName?: string) => void;
   onToggleBackgroundPlayback?: () => void;
   onPlayFromQueue?: (track: Track) => void;
   onRemoveQueueItem?: (index: number) => void;
@@ -228,7 +232,7 @@ export function FullscreenLyricsModal({
   const dismissTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const coverSwipeStartRef = useRef<{ x: number; y: number; timeMs: number } | null>(null);
 
-  const [coverRgb, setCoverRgb] = useState<string | null>(null);
+  const [coverPalette, setCoverPalette] = useState<AmbientCoverPalette | null>(null);
   const [chromeActive, setChromeActive] = useState(true);
   const [manualScrollPaused, setManualScrollPaused] = useState(false);
   const [hoverSeek, setHoverSeek] = useState<{ pct: number; sec: number } | null>(null);
@@ -236,11 +240,19 @@ export function FullscreenLyricsModal({
   const [dismissOffsetY, setDismissOffsetY] = useState(0);
   const [mobileEqOpen, setMobileEqOpen] = useState(false);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [desktopToolsOpen, setDesktopToolsOpen] = useState(false);
 
   const displayTitle = useMemo(
     () => formatDisplayTitle(currentTrack.title, currentTrack.artist),
     [currentTrack.title, currentTrack.artist]
   );
+
+  const cleanAlbum = useMemo(() => {
+    const raw = (currentTrack.album || '').replace(/\s+/g, ' ').trim();
+    if (!raw || raw === 'YouTube Music' || raw === 'Single') return '';
+    if (/^[\s,.;:!?•·|/&+\-–—_]+$/.test(raw)) return '';
+    return raw;
+  }, [currentTrack.album]);
 
   const currentIdx = queueTracks.findIndex((t) => t.id === currentTrack.id);
   const upNext = currentIdx >= 0 ? queueTracks.slice(currentIdx + 1) : queueTracks;
@@ -255,17 +267,28 @@ export function FullscreenLyricsModal({
     Math.abs(playbackRate - 1) > 0.01 ||
     (loopA !== null && loopB !== null);
 
-  // Sample vivid chromatic cover color when present; fall back cleanly to Vesper's theme accent for monochrome covers
+  // Extract dual-tone dominant + secondary colors from cover art, harmonized into Vesper's dark obsidian style
   useEffect(() => {
     const fallback = getAmbientRgbFromArtwork(currentTrack.artwork);
-    setCoverRgb(isMutedRgb(fallback) ? null : fallback);
+    setCoverPalette(
+      isMutedRgb(fallback)
+        ? null
+        : {
+            primaryRgb: fallback,
+            secondaryRgb: fallback,
+            glowRgb: fallback,
+            isMonochrome: false,
+          }
+    );
     if (!currentTrack.artwork?.imageUrl) return;
     const controller = new AbortController();
-    void sampleAmbientRgbFromImage(currentTrack.artwork.imageUrl, controller.signal).then((rgb) => {
-      if (!controller.signal.aborted && rgb && !isMutedRgb(rgb)) {
-        setCoverRgb(rgb);
+    void sampleAmbientPaletteFromImage(currentTrack.artwork.imageUrl, controller.signal).then(
+      (palette) => {
+        if (!controller.signal.aborted && palette) {
+          setCoverPalette(palette.isMonochrome ? null : palette);
+        }
       }
-    });
+    );
     return () => controller.abort();
   }, [currentTrack.id, currentTrack.artwork]);
 
@@ -306,7 +329,14 @@ export function FullscreenLyricsModal({
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        if (desktopToolsOpen) {
+          setDesktopToolsOpen(false);
+        } else if (mobileToolsOpen || mobileEqOpen) {
+          setMobileToolsOpen(false);
+          setMobileEqOpen(false);
+        } else {
+          onClose();
+        }
       } else if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
         onTogglePlay();
@@ -331,6 +361,9 @@ export function FullscreenLyricsModal({
     currentTrack.durationSec,
     currentTrack.isLive,
     bumpChromeActivity,
+    desktopToolsOpen,
+    mobileToolsOpen,
+    mobileEqOpen,
   ]);
 
   const scrollToActiveLine = useCallback((behavior: ScrollBehavior = 'smooth') => {
@@ -373,7 +406,9 @@ export function FullscreenLyricsModal({
 
   const showBrightChrome = chromeActive || !isPlaying || Math.abs(lyricsOffsetSec) >= 0.05;
 
-  const primaryWashRgb = coverRgb ?? 'var(--vesper-accent-deep-rgb)';
+  const primaryWashRgb = coverPalette?.primaryRgb ?? 'var(--vesper-accent-deep-rgb)';
+  const secondaryWashRgb = coverPalette?.secondaryRgb ?? 'var(--vesper-accent-rgb)';
+  const glowWashRgb = coverPalette?.glowRgb ?? primaryWashRgb;
 
   const swipeDismiss = computeSwipeDismissState(
     dismissOffsetY,
@@ -399,18 +434,18 @@ export function FullscreenLyricsModal({
       aria-modal="true"
       aria-label="Fullscreen now playing and lyrics"
     >
-      {/* Cover-Reactive Atmospheric Backdrop flowing smoothly into Vesper's Obsidian & Accent Style */}
+      {/* Cover-Reactive Dual-Tone Backdrop harmonized cleanly into Vesper's Obsidian Style */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
         {currentTrack.artwork.imageUrl ? (
           <div
             className={`h-full w-full transition-opacity duration-1000 ${
-              isPlaying ? 'opacity-55' : 'opacity-38'
+              isPlaying ? 'opacity-62' : 'opacity-42'
             }`}
             style={{
               WebkitMaskImage:
-                'radial-gradient(ellipse 82% 84% at 28% 48%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.48) 48%, transparent 86%)',
+                'radial-gradient(ellipse 92% 94% at 30% 48%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.56) 50%, rgba(0, 0, 0, 0.14) 88%)',
               maskImage:
-                'radial-gradient(ellipse 82% 84% at 28% 48%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.48) 48%, transparent 86%)',
+                'radial-gradient(ellipse 92% 94% at 30% 48%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.56) 50%, rgba(0, 0, 0, 0.14) 88%)',
             }}
           >
             <ResilientCoverImg
@@ -418,13 +453,13 @@ export function FullscreenLyricsModal({
               alt=""
               decorative
               priority
-              targetPx={160}
-              className="h-full w-full scale-[1.34] object-cover object-center blur-[88px] saturate-[1.35] brightness-[0.84] transform-gpu"
+              targetPx={180}
+              className="h-full w-full scale-[1.38] object-cover object-center blur-[92px] saturate-[1.3] brightness-[0.82] transform-gpu transition-[filter,opacity] duration-1000"
               fallback={
                 <div
-                  className="h-full w-full opacity-90 blur-[88px] transform-gpu"
+                  className="h-full w-full opacity-90 blur-[88px] transform-gpu transition-[background] duration-1000"
                   style={{
-                    background: `radial-gradient(circle at 26% 46%, rgba(${primaryWashRgb}, 0.68), ${currentTrack.artwork.palette[1]} 46%, #070709 84%)`,
+                    background: `radial-gradient(circle at 26% 48%, rgba(${primaryWashRgb}, 0.72), rgba(${secondaryWashRgb}, 0.42) 48%, #070709 86%)`,
                   }}
                 />
               }
@@ -432,27 +467,28 @@ export function FullscreenLyricsModal({
           </div>
         ) : (
           <div
-            className="h-full w-full opacity-70 blur-[88px] transform-gpu"
+            className="h-full w-full opacity-75 blur-[88px] transform-gpu transition-[background] duration-1000"
             style={{
-              background: `radial-gradient(circle at 26% 46%, rgba(${primaryWashRgb}, 0.62), ${currentTrack.artwork.palette[1]} 46%, #070709 84%)`,
+              background: `radial-gradient(circle at 26% 48%, rgba(${primaryWashRgb}, 0.65), rgba(${secondaryWashRgb}, 0.36) 48%, #070709 86%)`,
             }}
           />
         )}
 
-        {/* Smooth wide cover glow sweeping cleanly into Vesper's obsidian + signature accent */}
+        {/* Dual-tone cover gradient anchored over Vesper obsidian (#070709) for effortless lyrics contrast */}
         <div
-          className="absolute inset-0 transition-opacity duration-1000"
+          className="absolute inset-0 transition-[background,opacity] duration-1000"
           style={{
-            background: coverRgb
+            background: coverPalette
               ? `
-                radial-gradient(110% 95% at 18% 46%, rgba(${coverRgb}, ${isPlaying ? 0.36 : 0.22}) 0%, rgba(${coverRgb}, ${isPlaying ? 0.12 : 0.06}) 42%, transparent 74%),
-                radial-gradient(95% 85% at 88% 18%, rgba(var(--vesper-accent-deep-rgb), ${isPlaying ? 0.2 : 0.12}) 0%, rgba(var(--vesper-accent-rgb), 0.05) 46%, transparent 78%),
-                linear-gradient(132deg, rgba(7, 7, 9, 0.16) 0%, rgba(7, 7, 9, 0.56) 52%, rgba(7, 7, 9, 0.92) 100%)
+                radial-gradient(108% 92% at 20% 52%, rgba(${primaryWashRgb}, ${isPlaying ? 0.42 : 0.26}) 0%, rgba(${primaryWashRgb}, ${isPlaying ? 0.15 : 0.08}) 42%, transparent 74%),
+                radial-gradient(96% 88% at 84% 22%, rgba(${secondaryWashRgb}, ${isPlaying ? 0.32 : 0.18}) 0%, rgba(${secondaryWashRgb}, 0.08) 48%, transparent 78%),
+                radial-gradient(75% 60% at 52% 96%, rgba(${primaryWashRgb}, ${isPlaying ? 0.16 : 0.08}) 0%, transparent 72%),
+                linear-gradient(135deg, rgba(7, 7, 9, 0.14) 0%, rgba(7, 7, 9, 0.48) 54%, rgba(7, 7, 9, 0.88) 100%)
               `
               : `
-                radial-gradient(110% 95% at 18% 46%, rgba(var(--vesper-accent-deep-rgb), ${isPlaying ? 0.3 : 0.18}) 0%, rgba(var(--vesper-accent-rgb), ${isPlaying ? 0.1 : 0.05}) 44%, transparent 76%),
-                radial-gradient(95% 85% at 90% 16%, rgba(var(--vesper-accent-rgb), ${isPlaying ? 0.14 : 0.08}) 0%, transparent 74%),
-                linear-gradient(132deg, rgba(7, 7, 9, 0.2) 0%, rgba(7, 7, 9, 0.58) 54%, rgba(7, 7, 9, 0.92) 100%)
+                radial-gradient(110% 95% at 18% 48%, rgba(var(--vesper-accent-deep-rgb), ${isPlaying ? 0.32 : 0.18}) 0%, rgba(var(--vesper-accent-rgb), ${isPlaying ? 0.12 : 0.06}) 44%, transparent 76%),
+                radial-gradient(95% 85% at 88% 18%, rgba(var(--vesper-accent-rgb), ${isPlaying ? 0.15 : 0.08}) 0%, transparent 74%),
+                linear-gradient(132deg, rgba(7, 7, 9, 0.18) 0%, rgba(7, 7, 9, 0.56) 54%, rgba(7, 7, 9, 0.92) 100%)
               `,
           }}
         />
@@ -636,7 +672,7 @@ export function FullscreenLyricsModal({
             }}
             className="overflow-hidden rounded-2xl transition-shadow duration-700"
             style={{
-              boxShadow: `0 28px 84px -18px rgba(${primaryWashRgb}, ${isPlaying ? 0.5 : 0.26}), 0 20px 44px -12px rgba(0, 0, 0, 0.78)`,
+              boxShadow: `0 28px 88px -16px rgba(${glowWashRgb}, ${isPlaying ? 0.54 : 0.3}), 0 20px 44px -12px rgba(0, 0, 0, 0.8)`,
             }}
           >
             <Artwork
@@ -666,10 +702,11 @@ export function FullscreenLyricsModal({
                 linkClassName="transition-colors hover:text-[#F06078] hover:underline focus-visible:text-[#F06078] focus-visible:underline focus-visible:outline-none"
               />
             </div>
-            {(currentTrack.album || currentTrack.year) && (
+            {(cleanAlbum || currentTrack.year) && (
               <p className="mt-1 truncate text-[12.5px] text-white/48 md:text-[13px]">
-                {currentTrack.album}
-                {currentTrack.year ? ` · ${currentTrack.year}` : ''}
+                {cleanAlbum}
+                {cleanAlbum && currentTrack.year ? ' · ' : ''}
+                {currentTrack.year || ''}
               </p>
             )}
 
@@ -1101,6 +1138,70 @@ export function FullscreenLyricsModal({
                 )}
               </button>
             )}
+
+            {/* Symmetrical desktop Playback tools trigger beside Next (mirrors Heart on the left) */}
+            {onSetSleepMinutes &&
+              onSetSleepEndOfTrack &&
+              onSetPlaybackRate &&
+              onSetLoopA &&
+              onSetLoopB &&
+              onClearLoop &&
+              onSetShuffleMode &&
+              onBlockCurrentTrack && (
+                <div className="relative hidden md:block">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopToolsOpen((o) => !o);
+                      bumpChromeActivity();
+                    }}
+                    aria-expanded={desktopToolsOpen}
+                    aria-label="Open playback tools"
+                    title="Playback tools (timer, speed, loop, hide)"
+                    className={`relative flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                      desktopToolsOpen
+                        ? 'bg-white/[0.12] text-[var(--vesper-accent)]'
+                        : toolsActive
+                        ? 'text-[var(--vesper-accent)] hover:bg-white/[0.08]'
+                        : 'text-white/65 hover:bg-white/[0.08] hover:text-white'
+                    }`}
+                  >
+                    <Settings2 className="h-[19px] w-[19px]" aria-hidden="true" />
+                    {toolsActive && !desktopToolsOpen && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-[var(--vesper-accent)]"
+                      />
+                    )}
+                  </button>
+                  {desktopToolsOpen && (
+                    <PlaybackToolsPopover
+                      currentTrack={currentTrack}
+                      currentTimeSec={currentTimeSec}
+                      durationSec={currentTrack.durationSec}
+                      sleepMode={sleepMode}
+                      sleepRemainingSec={sleepRemainingSec}
+                      playbackRate={playbackRate}
+                      loopA={loopA}
+                      loopB={loopB}
+                      shuffleMode={shuffleMode}
+                      backgroundPlayback={backgroundPlayback}
+                      onToggleBackgroundPlayback={onToggleBackgroundPlayback}
+                      onSetSleepMinutes={onSetSleepMinutes}
+                      onSetSleepEndOfTrack={onSetSleepEndOfTrack}
+                      onSetPlaybackRate={onSetPlaybackRate}
+                      onSetLoopA={onSetLoopA}
+                      onSetLoopB={onSetLoopB}
+                      onClearLoop={onClearLoop}
+                      onSetShuffleMode={onSetShuffleMode}
+                      onBlockCurrentTrack={onBlockCurrentTrack}
+                      onBlockCurrentArtist={onBlockCurrentArtist}
+                      onMoreLikeThis={onMoreLikeThis}
+                      onClose={() => setDesktopToolsOpen(false)}
+                    />
+                  )}
+                </div>
+              )}
           </div>
 
           {/* Mobile Action Bar: Like, EQ, Playback Tools, Offline, Share */}
@@ -1147,11 +1248,21 @@ export function FullscreenLyricsModal({
                     setMobileEqOpen(false);
                   }}
                   aria-label="Open playback tools"
-                  className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
-                    mobileToolsOpen || toolsActive ? 'text-[#F06078]' : 'text-white/70 hover:text-white'
+                  className={`relative flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
+                    mobileToolsOpen
+                      ? 'bg-white/[0.12] text-[var(--vesper-accent)]'
+                      : toolsActive
+                      ? 'text-[var(--vesper-accent)]'
+                      : 'text-white/70 hover:text-white'
                   }`}
                 >
-                  <Timer className="h-5 w-5" aria-hidden="true" />
+                  <Settings2 className="h-5 w-5" aria-hidden="true" />
+                  {toolsActive && !mobileToolsOpen && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-2.5 right-2.5 h-1.5 w-1.5 rounded-full bg-[var(--vesper-accent)]"
+                    />
+                  )}
                 </button>
               )}
 

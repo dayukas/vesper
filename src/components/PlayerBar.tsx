@@ -13,12 +13,12 @@ import {
   Play,
   Repeat,
   Repeat1,
+  Settings2,
   Share2,
   Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  Timer,
   Trash2,
   Volume2,
   VolumeX,
@@ -80,7 +80,7 @@ interface PlayerBarProps {
   onClearLoop?: () => void;
   onSetShuffleMode?: (mode: ShuffleMode) => void;
   onBlockCurrentTrack?: () => void;
-  onBlockCurrentArtist?: () => void;
+  onBlockCurrentArtist?: (artistName?: string) => void;
   onMoreLikeThis?: () => void;
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
@@ -608,17 +608,19 @@ export function PlayerBar({
                   aria-expanded={toolsOpen}
                   aria-label="Open playback tools"
                   title={toolsTooltip}
-                  className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-                    toolsOpen || toolsActive
-                      ? 'text-[#F06078] hover:bg-white/[0.06]'
+                  className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
+                    toolsOpen
+                      ? 'bg-white/[0.1] text-[var(--vesper-accent)]'
+                      : toolsActive
+                      ? 'text-[var(--vesper-accent)] hover:bg-white/[0.07]'
                       : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
                   }`}
                 >
-                  <Timer className="h-[17px] w-[17px]" aria-hidden="true" />
-                  {(toolsOpen || toolsActive) && (
+                  <Settings2 className="h-[17px] w-[17px]" aria-hidden="true" />
+                  {toolsActive && !toolsOpen && (
                     <span
                       aria-hidden="true"
-                      className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[#F06078]"
+                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--vesper-accent)]"
                     />
                   )}
                 </button>
@@ -662,17 +664,19 @@ export function PlayerBar({
               aria-expanded={eqOpen}
               aria-label="Open equalizer"
               title={eqActive ? `Equalizer (${eq.preset})` : 'Equalizer'}
-              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-                eqOpen || eqActive
-                  ? 'text-[#F06078] hover:bg-white/[0.06]'
+              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
+                eqOpen
+                  ? 'bg-white/[0.1] text-[var(--vesper-accent)]'
+                  : eqActive
+                  ? 'text-[var(--vesper-accent)] hover:bg-white/[0.07]'
                   : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
               }`}
             >
               <SlidersHorizontal className="h-[17px] w-[17px]" aria-hidden="true" />
-              {(eqOpen || eqActive) && (
+              {eqActive && !eqOpen && (
                 <span
                   aria-hidden="true"
-                  className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[#F06078]"
+                  className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--vesper-accent)]"
                 />
               )}
             </button>

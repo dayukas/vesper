@@ -13,13 +13,39 @@ import {
  * are never falsely flagged.
  */
 const AI_SLOP_TEXT_RE =
-  /\b(?:suno(?:\s+ai)?|udio(?:\s+ai)?|boomy|riffusion|musiclm|mubert|aiva|loudly\s+ai|soundraw|ecrett|beatoven|chatgpt|ai[\s-]+generated|ai[\s-]+music|ai[\s-]+song|ai[\s-]+cover|ai[\s-]+voice|ai[\s-]+vocal|ai[\s-]+remix|ai[\s-]+version|ai[\s-]+track|ai[\s-]+beat|ai[\s-]+persona|made\s+with\s+ai|created\s+with\s+ai|generated\s+by\s+ai|100%\s+ai|vocal\s+clone|rvc\s+cover)\b/i;
+  /\b(?:suno(?:\s+ai)?|udio(?:\s+ai)?|boomy|riffusion|musiclm|musicgen|mubert|aiva|loudly\s+ai|soundraw|ecrett|beatoven|songr|kits\s+ai|stable\s+audio|ace[\s-]+step|diffrythm|elevenlabs|lyria|chatgpt|altered\s+or\s+synthetic|synthetic\s+(?:content|vocal(?:s|ist)?|music|artist|band)|ai[\s-]+generated|ai[\s-]+music|ai[\s-]+song|ai[\s-]+cover|ai[\s-]+voice|ai[\s-]+vocal(?:s|ist)?|ai[\s-]+remix|ai[\s-]+version|ai[\s-]+track|ai[\s-]+beat(?:s)?|ai[\s-]+persona|ai[\s-]+band|ai[\s-]+artist|ai[\s-]+singer|ai[\s-]+(?:country|phonk|soul|blues|rap|hip[\s-]*hop|lofi|lo[\s-]*fi|jazz|rock|metal|synthwave|pop|r&b)|made\s+with\s+ai|created\s+with\s+ai|generated\s+(?:by|with)\s+(?:ai|suno|udio|riffusion|musicgen|boomy|mubert)|100%\s+ai|vocal\s+clone|rvc\s+cover)\b/i;
+
+/**
+ * Disclosure phrases found inside video descriptions/subtitles when channels confess or label synthetic audio.
+ */
+const AI_DISCLOSURE_RE =
+  /\b(?:made\s+with\s+(?:suno|udio|riffusion|boomy|mubert|aiva|soundraw|ai)|generated\s+(?:with|by)\s+(?:suno|udio|riffusion|musicgen|stable\s+audio|ai)|created\s+(?:with|by|using)\s+(?:suno|udio|riffusion|musicgen|ai)|ai[\s-]+generated\s+(?:music|song|track|audio|vocals?|album)|altered\s+or\s+synthetic\s+content|100%\s+ai[\s-]*generated|written\s+and\s+generated\s+(?:with|by)\s+ai|suno\.com|udio\.com)\b/i;
+
+/**
+ * Documented, widely confirmed AI-only synthetic bands/acts (zero false positives on real human artists).
+ */
+const CONFIRMED_AI_ARTISTS = new Set([
+  'the velvet sundown',
+  'velvet sundown',
+  'aventhis',
+  'breaking rust',
+  'xania monet',
+  'enlly blue',
+]);
 
 /**
  * Promo/spam/royalty-free/background-noise SEO phrasing typical of content farms and AI slop uploads.
  */
 const SPAM_SLOP_TITLE_RE =
-  /\b(?:free\s+audius\s+exclusive|free\s+download|no\s+copyright(?:\s+music|\s+sounds?)?|copyright\s+free|royalty[\s-]+free|dmca\s+free|ncs\s+release|free\s+to\s+use|background\s+music\s+for|music\s+for\s+(?:sleeping|studying|reading|working|relaxing|relaxation|focus|meditation|yoga|driving|gaming)|healing\s+frequenc(?:y|ies)|(?:396|417|432|528|639|741|852|963)\s*hz|binaural\s+beats?|solfeggio|isochronic\s+tones?|rain\s+sounds?|white\s+noise|brown\s+noise|pink\s+noise|ocean\s+waves?\s+sounds?|fireplace\s+sounds?|meditation\s+music|yoga\s+music|spa\s+music|sleep\s+music|study\s+music|calm\s+music|relaxing\s+(?:piano|music|jazz|guitar|sounds?)|soft\s+jazz\s+for|coffee\s+shop\s+jazz|christmas\s+carol|lullaby\s+for|asmr|cortisol\s+level|brainrot|skibidi|sigma\s+edit|gigachad|tiktok\s+mashup|tik\s+tok\s+mashup)\b/i;
+  /\b(?:free\s+audius\s+exclusive|free\s+download|no\s+copyright(?:\s+music|\s+sounds?)?|copyright\s+free|royalty[\s-]+free|dmca\s+free|ncs\s+release|free\s+to\s+use|background\s+music\s+for|music\s+for\s+(?:sleeping|studying|reading|working|relaxing|relaxation|focus|meditation|yoga|driving|gaming)|healing\s+frequenc(?:y|ies)|(?:396|417|432|528|639|741|852|963)\s*hz|binaural\s+beats?|solfeggio|isochronic\s+tones?|rain\s+sounds?|white\s+noise|brown\s+noise|pink\s+noise|ocean\s+waves?\s+sounds?|fireplace\s+sounds?|meditation\s+music|yoga\s+music|spa\s+music|sleep\s+music|study\s+music|calm\s+music|relaxing\s+(?:piano|music|jazz|guitar|sounds?)|soft\s+jazz\s+for|coffee\s+shop\s+jazz|cozy\s+jazz|rainy\s+day\s+jazz|christmas\s+carol|lullaby\s+for|asmr|cortisol\s+level|brainrot|skibidi|sigma\s+(?:edit|phonk)|gigachad|aura\s+farming|aggressive\s+drift\s+phonk|gym\s+phonk|phonk\s+edit|ultra\s+slowed|super\s+slowed|slowed\s*(?:\+|&|and)\s*reverb|brazilian\s+funk\s+slowed|8d\s+audio|(?:1|2|3|4|5|8|10)\s*hours?|tiktok\s+(?:mashup|edit)|tik\s+tok\s+(?:mashup|edit))\b/i;
+
+/**
+ * Speed/pitch edit variants commonly mass-farmed on YouTube Music (slowed, sped up, nightcore, bass boosted).
+ * These remain playable when explicitly searched, but should be excluded from Radio/Autoplay & algorithmic mixes
+ * and demoted in ranking unless the user intentionally plays an edit.
+ */
+const SLOP_EDIT_VARIANT_RE =
+  /[\(\[\-–—]\s*(?:ultra\s+slowed|super\s+slowed|slowed(?:\s*(?:\+|&|and|down)\s*reverb|\s+down|\s+version)?|sped\s*up(?:\s*(?:\+|&|and)\s*reverb)?|speed\s*up|nightcore|bass\s*boosted|8d\s*audio|reverb(?:\s+version)?|looped|tik\s*tok\s*(?:version|edit))\b/i;
 
 /**
  * Emoji clutter typical of auto-generated YouTube SEO slop titles
@@ -59,12 +85,30 @@ const SLOP_ARTIST_EXACT = new Set([
   'deep house chill',
   'lofi girl',
   'lofi beats',
+  'lofi vault',
   'chill vibes',
   'chill music',
+  'chill vault',
   'relaxing music',
   'sleep music',
+  'sleep vault',
   'study music',
   'ambient music',
+  'ambient vault',
+  'aura vault',
+  'aura phonk',
+  'phonk hub',
+  'phonk killer',
+  'slowed station',
+  'nightcore realm',
+  'galactic reverb',
+  'reverb vault',
+  'global sound ai',
+  'cozy jazz',
+  'midnight jazz',
+  'rainy day jazz',
+  'focus flow',
+  'deep focus',
   'gaelic whispers',
   'celtic whispers',
   'healing sounds',
@@ -73,10 +117,16 @@ const SLOP_ARTIST_EXACT = new Set([
   'beat store',
   'type beats',
   'free beats',
+  'sound lab',
+  'music lab',
+  'beats lab',
+  'studio ai',
+  'ai beats',
+  'ai records',
 ]);
 
 const SLOP_ARTIST_RE =
-  /\b(?:suno\s*ai|udio\s*ai|ai\s+music|ai\s+generated|no\s*copyright\s*sounds?|royalty\s*free|free\s+beats?|type\s+beats?|relaxing\s+music|healing\s+(?:sounds?|frequency|music)|sleep\s+music|study\s+(?:music|beats?)|meditation\s+music|nature\s+sounds?|white\s+noise|rain\s+sounds?|deep\s+house\s+chill|lofi\s+(?:beats?|girl|study|chill)|chill\s+(?:vibes?|beats?|out|music)|(?:gaelic|celtic|mystic|angelic|serenity)\s+whispers?|auto[\s-]*generated|-\s*topic$)\b/i;
+  /\b(?:suno\s*ai|udio\s*ai|ai\s+(?:music|generated|beats?|records?|phonk|studio|sound|radio|songs?|artists?)|no\s*copyright\s*sounds?|royalty\s*free|free\s+beats?|type\s+beats?|relaxing\s+music|healing\s+(?:sounds?|frequency|music)|sleep\s+(?:music|sounds?|vault)|study\s+(?:music|beats?)|meditation\s+music|nature\s+sounds?|white\s+noise|rain\s+sounds?|deep\s+house\s+chill|lofi\s+(?:beats?|girl|study|chill|vault)|lo-fi\s+(?:beats?|vault|study|chill)|chill\s+(?:vibes?|beats?|out|music|vault)|(?:aura|reverb|ambient)\s+vault|(?:slowed|reverb)\s+(?:station|hub|realm|central|channel)|nightcore\s+(?:realm|station|hub|central)|phonk\s+(?:hub|vault|killer|station|ai)|brainwave(?:s)?\s+(?:music|beats?|sounds?)?|(?:gaelic|celtic|mystic|angelic|serenity)\s+whispers?|auto[\s-]*generated|-\s*topic$)\b/i;
 
 /**
  * Sources that frequently host unvetted bedroom uploads, AI spam, or spoken-word/live dumps.
@@ -92,12 +142,50 @@ const UNVETTED_OPEN_SOURCES = new Set<Track['source']>([
   'fma',
 ]);
 
+const AI_COPYCAT_SUFFIX_RE = /^(?:band|music|official|project|records|ai|tribute|sessions|radio)$/;
+
+export function isConfirmedAiArtist(rawArtist?: string | null): boolean {
+  if (!rawArtist || typeof rawArtist !== 'string') return false;
+  const cleaned = formatDisplayArtist(rawArtist).trim();
+  if (!cleaned) return false;
+  const matchesConfirmed = (candidate: string): boolean => {
+    const norm = normalizeText(candidate);
+    if (!norm) return false;
+    if (CONFIRMED_AI_ARTISTS.has(norm)) return true;
+    // Catch copycat/imposter suffixes like "The Velvet Sundown Band" or "Aventhis Official"
+    const words = norm.split(' ');
+    if (words.length >= 2 && AI_COPYCAT_SUFFIX_RE.test(words[words.length - 1])) {
+      const base = words.slice(0, -1).join(' ');
+      if (CONFIRMED_AI_ARTISTS.has(base)) return true;
+    }
+    return false;
+  };
+  if (matchesConfirmed(cleaned)) return true;
+  // Also catch collab credits containing a confirmed synthetic act
+  const parts = cleaned.split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b)\s*/i);
+  for (const part of parts) {
+    if (matchesConfirmed(part)) return true;
+  }
+  return false;
+}
+
+export function hasAiDisclosureText(text?: string | null): boolean {
+  if (!text || typeof text !== 'string') return false;
+  return AI_DISCLOSURE_RE.test(text);
+}
+
+export function isSlopEditVariant(title?: string | null): boolean {
+  if (!title || typeof title !== 'string') return false;
+  return SLOP_EDIT_VARIANT_RE.test(title) || /\b(?:ultra|super)\s+slowed\b/i.test(title);
+}
+
 export function isSlopArtistName(rawArtist?: string | null): boolean {
   if (!rawArtist || typeof rawArtist !== 'string') return true;
   const trimmed = rawArtist.trim();
-  if (!trimmed || trimmed.length < 2) return true;
+  if (!trimmed) return true;
+  if (isConfirmedAiArtist(trimmed)) return true;
   const norm = normalizeText(formatDisplayArtist(trimmed));
-  if (!norm || norm.length < 2) return true;
+  if (!norm) return true;
   if (SLOP_ARTIST_EXACT.has(norm)) return true;
   if (SLOP_ARTIST_RE.test(trimmed)) return true;
   if (AI_SLOP_TEXT_RE.test(trimmed)) return true;
@@ -105,8 +193,8 @@ export function isSlopArtistName(rawArtist?: string | null): boolean {
 }
 
 /**
- * Detects likely AI-generated slop, SEO keyword-stuffed uploads, promo/free-download spam,
- * ambient noise farms, meme mashups, and broken/unclosed mashup titles.
+ * Detects likely AI-generated slop, confirmed synthetic acts, SEO keyword-stuffed uploads,
+ * promo/free-download spam, ambient noise farms, meme mashups, and broken/unclosed mashup titles.
  */
 export function isLikelyAiOrSlopTrack(track: Partial<Track> | null | undefined): boolean {
   if (!track) return true;
@@ -121,11 +209,11 @@ export function isLikelyAiOrSlopTrack(track: Partial<Track> | null | undefined):
 
   // Explicit AI generation tags across title, artist, album, tags, or short description
   if (AI_SLOP_TEXT_RE.test(combined) || AI_SLOP_TEXT_RE.test(tagsText)) return true;
-  if (subtitle && subtitle.length <= 280 && /\b(?:made\s+with\s+suno|generated\s+with\s+(?:suno|udio|ai)|created\s+with\s+(?:suno|udio|ai)|ai[\s-]+generated\s+(?:music|song|track))\b/i.test(subtitle)) {
+  if (subtitle && hasAiDisclosureText(subtitle.slice(0, 600))) {
     return true;
   }
 
-  // SEO spam / royalty-free / sleep-noise / meme mashup phrasing
+  // SEO spam / royalty-free / sleep-noise / edit-farm / meme mashup phrasing
   if (SPAM_SLOP_TITLE_RE.test(combined)) return true;
 
   // Pipe-separated SEO titles ("Song 🎄 | Beautiful Celtic Carol | Channel Name")
@@ -138,11 +226,11 @@ export function isLikelyAiOrSlopTrack(track: Partial<Track> | null | undefined):
   // Broken truncated mashup titles like "Titanium x Please Me ("
   if (/\([^)]*$/.test(title) && /\s+x\s+/i.test(title)) return true;
 
-  // Known AI/distributor/mood-farm/generic uploaders
+  // Known AI/confirmed-synthetic/distributor/mood-farm/generic uploaders
   if (isSlopArtistName(artist)) return true;
 
   // All-caps promo tags inside brackets/parens
-  if (/[\(\[]\s*(?:free\s+exclusive|free\s+dl|no\s+copyright|royalty\s+free|out\s+now|prod\.?\s+by\s+ai)\s*[\)\]]/i.test(title)) {
+  if (/[\(\[]\s*(?:free\s+exclusive|free\s+dl|no\s+copyright|royalty\s+free|out\s+now|prod\.?\s+by\s+ai|ai\s+generated)\s*[\)\]]/i.test(title)) {
     return true;
   }
 
@@ -235,6 +323,10 @@ export function getTrackQualityScore(track: Track): number {
 
   if (plays > 0) {
     score += Math.min(6, Math.log10(plays + 1) * 1.4);
+  }
+
+  if (isSlopEditVariant(track.title)) {
+    score -= 18;
   }
 
   if (isLikelyAiOrSlopTrack(track)) {

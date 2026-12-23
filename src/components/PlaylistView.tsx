@@ -27,7 +27,7 @@ import {
   type PlaylistDownloadProgress,
 } from '../utils/offline';
 import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
-import { findDuplicateTrackIndices } from '../utils/playbackTools';
+import { filterHiddenTracks, findDuplicateTrackIndices } from '../utils/playbackTools';
 import { formatLastSyncedLabel } from '../utils/playlistSync';
 import { Artwork } from './Artwork';
 import { PlaylistBuilderModal, type PlaylistPickerTab } from './PlaylistBuilderModal';
@@ -88,6 +88,9 @@ interface PlaylistViewProps {
   syncingPlaylistId?: string | null;
   onOpenArtist?: (artistName: string) => void;
   onPauseMainPlayback?: () => void;
+  blockedTrackIds?: ReadonlySet<string>;
+  blockedTrackKeys?: ReadonlySet<string>;
+  blockedArtistKeys?: ReadonlySet<string>;
 }
 
 export function PlaylistView({
@@ -136,6 +139,9 @@ export function PlaylistView({
   syncingPlaylistId = null,
   onOpenArtist,
   onPauseMainPlayback,
+  blockedTrackIds,
+  blockedTrackKeys,
+  blockedArtistKeys,
 }: PlaylistViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
   const [trackFilterQuery, setTrackFilterQuery] = useState('');
@@ -185,13 +191,31 @@ export function PlaylistView({
     return map;
   }, [allTracks, mixTracks]);
 
-  const orderedTracks = useMemo(
+  const emptySet = useMemo(() => new Set<string>(), []);
+  const activeBlockedTrackIds = blockedTrackIds ?? emptySet;
+  const activeBlockedTrackKeys = blockedTrackKeys ?? emptySet;
+  const activeBlockedArtistKeys = blockedArtistKeys ?? emptySet;
+
+  const rawOrderedTracks = useMemo(
     () =>
       playlist.trackIds
         .map((id) => trackById.get(id))
         .filter((t): t is Track => Boolean(t)),
     [playlist.trackIds, trackById]
   );
+
+  const orderedTracks = useMemo(
+    () =>
+      filterHiddenTracks(
+        rawOrderedTracks,
+        activeBlockedTrackIds,
+        activeBlockedArtistKeys,
+        activeBlockedTrackKeys
+      ),
+    [rawOrderedTracks, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys]
+  );
+
+  const hiddenCount = Math.max(0, rawOrderedTracks.length - orderedTracks.length);
 
   const collageUrls = useMemo(() => {
     if (playlist.artwork.imageUrl) return [];
@@ -378,6 +402,12 @@ export function PlaylistView({
               <span>{orderedTracks.length} {orderedTracks.length === 1 ? 'track' : 'tracks'}</span>
               <span aria-hidden="true">·</span>
               <span>{playableTracks.length} playable</span>
+              {hiddenCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{hiddenCount} hidden</span>
+                </>
+              )}
               {unmatchedTracks.length > 0 && (
                 <>
                   <span aria-hidden="true">·</span>

@@ -9,6 +9,25 @@ import {
   clampSeekDeltaSec,
 } from './mobileLayout';
 import {
+  computeAutoScrollDelta,
+  computeDropPosition,
+  computeReorderedIndex,
+  hasDraggedFiles,
+  hasDraggedVesperTrack,
+  nextDragDepth,
+  parseTrackDragPayload,
+  reorderArrayItems,
+  serializeTrackDragPayload,
+  VESPER_TRACK_DRAG_MIME,
+} from './dragLogic';
+import {
+  classifyImportFiles,
+  isCsvFile,
+  isSupportedAudioFile,
+  parseAudioFilename,
+  validateDirectAudioUrl,
+} from './musicImport';
+import {
   buildPlaylistDraftResult,
   computePlaylistDraftStats,
   decodeArtworkMotifFromCloud,
@@ -169,7 +188,12 @@ import {
   rankAndDeduplicateAlbums,
   rankAndDeduplicateTracks,
 } from '../services/unifiedSearchService';
-import { clampAmbientRgb, getAmbientRgbFromArtwork } from './accentColor';
+import {
+  clampAmbientRgb,
+  extractAmbientPaletteFromPixels,
+  getAmbientRgbFromArtwork,
+  harmonizeCoverTone,
+} from './accentColor';
 import {
   buildArtworkProxyUrl,
   buildArtworkCandidateChain,
@@ -230,12 +254,16 @@ import {
   clampLyricsOffset,
   clampPlaybackRate,
   createTrueShuffleOrder,
+  filterHiddenTracks,
   findDuplicateTrackIndices,
   formatCountdown,
   formatLyricsOffset,
   formatPlaybackRate,
+  getNormalizedTrackBlockKey,
+  getPrimaryArtistName,
   isArtistBlocked,
   isTrackBlocked,
+  isTrackHidden,
   normalizeArtistKey,
   normalizeStartScreen,
   prioritizeUnplayedShuffle,
@@ -255,10 +283,13 @@ import {
 } from './officialArtwork';
 import {
   getTrackQualityScore,
+  hasAiDisclosureText,
   isCleanMusicTrack,
+  isConfirmedAiArtist,
   isLikelyAiOrSlopTrack,
   isLowTrustAlgorithmicTrack,
   isSlopArtistName,
+  isSlopEditVariant,
 } from './trackQuality';
 import {
   buildYouTubeEmbedUrl,
@@ -335,6 +366,7 @@ import {
   toSafeFirestoreId,
 } from './cloudSync';
 import {
+  buildAudioDownloadAttemptUrls,
   buildDownloadFilename,
   buildMergedOfflineTrack,
   buildOfflineLibraryGroups,
@@ -2576,7 +2608,42 @@ test('start screen, artist blocking, shuffle memory, duplicate cleaner, and lyri
   const blockedArtistKeys = new Set([normalizeArtistKey('Drake')]);
   assert.equal(isArtistBlocked('Drake', blockedArtistKeys), true);
   assert.equal(isArtistBlocked('Drake feat. Future', blockedArtistKeys), true);
+  assert.equal(isArtistBlocked('Future, Drake', blockedArtistKeys), true);
+  assert.equal(isArtistBlocked('21 Savage & Drake', blockedArtistKeys), true);
   assert.equal(isArtistBlocked('The Weeknd', blockedArtistKeys), false);
+
+  // Featured/collab artist matching without false substring hits or splitting compound bands
+  const collabBlocked = new Set([normalizeArtistKey('mikeeysmind'), normalizeArtistKey('Nas')]);
+  assert.equal(isArtistBlocked('Stormy, mikeeysmind', collabBlocked), true);
+  assert.equal(isArtistBlocked('mikeeysmind, Stormy', collabBlocked), true);
+  assert.equal(isArtistBlocked('Artist (feat. mikeeysmind)', collabBlocked), true);
+  assert.equal(isArtistBlocked('Lil Nas X', collabBlocked), false);
+  assert.equal(getPrimaryArtistName('Earth, Wind & Fire'), 'Earth, Wind & Fire');
+  assert.equal(getPrimaryArtistName('Tyler, The Creator'), 'Tyler, The Creator');
+
+  const compoundBlocked = new Set([normalizeArtistKey('Earth, Wind & Fire')]);
+  assert.equal(isArtistBlocked('Earth, Wind & Fire', compoundBlocked), true);
+  assert.equal(isArtistBlocked('Earth', compoundBlocked), false);
+
+  // Normalized song key catches alternate-ID duplicate uploads across providers
+  const k1 = getNormalizedTrackBlockKey({ title: 'Night Drive (Official Video)', artist: 'Kavinsky' });
+  const k2 = getNormalizedTrackBlockKey({ title: 'Night Drive', artist: 'Kavinsky feat. Lovefoxxx' });
+  assert.equal(k1, k2);
+  const blockedTrackKeys = new Set([k1]);
+  const blockedIds = new Set(['yt-1']);
+  const candidates = [
+    { id: 'yt-1', title: 'Night Drive (Official Video)', artist: 'Kavinsky' },
+    { id: 'dz-99', title: 'Night Drive', artist: 'Kavinsky feat. Lovefoxxx' },
+    { id: 'dz-100', title: 'Track Two', artist: 'Stormy, mikeeysmind' },
+    { id: 'dz-101', title: 'Keep Me', artist: 'The Weeknd' },
+  ];
+  assert.equal(isTrackHidden(candidates[1], blockedIds, collabBlocked, blockedTrackKeys), true);
+  assert.equal(isTrackHidden(candidates[2], blockedIds, collabBlocked, blockedTrackKeys), true);
+  assert.equal(isTrackHidden(candidates[3], blockedIds, collabBlocked, blockedTrackKeys), false);
+  assert.deepEqual(
+    filterHiddenTracks(candidates, blockedIds, collabBlocked, blockedTrackKeys).map((t) => t.id),
+    ['dz-101']
+  );
 
   const pool = [{ id: 't1' }, { id: 't2' }, { id: 't3' }, { id: 't4' }];
   const pass1 = prioritizeUnplayedShuffle(pool, ['t1', 't2'], () => 0.1);
@@ -6753,6 +6820,424 @@ test('Spotify-like active collection clearing handles vibe, autoplay, queue pick
   );
 });
 
+test('confirmed AI artists, AI disclosure text, and slop edit variants are detected accurately', () => {
+  assert.equal(isConfirmedAiArtist('The Velvet Sundown'), true);
+  assert.equal(isConfirmedAiArtist('The Velvet Sundown Band'), true);
+  assert.equal(isConfirmedAiArtist('Aventhis Official'), true);
+  assert.equal(isConfirmedAiArtist('Aventhis'), true);
+  assert.equal(isConfirmedAiArtist('Breaking Rust'), true);
+  assert.equal(isConfirmedAiArtist('Xania Monet'), true);
+  assert.equal(isConfirmedAiArtist('Enlly Blue'), true);
+  assert.equal(isConfirmedAiArtist('Some Producer feat. Breaking Rust'), true);
+  assert.equal(isConfirmedAiArtist('The Velvet Underground'), false);
+  assert.equal(isConfirmedAiArtist('Daft Punk'), false);
+  assert.equal(isConfirmedAiArtist('Tame Impala'), false);
 
+  assert.equal(hasAiDisclosureText('Track made with Suno v4 and mastered at home'), true);
+  assert.equal(hasAiDisclosureText('Generated with Udio for late night vibes'), true);
+  assert.equal(hasAiDisclosureText('This video contains altered or synthetic content.'), true);
+  assert.equal(hasAiDisclosureText('Listen on suno.com/song/123'), true);
+  assert.equal(hasAiDisclosureText('Recorded live at Abbey Road Studios, London 2024.'), false);
 
+  assert.equal(isSlopEditVariant('Your Next Opponent is... YOU (Slowed)'), true);
+  assert.equal(isSlopEditVariant('MONTAGEM (Ultra Slowed + Reverb)'), true);
+  assert.equal(isSlopEditVariant('Night Drive [Sped Up]'), true);
+  assert.equal(isSlopEditVariant('Echoes - Nightcore'), true);
+  assert.equal(isSlopEditVariant('Bassline (8D Audio)'), true);
+  assert.equal(isSlopEditVariant('Pulse (Bass Boosted)'), true);
+  assert.equal(isSlopEditVariant('Blinding Lights'), false);
+  assert.equal(isSlopEditVariant('Daylight (Acoustic)'), false);
+  assert.equal(isSlopEditVariant('Midnight (Radio Edit)'), false);
 
+  assert.equal(isLikelyAiOrSlopTrack(makeTrack({ title: 'Dust on the Road', artist: 'The Velvet Sundown' })), true);
+  assert.equal(isLikelyAiOrSlopTrack(makeTrack({ title: 'Neon Sunset', artist: 'Aura Vault' })), true);
+  assert.equal(isLikelyAiOrSlopTrack(makeTrack({ title: 'Midnight Drive', artist: 'Slowed Station' })), true);
+  assert.equal(isLikelyAiOrSlopTrack(makeTrack({ title: 'Drift Kings', artist: 'Phonk Hub' })), true);
+  assert.equal(isLikelyAiOrSlopTrack(makeTrack({ title: 'Aura Farming Beat', artist: 'Independent Kid' })), true);
+  assert.equal(isLikelyAiOrSlopTrack(makeTrack({ title: 'Ultra Slowed + Reverb', artist: 'Random' })), true);
+  assert.equal(isLikelyAiOrSlopTrack(makeTrack({ title: '10 Hours Rain Study', artist: 'Calm Room' })), true);
+  assert.equal(
+    isLikelyAiOrSlopTrack(makeTrack({ title: 'Original Track', artist: 'Real Band', subtitle: 'Created with Suno AI' })),
+    true
+  );
+  assert.equal(isLikelyAiOrSlopTrack(makeTrack({ title: 'Instant Crush', artist: 'Daft Punk' })), false);
+  assert.ok(
+    getTrackQualityScore(makeTrack({ title: 'Song (Slowed)', artist: 'Ryutqc', source: 'youtube' })) <
+      getTrackQualityScore(makeTrack({ title: 'Song', artist: 'Ryutqc', source: 'youtube' }))
+  );
+});
+
+test('parseInnertubeMusicSearchTracks strips bare comma album metadata to Single', () => {
+  const fixture = {
+    contents: {
+      tabbedSearchResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              content: {
+                sectionListRenderer: {
+                  contents: [
+                    {
+                      musicShelfRenderer: {
+                        contents: [
+                          {
+                            musicResponsiveListItemRenderer: {
+                              overlay: {
+                                musicItemThumbnailOverlayRenderer: {
+                                  content: {
+                                    musicPlayButtonRenderer: {
+                                      playNavigationEndpoint: {
+                                        watchEndpoint: { videoId: 'commafix123' },
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                              thumbnail: {
+                                musicThumbnailRenderer: {
+                                  thumbnail: {
+                                    thumbnails: [{ url: 'https://lh3.googleusercontent.com/cover=w120-h120' }],
+                                  },
+                                },
+                              },
+                              flexColumns: [
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: { runs: [{ text: 'Your Next Opponent' }] },
+                                  },
+                                },
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: {
+                                      runs: [
+                                        { text: 'Ryutqc' },
+                                        { text: ' • ' },
+                                        { text: ',' },
+                                        { text: ' • ' },
+                                        { text: '2:15' },
+                                      ],
+                                    },
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+
+  const parsed = parseInnertubeMusicSearchTracks(fixture, 5);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].artist, 'Ryutqc');
+  assert.equal(parsed[0].album, 'Single');
+  assert.equal(parsed[0].durationSec, 135);
+});
+
+test('extractAmbientPaletteFromPixels captures dual-tone earthy hues and detects monochrome covers', () => {
+  const fillRgba = (pixels: Array<[number, number, number, number]>) => {
+    const out: number[] = [];
+    for (const [r, g, b, a] of pixels) out.push(r, g, b, a);
+    return out;
+  };
+
+  // Warm terracotta (dominant) + muted dusty teal/slate (secondary)
+  const twoTone: Array<[number, number, number, number]> = [];
+  for (let i = 0; i < 65; i++) twoTone.push([188, 96, 66, 255]); // warm terracotta
+  for (let i = 0; i < 35; i++) twoTone.push([78, 108, 118, 255]); // muted teal/slate
+  const palette = extractAmbientPaletteFromPixels(fillRgba(twoTone));
+  assert.ok(palette);
+  assert.equal(palette.isMonochrome, false);
+  const [pR, pG, pB] = palette.primaryRgb.split(',').map((v) => Number(v.trim()));
+  const [sR, sG, sB] = palette.secondaryRgb.split(',').map((v) => Number(v.trim()));
+  assert.ok(pR > pB, `Expected warm primary RGB, got ${palette.primaryRgb}`);
+  assert.ok(sB >= sR, `Expected cool secondary RGB, got ${palette.secondaryRgb}`);
+  assert.notEqual(palette.primaryRgb, palette.secondaryRgb);
+
+  // Muted earthy single-hue cover (s ~ 0.14) should NOT be flagged monochrome
+  const earthyMuted: Array<[number, number, number, number]> = [];
+  for (let i = 0; i < 100; i++) earthyMuted.push([128, 112, 98, 255]);
+  const earthyPalette = extractAmbientPaletteFromPixels(fillRgba(earthyMuted));
+  assert.ok(earthyPalette);
+  assert.equal(earthyPalette.isMonochrome, false);
+
+  // Pure grayscale cover should fall back to monochrome flag
+  const gray: Array<[number, number, number, number]> = [];
+  for (let i = 0; i < 100; i++) gray.push([90, 90, 90, 255]);
+  const grayPalette = extractAmbientPaletteFromPixels(fillRgba(gray));
+  assert.ok(grayPalette);
+  assert.equal(grayPalette.isMonochrome, true);
+
+  // harmonizeCoverTone keeps hue while bounding extreme lightness
+  const harmonized = harmonizeCoverTone(255, 220, 200);
+  const [hR, hG, hB] = harmonized.split(',').map((v) => Number(v.trim()));
+  assert.ok(hR >= hG && hG >= hB);
+  assert.ok(hR < 255);
+});
+
+test('dragLogic serializes/parses payloads safely and rejects malformed input', () => {
+  const serialized = serializeTrackDragPayload({
+    trackId: 'trk-42',
+    source: 'table',
+    index: 3,
+    playlistId: 'pl-1',
+  });
+  assert.deepEqual(parseTrackDragPayload(serialized), {
+    trackId: 'trk-42',
+    source: 'table',
+    index: 3,
+    playlistId: 'pl-1',
+  });
+  assert.equal(parseTrackDragPayload(''), null);
+  assert.equal(parseTrackDragPayload('{broken'), null);
+  assert.equal(parseTrackDragPayload(JSON.stringify({ trackId: '', source: 'table', index: 0 })), null);
+  assert.equal(parseTrackDragPayload(JSON.stringify({ trackId: 'x', source: 'other', index: 0 })), null);
+  assert.equal(parseTrackDragPayload(JSON.stringify({ trackId: 'x', source: 'queue', index: -1 })), null);
+  assert.equal(parseTrackDragPayload(JSON.stringify({ trackId: 'x', source: 'queue', index: 1.5 })), null);
+});
+
+test('dragLogic distinguishes external file drops from internal Vesper track drags', () => {
+  assert.equal(hasDraggedFiles({ types: ['Files'] }), true);
+  assert.equal(hasDraggedFiles({ types: ['Files', VESPER_TRACK_DRAG_MIME] }), false);
+  assert.equal(hasDraggedFiles({ types: ['text/plain'] }), false);
+  assert.equal(hasDraggedFiles(null), false);
+
+  assert.equal(hasDraggedVesperTrack({ types: [VESPER_TRACK_DRAG_MIME, 'text/plain'] }), true);
+  assert.equal(hasDraggedVesperTrack({ types: ['Files'] }), false);
+  assert.equal(hasDraggedVesperTrack(undefined), false);
+});
+
+test('dragLogic computes exact before/after drop positions and reorder indices', () => {
+  assert.equal(computeDropPosition(110, 100, 40), 'before');
+  assert.equal(computeDropPosition(120, 100, 40), 'after');
+  assert.equal(computeDropPosition(135, 100, 40), 'after');
+  assert.equal(computeDropPosition(100, 100, 0), 'before');
+
+  const base = ['A', 'B', 'C', 'D'];
+  // Downward drags
+  assert.equal(computeReorderedIndex(0, 1, 'before', 4), null); // A before B -> no-op
+  const idxAafterB = computeReorderedIndex(0, 1, 'after', 4);
+  assert.equal(idxAafterB, 1);
+  assert.deepEqual(reorderArrayItems(base, 0, idxAafterB!), ['B', 'A', 'C', 'D']);
+
+  const idxAafterD = computeReorderedIndex(0, 3, 'after', 4);
+  assert.equal(idxAafterD, 3);
+  assert.deepEqual(reorderArrayItems(base, 0, idxAafterD!), ['B', 'C', 'D', 'A']);
+
+  const idxAbeforeD = computeReorderedIndex(0, 3, 'before', 4);
+  assert.equal(idxAbeforeD, 2);
+  assert.deepEqual(reorderArrayItems(base, 0, idxAbeforeD!), ['B', 'C', 'A', 'D']);
+
+  // Upward drags
+  assert.equal(computeReorderedIndex(2, 1, 'after', 4), null); // C after B -> no-op
+  const idxCbeforeB = computeReorderedIndex(2, 1, 'before', 4);
+  assert.equal(idxCbeforeB, 1);
+  assert.deepEqual(reorderArrayItems(base, 2, idxCbeforeB!), ['A', 'C', 'B', 'D']);
+
+  const idxDbeforeA = computeReorderedIndex(3, 0, 'before', 4);
+  assert.equal(idxDbeforeA, 0);
+  assert.deepEqual(reorderArrayItems(base, 3, idxDbeforeA!), ['D', 'A', 'B', 'C']);
+
+  // Same item & invalid bounds
+  assert.equal(computeReorderedIndex(1, 1, 'before', 4), null);
+  assert.equal(computeReorderedIndex(-1, 2, 'before', 4), null);
+  assert.equal(computeReorderedIndex(0, 4, 'before', 4), null);
+  assert.equal(computeReorderedIndex(0, 0, 'after', 1), null);
+});
+
+test('dragLogic computes smooth edge auto-scroll and clamped drag depth', () => {
+  assert.ok(computeAutoScrollDelta(10, 0, 500, 56, 14) < 0);
+  assert.ok(computeAutoScrollDelta(490, 0, 500, 56, 14) > 0);
+  assert.equal(computeAutoScrollDelta(250, 0, 500, 56, 14), 0);
+
+  assert.equal(nextDragDepth(0, 1), 1);
+  assert.equal(nextDragDepth(1, -1), 0);
+  assert.equal(nextDragDepth(0, -1), 0);
+});
+
+test('musicImport detects audio and CSV files accurately', () => {
+  assert.equal(isSupportedAudioFile({ name: 'track.mp3', type: 'audio/mpeg', size: 1024 }), true);
+  assert.equal(isSupportedAudioFile({ name: 'song.FLAC', type: '', size: 4096 }), true);
+  assert.equal(isSupportedAudioFile({ name: 'empty.mp3', type: 'audio/mpeg', size: 0 }), false);
+  assert.equal(isSupportedAudioFile({ name: 'cover.png', type: 'image/png', size: 2048 }), false);
+  assert.equal(isSupportedAudioFile({ name: 'notes.pdf', type: 'application/pdf', size: 2048 }), false);
+
+  assert.equal(isCsvFile({ name: 'Liked_Songs.csv', type: '' }), true);
+  assert.equal(isCsvFile({ name: 'playlist.txt', type: 'text/csv' }), true);
+  assert.equal(isCsvFile({ name: 'song.mp3', type: 'audio/mpeg' }), false);
+});
+
+test('musicImport parses audio filenames cleanly with smart folder fallback', () => {
+  const twoPart = parseAudioFilename('01 - Daft Punk - Instant Crush (Official Audio).flac');
+  assert.equal(twoPart.artist, 'Daft Punk');
+  assert.equal(twoPart.title, 'Instant Crush');
+  assert.equal(twoPart.formatExt, 'FLAC');
+
+  const threePart = parseAudioFilename('Frank Ocean - Blonde - Pink + White.m4a');
+  assert.equal(threePart.artist, 'Frank Ocean');
+  assert.equal(threePart.album, 'Blonde');
+  assert.equal(threePart.title, 'Pink + White');
+
+  const withFolder = parseAudioFilename('02. Midnight_City.mp3', 'M83');
+  assert.equal(withFolder.artist, 'M83');
+  assert.equal(withFolder.title, 'Midnight City');
+
+  const genericFolder = parseAudioFilename('03_Ocean_Eyes.wav', 'Downloads');
+  assert.notEqual(genericFolder.artist, 'Downloads');
+  assert.equal(genericFolder.title, 'Ocean Eyes');
+});
+
+test('musicImport classifies batches, deduplicates, separates CSV, and enforces limits', () => {
+  const mkFile = (name: string, size: number, type: string, relativeFolder?: string) => {
+    const f = { name, size, type, relativeFolder } as File & { relativeFolder?: string };
+    return f;
+  };
+  const files = [
+    mkFile('Daft Punk - One More Time.mp3', 5000, 'audio/mpeg'),
+    mkFile('Daft Punk - One More Time.mp3', 5000, 'audio/mpeg'),
+    mkFile('Exportify_Playlist.csv', 1200, 'text/csv'),
+    mkFile('poster.jpg', 2000, 'image/jpeg'),
+    mkFile('huge.flac', 300 * 1024 * 1024, 'audio/flac'),
+    mkFile('Extra 1.mp3', 1000, 'audio/mpeg'),
+    mkFile('Extra 2.mp3', 1000, 'audio/mpeg'),
+  ];
+  const res = classifyImportFiles(
+    files,
+    [{ title: 'One More Time', artist: 'Daft Punk', filePath: 'Daft Punk - One More Time.mp3', offlineSizeBytes: 5000 }],
+    { maxFiles: 3 }
+  );
+  assert.equal(res.csvFiles.length, 1);
+  assert.equal(res.unsupportedCount, 1);
+  assert.equal(res.oversizedCount, 1);
+  assert.equal(res.duplicateCount, 2);
+  assert.equal(res.accepted.length, 3);
+  assert.equal(res.truncatedCount, 1);
+});
+
+test('musicImport validates direct HTTPS audio URLs strictly', () => {
+  const valid = validateDirectAudioUrl('https://cdn.example.com/audio/01%20-%20Artist%20-%20Horizon.mp3');
+  assert.equal(valid.valid, true);
+  assert.equal(valid.artist, 'Artist');
+  assert.equal(valid.title, 'Horizon');
+  assert.equal(valid.formatLabel, 'Stream · MP3');
+
+  assert.equal(validateDirectAudioUrl('').valid, false);
+  assert.equal(validateDirectAudioUrl('http://cdn.example.com/song.mp3').valid, false);
+  assert.equal(validateDirectAudioUrl('javascript:alert(1)').valid, false);
+  assert.equal(validateDirectAudioUrl('https://localhost/song.mp3').valid, false);
+  assert.equal(validateDirectAudioUrl('https://192.168.1.10/song.mp3').valid, false);
+  assert.equal(validateDirectAudioUrl('https://user:pass@cdn.example.com/song.mp3').valid, false);
+});
+
+test('desktop offline download URL builder prefers direct HTTPS streams without static proxy paths', () => {
+  const httpsStream = 'https://creatornode.audius.co/tracks/cidstream/abc.mp3';
+  const directOnly = buildAudioDownloadAttemptUrls(httpsStream, 'Artist - Song.mp3', {
+    preferDirect: true,
+  });
+  assert.deepEqual(directOnly, [httpsStream]);
+
+  const withProxyFallback = buildAudioDownloadAttemptUrls(httpsStream, 'Artist - Song.mp3', {
+    preferDirect: false,
+  });
+  assert.equal(withProxyFallback.length, 2);
+  assert.ok(withProxyFallback[0].includes('/api/audio/download?'));
+  assert.equal(withProxyFallback[1], httpsStream);
+
+  assert.deepEqual(
+    buildAudioDownloadAttemptUrls('/api/ccmixter/stream?id=42', 'a.mp3', { preferDirect: true }),
+    []
+  );
+  assert.deepEqual(
+    buildAudioDownloadAttemptUrls('/api/ccmixter/stream?id=42', 'a.mp3', { preferDirect: false }),
+    ['/api/ccmixter/stream?id=42']
+  );
+
+  assert.deepEqual(
+    buildAudioDownloadAttemptUrls('blob:http://tauri.localhost/1234', 'a.mp3', {
+      preferDirect: true,
+    }),
+    ['blob:http://tauri.localhost/1234']
+  );
+  assert.deepEqual(
+    buildAudioDownloadAttemptUrls('http://insecure.example.com/a.mp3', 'a.mp3', {
+      preferDirect: true,
+    }),
+    []
+  );
+  assert.deepEqual(
+    buildAudioDownloadAttemptUrls('javascript:alert(1)', 'a.mp3', { preferDirect: false }),
+    []
+  );
+});
+
+test('resolveWebAudioStreamUrl avoids dead proxy URLs in desktop/static direct mode', () => {
+  const archiveUrl = 'https://archive.org/download/sample-item/track.mp3';
+  assert.equal(resolveWebAudioStreamUrl(archiveUrl, { preferDirect: true }), archiveUrl);
+  assert.ok(
+    resolveWebAudioStreamUrl(archiveUrl, { preferDirect: false }).startsWith('/api/audio/stream?url=')
+  );
+  assert.equal(resolveWebAudioStreamUrl('/api/ccmixter/stream?id=1', { preferDirect: true }), '');
+  assert.equal(
+    resolveWebAudioStreamUrl('/api/ccmixter/stream?id=1', { preferDirect: false }),
+    '/api/ccmixter/stream?id=1'
+  );
+  assert.equal(
+    resolveWebAudioStreamUrl('blob:http://tauri.localhost/xyz', { preferDirect: true }),
+    'blob:http://tauri.localhost/xyz'
+  );
+});
+
+test('isDirectDownloadableTrack accepts HTTPS local URLs and open providers, and inferAudioExtension handles m4p', () => {
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'local',
+      playable: true,
+      streamUrl: 'https://cdn.example.com/audio/track.mp3',
+    }),
+    true
+  );
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'local',
+      playable: true,
+      streamUrl: 'http://cdn.example.com/audio/track.mp3',
+    }),
+    false
+  );
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'local',
+      playable: true,
+      streamUrl: '',
+    }),
+    false
+  );
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'jamendo',
+      playable: true,
+      streamUrl: 'https://mp3l.jamendo.com/track.mp3',
+    }),
+    false
+  );
+  for (const src of ['wikimedia', 'phishin', 'itunes'] as const) {
+    assert.equal(
+      isDirectDownloadableTrack({
+        source: src as Track['source'],
+        playable: true,
+        streamUrl: 'https://cdn.example.com/track.mp3',
+      }),
+      true
+    );
+  }
+  assert.equal(inferAudioExtension('audio/x-m4p'), 'm4a');
+  assert.equal(inferAudioExtension('https://audio-ssl.itunes.apple.com/sample.m4p?x=1'), 'm4a');
+});

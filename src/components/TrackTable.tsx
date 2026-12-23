@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -23,6 +23,18 @@ import type { Playlist, SortDirection, SortField, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { formatBytes, isPreviewOnlyTrack } from '../utils/offline';
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
+import {
+  computeAutoScrollDelta,
+  computeDropPosition,
+  computeReorderedIndex,
+  findScrollableAncestor,
+  hasDraggedFiles,
+  hasDraggedVesperTrack,
+  parseTrackDragPayload,
+  serializeTrackDragPayload,
+  VESPER_TRACK_DRAG_MIME,
+  type DropPosition,
+} from '../utils/dragLogic';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 
@@ -96,10 +108,24 @@ export function TrackTable({
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
   const [downloadMenuTrackId, setDownloadMenuTrackId] = useState<string | null>(null);
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
-  const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
+  const [dropState, setDropState] = useState<{ index: number; position: DropPosition } | null>(null);
   const canDragReorder = Boolean(showPlaylistOrderControls && onReorderTrack);
   const hasDownloadHandlers = Boolean(onSaveTrackOffline || onDownloadTrackFile || onRemoveOfflineTrack);
   const isTrackDownloading = (id: string) => Boolean(activeDownloadIds?.has(id) || downloadingTrackId === id);
+
+  useEffect(() => {
+    if (draggedIdx === null && !dropState) return;
+    const clearDrag = () => {
+      setDraggedIdx(null);
+      setDropState(null);
+    };
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+    };
+  }, [draggedIdx, dropState]);
 
   if (tracks.length === 0) {
     return (
@@ -160,63 +186,107 @@ export function TrackTable({
           const hasPlaylistOrderBar = Boolean(showPlaylistOrderControls && onMoveTrack && onRemoveTrack);
 
           const isDragging = draggedIdx === index;
-          const isDropTarget = dropTargetIdx === index && draggedIdx !== index;
+          const isDropBefore =
+            dropState?.index === index &&
+            dropState.position === 'before' &&
+            draggedIdx !== null &&
+            computeReorderedIndex(draggedIdx, index, 'before', tracks.length) !== null;
+          const isDropAfter =
+            dropState?.index === index &&
+            dropState.position === 'after' &&
+            draggedIdx !== null &&
+            computeReorderedIndex(draggedIdx, index, 'after', tracks.length) !== null;
 
           return (
             <div
               key={`${track.id}-${index}`}
               role="row"
-              draggable={canDragReorder}
-              onDragStart={
-                canDragReorder
-                  ? (e) => {
-                      setDraggedIdx(index);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', String(index));
-                    }
-                  : undefined
-              }
+              draggable={track.playable || canDragReorder}
+              onDragStart={(e) => {
+                setDraggedIdx(canDragReorder ? index : null);
+                e.dataTransfer.effectAllowed = canDragReorder ? 'copyMove' : 'copy';
+                e.dataTransfer.setData(
+                  VESPER_TRACK_DRAG_MIME,
+                  serializeTrackDragPayload({
+                    trackId: track.id,
+                    source: 'table',
+                    index,
+                  })
+                );
+                // Keep text/plain readable if dragged out to an external app
+                e.dataTransfer.setData('text/plain', `${track.artist} - ${track.title}`);
+              }}
               onDragOver={
                 canDragReorder
                   ? (e) => {
+                      // Never swallow external OS file drops — let global/sidebar dropzones handle them
+                      if (hasDraggedFiles(e.dataTransfer)) return;
+                      if (!hasDraggedVesperTrack(e.dataTransfer) && draggedIdx === null) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'move';
-                      if (dropTargetIdx !== index) setDropTargetIdx(index);
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pos = computeDropPosition(e.clientY, rect.top, rect.height);
+                      if (!dropState || dropState.index !== index || dropState.position !== pos) {
+                        setDropState({ index, position: pos });
+                      }
+                      const scroller = findScrollableAncestor(e.currentTarget);
+                      if (scroller) {
+                        const sRect = scroller.getBoundingClientRect();
+                        const delta = computeAutoScrollDelta(e.clientY, sRect.top, sRect.bottom);
+                        if (delta !== 0) scroller.scrollTop += delta;
+                      }
                     }
                   : undefined
               }
               onDrop={
                 canDragReorder
                   ? (e) => {
+                      if (hasDraggedFiles(e.dataTransfer)) return;
                       e.preventDefault();
-                      const raw = e.dataTransfer.getData('text/plain');
-                      const sourceIdx = draggedIdx ?? (raw ? Number(raw) : NaN);
-                      if (Number.isInteger(sourceIdx) && sourceIdx !== index) {
-                        onReorderTrack?.(sourceIdx, index);
+                      const payload = parseTrackDragPayload(e.dataTransfer.getData(VESPER_TRACK_DRAG_MIME));
+                      const sourceIdx =
+                        draggedIdx ?? (payload?.source === 'table' ? payload.index : NaN);
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pos = computeDropPosition(e.clientY, rect.top, rect.height);
+                      const finalIdx = Number.isInteger(sourceIdx)
+                        ? computeReorderedIndex(sourceIdx, index, pos, tracks.length)
+                        : null;
+                      if (finalIdx !== null) {
+                        onReorderTrack?.(sourceIdx, finalIdx);
                       }
                       setDraggedIdx(null);
-                      setDropTargetIdx(null);
+                      setDropState(null);
                     }
                   : undefined
               }
-              onDragEnd={
-                canDragReorder
-                  ? () => {
-                      setDraggedIdx(null);
-                      setDropTargetIdx(null);
-                    }
-                  : undefined
-              }
+              onDragEnd={() => {
+                setDraggedIdx(null);
+                setDropState(null);
+              }}
               className={`group relative grid min-h-[54px] ${gridColsClass} items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-150 @xl:gap-2.5 ${
                 isDragging
-                  ? 'bg-[#1a1418] opacity-45'
+                  ? 'bg-[#1a1418] opacity-40 ring-1 ring-[#F06078]/35'
                   : isCurrent
                   ? 'bg-[#1d1217]'
                   : 'hover:bg-[#14141a]'
-              } ${
-                isDropTarget ? 'border-t-2 border-t-[#F06078]' : 'border-t-2 border-t-transparent'
               }`}
             >
+              {isDropBefore && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-2 -top-[1px] z-20 h-[2px] rounded-full bg-[#F06078] shadow-[0_0_8px_rgba(240,96,120,0.85)]"
+                >
+                  <span className="absolute -top-[3px] left-0 h-2 w-2 rounded-full bg-[#F06078]" />
+                </span>
+              )}
+              {isDropAfter && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-2 -bottom-[1px] z-20 h-[2px] rounded-full bg-[#F06078] shadow-[0_0_8px_rgba(240,96,120,0.85)]"
+                >
+                  <span className="absolute -top-[3px] left-0 h-2 w-2 rounded-full bg-[#F06078]" />
+                </span>
+              )}
               {/* Index / Play control */}
               <div role="cell" className="flex min-w-0 items-center justify-center">
                 {isUnmatched ? (

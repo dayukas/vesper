@@ -28,6 +28,18 @@ import { splitArtistCredits } from '../utils/artistMatch';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
 import { theAudioDbService } from '../services/theAudioDbService';
+import {
+  computeAutoScrollDelta,
+  computeDropPosition,
+  computeReorderedIndex,
+  findScrollableAncestor,
+  hasDraggedFiles,
+  hasDraggedVesperTrack,
+  parseTrackDragPayload,
+  serializeTrackDragPayload,
+  VESPER_TRACK_DRAG_MIME,
+  type DropPosition,
+} from '../utils/dragLogic';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
@@ -151,7 +163,7 @@ export function RightPanel({
 
   const [queueSubTab, setQueueSubTab] = useState<'upnext' | 'recent'>('upnext');
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
-  const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
+  const [dropState, setDropState] = useState<{ index: number; position: DropPosition } | null>(null);
   const [lyricsCardRgb, setLyricsCardRgb] = useState<string>('158, 18, 44');
   const [artistProfile, setArtistProfile] = useState<ArtistProfile | null>(null);
   const [artistPhotoUrl, setArtistPhotoUrl] = useState<string | null>(null);
@@ -268,34 +280,72 @@ export function RightPanel({
   const upNext = currentIdx >= 0 ? queueTracks.slice(currentIdx + 1) : queueTracks;
   const realOffset = currentIdx >= 0 ? currentIdx + 1 : 0;
 
-  const handleDragStart = (e: React.DragEvent, realIndex: number) => {
+  useEffect(() => {
+    if (draggedIdx === null && !dropState) return;
+    const clearDrag = () => {
+      setDraggedIdx(null);
+      setDropState(null);
+    };
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+    };
+  }, [draggedIdx, dropState]);
+
+  const handleDragStart = (e: React.DragEvent, track: Track, realIndex: number) => {
     setDraggedIdx(realIndex);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', String(realIndex));
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData(
+      VESPER_TRACK_DRAG_MIME,
+      serializeTrackDragPayload({
+        trackId: track.id,
+        source: 'queue',
+        index: realIndex,
+      })
+    );
+    e.dataTransfer.setData('text/plain', `${track.artist} - ${track.title}`);
   };
 
   const handleDragOver = (e: React.DragEvent, realIndex: number) => {
+    if (hasDraggedFiles(e.dataTransfer)) return;
+    if (!hasDraggedVesperTrack(e.dataTransfer) && draggedIdx === null) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    if (dropTargetIdx !== realIndex) {
-      setDropTargetIdx(realIndex);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pos = computeDropPosition(e.clientY, rect.top, rect.height);
+    if (!dropState || dropState.index !== realIndex || dropState.position !== pos) {
+      setDropState({ index: realIndex, position: pos });
+    }
+    const scroller = findScrollableAncestor(e.currentTarget as HTMLElement);
+    if (scroller) {
+      const sRect = scroller.getBoundingClientRect();
+      const delta = computeAutoScrollDelta(e.clientY, sRect.top, sRect.bottom);
+      if (delta !== 0) scroller.scrollTop += delta;
     }
   };
 
   const handleDrop = (e: React.DragEvent, targetRealIndex: number) => {
+    if (hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
-    const raw = e.dataTransfer.getData('text/plain');
-    const sourceRealIndex = draggedIdx ?? (raw ? Number(raw) : NaN);
-    if (Number.isInteger(sourceRealIndex) && sourceRealIndex !== targetRealIndex) {
-      onReorderQueueItem(sourceRealIndex, targetRealIndex);
+    const payload = parseTrackDragPayload(e.dataTransfer.getData(VESPER_TRACK_DRAG_MIME));
+    const sourceRealIndex = draggedIdx ?? (payload?.source === 'queue' ? payload.index : NaN);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pos = computeDropPosition(e.clientY, rect.top, rect.height);
+    const finalIdx = Number.isInteger(sourceRealIndex)
+      ? computeReorderedIndex(sourceRealIndex, targetRealIndex, pos, queueTracks.length)
+      : null;
+    if (finalIdx !== null) {
+      onReorderQueueItem(sourceRealIndex, finalIdx);
     }
     setDraggedIdx(null);
-    setDropTargetIdx(null);
+    setDropState(null);
   };
 
   const handleDragEnd = () => {
     setDraggedIdx(null);
-    setDropTargetIdx(null);
+    setDropState(null);
   };
 
   const asideStyle = {
@@ -996,7 +1046,16 @@ export function RightPanel({
               {upNext.map((track, idx) => {
                 const realIndex = idx + realOffset;
                 const isDragging = draggedIdx === realIndex;
-                const isDropTarget = dropTargetIdx === realIndex && draggedIdx !== realIndex;
+                const isDropBefore =
+                  dropState?.index === realIndex &&
+                  dropState.position === 'before' &&
+                  draggedIdx !== null &&
+                  computeReorderedIndex(draggedIdx, realIndex, 'before', queueTracks.length) !== null;
+                const isDropAfter =
+                  dropState?.index === realIndex &&
+                  dropState.position === 'after' &&
+                  draggedIdx !== null &&
+                  computeReorderedIndex(draggedIdx, realIndex, 'after', queueTracks.length) !== null;
                 const showContinuationHeader =
                   continuationStartIndex !== null &&
                   continuationStartIndex >= 0 &&
@@ -1012,17 +1071,33 @@ export function RightPanel({
                       </div>
                     )}
                     <div
-                    draggable
-                    onDragStart={(e) => handleDragStart(e, realIndex)}
-                    onDragOver={(e) => handleDragOver(e, realIndex)}
-                    onDrop={(e) => handleDrop(e, realIndex)}
-                    onDragEnd={handleDragEnd}
-                    className={`group flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors ${
-                      isDragging ? 'bg-[#1a1418] opacity-45' : 'hover:bg-[#17171f]'
-                    } ${
-                      isDropTarget ? 'border-t-2 border-[#F06078]' : 'border-t-2 border-transparent'
-                    }`}
-                  >
+                      draggable
+                      onDragStart={(e) => handleDragStart(e, track, realIndex)}
+                      onDragOver={(e) => handleDragOver(e, realIndex)}
+                      onDrop={(e) => handleDrop(e, realIndex)}
+                      onDragEnd={handleDragEnd}
+                      className={`group relative flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors ${
+                        isDragging
+                          ? 'bg-[#1a1418] opacity-40 ring-1 ring-[#F06078]/35'
+                          : 'hover:bg-[#17171f]'
+                      }`}
+                    >
+                      {isDropBefore && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-1 -top-[1px] z-20 h-[2px] rounded-full bg-[#F06078] shadow-[0_0_8px_rgba(240,96,120,0.85)]"
+                        >
+                          <span className="absolute -top-[3px] left-0 h-2 w-2 rounded-full bg-[#F06078]" />
+                        </span>
+                      )}
+                      {isDropAfter && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-1 -bottom-[1px] z-20 h-[2px] rounded-full bg-[#F06078] shadow-[0_0_8px_rgba(240,96,120,0.85)]"
+                        >
+                          <span className="absolute -top-[3px] left-0 h-2 w-2 rounded-full bg-[#F06078]" />
+                        </span>
+                      )}
                     <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded">
                       <Artwork
                         artwork={track.artwork}

@@ -73,9 +73,13 @@ import {
   clampLyricsOffset,
   clampPlaybackRate,
   createTrueShuffleOrder,
+  filterHiddenTracks,
   formatCountdown,
   formatPlaybackRate,
+  getNormalizedTrackBlockKey,
+  getPrimaryArtistName,
   isArtistBlocked,
+  isTrackHidden,
   loadBlockedArtists,
   loadBlockedTracks,
   loadLyricsOffsets,
@@ -165,6 +169,7 @@ import {
   type LabEffectState,
 } from './utils/labsMixer';
 import {
+  AddAudioUrlModal,
   AddLocalFilesModal,
   ClearOfflineModal,
   type ClearOfflineConfirmTarget,
@@ -177,6 +182,7 @@ import {
   SharedTrackPreviewModal,
   SpotifyHandoffModal,
 } from './components/Modals';
+import { GlobalDropOverlay } from './components/GlobalDropOverlay';
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 import { MiniPlayer } from './components/MiniPlayer';
 import { YouTubeMiniDock } from './components/YouTubeMiniDock';
@@ -235,6 +241,7 @@ import {
   listOfflineTracks,
   removeOfflineTrack,
   removeOfflineTracks,
+  saveLocalFileOffline,
   saveTrackOffline,
 } from './services/offlineCacheService';
 import {
@@ -256,6 +263,12 @@ import {
   formatDesktopAuthError,
   type DesktopAuthSessionInfo,
 } from './utils/desktopAuth';
+import {
+  buildLocalTrackFromFile,
+  classifyImportFiles,
+  readDroppedDataTransferFiles,
+} from './utils/musicImport';
+import { hasDraggedFiles, nextDragDepth } from './utils/dragLogic';
 import {
   DesktopAuthModal,
   type DesktopAuthModalPhase,
@@ -483,8 +496,18 @@ export default function App() {
 
   // Modals & toast feedback
   const [importModalTab, setImportModalTab] = useState<'link' | 'csv' | null>(null);
+  const [pendingCsvFile, setPendingCsvFile] = useState<File | null>(null);
   const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
   const [addLocalOpen, setAddLocalOpen] = useState(false);
+  const [addLocalMode, setAddLocalMode] = useState<'files' | 'folder'>('files');
+  const [addAudioUrlOpen, setAddAudioUrlOpen] = useState(false);
+  const [globalDropState, setGlobalDropState] = useState<{
+    visible: boolean;
+    hint: 'audio' | 'csv' | 'mixed';
+  }>({ visible: false, hint: 'audio' });
+  const globalDragDepthRef = useRef(0);
+  const anyImportModalOpenRef = useRef(false);
+  anyImportModalOpenRef.current = addLocalOpen || importModalTab !== null || addAudioUrlOpen;
   const [spotifyTrack, setSpotifyTrack] = useState<Track | null>(null);
   const [linkTrackTarget, setLinkTrackTarget] = useState<Track | null>(null);
   const [exploreSeedQuery, setExploreSeedQuery] = useState('');
@@ -1508,17 +1531,46 @@ export default function App() {
     return remoteLyrics[currentTrackId] ?? [];
   }, [currentTrackId, currentTrack?.durationSec, remoteLyrics]);
 
+  const blockedTrackIdSet = useMemo(
+    () => new Set(blockedTracks.map((entry) => entry.id)),
+    [blockedTracks]
+  );
+
+  const blockedTrackKeySet = useMemo(
+    () =>
+      new Set(
+        blockedTracks
+          .map((entry) => getNormalizedTrackBlockKey(entry))
+          .filter(Boolean)
+      ),
+    [blockedTracks]
+  );
+
+  const blockedArtistKeySet = useMemo(
+    () => new Set(blockedArtists.map((name) => normalizeArtistKey(name)).filter(Boolean)),
+    [blockedArtists]
+  );
+
+  const isHiddenTrack = useCallback(
+    (track: Track | null | undefined) =>
+      isTrackHidden(track, blockedTrackIdSet, blockedArtistKeySet, blockedTrackKeySet),
+    [blockedTrackIdSet, blockedArtistKeySet, blockedTrackKeySet]
+  );
+
   const queueTracks = useMemo(
-    () => queueIds.map((id) => trackById.get(id)).filter((t): t is Track => Boolean(t)),
-    [queueIds, trackById]
+    () =>
+      queueIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is Track => Boolean(t) && !isHiddenTrack(t)),
+    [queueIds, trackById, isHiddenTrack]
   );
 
   const recentTracks = useMemo(
     () =>
       recentIds
         .map((id) => trackById.get(id))
-        .filter((t): t is Track => Boolean(t)),
-    [recentIds, trackById]
+        .filter((t): t is Track => Boolean(t) && !isHiddenTrack(t)),
+    [recentIds, trackById, isHiddenTrack]
   );
 
   const recordCollection = useCallback(
@@ -1746,6 +1798,10 @@ export default function App() {
 
   // Playback helpers
   const playTrack = useCallback((track: Track, contextTracks?: Track[], contextLabel?: string) => {
+    if (!track.isLive && isHiddenTrack(track)) {
+      showToast('This song or artist is hidden — restore it in Settings.');
+      return;
+    }
     if (effectiveOffline && !isTrackAvailableOffline(track) && track.source !== 'local') {
       showToast('You are offline — save tracks offline first or disable Offline Mode.');
       return;
@@ -1841,7 +1897,9 @@ export default function App() {
     }
 
     if (contextTracks && contextTracks.length > 0) {
-      const playableContext = contextTracks.filter((t) => t.playable);
+      const playableContext = contextTracks.filter(
+        (t) => t.playable && (t.id === trackToPlay.id || !isHiddenTrack(t))
+      );
       // Ensure any just-fetched tracks exist in global state so Queue never drops them
       setTracks((prev) => {
         const existing = new Set(prev.map((t) => t.id));
@@ -1989,16 +2047,6 @@ export default function App() {
   const continuationTrackIdsRef = useRef<Set<string>>(new Set());
   const skipFeedbackRef = useRef<SkipFeedbackState>(createEmptySkipFeedback());
   const isAutoAdvanceRef = useRef(false);
-
-  const blockedTrackIdSet = useMemo(
-    () => new Set(blockedTracks.map((entry) => entry.id)),
-    [blockedTracks]
-  );
-
-  const blockedArtistKeySet = useMemo(
-    () => new Set(blockedArtists.map((name) => normalizeArtistKey(name)).filter(Boolean)),
-    [blockedArtists]
-  );
 
   const activeLyricsOffsetSec = currentTrack ? lyricsOffsets[currentTrack.id] ?? 0 : 0;
 
@@ -2234,7 +2282,14 @@ export default function App() {
         ...skipFeedbackRef.current.skippedTrackIds,
       ]);
 
-      const ranked = rerankWithMMRAndDiversity(candidatePool, centroid, {
+      const filteredCandidates = filterHiddenTracks(
+        candidatePool,
+        blockedTrackIdSet,
+        blockedArtistKeySet,
+        blockedTrackKeySet
+      );
+
+      const ranked = rerankWithMMRAndDiversity(filteredCandidates, centroid, {
         excludeIds: mergedExclude,
         blockedArtistKeys: blockedArtistKeySet,
         anchorTrack: seedTrack,
@@ -2253,7 +2308,9 @@ export default function App() {
 
       // Graceful local fallback against saved catalog if external lookups return nothing
       return rerankWithMMRAndDiversity(
-        tracks.filter((t) => !mergedExclude.has(t.id)),
+        filterHiddenTracks(tracks, blockedTrackIdSet, blockedArtistKeySet, blockedTrackKeySet).filter(
+          (t) => !mergedExclude.has(t.id)
+        ),
         centroid,
         {
           excludeIds: mergedExclude,
@@ -2269,7 +2326,7 @@ export default function App() {
         }
       );
     },
-    [blockedTrackIdSet, blockedArtistKeySet, likedTrackIds, tracks]
+    [blockedTrackIdSet, blockedTrackKeySet, blockedArtistKeySet, likedTrackIds, tracks]
   );
 
   // Seamless playlist-aware prefetch: keep random/single queues stocked at 20 upcoming tracks,
@@ -2434,7 +2491,7 @@ export default function App() {
 
       if (effectiveOffline) {
         const offlinePool = tracks.filter(
-          (t) => !blockedTrackIdSet.has(t.id) && isOfflinePlayableTrack(t, true)
+          (t) => !isHiddenTrack(t) && isOfflinePlayableTrack(t, true)
         );
         const centroid = buildPlaylistTasteCentroid(
           sourceTracks.length > 0 ? sourceTracks : currentTrack ? [currentTrack] : [],
@@ -2528,7 +2585,7 @@ export default function App() {
             // Empty fallback: pick closest playable track still in local library
             const fallbackPick = pickNextAutoplayTrack(
               seedTrack,
-              tracks.filter((t) => !blockedTrackIdSet.has(t.id) && isOfflinePlayableTrack(t, effectiveOffline)),
+              tracks.filter((t) => !isHiddenTrack(t) && isOfflinePlayableTrack(t, effectiveOffline)),
               recentIds,
               queueIds
             );
@@ -2572,7 +2629,7 @@ export default function App() {
     currentTrackId,
     tracks,
     likedTrackIds,
-    blockedTrackIdSet,
+    isHiddenTrack,
     blockedArtistKeySet,
     recentIds,
     settings.autoplay,
@@ -3799,15 +3856,54 @@ export default function App() {
       artist: currentTrack.artist,
       blockedAt: new Date().toISOString().slice(0, 10),
     };
+    const nextBlockedIds = new Set(blockedTrackIdSet);
+    nextBlockedIds.add(blocked.id);
+    const nextBlockedKeys = new Set(blockedTrackKeySet);
+    const songKey = getNormalizedTrackBlockKey(blocked);
+    if (songKey) nextBlockedKeys.add(songKey);
+
+    const isNowHidden = (t: Track | null | undefined) =>
+      isTrackHidden(t, nextBlockedIds, blockedArtistKeySet, nextBlockedKeys);
+
     setBlockedTracks((prev) =>
-      prev.some((entry) => entry.id === blocked.id) ? prev : [blocked, ...prev]
+      prev.some(
+        (entry) =>
+          entry.id === blocked.id ||
+          (songKey && getNormalizedTrackBlockKey(entry) === songKey)
+      )
+        ? prev
+        : [blocked, ...prev]
     );
+
     const idx = queueIds.indexOf(blocked.id);
-    const remainingIds = queueIds.filter((id) => id !== blocked.id);
+    const remainingIds = queueIds.filter((id) => {
+      if (id === blocked.id) return false;
+      const t = trackById.get(id);
+      return t ? !isNowHidden(t) : true;
+    });
     setQueueIds(remainingIds);
-    const nextId = idx >= 0 ? remainingIds[idx] ?? remainingIds[0] : remainingIds[0];
-    const nextTrack = nextId ? trackById.get(nextId) : null;
-    if (nextTrack && nextTrack.id !== blocked.id) {
+    setRecentIds((prev) =>
+      prev.filter((id) => {
+        if (id === blocked.id) return false;
+        const t = trackById.get(id);
+        return t ? !isNowHidden(t) : true;
+      })
+    );
+    playlistContextTracksRef.current = playlistContextTracksRef.current.filter(
+      (t) => !isNowHidden(t)
+    );
+    prefetchedContextKeyRef.current = '';
+
+    // Advance strictly to the next unblocked playable track from the current position
+    const nextCandidates =
+      idx >= 0 ? [...remainingIds.slice(idx), ...remainingIds.slice(0, idx)] : remainingIds;
+    const nextTrack =
+      nextCandidates
+        .map((id) => trackById.get(id))
+        .find((t): t is Track => Boolean(t && t.playable && !isNowHidden(t) && isOfflinePlayableTrack(t, effectiveOffline))) ??
+      null;
+
+    if (nextTrack) {
       if (
         shouldClearActiveCollectionForQueuePick({
           trackId: nextTrack.id,
@@ -3832,11 +3928,27 @@ export default function App() {
       label: 'Undo',
       onClick: () => handleUnblockTrack(blocked.id),
     });
-  }, [currentTrack, queueIds, trackById, settings.autoplay, startEngineForTrack, showToast, handleUnblockTrack, clearActiveCollection]);
+  }, [
+    currentTrack,
+    blockedTrackIdSet,
+    blockedTrackKeySet,
+    blockedArtistKeySet,
+    queueIds,
+    trackById,
+    effectiveOffline,
+    settings.autoplay,
+    startEngineForTrack,
+    showToast,
+    handleUnblockTrack,
+    clearActiveCollection,
+  ]);
 
   const handleUnblockArtist = useCallback(
     (artist: string) => {
-      setBlockedArtists((prev) => prev.filter((name) => name !== artist));
+      const targetKey = normalizeArtistKey(artist);
+      setBlockedArtists((prev) =>
+        prev.filter((name) => name !== artist && (!targetKey || normalizeArtistKey(name) !== targetKey))
+      );
       showToast(`Restored artist "${artist}".`);
     },
     [showToast]
@@ -3847,49 +3959,97 @@ export default function App() {
     showToast('All hidden artists restored.');
   }, [showToast]);
 
-  const handleBlockCurrentArtist = useCallback(() => {
-    if (!currentTrack || currentTrack.isLive) return;
-    const primary =
-      currentTrack.artist
-        .split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0]
-        ?.trim() || currentTrack.artist;
-    const key = normalizeArtistKey(primary);
-    if (!key) return;
-    setBlockedArtists((prev) =>
-      prev.some((name) => normalizeArtistKey(name) === key) ? prev : [primary, ...prev]
-    );
-    const remainingIds = queueIds.filter((id) => {
-      const t = trackById.get(id);
-      return !t || normalizeArtistKey(t.artist) !== key;
-    });
-    setQueueIds(remainingIds);
-    const nextTrack = remainingIds.length > 0 ? trackById.get(remainingIds[0]) : null;
-    if (nextTrack && nextTrack.id !== currentTrack.id) {
-      if (
-        shouldClearActiveCollectionForQueuePick({
-          trackId: nextTrack.id,
-          isContinuationTrack: continuationTrackIdsRef.current.has(nextTrack.id),
-          contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+  const handleBlockCurrentArtist = useCallback(
+    (artistOverride?: string) => {
+      if (!currentTrack || currentTrack.isLive) return;
+      const targetArtist =
+        artistOverride?.trim() || getPrimaryArtistName(currentTrack.artist) || currentTrack.artist;
+      const key = normalizeArtistKey(targetArtist);
+      if (!key) return;
+
+      const nextArtistKeys = new Set(blockedArtistKeySet);
+      nextArtistKeys.add(key);
+
+      const isNowHidden = (t: Track | null | undefined) =>
+        isTrackHidden(t, blockedTrackIdSet, nextArtistKeys, blockedTrackKeySet);
+
+      setBlockedArtists((prev) =>
+        prev.some((name) => normalizeArtistKey(name) === key) ? prev : [targetArtist, ...prev]
+      );
+      setFollowedArtists((prev) =>
+        prev.filter((name) => normalizeArtistKey(name) !== key)
+      );
+
+      const idx = queueIds.indexOf(currentTrack.id);
+      const remainingIds = queueIds.filter((id) => {
+        if (id === currentTrack.id) return false;
+        const t = trackById.get(id);
+        return t ? !isNowHidden(t) : true;
+      });
+      setQueueIds(remainingIds);
+      setRecentIds((prev) =>
+        prev.filter((id) => {
+          if (id === currentTrack.id) return false;
+          const t = trackById.get(id);
+          return t ? !isNowHidden(t) : true;
         })
-      ) {
-        clearActiveCollection();
+      );
+      playlistContextTracksRef.current = playlistContextTracksRef.current.filter(
+        (t) => !isNowHidden(t)
+      );
+      prefetchedContextKeyRef.current = '';
+
+      const orderedAfter =
+        idx >= 0 ? [...queueIds.slice(idx + 1), ...queueIds.slice(0, idx)] : queueIds;
+      const nextTrack =
+        orderedAfter
+          .map((id) => trackById.get(id))
+          .find(
+            (t): t is Track =>
+              Boolean(t && t.id !== currentTrack.id && t.playable && !isNowHidden(t) && isOfflinePlayableTrack(t, effectiveOffline))
+          ) ?? null;
+
+      if (nextTrack) {
+        if (
+          shouldClearActiveCollectionForQueuePick({
+            trackId: nextTrack.id,
+            isContinuationTrack: continuationTrackIdsRef.current.has(nextTrack.id),
+            contextTrackIds: playlistContextTracksRef.current.map((t) => t.id),
+          })
+        ) {
+          clearActiveCollection();
+        }
+        setCurrentTrackId(nextTrack.id);
+        setCurrentTimeSec(0);
+        setIsPlaying(true);
+        startEngineForTrack(nextTrack, 0);
+      } else if (settings.autoplay) {
+        handleNextRef.current();
+      } else {
+        youtubePlayerController.pause();
+        audioEngine.pause();
+        setIsPlaying(false);
       }
-      setCurrentTrackId(nextTrack.id);
-      setCurrentTimeSec(0);
-      setIsPlaying(true);
-      startEngineForTrack(nextTrack, 0);
-    } else if (settings.autoplay) {
-      handleNextRef.current();
-    } else {
-      youtubePlayerController.pause();
-      audioEngine.pause();
-      setIsPlaying(false);
-    }
-    showToast(`Hidden artist "${primary}"`, {
-      label: 'Undo',
-      onClick: () => handleUnblockArtist(primary),
-    });
-  }, [currentTrack, queueIds, trackById, settings.autoplay, startEngineForTrack, showToast, handleUnblockArtist, clearActiveCollection]);
+      showToast(`Hidden artist "${targetArtist}" — won't play again`, {
+        label: 'Undo',
+        onClick: () => handleUnblockArtist(targetArtist),
+      });
+    },
+    [
+      currentTrack,
+      blockedTrackIdSet,
+      blockedTrackKeySet,
+      blockedArtistKeySet,
+      queueIds,
+      trackById,
+      effectiveOffline,
+      settings.autoplay,
+      startEngineForTrack,
+      showToast,
+      handleUnblockArtist,
+      clearActiveCollection,
+    ]
+  );
 
   const handleSetStartScreen = useCallback(
     (screen: StartScreen) => {
@@ -3988,10 +4148,7 @@ export default function App() {
 
   const handleSmartShufflePlay = (contextTracks: Track[], contextLabel?: string) => {
     const playable = contextTracks.filter(
-      (t) =>
-        isOfflinePlayableTrack(t, effectiveOffline) &&
-        !blockedTrackIdSet.has(t.id) &&
-        !isArtistBlocked(t.artist, blockedArtistKeySet)
+      (t) => isOfflinePlayableTrack(t, effectiveOffline) && !isHiddenTrack(t)
     );
     if (playable.length === 0) {
       if (effectiveOffline) {
@@ -5117,11 +5274,238 @@ export default function App() {
     };
   }, [hydrated, effectiveOffline, settings.playlistSyncIntervalMin, handleCheckPlaylistUpdates]);
 
-  const handleAddLocalTracks = (newTracks: Track[]) => {
-    setTracks((prev) => [...newTracks, ...prev]);
-    navigate({ view: 'library', sourceFilter: 'local' });
-    showToast(`Indexed ${newTracks.length} local audio ${newTracks.length === 1 ? 'file' : 'files'}.`);
-  };
+  const handleImportLocalFiles = useCallback(
+    async (
+      files: Array<File & { relativeFolder?: string }>,
+      options?: {
+        targetPlaylistId?: string;
+        like?: boolean;
+        navigateTo?: 'offline' | 'local' | 'none';
+      }
+    ) => {
+      const classified = classifyImportFiles(files, tracks);
+      if (classified.csvFiles.length > 0 && classified.accepted.length === 0) {
+        setPendingCsvFile(classified.csvFiles[0]);
+        setImportModalTab('csv');
+        return;
+      }
+
+      const fresh = classified.accepted.filter((s) => !s.isDuplicate);
+      if (fresh.length === 0) {
+        if (classified.duplicateCount > 0) {
+          showToast(
+            `${classified.duplicateCount === 1 ? 'That song is' : `All ${classified.duplicateCount} songs are`} already in your library.`
+          );
+        } else if (classified.oversizedCount > 0) {
+          showToast('Selected audio files exceed the 200 MB per-file limit.');
+        } else {
+          showToast('No supported audio files found (MP3, FLAC, WAV, M4A, OGG, Opus).');
+        }
+        return;
+      }
+
+      const importedTracks: Track[] = [];
+      let offlineSavedCount = 0;
+      for (let i = 0; i < fresh.length; i += 1) {
+        const item = fresh[i];
+        const baseTrack = buildLocalTrackFromFile(item, i);
+        try {
+          const saved = await saveLocalFileOffline(baseTrack, item.file);
+          importedTracks.push(saved);
+          offlineSavedCount += 1;
+        } catch {
+          const blobUrl = URL.createObjectURL(item.file);
+          importedTracks.push({
+            ...baseTrack,
+            blobUrl,
+            offlineCached: false,
+          });
+        }
+      }
+
+      setTracks((prev) => [...importedTracks, ...prev]);
+
+      const importedIds = importedTracks.map((t) => t.id);
+      if (options?.targetPlaylistId) {
+        const targetId = options.targetPlaylistId;
+        setPlaylists((prev) =>
+          prev.map((pl) => {
+            if (pl.id !== targetId) return pl;
+            const existingSet = new Set(pl.trackIds);
+            const additions = importedIds.filter((id) => !existingSet.has(id));
+            if (additions.length === 0) return pl;
+            return {
+              ...pl,
+              trackIds: [...pl.trackIds, ...additions],
+              updatedAt: new Date().toISOString().slice(0, 10),
+            };
+          })
+        );
+      }
+
+      if (options?.like) {
+        setLikedTrackIds((prev) => {
+          const next = new Set(prev);
+          for (const id of importedIds) next.add(id);
+          return next;
+        });
+      }
+
+      const navTarget = options?.navigateTo ?? 'offline';
+      if (navTarget === 'offline') {
+        navigate({ view: 'library', sourceFilter: 'offline' });
+      } else if (navTarget === 'local') {
+        navigate({ view: 'library', sourceFilter: 'local' });
+      }
+
+      const playlistName = options?.targetPlaylistId
+        ? playlists.find((p) => p.id === options.targetPlaylistId)?.name
+        : undefined;
+      const parts: string[] = [];
+      if (playlistName) {
+        parts.push(
+          `Added ${importedTracks.length} ${importedTracks.length === 1 ? 'song' : 'songs'} to "${playlistName}"`
+        );
+      } else if (options?.like) {
+        parts.push(
+          `Added & liked ${importedTracks.length} ${importedTracks.length === 1 ? 'song' : 'songs'}`
+        );
+      } else if (offlineSavedCount === importedTracks.length) {
+        parts.push(
+          `Saved ${importedTracks.length} ${importedTracks.length === 1 ? 'song' : 'songs'} offline`
+        );
+      } else {
+        parts.push(
+          `Added ${importedTracks.length} local ${importedTracks.length === 1 ? 'song' : 'songs'}`
+        );
+      }
+      if (classified.duplicateCount > 0) {
+        parts.push(
+          `${classified.duplicateCount} duplicate${classified.duplicateCount === 1 ? '' : 's'} skipped`
+        );
+      }
+      if (classified.truncatedCount > 0) {
+        parts.push(`${classified.truncatedCount} over batch cap`);
+      }
+      if (classified.csvFiles.length > 0) {
+        setPendingCsvFile(classified.csvFiles[0]);
+        setImportModalTab('csv');
+        parts.push('opened CSV importer');
+      }
+      showToast(`${parts.join(' · ')}.`);
+    },
+    [tracks, playlists, navigate, showToast]
+  );
+
+  const handleImportLocalFilesRef = useRef(handleImportLocalFiles);
+  handleImportLocalFilesRef.current = handleImportLocalFiles;
+
+  useEffect(() => {
+    const inferHint = (dt: DataTransfer | null): 'audio' | 'csv' | 'mixed' => {
+      if (!dt?.items || dt.items.length === 0) return 'audio';
+      let hasCsv = false;
+      let hasOther = false;
+      for (let i = 0; i < dt.items.length; i += 1) {
+        const item = dt.items[i];
+        if (item.kind !== 'file') continue;
+        const mime = (item.type || '').toLowerCase();
+        if (mime === 'text/csv' || mime === 'application/vnd.ms-excel') {
+          hasCsv = true;
+        } else {
+          hasOther = true;
+        }
+      }
+      if (hasCsv && !hasOther) return 'csv';
+      if (hasCsv && hasOther) return 'mixed';
+      return 'audio';
+    };
+
+    const resetOverlay = () => {
+      globalDragDepthRef.current = 0;
+      setGlobalDropState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    };
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      globalDragDepthRef.current = nextDragDepth(globalDragDepthRef.current, 1);
+      if (anyImportModalOpenRef.current) return;
+      const hint = inferHint(e.dataTransfer);
+      setGlobalDropState({ visible: true, hint });
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      globalDragDepthRef.current = nextDragDepth(globalDragDepthRef.current, -1);
+      if (globalDragDepthRef.current === 0) {
+        setGlobalDropState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      }
+    };
+
+    const onDropCapture = () => {
+      resetOverlay();
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      resetOverlay();
+      if (anyImportModalOpenRef.current || !e.dataTransfer) return;
+      void readDroppedDataTransferFiles(e.dataTransfer).then((droppedFiles) => {
+        if (droppedFiles.length > 0) {
+          void handleImportLocalFilesRef.current(droppedFiles, { navigateTo: 'offline' });
+        }
+      });
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDropCapture, true);
+    window.addEventListener('drop', onDrop);
+    window.addEventListener('dragend', resetOverlay);
+    window.addEventListener('blur', resetOverlay);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDropCapture, true);
+      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('dragend', resetOverlay);
+      window.removeEventListener('blur', resetOverlay);
+    };
+  }, []);
+
+  const handleAddAudioUrlTrack = useCallback(
+    (track: Track, targetPlaylistId?: string) => {
+      setTracks((prev) => [track, ...prev]);
+      if (targetPlaylistId) {
+        setPlaylists((prev) =>
+          prev.map((pl) =>
+            pl.id === targetPlaylistId && !pl.trackIds.includes(track.id)
+              ? {
+                  ...pl,
+                  trackIds: [...pl.trackIds, track.id],
+                  updatedAt: new Date().toISOString().slice(0, 10),
+                }
+              : pl
+          )
+        );
+        const plName = playlists.find((p) => p.id === targetPlaylistId)?.name ?? 'playlist';
+        showToast(`Added "${track.title}" to ${plName}.`);
+      } else {
+        navigate({ view: 'library', sourceFilter: 'local' });
+        showToast(`Added audio stream "${track.title}".`);
+      }
+    },
+    [playlists, navigate, showToast]
+  );
 
   const handleLinkUnmatchedTrack = (trackId: string, payload: UnmatchedLinkPayload) => {
     const target = trackById.get(trackId);
@@ -5574,7 +5958,13 @@ export default function App() {
         }
         const previousBlobUrl = track.blobUrl;
         const saved = await saveTrackOffline(targetTrack, options);
-        if (options?.forceUpgrade && previousBlobUrl && previousBlobUrl !== saved.blobUrl && track.source !== 'local') {
+        if (
+          options?.forceUpgrade &&
+          previousBlobUrl &&
+          previousBlobUrl !== saved.blobUrl &&
+          track.source !== 'local' &&
+          currentTrackIdRef.current !== track.id
+        ) {
           try {
             URL.revokeObjectURL(previousBlobUrl);
           } catch {
@@ -5622,7 +6012,7 @@ export default function App() {
         setTracks((prev) =>
           prev.map((t) => {
             if (t.id !== trackId) return t;
-            if (t.blobUrl && t.source !== 'local') {
+            if (t.blobUrl && t.source !== 'local' && currentTrackIdRef.current !== t.id) {
               try {
                 URL.revokeObjectURL(t.blobUrl);
               } catch {
@@ -5631,7 +6021,7 @@ export default function App() {
             }
             return {
               ...t,
-              blobUrl: t.source === 'local' ? t.blobUrl : undefined,
+              blobUrl: t.source === 'local' || currentTrackIdRef.current === t.id ? t.blobUrl : undefined,
               offlineCached: false,
               offlineSizeBytes: undefined,
               offlineIsPreview: undefined,
@@ -5651,7 +6041,7 @@ export default function App() {
       await clearAllOfflineMedia();
       setTracks((prev) =>
         prev.map((t) => {
-          if (t.blobUrl && t.source !== 'local') {
+          if (t.blobUrl && t.source !== 'local' && currentTrackIdRef.current !== t.id) {
             try {
               URL.revokeObjectURL(t.blobUrl);
             } catch {
@@ -5660,7 +6050,7 @@ export default function App() {
           }
           return {
             ...t,
-            blobUrl: t.source === 'local' ? t.blobUrl : undefined,
+            blobUrl: t.source === 'local' || currentTrackIdRef.current === t.id ? t.blobUrl : undefined,
             offlineCached: false,
             offlineSizeBytes: undefined,
             offlineIsPreview: undefined,
@@ -5694,7 +6084,7 @@ export default function App() {
         setTracks((prev) =>
           prev.map((t) => {
             if (!removeSet.has(t.id)) return t;
-            if (t.blobUrl && t.source !== 'local') {
+            if (t.blobUrl && t.source !== 'local' && currentTrackIdRef.current !== t.id) {
               try {
                 URL.revokeObjectURL(t.blobUrl);
               } catch {
@@ -5703,7 +6093,7 @@ export default function App() {
             }
             return {
               ...t,
-              blobUrl: t.source === 'local' ? t.blobUrl : undefined,
+              blobUrl: t.source === 'local' || currentTrackIdRef.current === t.id ? t.blobUrl : undefined,
               offlineCached: false,
               offlineSizeBytes: undefined,
               offlineIsPreview: undefined,
@@ -6434,8 +6824,14 @@ export default function App() {
     [handleMoreLikeThis]
   );
   const handleHomeCreatePlaylist = useCallback(() => setCreatePlaylistOpen(true), []);
-  const handleHomeOpenImportLink = useCallback(() => setImportModalTab('link'), []);
-  const handleHomeOpenImportCsv = useCallback(() => setImportModalTab('csv'), []);
+  const handleHomeOpenImportLink = useCallback(() => {
+    setPendingCsvFile(null);
+    setImportModalTab('link');
+  }, []);
+  const handleHomeOpenImportCsv = useCallback(() => {
+    setPendingCsvFile(null);
+    setImportModalTab('csv');
+  }, []);
   const handleHomeNotifyOffline = useCallback(
     () => showToast('You are offline — save tracks offline first or disable Offline Mode.'),
     [showToast]
@@ -6444,10 +6840,12 @@ export default function App() {
   const handleOpenMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
   const handleSidebarOpenImportCsv = useCallback(() => {
     setMobileSidebarOpen(false);
+    setPendingCsvFile(null);
     setImportModalTab('csv');
   }, []);
   const handleSidebarOpenImportLink = useCallback(() => {
     setMobileSidebarOpen(false);
+    setPendingCsvFile(null);
     setImportModalTab('link');
   }, []);
   const handleSidebarOpenCreatePlaylist = useCallback(() => {
@@ -6456,6 +6854,7 @@ export default function App() {
   }, []);
   const handleSidebarOpenAddLocal = useCallback(() => {
     setMobileSidebarOpen(false);
+    setAddLocalMode('files');
     setAddLocalOpen(true);
   }, []);
   const handleSidebarDeletePlaylist = useCallback(
@@ -6466,7 +6865,48 @@ export default function App() {
     [requestDeletePlaylist]
   );
   const handleGoHome = useCallback(() => navigate({ view: 'home' }), [navigate]);
-  const handleOpenAddLocal = useCallback(() => setAddLocalOpen(true), []);
+  const handleOpenAddLocal = useCallback(() => {
+    setAddLocalMode('files');
+    setAddLocalOpen(true);
+  }, []);
+  const handleOpenAddFolder = useCallback(() => {
+    setAddLocalMode('folder');
+    setAddLocalOpen(true);
+  }, []);
+  const handleOpenAddAudioUrl = useCallback(() => setAddAudioUrlOpen(true), []);
+  const handleDropTrackToLiked = useCallback(
+    (trackId: string) => {
+      if (likedTrackIds.has(trackId)) {
+        showToast('Already in Liked Songs.');
+        return;
+      }
+      handleToggleLike(trackId);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [likedTrackIds, showToast]
+  );
+  const handleDropTrackToOffline = useCallback(
+    (trackId: string) => {
+      const target = trackById.get(trackId);
+      if (target) void handleSaveTrackOffline(target);
+    },
+    [trackById, handleSaveTrackOffline]
+  );
+  const handleDropFilesToTarget = useCallback(
+    (
+      files: Array<File & { relativeFolder?: string }>,
+      target: { kind: 'playlist'; playlistId: string } | { kind: 'liked' } | { kind: 'offline' }
+    ) => {
+      if (target.kind === 'playlist') {
+        void handleImportLocalFiles(files, { targetPlaylistId: target.playlistId, navigateTo: 'none' });
+      } else if (target.kind === 'liked') {
+        void handleImportLocalFiles(files, { like: true, navigateTo: 'none' });
+      } else {
+        void handleImportLocalFiles(files, { navigateTo: 'offline' });
+      }
+    },
+    [handleImportLocalFiles]
+  );
   const handleToggleParty = useCallback(() => setPartyOpen((prev) => !prev), []);
   const handleToggleOfflineMode = useCallback(
     () => handleUpdateSettings({ offlineMode: !settings.offlineMode }),
@@ -6531,6 +6971,10 @@ export default function App() {
           onOpenCreatePlaylist={handleSidebarOpenCreatePlaylist}
           onOpenAddLocal={handleSidebarOpenAddLocal}
           onDeletePlaylist={handleSidebarDeletePlaylist}
+          onDropTrackToPlaylist={handleAddToPlaylist}
+          onDropTrackToLiked={handleDropTrackToLiked}
+          onDropTrackToOffline={handleDropTrackToOffline}
+          onDropFilesToTarget={handleDropFilesToTarget}
         />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -6640,6 +7084,9 @@ export default function App() {
                 onRemoveOfflineTrack={handleRemoveOfflineTrackCb}
                 onDownloadTrackFile={handleDownloadTrackFileCb}
                 downloadingTrackId={downloadingTrackId}
+                blockedTrackIds={blockedTrackIdSet}
+                blockedTrackKeys={blockedTrackKeySet}
+                blockedArtistKeys={blockedArtistKeySet}
               />
             )}
 
@@ -6689,6 +7136,8 @@ export default function App() {
                 onOpenImportCsv={handleHomeOpenImportCsv}
                 onOpenPasteSpotifyLink={handleHomeOpenImportLink}
                 onOpenAddLocal={handleOpenAddLocal}
+                onOpenAddFolder={handleOpenAddFolder}
+                onOpenAddAudioUrl={handleOpenAddAudioUrl}
                 onSaveTrackOffline={handleSaveTrackOfflineCb}
                 onRemoveOfflineTrack={handleRemoveOfflineTrackCb}
                 onClearOfflineTracks={requestClearAllOfflineTracks}
@@ -6709,6 +7158,9 @@ export default function App() {
                 onUpgradeAllPreviews={handleUpgradeAllPreviewsCb}
                 onOpenPlaylist={handleOpenPlaylistCb}
                 onOpenArtist={handleOpenArtistCb}
+                blockedTrackIds={blockedTrackIdSet}
+                blockedTrackKeys={blockedTrackKeySet}
+                blockedArtistKeys={blockedArtistKeySet}
               />
             )}
 
@@ -6735,6 +7187,10 @@ export default function App() {
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                blockedTrackIds={blockedTrackIdSet}
+                blockedTrackKeys={blockedTrackKeySet}
+                blockedArtistKeys={blockedArtistKeySet}
+                onUnblockArtist={handleUnblockArtist}
               />
             )}
 
@@ -6829,6 +7285,9 @@ export default function App() {
                       youtubePlayerController.pause();
                     }
                   }}
+                  blockedTrackIds={blockedTrackIdSet}
+                  blockedTrackKeys={blockedTrackKeySet}
+                  blockedArtistKeys={blockedArtistKeySet}
                 />
               );
             })()}
@@ -6839,7 +7298,13 @@ export default function App() {
                 snapshot={searchSnapshot}
                 recentSearches={recentSearches}
                 globalHits={tracks
-                  .filter((t) => t.playable && t.source !== 'radio' && (t.source === 'deezer' || t.featuredTag === 'Trending'))
+                  .filter(
+                    (t) =>
+                      t.playable &&
+                      t.source !== 'radio' &&
+                      !isHiddenTrack(t) &&
+                      (t.source === 'deezer' || t.featuredTag === 'Trending')
+                  )
                   .sort((a, b) => (b.plays || 0) - (a.plays || 0))
                   .slice(0, 12)}
                 playlists={playlists}
@@ -6862,6 +7327,9 @@ export default function App() {
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
                 downloadingTrackId={downloadingTrackId}
+                blockedTrackIds={blockedTrackIdSet}
+                blockedTrackKeys={blockedTrackKeySet}
+                blockedArtistKeys={blockedArtistKeySet}
               />
             )}
 
@@ -7345,13 +7813,17 @@ export default function App() {
         <ImportCsvModal
           catalog={tracks}
           initialTab={importModalTab}
+          initialCsvFile={pendingCsvFile}
           currentTrackId={currentTrackId}
           isPlaying={isPlaying}
           previewFn={musicService.previewExportifyImport}
           onPreviewPlay={playTrack}
           onTogglePlay={handleTogglePlay}
           onConfirmImport={handleConfirmImport}
-          onClose={() => setImportModalTab(null)}
+          onClose={() => {
+            setImportModalTab(null);
+            setPendingCsvFile(null);
+          }}
         />
       )}
 
@@ -7376,10 +7848,23 @@ export default function App() {
 
       {addLocalOpen && (
         <AddLocalFilesModal
-          onAddTracks={handleAddLocalTracks}
+          existingTracks={tracks}
+          playlists={playlists}
+          initialMode={addLocalMode}
+          onImportFiles={handleImportLocalFiles}
           onClose={() => setAddLocalOpen(false)}
         />
       )}
+
+      {addAudioUrlOpen && (
+        <AddAudioUrlModal
+          playlists={playlists}
+          onAddTrack={handleAddAudioUrlTrack}
+          onClose={() => setAddAudioUrlOpen(false)}
+        />
+      )}
+
+      <GlobalDropOverlay visible={globalDropState.visible} hint={globalDropState.hint} />
 
       {spotifyTrack && (
         <SpotifyHandoffModal

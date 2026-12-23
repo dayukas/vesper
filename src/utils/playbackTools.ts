@@ -7,6 +7,9 @@
  * - Global Song Block ("Never play this again") persisted in localStorage
  */
 
+import { isCompoundArtistName, splitArtistCredits } from './artistMatch';
+import { formatDisplayArtist, formatDisplayTitle } from './formatters';
+
 export const PLAYBACK_SPEED_OPTIONS = [0.75, 0.85, 1, 1.25, 1.5] as const;
 export type PlaybackSpeed = (typeof PLAYBACK_SPEED_OPTIONS)[number];
 
@@ -94,6 +97,73 @@ export function isTrackBlocked(
 ): boolean {
   if (!trackId) return false;
   return blockedIds.has(trackId);
+}
+
+/**
+ * Returns a stable normalized key for a song (stripped core title + primary artist)
+ * so hiding a song also blocks alternate-ID duplicate uploads across providers.
+ */
+export function getNormalizedTrackBlockKey(track: {
+  title: string;
+  artist: string;
+}): string {
+  const cleanTitle = formatDisplayTitle(track.title, track.artist)
+    .replace(
+      /\([^)]*(?:remix|edit|version|lyrics?|video|audio|official|hd|4k|live|acoustic|slowed|sped|reverb|visualizer|remaster|radio|clean|explicit|extended|club|dub|original|mashup|bootleg|instrumental|mix|intro|outro|vip|part|pt\.?|feat|ft\.?|with|tiktok|tik tok|bass)[^)]*\)?/gi,
+      ' '
+    )
+    .replace(/\[[^\]]*\]?/g, ' ')
+    .replace(
+      /\s*[-–—|]\s*(?:official.*|lyrics?.*|audio.*|video.*|visualizer.*|remaster.*|extended.*|radio edit.*|explicit|clean).*$/i,
+      ' '
+    )
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`´]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const primaryArtist = getPrimaryArtistName(track.artist);
+  const artistKey = normalizeSingleArtistSlot(primaryArtist);
+  if (!cleanTitle || !artistKey) return '';
+  return `${cleanTitle}::${artistKey}`;
+}
+
+export function isTrackHidden(
+  track: { id: string; title: string; artist: string } | null | undefined,
+  blockedTrackIds: ReadonlySet<string>,
+  blockedArtistKeys: ReadonlySet<string>,
+  blockedTrackKeys?: ReadonlySet<string>
+): boolean {
+  if (!track) return false;
+  if (blockedTrackIds.size > 0 && blockedTrackIds.has(track.id)) return true;
+  if (blockedTrackKeys && blockedTrackKeys.size > 0) {
+    const key = getNormalizedTrackBlockKey(track);
+    if (key && blockedTrackKeys.has(key)) return true;
+  }
+  if (blockedArtistKeys.size > 0 && isArtistBlocked(track.artist, blockedArtistKeys)) {
+    return true;
+  }
+  return false;
+}
+
+export function filterHiddenTracks<T extends { id: string; title: string; artist: string }>(
+  tracks: T[],
+  blockedTrackIds: ReadonlySet<string>,
+  blockedArtistKeys: ReadonlySet<string>,
+  blockedTrackKeys?: ReadonlySet<string>
+): T[] {
+  if (
+    blockedTrackIds.size === 0 &&
+    blockedArtistKeys.size === 0 &&
+    (!blockedTrackKeys || blockedTrackKeys.size === 0)
+  ) {
+    return tracks;
+  }
+  return tracks.filter(
+    (track) => !isTrackHidden(track, blockedTrackIds, blockedArtistKeys, blockedTrackKeys)
+  );
 }
 
 export function loadBlockedTracks(): BlockedTrackEntry[] {
@@ -188,13 +258,28 @@ export function saveStartScreen(screen: StartScreen): void {
 
 export const BLOCKED_ARTISTS_STORAGE_KEY = 'vesper_blocked_artists_v1';
 
-export function normalizeArtistKey(name: string): string {
-  return name
+function normalizeSingleArtistSlot(raw: string): string {
+  return formatDisplayArtist(raw)
     .toLowerCase()
-    .replace(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b).*$/i, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`´]/g, '')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function getPrimaryArtistName(artist: string): string {
+  const cleaned = formatDisplayArtist(artist).trim();
+  if (!cleaned) return '';
+  if (isCompoundArtistName(cleaned)) return cleaned;
+  const parts = splitArtistCredits(cleaned);
+  return parts[0] ?? cleaned;
+}
+
+export function normalizeArtistKey(name: string): string {
+  const primary = getPrimaryArtistName(name);
+  return normalizeSingleArtistSlot(primary || name);
 }
 
 export function isArtistBlocked(
@@ -202,17 +287,24 @@ export function isArtistBlocked(
   blockedArtistKeys: ReadonlySet<string>
 ): boolean {
   if (!artist || blockedArtistKeys.size === 0) return false;
-  const fullNorm = artist
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const fullNorm = normalizeSingleArtistSlot(artist);
+  if (fullNorm && blockedArtistKeys.has(fullNorm)) return true;
+
   const primaryNorm = normalizeArtistKey(artist);
   if (primaryNorm && blockedArtistKeys.has(primaryNorm)) return true;
-  if (fullNorm && blockedArtistKeys.has(fullNorm)) return true;
-  for (const key of blockedArtistKeys) {
-    if (!key) continue;
-    if (fullNorm === key || primaryNorm === key) return true;
+
+  // Match every credited collaborator/featured slot (e.g. "Stormy, mikeeysmind", "Drake feat. Future")
+  // while keeping compound bands ("Earth, Wind & Fire", "Tyler, The Creator") intact and avoiding
+  // loose substring matches ("Nas" vs "Lil Nas X").
+  const credits = splitArtistCredits(artist);
+  for (const credit of credits) {
+    const slotKey = normalizeSingleArtistSlot(credit);
+    if (!slotKey) continue;
+    if (blockedArtistKeys.has(slotKey)) return true;
+    const noThe = slotKey.replace(/^the\s+/, '');
+    if (noThe.length >= 3 && noThe !== slotKey && blockedArtistKeys.has(noThe)) {
+      return true;
+    }
   }
   return false;
 }

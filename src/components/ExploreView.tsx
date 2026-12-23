@@ -23,6 +23,7 @@ import {
   getTasteRecommendations,
   scoreTrackForTaste,
 } from '../utils/taste';
+import { filterHiddenTracks, isTrackHidden } from '../utils/playbackTools';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
@@ -63,6 +64,9 @@ interface ExploreViewProps {
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
   downloadingTrackId?: string | null;
+  blockedTrackIds?: ReadonlySet<string>;
+  blockedTrackKeys?: ReadonlySet<string>;
+  blockedArtistKeys?: ReadonlySet<string>;
 }
 
 export const ExploreView = memo(function ExploreView({
@@ -90,11 +94,30 @@ export const ExploreView = memo(function ExploreView({
   onRemoveOfflineTrack,
   onDownloadTrackFile,
   downloadingTrackId = null,
+  blockedTrackIds,
+  blockedTrackKeys,
+  blockedArtistKeys,
 }: ExploreViewProps) {
   const [activeTab, setActiveTab] = useState<ExploreTab>('for-you');
   const [tasteOnlineTracks, setTasteOnlineTracks] = useState<Track[]>([]);
   const [tasteLoading, setTasteLoading] = useState(false);
   const tasteSigFetchedRef = useRef<string>('');
+
+  const emptySet = useMemo(() => new Set<string>(), []);
+  const activeBlockedTrackIds = blockedTrackIds ?? emptySet;
+  const activeBlockedTrackKeys = blockedTrackKeys ?? emptySet;
+  const activeBlockedArtistKeys = blockedArtistKeys ?? emptySet;
+
+  const visibleCatalogTracks = useMemo(
+    () =>
+      filterHiddenTracks(
+        tracks,
+        activeBlockedTrackIds,
+        activeBlockedArtistKeys,
+        activeBlockedTrackKeys
+      ),
+    [tracks, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys]
+  );
 
   // Charts state
   const [chartTracks, setChartTracks] = useState<Track[]>([]);
@@ -128,7 +151,15 @@ export const ExploreView = memo(function ExploreView({
 
   // Unified ranked chart list deduplicated by (title, artist), keeping full streams on overlap
   const rankedCharts = useMemo(() => {
-    const source = chartTracks.length > 0 ? chartTracks : tracks.filter((t) => t.playable && t.source !== 'radio');
+    const source =
+      chartTracks.length > 0
+        ? filterHiddenTracks(
+            chartTracks,
+            activeBlockedTrackIds,
+            activeBlockedArtistKeys,
+            activeBlockedTrackKeys
+          )
+        : visibleCatalogTracks.filter((t) => t.playable && t.source !== 'radio');
     const bestIdx = new Map<string, number>();
     const list: Track[] = [];
     for (const t of source) {
@@ -152,7 +183,7 @@ export const ExploreView = memo(function ExploreView({
       }
     }
     return list.slice(0, 20);
-  }, [chartTracks, tracks]);
+  }, [chartTracks, visibleCatalogTracks, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys]);
 
   const tasteProfile = useMemo(
     () => buildTasteProfile(tracks, likedTrackIds, recentIds, followedArtists, playlists, playCounts),
@@ -200,13 +231,17 @@ export const ExploreView = memo(function ExploreView({
   }, [activeTab, tasteProfile.signature, tasteProfile.hasSignal]);
 
   const forYouTracks = useMemo(() => {
-    const merged = [...tracks];
+    const merged = [...visibleCatalogTracks];
     const seen = new Set(merged.map((t) => t.id));
     for (const t of tasteOnlineTracks) {
-      if (!seen.has(t.id)) {
-        seen.add(t.id);
-        merged.push(t);
+      if (
+        seen.has(t.id) ||
+        isTrackHidden(t, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys)
+      ) {
+        continue;
       }
+      seen.add(t.id);
+      merged.push(t);
     }
     return getTasteRecommendations(
       merged,
@@ -217,10 +252,20 @@ export const ExploreView = memo(function ExploreView({
       20,
       playCounts
     );
-  }, [tracks, tasteOnlineTracks, tasteProfile, likedTrackIds, recentIds, playCounts]);
+  }, [
+    visibleCatalogTracks,
+    tasteOnlineTracks,
+    tasteProfile,
+    likedTrackIds,
+    recentIds,
+    playCounts,
+    activeBlockedTrackIds,
+    activeBlockedArtistKeys,
+    activeBlockedTrackKeys,
+  ]);
 
   const moodTracks = useMemo(() => {
-    const filtered = filterTracksByMood(tracks, selectedMood);
+    const filtered = filterTracksByMood(visibleCatalogTracks, selectedMood);
     const ranked = tasteProfile.hasSignal
       ? [...filtered].sort(
           (a, b) =>
@@ -229,7 +274,7 @@ export const ExploreView = memo(function ExploreView({
         )
       : filtered;
     return ranked.slice(0, 24);
-  }, [tracks, selectedMood, tasteProfile, likedTrackIds, recentIds, playCounts]);
+  }, [visibleCatalogTracks, selectedMood, tasteProfile, likedTrackIds, recentIds, playCounts]);
 
   const moodCounts = useMemo(() => {
     const map: Record<MoodId, number> = {
@@ -240,10 +285,10 @@ export const ExploreView = memo(function ExploreView({
       chill: 0,
     };
     for (const m of MOOD_TABS) {
-      map[m.id] = filterTracksByMood(tracks, m.id).length;
+      map[m.id] = filterTracksByMood(visibleCatalogTracks, m.id).length;
     }
     return map;
-  }, [tracks]);
+  }, [visibleCatalogTracks]);
 
   const tabs: Array<{ id: ExploreTab; label: string }> = [
     { id: 'for-you', label: 'For You' },

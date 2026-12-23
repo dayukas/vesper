@@ -36,6 +36,7 @@ import { ArtistLinks } from './ArtistLinks';
 import { ResilientCoverImg } from './ResilientCoverImg';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
+import { filterHiddenTracks, isArtistBlocked } from '../utils/playbackTools';
 
 const FOLLOWED_ARTISTS_KEY = 'vesper_followed_artists_v1';
 
@@ -80,6 +81,10 @@ interface ArtistViewProps {
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
+  blockedTrackIds?: ReadonlySet<string>;
+  blockedTrackKeys?: ReadonlySet<string>;
+  blockedArtistKeys?: ReadonlySet<string>;
+  onUnblockArtist?: (artistName: string) => void;
 }
 
 type ArtistCatalogView = 'popular' | 'all';
@@ -106,6 +111,10 @@ export function ArtistView({
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onDownloadTrackFile,
+  blockedTrackIds,
+  blockedTrackKeys,
+  blockedArtistKeys,
+  onUnblockArtist,
 }: ArtistViewProps) {
   const [artistTracks, setArtistTracks] = useState<Track[]>([]);
   const [artistAlbums, setArtistAlbums] = useState<AlbumSummary[]>([]);
@@ -286,9 +295,24 @@ export function ArtistView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [artistName]);
 
+  const emptySet = useMemo(() => new Set<string>(), []);
+  const activeBlockedTrackIds = blockedTrackIds ?? emptySet;
+  const activeBlockedTrackKeys = blockedTrackKeys ?? emptySet;
+  const activeBlockedArtistKeys = blockedArtistKeys ?? emptySet;
+  const isCurrentArtistHidden = useMemo(
+    () => isArtistBlocked(artistName, activeBlockedArtistKeys),
+    [artistName, activeBlockedArtistKeys]
+  );
+
   const playableTracks = useMemo(
-    () => artistTracks.filter((t) => t.playable),
-    [artistTracks]
+    () =>
+      filterHiddenTracks(
+        artistTracks.filter((t) => t.playable),
+        activeBlockedTrackIds,
+        activeBlockedArtistKeys,
+        activeBlockedTrackKeys
+      ),
+    [artistTracks, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys]
   );
 
   const sortedAllTracks = useMemo(
@@ -299,11 +323,25 @@ export function ArtistView({
   const activeSelectedAlbumTracks = useMemo(() => {
     if (!selectedAlbum) return null;
     const loaded = albumTracksMap[selectedAlbum.id];
-    if (loaded && loaded.length > 0) return loaded;
+    if (loaded && loaded.length > 0) {
+      return filterHiddenTracks(
+        loaded,
+        activeBlockedTrackIds,
+        activeBlockedArtistKeys,
+        activeBlockedTrackKeys
+      );
+    }
     const key = normalizeText(selectedAlbum.title);
     const local = playableTracks.filter((t) => normalizeText(t.album) === key);
     return local;
-  }, [selectedAlbum, albumTracksMap, playableTracks]);
+  }, [
+    selectedAlbum,
+    albumTracksMap,
+    playableTracks,
+    activeBlockedTrackIds,
+    activeBlockedArtistKeys,
+    activeBlockedTrackKeys,
+  ]);
 
   const displayTracks = useMemo(() => {
     if (selectedAlbum && activeSelectedAlbumTracks) return activeSelectedAlbumTracks;
@@ -669,6 +707,26 @@ export function ArtistView({
             </div>
           )}
         </div>
+
+        {isCurrentArtistHidden && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/[0.04] px-4 py-3 text-[13px] text-[#c8c8d4]"
+          >
+            <span>
+              <strong className="font-semibold text-[#FCFCFC]">{artistName}</strong> is hidden and won&apos;t play in queues or recommendations.
+            </span>
+            {onUnblockArtist && (
+              <button
+                type="button"
+                onClick={() => onUnblockArtist(artistName)}
+                className="rounded-lg bg-white/[0.1] px-3 py-1.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.16]"
+              >
+                Unhide artist
+              </button>
+            )}
+          </div>
+        )}
 
         {offlineNote && (
           <p className="text-[13px] text-[#9898a2]" role="status">

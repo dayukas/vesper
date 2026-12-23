@@ -3,7 +3,9 @@ import {
   ChevronDown,
   Download,
   FileUp,
+  FolderOpen,
   FolderPlus,
+  Globe,
   Heart,
   Link2,
   Loader2,
@@ -30,6 +32,7 @@ import {
   type LibraryPrimaryTab,
 } from '../utils/libraryManage';
 import { formatBytes, isTrackAvailableOffline } from '../utils/offline';
+import { filterHiddenTracks } from '../utils/playbackTools';
 import { OfflineLibrarySection, type FailedDownloadItem } from './OfflineLibrarySection';
 import { ResilientCoverImg } from './ResilientCoverImg';
 import { TrackTable } from './TrackTable';
@@ -57,6 +60,8 @@ interface LibraryViewProps {
   onOpenImportCsv: () => void;
   onOpenPasteSpotifyLink: () => void;
   onOpenAddLocal: () => void;
+  onOpenAddFolder?: () => void;
+  onOpenAddAudioUrl?: () => void;
   onSaveTrackOffline?: (track: Track, options?: { forceUpgrade?: boolean }) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onClearOfflineTracks?: () => void;
@@ -77,6 +82,9 @@ interface LibraryViewProps {
   onUpgradeAllPreviews?: () => void;
   onOpenPlaylist?: (playlistId: string) => void;
   onOpenArtist?: (artistName: string) => void;
+  blockedTrackIds?: ReadonlySet<string>;
+  blockedTrackKeys?: ReadonlySet<string>;
+  blockedArtistKeys?: ReadonlySet<string>;
 }
 
 const SECONDARY_FILTER_LABELS: Record<string, string> = {
@@ -115,6 +123,8 @@ export const LibraryView = memo(function LibraryView({
   onOpenImportCsv,
   onOpenPasteSpotifyLink,
   onOpenAddLocal,
+  onOpenAddFolder,
+  onOpenAddAudioUrl,
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onClearOfflineTracks,
@@ -135,6 +145,9 @@ export const LibraryView = memo(function LibraryView({
   onUpgradeAllPreviews,
   onOpenPlaylist,
   onOpenArtist,
+  blockedTrackIds,
+  blockedTrackKeys,
+  blockedArtistKeys,
 }: LibraryViewProps) {
   const [localFilter, setLocalFilter] = useState('');
   const [sortField, setSortField] = useState<SortField>('source');
@@ -172,7 +185,23 @@ export const LibraryView = memo(function LibraryView({
   const isSecondaryFilter = isSecondaryLibraryFilter(sourceFilter);
   const activeTab: LibraryPrimaryTab = normalizeLibraryTab(sourceFilter);
 
-  const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
+  const emptySet = useMemo(() => new Set<string>(), []);
+  const activeBlockedTrackIds = blockedTrackIds ?? emptySet;
+  const activeBlockedTrackKeys = blockedTrackKeys ?? emptySet;
+  const activeBlockedArtistKeys = blockedArtistKeys ?? emptySet;
+
+  const visibleTracks = useMemo(
+    () =>
+      filterHiddenTracks(
+        tracks,
+        activeBlockedTrackIds,
+        activeBlockedArtistKeys,
+        activeBlockedTrackKeys
+      ),
+    [tracks, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys]
+  );
+
+  const trackById = useMemo(() => new Map(visibleTracks.map((t) => [t.id, t])), [visibleTracks]);
 
   const recentOrdered = useMemo(
     () =>
@@ -183,18 +212,18 @@ export const LibraryView = memo(function LibraryView({
   );
 
   const favoriteTracks = useMemo(
-    () => tracks.filter((t) => likedTrackIds.has(t.id)),
-    [tracks, likedTrackIds]
+    () => visibleTracks.filter((t) => likedTrackIds.has(t.id)),
+    [visibleTracks, likedTrackIds]
   );
 
   const offlineTracks = useMemo(
-    () => tracks.filter((t) => isTrackAvailableOffline(t)),
-    [tracks]
+    () => visibleTracks.filter((t) => isTrackAvailableOffline(t)),
+    [visibleTracks]
   );
 
   const savedOfflineTracks = useMemo(
-    () => tracks.filter((t) => Boolean(t.offlineCached)),
-    [tracks]
+    () => visibleTracks.filter((t) => Boolean(t.offlineCached)),
+    [visibleTracks]
   );
 
   const savedOfflineBytes = useMemo(
@@ -203,8 +232,8 @@ export const LibraryView = memo(function LibraryView({
   );
 
   const unmatchedTracks = useMemo(
-    () => tracks.filter((t) => !t.playable && t.source === 'imported'),
-    [tracks]
+    () => visibleTracks.filter((t) => !t.playable && t.source === 'imported'),
+    [visibleTracks]
   );
 
   const filteredTracks = useMemo(() => {
@@ -213,7 +242,7 @@ export const LibraryView = memo(function LibraryView({
       !q || normalizeText(`${t.title} ${t.artist} ${t.album} ${t.genre}`).includes(q);
 
     if (isSecondaryFilter) {
-      return tracks.filter((t) => {
+      return visibleTracks.filter((t) => {
         if (sourceFilter === 'youtube' && t.source !== 'youtube') return false;
         if (sourceFilter === 'local' && t.source !== 'local') return false;
         if (sourceFilter === 'audius' && t.source !== 'audius') return false;
@@ -274,7 +303,7 @@ export const LibraryView = memo(function LibraryView({
       }
     });
   }, [
-    tracks,
+    visibleTracks,
     recentOrdered,
     favoriteTracks,
     offlineTracks,
@@ -489,7 +518,7 @@ export const LibraryView = memo(function LibraryView({
                 <div
                   role="menu"
                   aria-label="Add or import music"
-                  className="absolute top-[calc(100%+8px)] left-0 z-50 w-[248px] max-w-[calc(100vw-32px)] rounded-2xl border border-white/[0.1] bg-[#121218]/98 p-1.5 shadow-[0_24px_56px_-12px_rgba(0,0,0,0.92)] backdrop-blur-xl sm:left-auto sm:right-0"
+                  className="absolute top-[calc(100%+8px)] left-0 z-50 w-[272px] max-w-[calc(100vw-32px)] rounded-2xl border border-white/[0.11] bg-[#121217] p-1.5 shadow-[0_24px_56px_-12px_rgba(0,0,0,0.95)] sm:left-auto sm:right-0"
                 >
                   <button
                     type="button"
@@ -500,14 +529,53 @@ export const LibraryView = memo(function LibraryView({
                     }}
                     className="flex w-full min-h-[44px] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.08] sm:min-h-0"
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.07] text-[#C8C8D4]" aria-hidden="true">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.07] text-[#D8D8E4]" aria-hidden="true">
                       <FolderPlus className="h-4 w-4" />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[12.5px] font-semibold text-[#FCFCFC]">Add Local Files</span>
-                      <span className="block text-[11px] text-[#848494]">MP3, FLAC, WAV, or M4A</span>
+                      <span className="block text-[11px] text-[#848494]">MP3, FLAC, WAV, M4A, OGG &amp; more</span>
                     </span>
                   </button>
+                  {onOpenAddFolder && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        onOpenAddFolder();
+                      }}
+                      className="flex w-full min-h-[44px] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.08] sm:min-h-0"
+                    >
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2dd4bf]/14 text-[#5eead4]" aria-hidden="true">
+                        <FolderOpen className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[12.5px] font-semibold text-[#FCFCFC]">Add Music Folder</span>
+                        <span className="block text-[11px] text-[#848494]">Scan a folder &amp; subfolders</span>
+                      </span>
+                    </button>
+                  )}
+                  {onOpenAddAudioUrl && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        onOpenAddAudioUrl();
+                      }}
+                      className="flex w-full min-h-[44px] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.08] sm:min-h-0"
+                    >
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.07] text-[#D8D8E4]" aria-hidden="true">
+                        <Globe className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[12.5px] font-semibold text-[#FCFCFC]">Add Audio URL</span>
+                        <span className="block text-[11px] text-[#848494]">Direct HTTPS stream link</span>
+                      </span>
+                    </button>
+                  )}
+                  <div className="my-1 border-t border-white/[0.06]" aria-hidden="true" />
                   <button
                     type="button"
                     role="menuitem"
@@ -534,7 +602,7 @@ export const LibraryView = memo(function LibraryView({
                     }}
                     className="flex w-full min-h-[44px] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-white/[0.08] sm:min-h-0"
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.07] text-[#C8C8D4]" aria-hidden="true">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/[0.07] text-[#D8D8E4]" aria-hidden="true">
                       <FileUp className="h-4 w-4" />
                     </span>
                     <span className="min-w-0 flex-1">
@@ -542,6 +610,9 @@ export const LibraryView = memo(function LibraryView({
                       <span className="block text-[11px] text-[#848494]">Match tracks from CSV</span>
                     </span>
                   </button>
+                  <p className="mt-1 border-t border-white/[0.06] px-2.5 pt-2 pb-1 text-center text-[11px] text-[#727282]">
+                    Or drag &amp; drop files anywhere
+                  </p>
                 </div>
               )}
             </div>

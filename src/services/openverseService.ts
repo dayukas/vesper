@@ -1,5 +1,5 @@
 import type { ArtworkVariant, Track } from '../types/music';
-import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
+import { isJsonApiResponse, resolveApiUrl, shouldPreferDirectKeylessApi } from '../utils/apiBase';
 
 interface OpenverseRawItem {
   id?: string;
@@ -76,6 +76,10 @@ export function createOpenverseService(): OpenverseService {
       const hit = memCache.get(key);
       if (hit && Date.now() < hit.expiresAt) {
         return { tracks: hit.tracks, online: true };
+      }
+
+      if (shouldPreferDirectKeylessApi()) {
+        return { tracks: [], online: true };
       }
 
       try {

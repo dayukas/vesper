@@ -1,8 +1,8 @@
 import type { OfflineQualityPreference, Track } from '../types/music';
-import { isJsonApiResponse, resolveApiUrl } from '../utils/apiBase';
+import { isJsonApiResponse, resolveApiUrl, shouldPreferDirectKeylessApi } from '../utils/apiBase';
 import {
+  buildAudioDownloadAttemptUrls,
   buildDownloadFilename,
-  buildProxyDownloadUrl,
   getTrackProviderKey,
   inferAudioExtension,
   isDirectDownloadableTrack,
@@ -147,38 +147,110 @@ async function measureAudioBlobDurationSec(blob: Blob): Promise<number | null> {
 }
 
 async function searchAudiusViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
-  try {
-    const res = await fetch(
-      resolveApiUrl(`/api/audius/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
-      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
-    );
-    if (isJsonApiResponse(res)) {
-      const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
-      if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-        return { tracks: data.tracks, online: data.online !== false };
+  if (!shouldPreferDirectKeylessApi()) {
+    try {
+      const res = await fetch(
+        resolveApiUrl(`/api/audius/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
+        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+      );
+      if (isJsonApiResponse(res)) {
+        const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
+        if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+          return { tracks: data.tracks, online: data.online !== false };
+        }
       }
+    } catch {
+      // Fall back to direct browser Audius request below
     }
-  } catch {
-    // Fall back to direct browser Audius request below
   }
   return onlineStreamingService.searchAudiusTracks(query, limit);
 }
 
-async function searchHearThisViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+interface HearThisRawTrack {
+  id?: string | number;
+  title?: string;
+  duration?: string | number;
+  genre?: string;
+  bpm?: string | number;
+  stream_url?: string;
+  artwork_url?: string;
+  release_date?: string;
+  user?: { username?: string };
+}
+
+async function searchHearThisDirect(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
   try {
+    const count = Math.min(Math.max(limit, 4), 20);
     const res = await fetch(
-      resolveApiUrl(`/api/hearthis/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
-      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+      `https://api-v2.hearthis.at/search/?t=${encodeURIComponent(query)}&count=${count}`,
+      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6500) }
     );
-    if (!isJsonApiResponse(res)) return { tracks: [], online: false };
-    const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
-    return { tracks: Array.isArray(data.tracks) ? data.tracks : [], online: data.online !== false };
+    if (!res.ok) return { tracks: [], online: false };
+    const items = (await res.json()) as HearThisRawTrack[];
+    if (!Array.isArray(items)) return { tracks: [], online: true };
+
+    const today = new Date().toISOString().slice(0, 10);
+    const tracks: Track[] = [];
+    for (const raw of items) {
+      const id = String(raw?.id || '').trim();
+      const title = String(raw?.title || '').trim();
+      const streamUrl = String(raw?.stream_url || '').trim();
+      if (!id || !title || !/^https:\/\//i.test(streamUrl)) continue;
+      const durationSec = Math.round(Number(raw?.duration || 0));
+      if (durationSec > 0 && durationSec < 30) continue;
+      const artist = String(raw?.user?.username || '').trim() || 'HearThis Artist';
+      const cover = raw?.artwork_url && /^https:\/\//i.test(raw.artwork_url) ? raw.artwork_url : undefined;
+      const yearMatch = String(raw?.release_date || '').match(/\d{4}/);
+      tracks.push({
+        id: `ht-${id}`,
+        title,
+        artist,
+        album: 'HearThis.at',
+        durationSec: durationSec || 180,
+        source: 'hearthis',
+        playable: true,
+        streamUrl,
+        formatLabel: 'HearThis · MP3',
+        genre: String(raw?.genre || '').trim() || 'Electronic',
+        bpm: Number(raw?.bpm) > 0 ? Math.round(Number(raw?.bpm)) : undefined,
+        year: yearMatch ? Number(yearMatch[0]) : undefined,
+        plays: 0,
+        addedAt: today,
+        artwork: {
+          palette: ['#131018', '#2c1f3d', '#F06078'],
+          motif: 'waves',
+          monogram: title.slice(0, 2).toUpperCase(),
+          ...(cover ? { imageUrl: cover } : {}),
+        },
+      });
+    }
+    return { tracks, online: true };
   } catch {
     return { tracks: [], online: false };
   }
 }
 
+async function searchHearThisViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+  if (!shouldPreferDirectKeylessApi()) {
+    try {
+      const res = await fetch(
+        resolveApiUrl(`/api/hearthis/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
+        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+      );
+      if (isJsonApiResponse(res)) {
+        const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
+        const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+        if (tracks.length > 0) return { tracks, online: data.online !== false };
+      }
+    } catch {
+      // Fall through to direct CORS request below
+    }
+  }
+  return searchHearThisDirect(query, limit);
+}
+
 async function searchFmaViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+  if (shouldPreferDirectKeylessApi()) return { tracks: [], online: true };
   try {
     const res = await fetch(
       resolveApiUrl(`/api/fma/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
@@ -193,6 +265,7 @@ async function searchFmaViaServer(query: string, limit: number): Promise<{ track
 }
 
 async function searchPhishinViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+  if (shouldPreferDirectKeylessApi()) return { tracks: [], online: true };
   try {
     const res = await fetch(
       resolveApiUrl(`/api/phishin/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
@@ -230,32 +303,34 @@ export async function searchDownloadableTracks(
   const includePreviews = options.includePreviews !== false;
   const disabledSet = new Set(options.disabledProviders ?? []);
 
-  try {
-    const res = await fetch(
-      resolveApiUrl(`/api/audio/resolve?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}&includePreviews=${includePreviews ? 'true' : 'false'}`),
-      { signal, headers: { Accept: 'application/json' } }
-    );
-    if (isJsonApiResponse(res)) {
-      const data = (await res.json()) as {
-        tracks?: Track[];
-        providers?: Record<string, number>;
-        online?: boolean;
-      };
-      if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-        const filtered = data.tracks.filter((t) => {
-          if (t.source === 'jamendo') return false;
-          const pk = getTrackProviderKey(t);
-          return !disabledSet.has(pk) && !disabledSet.has(t.source);
-        });
-        return {
-          tracks: filtered,
-          providers: data.providers ?? {},
-          online: data.online !== false,
+  if (!shouldPreferDirectKeylessApi()) {
+    try {
+      const res = await fetch(
+        resolveApiUrl(`/api/audio/resolve?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}&includePreviews=${includePreviews ? 'true' : 'false'}`),
+        { signal, headers: { Accept: 'application/json' } }
+      );
+      if (isJsonApiResponse(res)) {
+        const data = (await res.json()) as {
+          tracks?: Track[];
+          providers?: Record<string, number>;
+          online?: boolean;
         };
+        if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+          const filtered = data.tracks.filter((t) => {
+            if (t.source === 'jamendo') return false;
+            const pk = getTrackProviderKey(t);
+            return !disabledSet.has(pk) && !disabledSet.has(t.source);
+          });
+          return {
+            tracks: filtered,
+            providers: data.providers ?? {},
+            online: data.online !== false,
+          };
+        }
       }
+    } catch (err) {
+      if (signal?.aborted) throw err;
     }
-  } catch (err) {
-    if (signal?.aborted) throw err;
   }
 
   // Fallback fan-out if unified endpoint failed or returned empty (Best First -> Fallbacks -> Previews)
@@ -426,25 +501,46 @@ async function resolveAudioBlobForTrack(
       throw new Error('Jamendo tracks are stream-only and cannot be cached or downloaded offline.');
     }
     const ext = inferAudioExtension(options.overrideCandidate.streamUrl);
-    const fetchUrl = buildProxyDownloadUrl(
+    const urls = buildAudioDownloadAttemptUrls(
       options.overrideCandidate.streamUrl,
       buildDownloadFilename(track, ext)
     );
-    const audioBlob = await fetchAudioBlob(fetchUrl, options.signal);
-    return {
-      audioBlob,
-      resolvedFrom: options.overrideCandidate,
-      resolvedHint: options.overrideCandidate.streamUrl,
-    };
+    if (urls.length === 0) {
+      throw new Error('Selected source does not expose a direct downloadable audio URL.');
+    }
+    let lastOverrideErr: Error | null = null;
+    for (const fetchUrl of urls) {
+      try {
+        const audioBlob = await fetchAudioBlob(fetchUrl, options.signal);
+        return {
+          audioBlob,
+          resolvedFrom: options.overrideCandidate,
+          resolvedHint: options.overrideCandidate.streamUrl,
+        };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError' && options.signal?.aborted) {
+          throw err;
+        }
+        lastOverrideErr = err instanceof Error ? err : new Error('Download failed.');
+      }
+    }
+    throw lastOverrideErr ?? new Error('Download failed for the selected source.');
   }
 
   if (track.blobUrl && !options.requireFullOnly) {
-    const audioBlob = await fetchAudioBlob(track.blobUrl, options.signal);
-    return { audioBlob, resolvedHint: track.filePath || track.streamUrl || '' };
+    try {
+      const audioBlob = await fetchAudioBlob(track.blobUrl, options.signal);
+      return { audioBlob, resolvedHint: track.filePath || track.streamUrl || '' };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError' && options.signal?.aborted) {
+        throw err;
+      }
+      // Fall through to re-resolve if blob URL became stale or revoked
+    }
   }
 
-  const fullAttempts: Array<{ fetchUrl: string; resolvedFrom?: Track; hint: string }> = [];
-  const previewAttempts: Array<{ fetchUrl: string; resolvedFrom?: Track; hint: string }> = [];
+  const fullAttempts: Array<{ fetchUrls: string[]; resolvedFrom?: Track; hint: string }> = [];
+  const previewAttempts: Array<{ fetchUrls: string[]; resolvedFrom?: Track; hint: string }> = [];
   const disabledSet = new Set(options.disabledProviders ?? []);
 
   const trackIsPreviewOnly = isPreviewOnlyTrack(track);
@@ -456,13 +552,19 @@ async function resolveAudioBlobForTrack(
     !disabledSet.has(track.source)
   ) {
     const ext = inferAudioExtension(track.streamUrl);
-    const entry = {
-      fetchUrl: buildProxyDownloadUrl(track.streamUrl, buildDownloadFilename(track, ext)),
-      resolvedFrom: track,
-      hint: track.streamUrl,
-    };
-    if (trackIsPreviewOnly) previewAttempts.push(entry);
-    else fullAttempts.push(entry);
+    const fetchUrls = buildAudioDownloadAttemptUrls(
+      track.streamUrl,
+      buildDownloadFilename(track, ext)
+    );
+    if (fetchUrls.length > 0) {
+      const entry = {
+        fetchUrls,
+        resolvedFrom: track,
+        hint: track.streamUrl,
+      };
+      if (trackIsPreviewOnly) previewAttempts.push(entry);
+      else fullAttempts.push(entry);
+    }
   }
 
   const cleanQuery = buildCleanResolverQuery(track.title, track.artist);
@@ -533,8 +635,13 @@ async function resolveAudioBlobForTrack(
   for (const cand of ranked.slice(0, 12)) {
     if (!cand.streamUrl) continue;
     const ext = inferAudioExtension(cand.streamUrl);
+    const fetchUrls = buildAudioDownloadAttemptUrls(
+      cand.streamUrl,
+      buildDownloadFilename(track, ext)
+    );
+    if (fetchUrls.length === 0) continue;
     const entry = {
-      fetchUrl: buildProxyDownloadUrl(cand.streamUrl, buildDownloadFilename(track, ext)),
+      fetchUrls,
       resolvedFrom: cand,
       hint: cand.streamUrl,
     };
@@ -559,21 +666,23 @@ async function resolveAudioBlobForTrack(
 
   let lastError: Error | null = null;
   for (const attempt of attempts) {
-    if (options.signal?.aborted) {
-      throw new DOMException('Download cancelled.', 'AbortError');
-    }
-    try {
-      const audioBlob = await fetchAudioBlob(attempt.fetchUrl, options.signal);
-      return {
-        audioBlob,
-        resolvedFrom: attempt.resolvedFrom,
-        resolvedHint: attempt.hint,
-      };
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError' && options.signal?.aborted) {
-        throw err;
+    for (const fetchUrl of attempt.fetchUrls) {
+      if (options.signal?.aborted) {
+        throw new DOMException('Download cancelled.', 'AbortError');
       }
-      lastError = err instanceof Error ? err : new Error('Download failed.');
+      try {
+        const audioBlob = await fetchAudioBlob(fetchUrl, options.signal);
+        return {
+          audioBlob,
+          resolvedFrom: attempt.resolvedFrom,
+          resolvedHint: attempt.hint,
+        };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError' && options.signal?.aborted) {
+          throw err;
+        }
+        lastError = err instanceof Error ? err : new Error('Download failed.');
+      }
     }
   }
 
@@ -665,9 +774,10 @@ async function fetchAudioBlob(url: string, externalSignal?: AbortSignal): Promis
 
 async function tryFetchArtworkBlob(imageUrl?: string): Promise<Blob | undefined> {
   if (!imageUrl || imageUrl.startsWith('blob:') || imageUrl.startsWith('data:')) return undefined;
-  const attempts = /^https:\/\//i.test(imageUrl)
-    ? [imageUrl, resolveApiUrl(`/api/artwork/proxy?url=${encodeURIComponent(imageUrl)}`)]
-    : [imageUrl];
+  const attempts =
+    /^https:\/\//i.test(imageUrl) && !shouldPreferDirectKeylessApi()
+      ? [imageUrl, resolveApiUrl(`/api/artwork/proxy?url=${encodeURIComponent(imageUrl)}`)]
+      : [imageUrl];
   for (const url of attempts) {
     try {
       const resp = await fetch(url);
@@ -836,6 +946,46 @@ export async function saveTrackOffline(
   return hydrateRecordToTrack(record);
 }
 
+/**
+ * Persists a user-imported local audio File directly into IndexedDB offline storage,
+ * measuring its real playback duration so it survives page reloads cleanly.
+ */
+export async function saveLocalFileOffline(track: Track, file: File): Promise<Track> {
+  const measuredDuration = await measureAudioBlobDurationSec(file).catch(() => null);
+  const nextDurationSec =
+    measuredDuration && measuredDuration > 0
+      ? Math.round(measuredDuration)
+      : track.durationSec > 0
+      ? track.durationSec
+      : 180;
+
+  const snapshot = stripTransientUrls({
+    ...track,
+    source: 'local',
+    playable: true,
+    isPreview: false,
+    offlineIsPreview: false,
+    durationSec: nextDurationSec,
+    filePath: file.name,
+    offlineCached: true,
+    offlineSizeBytes: file.size,
+  });
+
+  const record: StoredOfflineRecord = {
+    id: track.id,
+    trackSnapshot: snapshot,
+    audioBlob: file,
+    sizeBytes: file.size,
+    savedAt: new Date().toISOString(),
+  };
+
+  const db = await openOfflineDb();
+  const tx = db.transaction(STORE_NAME, 'readwrite');
+  await idbReq(tx.objectStore(STORE_NAME).put(record));
+
+  return hydrateRecordToTrack(record);
+}
+
 export async function removeOfflineTrack(trackId: string): Promise<void> {
   const db = await openOfflineDb();
   const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -887,7 +1037,7 @@ export async function downloadTrackFileToDevice(
     a.click();
     a.remove();
   } finally {
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
   }
   return { filename, bytes: blob.size, isPreview: resolvedIsPreview };
 }

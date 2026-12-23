@@ -2,7 +2,7 @@ import type { Track } from '../types/music';
 import { isJsonApiResponse, resolveApiUrl, shouldPreferDirectKeylessApi } from '../utils/apiBase';
 import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 import { normalizeText } from '../utils/formatters';
-import { filterOutSlopAndJunk } from '../utils/trackQuality';
+import { filterOutSlopAndJunk, isSlopEditVariant } from '../utils/trackQuality';
 import { catalogSearchService } from './catalogSearchService';
 import {
   fetchDesktopYouTubeSimilarTracks,
@@ -164,7 +164,7 @@ export function createYouTubeService(): YouTubeService {
         }
         const data = (await res.json()) as Partial<YouTubeServiceResult>;
         const result: YouTubeServiceResult = {
-          tracks: Array.isArray(data.tracks) ? data.tracks : [],
+          tracks: Array.isArray(data.tracks) ? filterOutSlopAndJunk(data.tracks) : [],
           configured: Boolean(data.configured),
           online: res.ok && data.online !== false,
           cached: Boolean(data.cached),
@@ -239,7 +239,7 @@ export function createYouTubeService(): YouTubeService {
         }
         const data = (await res.json()) as Partial<YouTubeServiceResult>;
         const result: YouTubeServiceResult = {
-          tracks: Array.isArray(data.tracks) ? data.tracks : [],
+          tracks: Array.isArray(data.tracks) ? filterOutSlopAndJunk(data.tracks) : [],
           configured: Boolean(data.configured),
           online: res.ok && data.online !== false,
           cached: Boolean(data.cached),
@@ -322,8 +322,13 @@ export function createYouTubeService(): YouTubeService {
           return { tracks: [], configured: false, online: false };
         }
         const data = (await res.json()) as Partial<YouTubeServiceResult>;
+        const seedIsEdit = isSlopEditVariant(cleanTitle);
+        const serverTracks = Array.isArray(data.tracks) ? filterOutSlopAndJunk(data.tracks) : [];
+        const cleanedTracks = seedIsEdit
+          ? serverTracks
+          : serverTracks.filter((t) => !isSlopEditVariant(t.title));
         const result: YouTubeServiceResult = {
-          tracks: Array.isArray(data.tracks) ? data.tracks : [],
+          tracks: cleanedTracks,
           configured: true,
           online: res.ok && data.online !== false,
           cached: Boolean(data.cached),

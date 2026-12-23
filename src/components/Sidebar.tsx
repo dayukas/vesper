@@ -22,6 +22,13 @@ import {
   isTrackAvailableOffline,
   type PlaylistDownloadProgress,
 } from '../utils/offline';
+import {
+  hasDraggedFiles,
+  hasDraggedVesperTrack,
+  parseTrackDragPayload,
+  VESPER_TRACK_DRAG_MIME,
+} from '../utils/dragLogic';
+import { readDroppedDataTransferFiles } from '../utils/musicImport';
 import { Artwork } from './Artwork';
 
 const SIDEBAR_STORAGE_KEY = 'vesper_sidebar_state_v1';
@@ -65,6 +72,13 @@ interface SidebarProps {
   onOpenCreatePlaylist: () => void;
   onOpenAddLocal: () => void;
   onDeletePlaylist?: (playlistId: string) => void;
+  onDropTrackToPlaylist?: (trackId: string, playlistId: string) => void;
+  onDropTrackToLiked?: (trackId: string) => void;
+  onDropTrackToOffline?: (trackId: string) => void;
+  onDropFilesToTarget?: (
+    files: Array<File & { relativeFolder?: string }>,
+    target: { kind: 'playlist'; playlistId: string } | { kind: 'liked' } | { kind: 'offline' }
+  ) => void;
   playlistDownloadProgress?: PlaylistDownloadProgress;
 }
 
@@ -80,14 +94,75 @@ export const Sidebar = memo(function Sidebar({
   onOpenPasteSpotifyLink,
   onOpenCreatePlaylist,
   onDeletePlaylist,
+  onDropTrackToPlaylist,
+  onDropTrackToLiked,
+  onDropTrackToOffline,
+  onDropFilesToTarget,
   playlistDownloadProgress,
 }: SidebarProps) {
   const [sidebarState, setSidebarState] = useState<SavedSidebarState>(() => loadSidebarState());
   const [dragging, setDragging] = useState(false);
   const [playlistsScrolled, setPlaylistsScrolled] = useState(false);
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const lastExpandedWidthRef = useRef<number>(
     sidebarState.width >= MIN_EXPANDED_WIDTH ? sidebarState.width : DEFAULT_WIDTH
   );
+
+  useEffect(() => {
+    const clearDrop = () => setDropTargetKey(null);
+    window.addEventListener('dragend', clearDrop);
+    window.addEventListener('drop', clearDrop);
+    return () => {
+      window.removeEventListener('dragend', clearDrop);
+      window.removeEventListener('drop', clearDrop);
+    };
+  }, []);
+
+  const acceptsTargetDrop = (dt: DataTransfer | null | undefined) =>
+    Boolean(
+      (hasDraggedVesperTrack(dt) && (onDropTrackToPlaylist || onDropTrackToLiked || onDropTrackToOffline)) ||
+        (hasDraggedFiles(dt) && onDropFilesToTarget)
+    );
+
+  const handleTargetDragOver = (e: React.DragEvent, key: string) => {
+    if (!acceptsTargetDrop(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+    if (dropTargetKey !== key) setDropTargetKey(key);
+  };
+
+  const handleTargetDragLeave = (e: React.DragEvent, key: string) => {
+    if (dropTargetKey !== key) return;
+    const next = e.relatedTarget as Node | null;
+    if (next && e.currentTarget.contains(next)) return;
+    setDropTargetKey(null);
+  };
+
+  const handleTargetDrop = async (
+    e: React.DragEvent,
+    target: { kind: 'playlist'; playlistId: string } | { kind: 'liked' } | { kind: 'offline' }
+  ) => {
+    setDropTargetKey(null);
+    if (hasDraggedVesperTrack(e.dataTransfer)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const payload = parseTrackDragPayload(e.dataTransfer.getData(VESPER_TRACK_DRAG_MIME));
+      if (!payload) return;
+      if (target.kind === 'playlist') onDropTrackToPlaylist?.(payload.trackId, target.playlistId);
+      else if (target.kind === 'liked') onDropTrackToLiked?.(payload.trackId);
+      else onDropTrackToOffline?.(payload.trackId);
+      return;
+    }
+    if (hasDraggedFiles(e.dataTransfer) && onDropFilesToTarget) {
+      e.preventDefault();
+      e.stopPropagation();
+      const files = await readDroppedDataTransferFiles(e.dataTransfer);
+      if (files.length > 0) {
+        onDropFilesToTarget(files, target);
+      }
+    }
+  };
 
   const collapsed = mobileOpen ? false : sidebarState.collapsed;
   const width = sidebarState.width;
@@ -386,13 +461,18 @@ export const Sidebar = memo(function Sidebar({
           <button
               type="button"
               onClick={() => onNavigate({ view: 'library', sourceFilter: 'liked' })}
+              onDragOver={(e) => handleTargetDragOver(e, 'liked')}
+              onDragLeave={(e) => handleTargetDragLeave(e, 'liked')}
+              onDrop={(e) => void handleTargetDrop(e, { kind: 'liked' })}
               aria-current={isFavoritesActive ? 'page' : undefined}
               title={`Liked Songs · ${likedCount} ${likedCount === 1 ? 'song' : 'songs'}`}
               aria-label={`Liked Songs ${likedCount}`}
-              className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
+              className={`group/pl relative flex items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] ${
                 collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
               } ${
-                isFavoritesActive
+                dropTargetKey === 'liked'
+                  ? 'bg-[#D01840]/20 text-[#FCFCFC] ring-2 ring-[#F06078]/85'
+                  : isFavoritesActive
                   ? 'bg-white/[0.08] text-[#FCFCFC]'
                   : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
               }`}
@@ -427,13 +507,18 @@ export const Sidebar = memo(function Sidebar({
           <button
               type="button"
               onClick={() => onNavigate({ view: 'library', sourceFilter: 'offline' })}
+              onDragOver={(e) => handleTargetDragOver(e, 'offline')}
+              onDragLeave={(e) => handleTargetDragLeave(e, 'offline')}
+              onDrop={(e) => void handleTargetDrop(e, { kind: 'offline' })}
               aria-current={isOfflineActive ? 'page' : undefined}
               title={`Offline · ${offlineCount} ${offlineCount === 1 ? 'song' : 'songs'}`}
               aria-label={`Offline ${offlineCount}`}
-              className={`group/pl relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
+              className={`group/pl relative flex items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] ${
                 collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
               } ${
-                isOfflineActive
+                dropTargetKey === 'offline'
+                  ? 'bg-[#2dd4bf]/18 text-[#FCFCFC] ring-2 ring-[#5eead4]/85'
+                  : isOfflineActive
                   ? 'bg-white/[0.08] text-[#FCFCFC]'
                   : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
               }`}
@@ -496,6 +581,9 @@ export const Sidebar = memo(function Sidebar({
                     <button
                       type="button"
                       onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
+                      onDragOver={(e) => handleTargetDragOver(e, `pl:${pl.id}`)}
+                      onDragLeave={(e) => handleTargetDragLeave(e, `pl:${pl.id}`)}
+                      onDrop={(e) => void handleTargetDrop(e, { kind: 'playlist', playlistId: pl.id })}
                       aria-current={active ? 'page' : undefined}
                       title={`${pl.name} · ${pl.trackIds.length} tracks${
                         offlineSummary.status === 'full'
@@ -505,7 +593,7 @@ export const Sidebar = memo(function Sidebar({
                           : ''
                       }`}
                       aria-label={pl.name}
-                      className={`relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-offset-[-2px] ${
+                      className={`relative flex items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] ${
                         collapsed
                           ? 'justify-center p-1'
                           : `w-full gap-3 py-1.5 pl-2 text-left ${
@@ -514,7 +602,9 @@ export const Sidebar = memo(function Sidebar({
                                 : 'pr-2'
                             }`
                       } ${
-                        active
+                        dropTargetKey === `pl:${pl.id}`
+                          ? 'bg-[#D01840]/20 text-[#FCFCFC] ring-2 ring-[#F06078]/85'
+                          : active
                           ? 'bg-white/[0.08] text-[#FCFCFC]'
                           : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
                       }`}

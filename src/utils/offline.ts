@@ -1,5 +1,5 @@
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
-import { resolveApiUrl } from './apiBase';
+import { resolveApiUrl, shouldPreferDirectKeylessApi } from './apiBase';
 import { matchesArtistName, splitArtistCredits } from './artistMatch';
 import { normalizeText } from './formatters';
 
@@ -126,7 +126,13 @@ export function inferAudioExtension(mimeOrUrl?: string): string {
   if (val.includes('flac') || /\.flac(\?|$)/.test(val)) return 'flac';
   if (val.includes('wav') || /\.wav(\?|$)/.test(val)) return 'wav';
   if (val.includes('ogg') || val.includes('opus') || /\.(ogg|opus)(\?|$)/.test(val)) return 'ogg';
-  if (val.includes('mp4') || val.includes('m4a') || val.includes('aac') || /\.(m4a|aac)(\?|$)/.test(val)) {
+  if (
+    val.includes('mp4') ||
+    val.includes('m4a') ||
+    val.includes('m4p') ||
+    val.includes('aac') ||
+    /\.(m4a|m4p|aac)(\?|$)/.test(val)
+  ) {
     return 'm4a';
   }
   return 'mp3';
@@ -194,15 +200,22 @@ export function isDirectDownloadableTrack(
   if (track.blobUrl || track.offlineCached) return true;
   if (!track.playable || !track.streamUrl) return false;
   if (track.source === 'jamendo') return false;
+  if (track.source === 'local') {
+    return /^https:\/\//i.test(track.streamUrl.trim());
+  }
+  const sourceKey = String(track.source);
   return (
-    track.source === 'audius' ||
-    track.source === 'hearthis' ||
-    track.source === 'archive' ||
-    track.source === 'fma' ||
-    track.source === 'openverse' ||
-    track.source === 'ccmixter' ||
-    track.source === 'deezer' ||
-    track.source === 'preview'
+    sourceKey === 'audius' ||
+    sourceKey === 'hearthis' ||
+    sourceKey === 'archive' ||
+    sourceKey === 'fma' ||
+    sourceKey === 'openverse' ||
+    sourceKey === 'ccmixter' ||
+    sourceKey === 'wikimedia' ||
+    sourceKey === 'phishin' ||
+    sourceKey === 'itunes' ||
+    sourceKey === 'deezer' ||
+    sourceKey === 'preview'
   );
 }
 
@@ -215,6 +228,39 @@ export function buildProxyDownloadUrl(streamUrl: string, filename: string): stri
     filename,
   });
   return resolveApiUrl(`/api/audio/download?${params.toString()}`);
+}
+
+/**
+ * Returns ordered audio download URLs for a track stream.
+ * - In Tauri desktop (or any static SPA host with no live `/api/*` backend), returns the
+ *   direct HTTPS stream URL so downloads never hit a static `200 text/html` fallback page.
+ * - When a live JSON backend is active, tries the server proxy first (handling CORS-restricted
+ *   CDNs) and falls back to the direct HTTPS URL if the proxy fails transiently.
+ */
+export function buildAudioDownloadAttemptUrls(
+  streamUrl: string,
+  filename: string,
+  options?: { preferDirect?: boolean }
+): string[] {
+  const clean = String(streamUrl || '').trim();
+  if (!clean) return [];
+  const preferDirect =
+    options?.preferDirect !== undefined ? options.preferDirect : shouldPreferDirectKeylessApi();
+
+  if (clean.startsWith('blob:') || clean.startsWith('data:')) {
+    return [clean];
+  }
+  if (clean.startsWith('/api/')) {
+    return preferDirect ? [] : [resolveApiUrl(clean)];
+  }
+  if (!/^https:\/\//i.test(clean)) {
+    return [];
+  }
+  if (preferDirect) {
+    return [clean];
+  }
+  const proxyUrl = buildProxyDownloadUrl(clean, filename);
+  return proxyUrl !== clean ? [proxyUrl, clean] : [clean];
 }
 
 /**

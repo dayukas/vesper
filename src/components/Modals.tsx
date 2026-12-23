@@ -7,7 +7,9 @@ import {
   Copy,
   ExternalLink,
   FileUp,
+  FolderOpen,
   FolderPlus,
+  Globe,
   HardDrive,
   Heart,
   Link2,
@@ -39,6 +41,16 @@ import {
   type SharedPlaylistPayload,
   type SharedTrackPayload,
 } from '../utils/playlistShare';
+import {
+  buildTrackFromAudioUrl,
+  classifyImportFiles,
+  readDroppedDataTransferFiles,
+  SUPPORTED_AUDIO_ACCEPT,
+  validateDirectAudioUrl,
+  type StagedLocalFile,
+} from '../utils/musicImport';
+import { hasDraggedFiles, nextDragDepth } from '../utils/dragLogic';
+import { formatBytes } from '../utils/offline';
 import { onlineStreamingService } from '../services/onlineStreamingService';
 import {
   spotifyImportService,
@@ -50,6 +62,7 @@ import { Artwork } from './Artwork';
 interface ImportCsvModalProps {
   catalog: Track[];
   initialTab?: 'link' | 'csv';
+  initialCsvFile?: File | null;
   currentTrackId?: string | null;
   isPlaying?: boolean;
   previewFn: (playlistName: string, csvText: string, catalog: Track[]) => {
@@ -69,6 +82,7 @@ interface ImportCsvModalProps {
 export function ImportCsvModal({
   catalog,
   initialTab = 'link',
+  initialCsvFile = null,
   currentTrackId = null,
   isPlaying = false,
   previewFn,
@@ -99,6 +113,7 @@ export function ImportCsvModal({
   const [linkPreview, setLinkPreview] = useState<ImportPreview | null>(null);
   const [linkNewTracks, setLinkNewTracks] = useState<Track[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const loadedInitialCsvRef = useRef<File | null>(null);
 
   useEffect(() => {
     return () => {
@@ -264,6 +279,14 @@ export function ImportCsvModal({
     };
     reader.readAsText(file);
   };
+
+  useEffect(() => {
+    if (!initialCsvFile || loadedInitialCsvRef.current === initialCsvFile) return;
+    loadedInitialCsvRef.current = initialCsvFile;
+    setActiveTab('csv');
+    handleFileUpload(initialCsvFile);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCsvFile]);
 
   const runSpotifyFetch = async (rawInput: string) => {
     const cleaned = rawInput.trim();
@@ -1037,117 +1060,468 @@ export function CreatePlaylistModal({ onCreate, onClose }: CreatePlaylistModalPr
 }
 
 interface AddLocalFilesModalProps {
-  onAddTracks: (tracks: Track[]) => void;
+  existingTracks?: Track[];
+  playlists?: Playlist[];
+  initialMode?: 'files' | 'folder';
+  onImportFiles: (
+    files: Array<File & { relativeFolder?: string }>,
+    options?: { targetPlaylistId?: string }
+  ) => Promise<void> | void;
+  onAddTracks?: (tracks: Track[]) => void;
   onClose: () => void;
 }
 
-export function AddLocalFilesModal({ onAddTracks, onClose }: AddLocalFilesModalProps) {
-  const [selectedNames, setSelectedNames] = useState<string[]>([]);
+export function AddLocalFilesModal({
+  existingTracks = [],
+  playlists = [],
+  initialMode = 'files',
+  onImportFiles,
+  onClose,
+}: AddLocalFilesModalProps) {
+  const [staged, setStaged] = useState<StagedLocalFile[]>([]);
+  const [skippedUnsupported, setSkippedUnsupported] = useState(0);
+  const [skippedOversized, setSkippedOversized] = useState(0);
+  const [targetPlaylistId, setTargetPlaylistId] = useState<string>('');
+  const [dragActive, setDragActive] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const dragDepthRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFiles = (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    const now = new Date().toISOString().slice(0, 10);
-    const created: Track[] = [];
-    const names: string[] = [];
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !importing) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [importing, onClose]);
 
-    Array.from(fileList).forEach((file, idx) => {
-      const cleanName = file.name.replace(/\.[^.]+$/, '');
-      const ext = file.name.split('.').pop()?.toUpperCase() || 'AUDIO';
-      const [maybeArtist, maybeTitle] = cleanName.includes(' - ')
-        ? cleanName.split(' - ')
-        : ['Local Artist', cleanName];
+  const ingestFiles = (incoming: Array<File & { relativeFolder?: string }>) => {
+    if (incoming.length === 0) return;
+    const alreadyStagedTracks = staged.map((s) => ({
+      title: s.meta.title,
+      artist: s.meta.artist,
+      filePath: s.file.name,
+      offlineSizeBytes: s.file.size,
+    }));
+    const batch = classifyImportFiles(incoming, [...existingTracks, ...alreadyStagedTracks]);
+    if (batch.accepted.length > 0) {
+      setStaged((prev) => [...prev, ...batch.accepted]);
+    }
+    if (batch.unsupportedCount > 0) setSkippedUnsupported((n) => n + batch.unsupportedCount);
+    if (batch.oversizedCount > 0) setSkippedOversized((n) => n + batch.oversizedCount);
+  };
 
-      names.push(file.name);
-      created.push({
-        id: `usr-loc-${Date.now().toString(36)}-${idx}`,
-        title: maybeTitle.trim() || cleanName,
-        artist: maybeArtist.trim() || 'Local Artist',
-        album: 'Local Import',
-        durationSec: 210,
-        source: 'local',
-        playable: true,
-        blobUrl: URL.createObjectURL(file),
-        filePath: file.name,
-        formatLabel: `Local · ${ext}`,
-        genre: 'Local',
-        energy: 0.55,
-        plays: 0,
-        addedAt: now,
-        synthRootHz: 138.59,
-        artwork: {
-          palette: ['#150b0e', '#351722', '#f06078'],
-          motif: 'waves',
-          monogram: (maybeTitle || cleanName).slice(0, 2).toUpperCase(),
-        },
-      });
+  const handleDropZoneDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    const files = await readDroppedDataTransferFiles(e.dataTransfer);
+    ingestFiles(files);
+  };
+
+  const readyToImport = useMemo(() => staged.filter((s) => !s.isDuplicate), [staged]);
+  const duplicateCount = staged.length - readyToImport.length;
+
+  const handleConfirmImport = async () => {
+    if (readyToImport.length === 0 || importing) return;
+    setImporting(true);
+    try {
+      await onImportFiles(
+        readyToImport.map((s) => s.file as File & { relativeFolder?: string }),
+        { targetPlaylistId: targetPlaylistId || undefined }
+      );
+      onClose();
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-4 backdrop-blur-sm sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="add-local-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !importing) onClose();
+      }}
+    >
+      <div className="flex max-h-[88vh] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#101016] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-6 py-4">
+          <div>
+            <h2 id="add-local-title" className="font-display text-[17px] font-bold text-[#FCFCFC]">
+              {initialMode === 'folder' ? 'Add Music Folder' : 'Add Local Music'}
+            </h2>
+            <p className="mt-0.5 text-[12px] text-[#848494]">
+              Saved offline automatically so files stay playable after refresh
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={importing}
+            onClick={onClose}
+            aria-label="Close add files dialog"
+            className="rounded-full p-1.5 text-[#7c7c8c] hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:opacity-40"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+          {/* Interactive Drop Zone */}
+          <div
+            onDragEnter={(e) => {
+              if (!hasDraggedFiles(e.dataTransfer)) return;
+              e.preventDefault();
+              dragDepthRef.current = nextDragDepth(dragDepthRef.current, 1);
+              setDragActive(true);
+            }}
+            onDragOver={(e) => {
+              if (!hasDraggedFiles(e.dataTransfer)) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+            }}
+            onDragLeave={(e) => {
+              if (!hasDraggedFiles(e.dataTransfer)) return;
+              e.preventDefault();
+              dragDepthRef.current = nextDragDepth(dragDepthRef.current, -1);
+              if (dragDepthRef.current === 0) setDragActive(false);
+            }}
+            onDrop={(e) => void handleDropZoneDrop(e)}
+            className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-7 text-center transition-colors ${
+              dragActive
+                ? 'border-[#F06078] bg-[#D01840]/12'
+                : 'border-white/[0.14] bg-[#15151c] hover:border-white/[0.24]'
+            }`}
+          >
+            <span
+              className={`flex h-11 w-11 items-center justify-center rounded-xl ${
+                dragActive ? 'bg-[#D01840]/25 text-[#F06078]' : 'bg-white/[0.07] text-[#F06078]'
+              }`}
+              aria-hidden="true"
+            >
+              {initialMode === 'folder' ? (
+                <FolderOpen className="h-5 w-5" />
+              ) : (
+                <FolderPlus className="h-5 w-5" />
+              )}
+            </span>
+            <p className="mt-3 text-[13.5px] font-semibold text-[#FCFCFC]">
+              {dragActive ? 'Release to queue files' : 'Drag & drop audio files or folders here'}
+            </p>
+            <p className="mt-1 text-[11.5px] text-[#808090]">
+              MP3, FLAC, WAV, M4A, AAC, OGG, Opus · Named &ldquo;Artist - Title&rdquo; auto-tags cleanly
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.1] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.18]"
+              >
+                <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Choose Files</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => folderInputRef.current?.click()}
+                className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12px] font-medium text-[#D0D0DC] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC]"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-[#5eead4]" aria-hidden="true" />
+                <span>Choose Folder</span>
+              </button>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={SUPPORTED_AUDIO_ACCEPT}
+              multiple
+              className="sr-only"
+              onChange={(e) => {
+                ingestFiles(Array.from(e.target.files || []));
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              accept={SUPPORTED_AUDIO_ACCEPT}
+              multiple
+              {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+              className="sr-only"
+              onChange={(e) => {
+                ingestFiles(Array.from(e.target.files || []));
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          {playlists.length > 0 && (
+            <div className="flex items-center justify-between gap-3">
+              <label htmlFor="local-target-playlist" className="text-[12px] font-medium text-[#9898a6]">
+                Also add to playlist
+              </label>
+              <select
+                id="local-target-playlist"
+                value={targetPlaylistId}
+                onChange={(e) => setTargetPlaylistId(e.target.value)}
+                className="h-8.5 max-w-[230px] rounded-lg border border-white/[0.1] bg-[#16161e] px-2.5 text-[12.5px] text-[#FCFCFC] focus:border-[#F06078]/60 focus:outline-none"
+              >
+                <option value="">None (Offline only)</option>
+                {playlists.map((pl) => (
+                  <option key={pl.id} value={pl.id}>
+                    {pl.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {(skippedUnsupported > 0 || skippedOversized > 0 || duplicateCount > 0) && (
+            <p className="text-[11.5px] text-[#9a9aa8]">
+              {[
+                duplicateCount > 0 ? `${duplicateCount} duplicate skipped` : '',
+                skippedUnsupported > 0 ? `${skippedUnsupported} non-audio ignored` : '',
+                skippedOversized > 0 ? `${skippedOversized} over 200 MB skipped` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
+
+          {staged.length > 0 && (
+            <div className="max-h-52 space-y-1 overflow-y-auto rounded-xl border border-white/[0.07] bg-[#0c0c11] p-1.5">
+              {staged.map((item) => (
+                <div
+                  key={item.key}
+                  className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 ${
+                    item.isDuplicate ? 'opacity-50' : 'hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <Music2
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      item.isDuplicate ? 'text-[#707080]' : 'text-[#5eead4]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12.5px] font-medium text-[#FCFCFC]">
+                      {item.meta.title}
+                    </p>
+                    <p className="truncate text-[11px] text-[#808090]">
+                      {item.meta.artist} · {item.meta.formatExt} · {formatBytes(item.file.size)}
+                      {item.isDuplicate ? ' · Already added' : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => setStaged((prev) => prev.filter((s) => s.key !== item.key))}
+                    aria-label={`Remove ${item.meta.title}`}
+                    className="rounded-full p-1 text-[#787886] hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-white/[0.07] px-6 py-4">
+          <button
+            type="button"
+            disabled={importing}
+            onClick={onClose}
+            className="rounded-full px-4 py-2 text-[13px] font-medium text-[#B8B8C0] hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:opacity-40"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={readyToImport.length === 0 || importing}
+            onClick={() => void handleConfirmImport()}
+            className="inline-flex h-9 items-center gap-2 rounded-full bg-[#D01840] px-5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40"
+          >
+            {importing ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <span>Saving offline…</span>
+              </>
+            ) : (
+              <span>
+                Import {readyToImport.length} {readyToImport.length === 1 ? 'track' : 'tracks'}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface AddAudioUrlModalProps {
+  playlists?: Playlist[];
+  onAddTrack: (track: Track, targetPlaylistId?: string) => void;
+  onClose: () => void;
+}
+
+export function AddAudioUrlModal({ playlists = [], onAddTrack, onClose }: AddAudioUrlModalProps) {
+  const [url, setUrl] = useState('');
+  const [title, setTitle] = useState('');
+  const [artist, setArtist] = useState('');
+  const [targetPlaylistId, setTargetPlaylistId] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = validateDirectAudioUrl(url, title, artist);
+    if (!res.valid || !res.url || !res.title || !res.artist || !res.formatLabel) {
+      setError(res.error || 'Enter a valid public HTTPS audio link.');
+      return;
+    }
+    const track = buildTrackFromAudioUrl({
+      url: res.url,
+      title: res.title,
+      artist: res.artist,
+      formatLabel: res.formatLabel,
     });
-
-    setSelectedNames(names);
-    onAddTracks(created);
+    onAddTrack(track, targetPlaylistId || undefined);
     onClose();
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-4 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="add-local-title"
+      aria-labelledby="add-url-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="w-full max-w-[460px] rounded-2xl border border-[#28282C] bg-[#0e0e13] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#202024] px-6 py-4">
-          <h2 id="add-local-title" className="font-display text-[17px] font-bold text-[#FCFCFC]">
-            Add Local Audio Files
-          </h2>
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-[460px] rounded-2xl border border-white/[0.1] bg-[#101016] shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <Globe className="h-4.5 w-4.5 text-[#F06078]" aria-hidden="true" />
+            <h2 id="add-url-title" className="font-display text-[17px] font-bold text-[#FCFCFC]">
+              Add Audio URL
+            </h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close add files dialog"
-            className="rounded-full p-1.5 text-[#707070] hover:bg-[#242428] hover:text-[#FCFCFC]"
+            aria-label="Close add audio URL dialog"
+            className="rounded-full p-1.5 text-[#7c7c8c] hover:bg-white/[0.08] hover:text-[#FCFCFC]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         <div className="space-y-4 px-6 py-5">
-          <p className="text-[13px] leading-relaxed text-[#B8B8C0]">
-            Select FLAC, WAV, MP3, or M4A files from your computer to play immediately in Vesper. In the desktop build, this maps directly to your native folder watcher.
-          </p>
-
-          <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-[#34343c] bg-[#141418] px-6 py-8 text-center transition-colors hover:border-[#F06078]/60 hover:bg-[#1a1a20]">
-            <FolderPlus className="h-7 w-7 text-[#F06078]" aria-hidden="true" />
-            <span className="mt-2.5 text-[13.5px] font-semibold text-[#FCFCFC]">
-              Choose audio files
-            </span>
-            <span className="mt-1 text-[12px] text-[#707070]">
-              Tip: Name files &ldquo;Artist - Title.flac&rdquo; for automatic tagging
-            </span>
+          <div>
+            <label htmlFor="direct-audio-url" className="mb-1.5 block text-[12px] font-medium text-[#C8C8D4]">
+              Direct HTTPS audio link
+            </label>
             <input
-              type="file"
-              accept="audio/*"
-              multiple
-              className="sr-only"
-              onChange={(e) => handleFiles(e.target.files)}
+              id="direct-audio-url"
+              type="url"
+              value={url}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="https://example.com/song.mp3"
+              autoFocus
+              className="h-10 w-full rounded-xl border border-white/[0.12] bg-[#16161e] px-3.5 text-[13px] text-[#FCFCFC] placeholder-[#686878] focus:border-[#F06078]/60 focus:outline-none"
             />
-          </label>
+            {error && (
+              <p className="mt-1.5 text-[12px] text-[#F85038]" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
 
-          {selectedNames.length > 0 && (
-            <p className="text-[12px] text-[#B8B8C0]">
-              Selected {selectedNames.length} file(s).
-            </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="direct-audio-title" className="mb-1.5 block text-[12px] font-medium text-[#9898a6]">
+                Title (optional)
+              </label>
+              <input
+                id="direct-audio-title"
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Auto-detected"
+                className="h-9.5 w-full rounded-xl border border-white/[0.1] bg-[#16161e] px-3 text-[13px] text-[#FCFCFC] placeholder-[#686878] focus:border-white/[0.24] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="direct-audio-artist" className="mb-1.5 block text-[12px] font-medium text-[#9898a6]">
+                Artist (optional)
+              </label>
+              <input
+                id="direct-audio-artist"
+                type="text"
+                value={artist}
+                onChange={(e) => setArtist(e.target.value)}
+                placeholder="Auto-detected"
+                className="h-9.5 w-full rounded-xl border border-white/[0.1] bg-[#16161e] px-3 text-[13px] text-[#FCFCFC] placeholder-[#686878] focus:border-white/[0.24] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {playlists.length > 0 && (
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <label htmlFor="url-target-playlist" className="text-[12px] font-medium text-[#9898a6]">
+                Add to playlist
+              </label>
+              <select
+                id="url-target-playlist"
+                value={targetPlaylistId}
+                onChange={(e) => setTargetPlaylistId(e.target.value)}
+                className="h-8.5 max-w-[230px] rounded-lg border border-white/[0.1] bg-[#16161e] px-2.5 text-[12.5px] text-[#FCFCFC] focus:border-[#F06078]/60 focus:outline-none"
+              >
+                <option value="">None (Library only)</option>
+                {playlists.map((pl) => (
+                  <option key={pl.id} value={pl.id}>
+                    {pl.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end border-t border-[#202024] px-6 py-4">
+        <div className="flex items-center justify-between border-t border-white/[0.07] px-6 py-4">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full px-4 py-2 text-[13px] font-medium text-[#B8B8C0] hover:bg-[#242428] hover:text-[#FCFCFC]"
+            className="rounded-full px-4 py-2 text-[13px] font-medium text-[#B8B8C0] hover:bg-white/[0.08] hover:text-[#FCFCFC]"
           >
-            Close
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={!url.trim()}
+            className="h-9 rounded-full bg-[#D01840] px-5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40"
+          >
+            Add Stream
           </button>
         </div>
-      </div>
+      </form>
     </div>
   );
 }
