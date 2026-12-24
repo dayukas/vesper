@@ -2311,32 +2311,39 @@ export function SharePlaylistModal({
                 <span>Creating share link…</span>
               </div>
             ) : shareUrl ? (
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  id="share-playlist-url"
-                  type="text"
-                  readOnly
-                  value={shareUrl}
-                  onFocus={(e) => e.target.select()}
-                  className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[16px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none sm:text-[12px]"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleCopy()}
-                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Copy Link</span>
-                    </>
-                  )}
-                </button>
+              <div className="space-y-2">
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="share-playlist-url"
+                    type="text"
+                    readOnly
+                    value={shareUrl}
+                    onFocus={(e) => e.target.select()}
+                    className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[16px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none sm:text-[12px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Copy Link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                {shareUrl.includes('#sp=') && (
+                  <p className="text-[11.5px] text-[#8e8e98]">
+                    Direct link — works across web and desktop without a server.
+                  </p>
+                )}
               </div>
             ) : (
               <p className="text-[12px] text-[#7a7a86]">
@@ -2690,32 +2697,39 @@ export function ShareTrackModal({
                 <span>Creating share link…</span>
               </div>
             ) : shareUrl ? (
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  id="share-track-url"
-                  type="text"
-                  readOnly
-                  value={shareUrl}
-                  onFocus={(e) => e.target.select()}
-                  className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[16px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none sm:text-[12px]"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleCopy()}
-                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Copy Link</span>
-                    </>
-                  )}
-                </button>
+              <div className="space-y-2">
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="share-track-url"
+                    type="text"
+                    readOnly
+                    value={shareUrl}
+                    onFocus={(e) => e.target.select()}
+                    className="h-10 min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#14141b] px-3 font-mono text-[16px] text-[#FCFCFC] focus:border-[#F06078] focus:outline-none sm:text-[12px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Copy Link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                {shareUrl.includes('#st=') && (
+                  <p className="text-[11.5px] text-[#8e8e98]">
+                    Direct link — works across web and desktop without a server.
+                  </p>
+                )}
               </div>
             ) : (
               <p className="text-[12px] text-[#7a7a86]">

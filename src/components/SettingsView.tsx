@@ -133,6 +133,16 @@ interface SettingsViewProps {
   onChangeDiscordDisplayMode?: (mode: DiscordDisplayMode) => void;
   discordPauseBehavior?: DiscordPauseBehavior;
   onChangeDiscordPauseBehavior?: (behavior: DiscordPauseBehavior) => void;
+  listenAlongHosting?: {
+    sessionId: string;
+    listenerCount: number;
+    inviteUrl: string;
+  } | null;
+  listenAlongStatusMessage?: string | null;
+  listenAlongBusy?: boolean;
+  onStartListenAlongHost?: () => void;
+  onStopListenAlongHost?: () => void;
+  onCopyListenAlongLink?: () => void;
   onEditProfile?: () => void;
   desktopUpdateState?: DesktopUpdateState;
   onCheckForDesktopUpdates?: () => void;
@@ -419,6 +429,12 @@ export function SettingsView({
   onChangeDiscordDisplayMode,
   discordPauseBehavior = 'clear',
   onChangeDiscordPauseBehavior,
+  listenAlongHosting = null,
+  listenAlongStatusMessage = null,
+  listenAlongBusy = false,
+  onStartListenAlongHost,
+  onStopListenAlongHost,
+  onCopyListenAlongLink,
   onEditProfile,
   desktopUpdateState,
   onCheckForDesktopUpdates,
@@ -1592,6 +1608,48 @@ export function SettingsView({
                         onChange={onChangeDiscordPauseBehavior}
                         ariaLabel="Discord pause behavior"
                       />
+                    }
+                  />
+                )}
+                {(onStartListenAlongHost || onStopListenAlongHost) && (
+                  <SettingRow
+                    title="Live Listen Along"
+                    description={
+                      listenAlongHosting
+                        ? `Live (${listenAlongHosting.sessionId}) · ${listenAlongHosting.listenerCount} listening. Discord's Listen Along button syncs friends live.`
+                        : listenAlongStatusMessage ||
+                          'Broadcast live play, pause, seek, and skips across Web, Desktop, and Discord.'
+                    }
+                    control={
+                      <div className="flex items-center gap-2">
+                        {listenAlongHosting && onCopyListenAlongLink && (
+                          <button
+                            type="button"
+                            onClick={onCopyListenAlongLink}
+                            className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-white/[0.12] bg-white/[0.06] px-2.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
+                          >
+                            Copy Link
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={listenAlongBusy}
+                          onClick={
+                            listenAlongHosting ? onStopListenAlongHost : onStartListenAlongHost
+                          }
+                          className={`inline-flex h-8 cursor-pointer items-center rounded-lg px-3 text-[12px] font-semibold transition-colors disabled:opacity-50 ${
+                            listenAlongHosting
+                              ? 'bg-white/[0.1] text-[#ff9bb0] hover:bg-[#D01840] hover:text-[#FCFCFC]'
+                              : 'bg-[#D01840] text-[#FCFCFC] hover:bg-[#e11d48]'
+                          }`}
+                        >
+                          {listenAlongBusy
+                            ? 'Starting…'
+                            : listenAlongHosting
+                            ? 'Stop Live'
+                            : 'Go Live'}
+                        </button>
+                      </div>
                     }
                   />
                 )}

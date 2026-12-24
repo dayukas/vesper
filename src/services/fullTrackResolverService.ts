@@ -180,6 +180,57 @@ function mapReasonFromSource(source: Track['source']): FullTrackMatchResult['rea
   return 'other';
 }
 
+export function needsFullTrackUpgrade(track: Partial<Track> | null | undefined): boolean {
+  if (!track || track.playable === false || track.isLive) return false;
+  if (track.isPreview || track.source === 'preview') return true;
+  if (track.source === 'deezer') {
+    return !track.durationSec || track.durationSec <= 35;
+  }
+  return false;
+}
+
+export function mergeResolvedFullTrack(previewTrack: Track, fullTrack: Track): Track {
+  const keepPreviewAlbum =
+    Boolean(previewTrack.album) &&
+    (!fullTrack.album ||
+      fullTrack.album === 'YouTube Music' ||
+      fullTrack.album === 'Single');
+  return {
+    ...fullTrack,
+    isPreview: false,
+    isrc: fullTrack.isrc || previewTrack.isrc,
+    album: keepPreviewAlbum ? previewTrack.album : fullTrack.album,
+    year: fullTrack.year ?? previewTrack.year,
+    artwork: previewTrack.artwork?.imageUrl
+      ? previewTrack.artwork
+      : fullTrack.artwork,
+  };
+}
+
+/**
+ * Filters candidates for background audio fallback (e.g. YouTube background pause),
+ * strictly forbidding 30-second previews, Deezer snippets, and <45s clips.
+ */
+export function filterFullLengthFallbackCandidates(
+  candidates: Track[],
+  excludedTrackId?: string
+): Track[] {
+  return candidates.filter(
+    (t) =>
+      Boolean(t) &&
+      t.id !== excludedTrackId &&
+      t.playable &&
+      !t.isLive &&
+      !t.isPreview &&
+      t.source !== 'preview' &&
+      t.source !== 'deezer' &&
+      t.source !== 'youtube' &&
+      t.source !== 'radio' &&
+      Boolean(t.streamUrl || t.blobUrl) &&
+      (!t.durationSec || t.durationSec >= 45)
+  );
+}
+
 /**
  * Picks the highest-confidence FULL-LENGTH playable match for a target track
  * using normalized title/artist matching, variant rejection (slowed/nightcore/
@@ -202,7 +253,7 @@ export function pickBestFullTrackMatch(
   let best: FullTrackMatchResult | null = null;
 
   for (const cand of candidates) {
-    if (!cand.playable || cand.isPreview || cand.isLive || cand.source === 'radio') continue;
+    if (!cand.playable || cand.isPreview || needsFullTrackUpgrade(cand) || cand.isLive || cand.source === 'radio') continue;
     if (cand.id && target.id && cand.id === target.id) continue;
     // Reject obvious ultra-short clips/snippets
     if (cand.durationSec > 0 && cand.durationSec < 45) continue;

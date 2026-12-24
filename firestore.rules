@@ -838,5 +838,137 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.ownerId == request.auth.uid;
       }
     }
+
+    // Live Listen Along session helpers (zero PII, link-only get access, host-only writes)
+    function isValidListenSessionTrack(track) {
+      return track is map
+        && track.keys().hasAll([
+          'id', 'title', 'artist', 'album', 'durationSec', 'source',
+          'youtubeVideoId', 'streamUrl', 'isPreview', 'artworkUrl', 'palette'
+        ])
+        && track.keys().hasOnly([
+          'id', 'title', 'artist', 'album', 'durationSec', 'source',
+          'youtubeVideoId', 'streamUrl', 'isPreview', 'artworkUrl', 'palette'
+        ])
+        && isValidId(track.id)
+        && track.title is string && track.title.size() >= 1 && track.title.size() <= 180
+        && track.artist is string && track.artist.size() >= 1 && track.artist.size() <= 180
+        && track.album is string && track.album.size() <= 180
+        && track.durationSec is number && track.durationSec >= 0 && track.durationSec <= 36000
+        && track.source is string && track.source.size() <= 24
+        && track.youtubeVideoId is string && track.youtubeVideoId.size() <= 32
+        && isSafeStreamOrEmpty(track.streamUrl, 1200)
+        && track.isPreview is bool
+        && isSafeHttpsOrEmpty(track.artworkUrl, 600)
+        && isValidPalette(track.palette);
+    }
+
+    function isValidListenSession(data, sessionId) {
+      return data.keys().hasAll([
+        'sessionId', 'hostUid', 'hostName', 'hostUsername', 'hostPhotoUrl',
+        'active', 'track', 'isPlaying', 'positionSec', 'playbackRate',
+        'anchorMs', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'sessionId', 'hostUid', 'hostName', 'hostUsername', 'hostPhotoUrl',
+          'active', 'track', 'isPlaying', 'positionSec', 'playbackRate',
+          'anchorMs', 'createdAt', 'updatedAt'
+        ])
+        && data.sessionId is string
+        && data.sessionId == sessionId
+        && data.sessionId.size() >= 6
+        && data.sessionId.size() <= 12
+        && data.sessionId.matches('^[A-Z0-9]+$')
+        && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80
+        && data.hostUsername is string
+        && (data.hostUsername == '' || (data.hostUsername.size() >= 3 && data.hostUsername.size() <= 24 && data.hostUsername.matches('^[a-z0-9_.]+$')))
+        && isSafeAvatarUrl(data.hostPhotoUrl)
+        && data.active is bool
+        && isValidListenSessionTrack(data.track)
+        && data.isPlaying is bool
+        && data.positionSec is number && data.positionSec >= 0 && data.positionSec <= 36000
+        && data.playbackRate is number && data.playbackRate >= 0.5 && data.playbackRate <= 2
+        && data.anchorMs is number && data.anchorMs > 0 && data.anchorMs <= 10000000000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidListenSessionListener(data, listenerId) {
+      return data.keys().hasAll(['uid', 'displayName', 'photoUrl', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'joinedAt'])
+        && isValidId(data.uid)
+        && data.uid == listenerId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isSafeAvatarUrl(data.photoUrl)
+        && data.joinedAt is timestamp;
+    }
+
+    // /listenSessions/{sessionId}: Live Listen Along playback sync (non-enumerable, get by code)
+    match /listenSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && sessionId.matches('^[A-Z0-9]{6,12}$');
+      allow list: if false;
+      allow create: if isEmailVerified()
+        && isValidId(sessionId)
+        && sessionId.matches('^[A-Z0-9]{6,12}$')
+        && isValidListenSession(incoming(), sessionId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().active == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmailVerified()
+        && isValidId(sessionId)
+        && isValidListenSession(incoming(), sessionId)
+        && existing().hostUid == request.auth.uid
+        && incoming().hostUid == existing().hostUid
+        && incoming().sessionId == existing().sessionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'active', 'track', 'isPlaying', 'positionSec', 'playbackRate', 'anchorMs', 'updatedAt'
+        ]);
+      allow delete: if isEmailVerified()
+        && isValidId(sessionId)
+        && existing().hostUid == request.auth.uid;
+
+      // /listenSessions/{sessionId}/listeners/{listenerId}
+      match /listeners/{listenerId} {
+        allow get: if isValidId(sessionId)
+          && isValidId(listenerId)
+          && isSignedIn()
+          && (
+            isOwner(listenerId)
+            || (
+              exists(/databases/$(database)/documents/listenSessions/$(sessionId))
+              && get(/databases/$(database)/documents/listenSessions/$(sessionId)).data.hostUid == request.auth.uid
+            )
+          );
+        allow list: if isSignedIn()
+          && exists(/databases/$(database)/documents/listenSessions/$(sessionId))
+          && get(/databases/$(database)/documents/listenSessions/$(sessionId)).data.hostUid == request.auth.uid;
+        allow create: if isVerifiedOwner(listenerId)
+          && isValidId(sessionId)
+          && isValidId(listenerId)
+          && isValidListenSessionListener(incoming(), listenerId)
+          && incoming().joinedAt == request.time
+          && exists(/databases/$(database)/documents/listenSessions/$(sessionId));
+        allow update: if isVerifiedOwner(listenerId)
+          && isValidId(sessionId)
+          && isValidId(listenerId)
+          && isValidListenSessionListener(incoming(), listenerId)
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt;
+        allow delete: if isSignedIn()
+          && isValidId(sessionId)
+          && isValidId(listenerId)
+          && (
+            isOwner(listenerId)
+            || (
+              exists(/databases/$(database)/documents/listenSessions/$(sessionId))
+              && get(/databases/$(database)/documents/listenSessions/$(sessionId)).data.hostUid == request.auth.uid
+            )
+          );
+      }
+    }
   }
 }

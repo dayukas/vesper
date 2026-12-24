@@ -702,6 +702,8 @@ export interface SpotifyPlaylistUpdateResult {
   matchedNewTracks: Track[];
   preview: ImportPreview | null;
   totalRemoteTracks: number;
+  coverUrl?: string;
+  remoteName?: string;
   error?: string;
 }
 
@@ -728,6 +730,21 @@ export async function checkSpotifyPlaylistUpdates(
     };
   }
 
+  if (metadata.partial || (metadata.tracks.length === 0 && metadata.note)) {
+    return {
+      checkedAt,
+      addedRows: [],
+      matchedNewTracks: [],
+      preview: null,
+      totalRemoteTracks: 0,
+      coverUrl: metadata.coverUrl,
+      remoteName: metadata.name,
+      error:
+        metadata.note ||
+        'Spotify only returned summary info for this playlist right now. Try again shortly.',
+    };
+  }
+
   const addedRows = diffImportedPlaylistRows(metadata.tracks, existingPlaylistTracks);
   if (addedRows.length === 0) {
     return {
@@ -736,6 +753,8 @@ export async function checkSpotifyPlaylistUpdates(
       matchedNewTracks: [],
       preview: null,
       totalRemoteTracks: metadata.totalReportedTracks || metadata.tracks.length,
+      coverUrl: metadata.coverUrl,
+      remoteName: metadata.name,
     };
   }
 
@@ -755,6 +774,8 @@ export async function checkSpotifyPlaylistUpdates(
     matchedNewTracks,
     preview,
     totalRemoteTracks: metadata.totalReportedTracks || metadata.tracks.length,
+    coverUrl: metadata.coverUrl,
+    remoteName: metadata.name,
   };
 }
 

@@ -178,12 +178,22 @@ function getPrimaryArtistKey(artist: string): string {
   return normalizeText(clean || artist);
 }
 
-function prioritizeRealPlayable(tracks: Track[]): Track[] {
-  const ytFull = tracks.filter((t) => t.source === 'youtube' && Boolean(t.youtubeVideoId) && !t.isPreview);
-  const fullOther = tracks.filter(
-    (t) => t.source !== 'youtube' && Boolean(t.streamUrl || t.blobUrl) && !t.isPreview
+function isPreviewOnlyTrack(t: Track): boolean {
+  return Boolean(
+    t.isPreview ||
+      t.source === 'preview' ||
+      (t.source === 'deezer' && (!t.durationSec || t.durationSec <= 35))
   );
-  const previews = tracks.filter((t) => Boolean(t.streamUrl) && t.isPreview);
+}
+
+function prioritizeRealPlayable(tracks: Track[]): Track[] {
+  const ytFull = tracks.filter(
+    (t) => t.source === 'youtube' && Boolean(t.youtubeVideoId) && !isPreviewOnlyTrack(t)
+  );
+  const fullOther = tracks.filter(
+    (t) => t.source !== 'youtube' && Boolean(t.streamUrl || t.blobUrl) && !isPreviewOnlyTrack(t)
+  );
+  const previews = tracks.filter((t) => Boolean(t.streamUrl) && isPreviewOnlyTrack(t));
   const fallback = tracks.filter((t) => t.source !== 'youtube' && !t.streamUrl && !t.blobUrl);
   return [...ytFull, ...fullOther, ...previews, ...fallback];
 }
@@ -221,18 +231,36 @@ export function enforceDiversityOrder(
     unique.push(t);
   }
 
-  // Light seeded tie-break shuffle only inside the same priority tier when requested (skip when preserveOrder is true, e.g. Release Radar)
-  const pool = [...unique];
+  // Partition playable full-length tracks strictly ahead of 30s previews and non-stream fallbacks,
+  // and only jitter within each priority tier so a 30s preview never jumps ahead of a full song.
+  const fullTier: Track[] = [];
+  const previewTier: Track[] = [];
+  const fallbackTier: Track[] = [];
+  for (const t of unique) {
+    if (isPreviewOnlyTrack(t)) {
+      previewTier.push(t);
+    } else if (t.source === 'youtube' ? Boolean(t.youtubeVideoId) : Boolean(t.streamUrl || t.blobUrl)) {
+      fullTier.push(t);
+    } else {
+      fallbackTier.push(t);
+    }
+  }
+
   if (options.seedKey && !options.preserveOrder) {
     const rand = createSeededRandom(options.seedKey);
-    const jittered = pool.map((t, idx) => ({ t, score: idx + (rand() - 0.5) * 3.5 }));
-    jittered.sort((a, b) => a.score - b.score);
-    pool.splice(0, pool.length, ...jittered.map((j) => j.t));
+    const jitterTier = (tier: Track[]) => {
+      const jittered = tier.map((t, idx) => ({ t, score: idx + (rand() - 0.5) * 3.5 }));
+      jittered.sort((a, b) => a.score - b.score);
+      return jittered.map((j) => j.t);
+    };
+    fullTier.splice(0, fullTier.length, ...jitterTier(fullTier));
+    previewTier.splice(0, previewTier.length, ...jitterTier(previewTier));
+    fallbackTier.splice(0, fallbackTier.length, ...jitterTier(fallbackTier));
   }
 
   const out: Track[] = [];
   const totalCounts = new Map<string, number>();
-  const remaining = [...pool];
+  const remaining = [...fullTier, ...previewTier, ...fallbackTier];
 
   while (out.length < targetCount && remaining.length > 0) {
     const recentArtists = out

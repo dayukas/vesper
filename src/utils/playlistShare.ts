@@ -536,3 +536,322 @@ export function materializeSharedTrack(
   };
 }
 
+export const SHARED_TRACK_HASH_PARAM = 'st';
+export const SHARED_PLAYLIST_HASH_PARAM = 'sp';
+export const MAX_INLINE_SHARE_ENCODED_LEN = 24_000;
+
+function encodeUtf8ToBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function decodeBase64UrlToUtf8(encoded: string): string | null {
+  try {
+    if (!encoded || encoded.length > MAX_INLINE_SHARE_ENCODED_LEN + 256) return null;
+    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+    const padded = encoded.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((encoded.length + 3) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+interface CompactSharedTrack {
+  i: string;
+  t: string;
+  a: string;
+  al?: string;
+  d?: number;
+  s: Track['source'];
+  p?: 1;
+  y?: string;
+  su?: string;
+  is?: string;
+  u?: string;
+  pv?: 1;
+  fd?: number;
+  f?: string;
+  g?: string;
+  yr?: number;
+  art?: string;
+  pal?: [string, string, string];
+  m?: Track['artwork']['motif'];
+}
+
+function compactTrack(st: SharedPlaylistTrack): CompactSharedTrack {
+  const out: CompactSharedTrack = {
+    i: st.id,
+    t: st.title,
+    a: st.artist,
+    s: st.source,
+  };
+  if (st.album && st.album !== 'Shared Playlist') out.al = st.album;
+  if (st.durationSec && st.durationSec !== 180) out.d = st.durationSec;
+  if (st.playable) out.p = 1;
+  if (st.youtubeVideoId) out.y = st.youtubeVideoId;
+  if (st.spotifyUri) out.su = st.spotifyUri;
+  if (st.isrc) out.is = st.isrc;
+  if (st.playable && st.streamUrl) out.u = st.streamUrl;
+  if (st.isPreview) out.pv = 1;
+  if (st.fullDurationSec) out.fd = st.fullDurationSec;
+  if (st.formatLabel && st.formatLabel !== 'Stream' && st.formatLabel !== 'Shared Metadata') {
+    out.f = st.formatLabel;
+  }
+  if (st.genre && st.genre !== 'Music') out.g = st.genre;
+  if (st.year) out.yr = st.year;
+  if (st.artworkUrl) out.art = st.artworkUrl;
+  if (
+    st.palette &&
+    (st.palette[0] !== '#18080e' || st.palette[1] !== '#3c1423' || st.palette[2] !== '#D01840')
+  ) {
+    out.pal = st.palette;
+  }
+  if (st.motif && st.motif !== 'rings') out.m = st.motif;
+  return out;
+}
+
+function expandTrack(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Partial<CompactSharedTrack>;
+  if (typeof c.t !== 'string') return null;
+  return {
+    id: c.i,
+    title: c.t,
+    artist: c.a,
+    album: c.al,
+    durationSec: c.d ?? 180,
+    source: c.s,
+    playable: c.p === 1,
+    youtubeVideoId: c.y,
+    spotifyUri: c.su,
+    isrc: c.is,
+    streamUrl: c.u,
+    isPreview: c.pv === 1,
+    fullDurationSec: c.fd,
+    formatLabel: c.f,
+    genre: c.g,
+    year: c.yr,
+    artworkUrl: c.art,
+    palette: c.pal,
+    motif: c.m,
+  };
+}
+
+function buildHashShareUrl(baseUrl: string, param: string, encoded: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    parsed.searchParams.delete('party');
+    parsed.searchParams.delete(SHARED_PLAYLIST_QUERY_PARAM);
+    parsed.searchParams.delete(SHARED_TRACK_QUERY_PARAM);
+    const hashParams = new URLSearchParams();
+    hashParams.set(param, encoded);
+    parsed.hash = hashParams.toString();
+    return parsed.toString();
+  } catch {
+    const cleanBase = String(baseUrl || '').split('#')[0];
+    return `${cleanBase}#${param}=${encodeURIComponent(encoded)}`;
+  }
+}
+
+export function buildInlineSharedTrackUrl(
+  baseUrl: string,
+  input: Omit<SharedTrackPayload, 'id' | 'createdAt'>
+): string | null {
+  const clean = sanitizeSharedTrackInput(input);
+  if (!clean) return null;
+  const compact: { v: 1; sb?: string; tr: CompactSharedTrack } = {
+    v: 1,
+    tr: compactTrack(clean.track),
+  };
+  if (clean.sharedBy) compact.sb = clean.sharedBy;
+  const encoded = encodeUtf8ToBase64Url(JSON.stringify(compact));
+  if (encoded.length > MAX_INLINE_SHARE_ENCODED_LEN) return null;
+  return buildHashShareUrl(baseUrl, SHARED_TRACK_HASH_PARAM, encoded);
+}
+
+export function buildInlineSharedPlaylistUrl(
+  baseUrl: string,
+  input: Omit<SharedPlaylistPayload, 'id' | 'createdAt'>
+): { url: string | null; tooLarge: boolean; encodedLen: number } {
+  const clean = sanitizeSharedPlaylistInput(input);
+  if (!clean || clean.tracks.length === 0) {
+    return { url: null, tooLarge: false, encodedLen: 0 };
+  }
+  const compact: {
+    v: 1;
+    n: string;
+    d?: string;
+    sb?: string;
+    src?: string;
+    cov?: string;
+    pal?: [string, string, string];
+    m?: Playlist['artwork']['motif'];
+    trs: CompactSharedTrack[];
+  } = {
+    v: 1,
+    n: clean.name,
+    trs: clean.tracks.map(compactTrack),
+  };
+  if (clean.description) compact.d = clean.description;
+  if (clean.sharedBy) compact.sb = clean.sharedBy;
+  if (clean.sourceUrl) compact.src = clean.sourceUrl;
+  if (clean.coverUrl) compact.cov = clean.coverUrl;
+  if (
+    clean.palette &&
+    (clean.palette[0] !== '#18080e' || clean.palette[1] !== '#3c1423' || clean.palette[2] !== '#D01840')
+  ) {
+    compact.pal = clean.palette;
+  }
+  if (clean.motif && clean.motif !== 'rings') compact.m = clean.motif;
+
+  const encoded = encodeUtf8ToBase64Url(JSON.stringify(compact));
+  if (encoded.length > MAX_INLINE_SHARE_ENCODED_LEN) {
+    return { url: null, tooLarge: true, encodedLen: encoded.length };
+  }
+  return {
+    url: buildHashShareUrl(baseUrl, SHARED_PLAYLIST_HASH_PARAM, encoded),
+    tooLarge: false,
+    encodedLen: encoded.length,
+  };
+}
+
+function readHashParam(hash: string, param: string): string | null {
+  if (!hash || typeof hash !== 'string') return null;
+  const rawHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (!rawHash) return null;
+  try {
+    const params = new URLSearchParams(rawHash);
+    const val = params.get(param);
+    return val ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractSharedTrackPayloadFromHash(hash: string): SharedTrackPayload | null {
+  const encoded = readHashParam(hash, SHARED_TRACK_HASH_PARAM);
+  if (!encoded) return null;
+  const jsonStr = decodeBase64UrlToUtf8(encoded);
+  if (!jsonStr) return null;
+  try {
+    const parsed = JSON.parse(jsonStr) as { v?: number; sb?: unknown; tr?: unknown };
+    if (!parsed || typeof parsed !== 'object') return null;
+    const expanded = expandTrack(parsed.tr);
+    if (!expanded) return null;
+    return sanitizeSharedTrackPayload({
+      id: 'vt_inline',
+      createdAt: new Date().toISOString(),
+      sharedBy: parsed.sb,
+      track: expanded,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function extractSharedPlaylistPayloadFromHash(hash: string): SharedPlaylistPayload | null {
+  const encoded = readHashParam(hash, SHARED_PLAYLIST_HASH_PARAM);
+  if (!encoded) return null;
+  const jsonStr = decodeBase64UrlToUtf8(encoded);
+  if (!jsonStr) return null;
+  try {
+    const parsed = JSON.parse(jsonStr) as {
+      v?: number;
+      n?: unknown;
+      d?: unknown;
+      sb?: unknown;
+      src?: unknown;
+      cov?: unknown;
+      pal?: unknown;
+      m?: unknown;
+      trs?: unknown;
+    };
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.trs)) return null;
+    const expandedTracks = parsed.trs.map(expandTrack).filter(Boolean);
+    if (expandedTracks.length === 0) return null;
+    return sanitizeSharedPlaylistPayload({
+      id: 'vp_inline',
+      createdAt: new Date().toISOString(),
+      name: parsed.n,
+      description: parsed.d,
+      sharedBy: parsed.sb,
+      sourceUrl: parsed.src,
+      coverUrl: parsed.cov,
+      palette: parsed.pal,
+      motif: parsed.m,
+      tracks: expandedTracks,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function extractInlineSharedPlaylistFromInput(rawInput: string): SharedPlaylistPayload | null {
+  if (typeof rawInput !== 'string') return null;
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('#')) {
+    return extractSharedPlaylistPayloadFromHash(trimmed);
+  }
+  const hashIdx = trimmed.indexOf('#');
+  if (hashIdx >= 0) {
+    return extractSharedPlaylistPayloadFromHash(trimmed.slice(hashIdx));
+  }
+  return null;
+}
+
+export function extractInlineSharedTrackFromInput(rawInput: string): SharedTrackPayload | null {
+  if (typeof rawInput !== 'string') return null;
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('#')) {
+    return extractSharedTrackPayloadFromHash(trimmed);
+  }
+  const hashIdx = trimmed.indexOf('#');
+  if (hashIdx >= 0) {
+    return extractSharedTrackPayloadFromHash(trimmed.slice(hashIdx));
+  }
+  return null;
+}
+
+export function stripShareParamsFromHash(hash: string, paramsToRemove: string[]): string {
+  if (!hash || typeof hash !== 'string') return '';
+  const rawHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (!rawHash) return '';
+  try {
+    const params = new URLSearchParams(rawHash);
+    let changed = false;
+    for (const p of paramsToRemove) {
+      if (params.has(p)) {
+        params.delete(p);
+        changed = true;
+      }
+    }
+    if (!changed) return hash;
+    const next = params.toString();
+    return next ? `#${next}` : '';
+  } catch {
+    return hash;
+  }
+}
+
+export function formatShareErrorMessage(err: unknown, kind: 'track' | 'playlist'): string {
+  const msg = err instanceof Error ? err.message.trim() : '';
+  if (!msg || /failed to fetch|networkerror|load failed/i.test(msg)) {
+    return kind === 'track'
+      ? 'Share server is unreachable right now. Try again in a moment.'
+      : 'Share server is unreachable right now. Try again in a moment.';
+  }
+  return msg;
+}
+
+

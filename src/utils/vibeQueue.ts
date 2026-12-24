@@ -831,9 +831,20 @@ export function rerankWithMMRAndDiversity(
   const minOnVibeThreshold = options.strictVibe ? 1 : Math.min(maxCount, 4);
   const vibePool = onVibeOnly.length >= minOnVibeThreshold ? onVibeOnly : candidateBase;
 
-  // Prefer full-length streams over 30s previews when enough full on-vibe tracks are already available
-  const fullOnVibe = vibePool.filter((item) => !item.track.isPreview);
-  const pool = fullOnVibe.length >= Math.min(maxCount, 6) ? fullOnVibe : vibePool;
+  const isPreviewCandidate = (track: Track): boolean =>
+    Boolean(
+      track.isPreview ||
+        track.source === 'preview' ||
+        (track.source === 'deezer' && (!track.durationSec || track.durationSec <= 35))
+    );
+
+  // Always prefer full-length streams over 30s previews; previews only backfill tail slots when full picks < maxCount
+  const fullOnVibe = vibePool.filter((item) => !isPreviewCandidate(item.track));
+  const previewOnVibe =
+    fullOnVibe.length >= Math.min(maxCount, 6)
+      ? []
+      : vibePool.filter((item) => isPreviewCandidate(item.track));
+  const pool = fullOnVibe.length > 0 ? [...fullOnVibe, ...previewOnVibe] : vibePool;
 
   // Normalize base scores to 0..1 range for balanced MMR tradeoff
   let minScore = Infinity;
@@ -845,18 +856,20 @@ export function rerankWithMMRAndDiversity(
   const span = Math.max(1, maxScore - minScore);
 
   const selected: Track[] = [];
-  const remaining = [...pool];
+  const fullRemaining = fullOnVibe.length > 0 ? [...fullOnVibe] : [...pool];
+  const previewRemaining = fullOnVibe.length > 0 ? [...previewOnVibe] : [];
   const artistCounts = new Map<string, number>();
   const recentArtistHistory: string[] = options.anchorTrack
     ? [normalizeText(getPrimaryArtistName(options.anchorTrack.artist))]
     : [];
 
-  while (selected.length < maxCount && remaining.length > 0) {
+  const pickNextFromBucket = (bucket: typeof fullRemaining): boolean => {
+    if (bucket.length === 0) return false;
     let bestIdx = -1;
     let bestMmr = -Infinity;
 
-    for (let i = 0; i < remaining.length; i++) {
-      const cand = remaining[i];
+    for (let i = 0; i < bucket.length; i++) {
+      const cand = bucket[i];
       const count = cand.artistKey ? artistCounts.get(cand.artistKey) ?? 0 : 0;
       const inCooldown =
         cand.artistKey.length > 0 &&
@@ -907,12 +920,23 @@ export function rerankWithMMRAndDiversity(
       }
     }
 
-    if (bestIdx < 0) break;
-    const picked = remaining.splice(bestIdx, 1)[0];
+    if (bestIdx < 0) return false;
+    const picked = bucket.splice(bestIdx, 1)[0];
     selected.push(picked.track);
     if (picked.artistKey) {
       artistCounts.set(picked.artistKey, (artistCounts.get(picked.artistKey) ?? 0) + 1);
       recentArtistHistory.push(picked.artistKey);
+    }
+    return true;
+  };
+
+  while (selected.length < maxCount) {
+    if (fullRemaining.length > 0) {
+      if (!pickNextFromBucket(fullRemaining)) break;
+    } else if (previewRemaining.length > 0) {
+      if (!pickNextFromBucket(previewRemaining)) break;
+    } else {
+      break;
     }
   }
 

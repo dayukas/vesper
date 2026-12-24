@@ -93,6 +93,16 @@ interface PartyDrawerProps {
   onSaveQueueAsPlaylist?: () => void;
   onSendChat: (text: string) => void;
   onClearError: () => void;
+  liveListenSession?: {
+    sessionId: string;
+    listenerCount: number;
+    inviteUrl: string;
+  } | null;
+  liveListenBusy?: boolean;
+  liveListenMessage?: string | null;
+  onStartLiveListen?: () => void;
+  onStopLiveListen?: () => void;
+  onCopyLiveListenLink?: () => void;
 }
 
 export function PartyDrawer({
@@ -131,6 +141,12 @@ export function PartyDrawer({
   onSaveQueueAsPlaylist,
   onSendChat,
   onClearError,
+  liveListenSession,
+  liveListenBusy = false,
+  liveListenMessage,
+  onStartLiveListen,
+  onStopLiveListen,
+  onCopyLiveListenLink,
 }: PartyDrawerProps) {
   const [lobbyTab, setLobbyTab] = useState<'start' | 'join'>(initialJoinCode ? 'join' : 'start');
   const [joinCode, setJoinCode] = useState(initialJoinCode);
@@ -558,6 +574,59 @@ export function PartyDrawer({
             </div>
 
             <div className="flex flex-1 flex-col gap-5 px-5 py-6">
+              {(onStartLiveListen || onStopLiveListen) && (
+                <div className="rounded-xl border border-white/[0.08] bg-[#121218] p-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#FCFCFC]">
+                        <span
+                          className={`inline-block h-2 w-2 rounded-full ${
+                            liveListenSession ? 'bg-[#D01840]' : 'bg-white/25'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {liveListenSession ? 'Live Listen Along' : 'Discord Live Listen Along'}
+                        </span>
+                      </p>
+                      <p className="mt-0.5 text-[11.5px] leading-relaxed text-[#8e8e98]">
+                        {liveListenSession
+                          ? `${liveListenSession.sessionId} · ${liveListenSession.listenerCount} listening. Friends clicking Discord sync live.`
+                          : liveListenMessage ||
+                            'Syncs play, pause, seek, and skips across Web, Desktop & Discord.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={liveListenBusy}
+                      onClick={liveListenSession ? onStopLiveListen : onStartLiveListen}
+                      className={`inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-lg px-3 text-[12px] font-semibold transition-colors disabled:opacity-50 ${
+                        liveListenSession
+                          ? 'bg-white/[0.08] text-[#ff9bb0] hover:bg-[#D01840] hover:text-[#FCFCFC]'
+                          : 'bg-[#D01840] text-[#FCFCFC] hover:bg-[#e11d48]'
+                      }`}
+                    >
+                      {liveListenBusy
+                        ? 'Starting…'
+                        : liveListenSession
+                        ? 'Stop Broadcasting'
+                        : 'Go Live'}
+                    </button>
+                    {liveListenSession && onCopyLiveListenLink && (
+                      <button
+                        type="button"
+                        onClick={onCopyLiveListenLink}
+                        className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.1]"
+                      >
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Copy</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               <div>
                 <label
                   htmlFor="party-display-name"

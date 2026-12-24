@@ -34,6 +34,7 @@ import {
   buildUserPublicProfilePayload,
   cloudPlaylistToPlaylist,
   cloudTrackToTrack,
+  isTimestampLike,
   toSafeFirestoreId,
   type CloudUserInfo,
   type SerializedCloudLibraryState,
@@ -492,11 +493,14 @@ export async function saveCloudLibraryState(
   const path = `users/${uid}/library/state`;
   const ref = doc(db, 'users', uid, 'library', 'state');
   try {
-    let existingCreated = createdAtCache;
+    let existingCreated: unknown = isTimestampLike(createdAtCache) ? createdAtCache : undefined;
     if (!existingCreated) {
       const snap = await getDoc(ref);
       if (snap.exists()) {
-        existingCreated = snap.data().createdAt;
+        const rawCreated = snap.data().createdAt;
+        if (isTimestampLike(rawCreated)) {
+          existingCreated = rawCreated;
+        }
       }
     }
     await setDoc(ref, {
@@ -504,7 +508,9 @@ export async function saveCloudLibraryState(
       createdAt: existingCreated ?? serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    return existingCreated ?? true;
+    // Return only a real Timestamp-like value; never return boolean `true`
+    // because Firestore rules require `createdAt is timestamp` on every update.
+    return existingCreated ?? null;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

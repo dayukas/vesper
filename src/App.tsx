@@ -32,6 +32,9 @@ import { youtubePlayerController } from './services/youtubePlayerService';
 import { autoMatchUnmatchedTracks } from './services/autoMatchService';
 import {
   buildCleanResolverQuery,
+  filterFullLengthFallbackCandidates,
+  mergeResolvedFullTrack,
+  needsFullTrackUpgrade,
   pickBestFullTrackMatch,
   resolveFullTrack,
 } from './services/fullTrackResolverService';
@@ -229,6 +232,7 @@ import {
 } from './utils/mobileBack';
 import {
   buildDiscordArtistUrl,
+  buildDiscordListenAlongUrl,
   buildDiscordPartyUrl,
   buildDiscordPresenceKey,
   buildDiscordTrackUrl,
@@ -239,17 +243,37 @@ import {
   loadDiscordPauseBehaviorPreference,
   loadDiscordRpcPreference,
   parseDiscordDeepLink,
+  sanitizeDiscordAlbumForPresence,
   sanitizeDiscordArtworkUrl,
   saveCloseToTrayPreference,
   saveDiscordDisplayModePreference,
   saveDiscordPauseBehaviorPreference,
   saveDiscordRpcPreference,
   shouldPushDiscordPresenceUpdate,
+  VESPER_DISCORD_WEB_URL,
   type DiscordDeepLink,
   type DiscordDisplayMode,
   type DiscordPauseBehavior,
   type DiscordPresenceSnapshot,
 } from './utils/desktopShell';
+import {
+  buildListenAlongInviteUrl,
+  computeListenSessionPosition,
+  isListenSessionStale,
+  listenSessionTrackToTrack,
+  shouldSeekForListenSync,
+  type ListenSessionDoc,
+} from './utils/listenAlong';
+import {
+  endLiveListenSession,
+  joinListenerPresence,
+  leaveListenerPresence,
+  startLiveListenSession,
+  subscribeToListenSession,
+  subscribeToListenSessionListeners,
+  updateLiveListenSession,
+} from './services/listenAlongService';
+import { ListenAlongBanner, type AutoplayBlockedState } from './components/ListenAlongBanner';
 import {
   subscribeToTrayActions,
   syncCloseToTraySetting,
@@ -282,6 +306,7 @@ import { partyClient, type PartyConnectionStatus } from './services/partyClient'
 import {
   checkSpotifyPlaylistUpdates,
   importFromSpotifyUrl,
+  parseSpotifyUrl,
 } from './services/spotifyImportService';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
@@ -295,6 +320,7 @@ import {
 } from './services/offlineCacheService';
 import {
   deleteCloudPlaylist,
+  ensureUserRootDocuments,
   loadCloudSnapshot,
   loadUserProfile,
   saveCloudLibraryState,
@@ -385,30 +411,45 @@ import {
 import {
   formatGoogleSignInError,
   getApiBaseUrl,
+  isJsonApiResponse,
   resolveApiUrl,
+  shouldPreferDirectKeylessApi,
 } from './utils/apiBase';
 import {
   buildCloudLibraryStatePayload,
+  formatCloudSyncError,
   mergeCloudAndLocalIds,
   type CloudUserInfo,
 } from './utils/cloudSync';
 import {
+  isPlaylistDueForOpenRecheck,
   isPlaylistDueForSync,
+  isSpotifyPlaylistSourceUrl,
   mergeSyncedPlaylistTracks,
   normalizePlaylistSyncInterval,
+  shouldBackoffPlaylistSync,
 } from './utils/playlistSync';
 import {
+  buildInlineSharedPlaylistUrl,
+  buildInlineSharedTrackUrl,
   buildSharedPlaylistUrl,
   buildSharedTrackUrl,
+  extractInlineSharedPlaylistFromInput,
   extractSharedPlaylistIdFromInput,
   extractSharedPlaylistIdFromSearch,
+  extractSharedPlaylistPayloadFromHash,
   extractSharedTrackIdFromSearch,
+  extractSharedTrackPayloadFromHash,
+  formatShareErrorMessage,
   materializeSharedPlaylist,
   materializeSharedTrack,
   playlistToShareRequest,
+  SHARED_PLAYLIST_HASH_PARAM,
   SHARED_PLAYLIST_QUERY_PARAM,
+  SHARED_TRACK_HASH_PARAM,
   SHARED_TRACK_QUERY_PARAM,
   sharedTrackToTrack,
+  stripShareParamsFromHash,
   trackToShareRequest,
   type SharedPlaylistPayload,
   type SharedTrackPayload,
@@ -680,6 +721,8 @@ export default function App() {
   });
   const [syncingPlaylistId, setSyncingPlaylistId] = useState<string | null>(null);
   const syncingPlaylistRef = useRef<string | null>(null);
+  const playlistSyncBackoffRef = useRef<Map<string, number>>(new Map());
+  const lastOpenSyncCheckRef = useRef<Map<string, number>>(new Map());
   const [clearOfflineConfirmTarget, setClearOfflineConfirmTarget] = useState<
     (ClearOfflineConfirmTarget & { trackIds?: string[]; playlistId?: string }) | null
   >(null);
@@ -739,6 +782,37 @@ export default function App() {
   );
   const lastDiscordPresenceRef = useRef<DiscordPresenceSnapshot | null>(null);
   const pendingDiscordDeepLinkRef = useRef<DiscordDeepLink | null>(null);
+  const [deepLinkResolvingQuery, setDeepLinkResolvingQuery] = useState<string | null>(null);
+  const [autoplayBlockedState, setAutoplayBlockedState] = useState<AutoplayBlockedState | null>(null);
+  const deepLinkAutoplayCheckRef = useRef<{
+    track: Track;
+    seekSec: number;
+    listenAlong: boolean;
+    startAtSec: number | null;
+    label?: string;
+    startedAtMs: number;
+    baselineSec: number;
+  } | null>(null);
+  const deepLinkResolveCancelRef = useRef<(() => void) | null>(null);
+
+  // Live Listen Along (Firestore real-time host/follower sync across Web, Cloudflare Workers, & Desktop)
+  const [listenHostSessionId, setListenHostSessionId] = useState<string | null>(null);
+  const [listenHostListenerCount, setListenHostListenerCount] = useState<number>(0);
+  const [listenHostBusy, setListenHostBusy] = useState(false);
+  const [listenHostStatusMessage, setListenHostStatusMessage] = useState<string | null>(null);
+  const [listenFollowSessionId, setListenFollowSessionId] = useState<string | null>(null);
+  const [listenFollowSession, setListenFollowSession] = useState<ListenSessionDoc | null>(null);
+  const [listenFollowEnded, setListenFollowEnded] = useState(false);
+  const listenHostSessionIdRef = useRef<string | null>(null);
+  const listenFollowSessionRef = useRef<ListenSessionDoc | null>(null);
+  const isRemoteListenApplyRef = useRef(false);
+  const lastListenHostSyncKeyRef = useRef<string>('');
+  useEffect(() => {
+    listenHostSessionIdRef.current = listenHostSessionId;
+  }, [listenHostSessionId]);
+  useEffect(() => {
+    listenFollowSessionRef.current = listenFollowSession;
+  }, [listenFollowSession]);
 
   // Custom Profile & Collaborative Playlists state
   const googlePhotoUrlRef = useRef<string>('');
@@ -1061,7 +1135,42 @@ export default function App() {
         }
       }
 
-      setTracks(mergedTracks);
+      setTracks((prev) => {
+        const activeDeepLinkTrack = deepLinkAutoplayCheckRef.current?.track;
+        const incomingRicher = Boolean(
+          activeDeepLinkTrack &&
+            activeDeepLinkTrack.title !== 'YouTube Track' &&
+            activeDeepLinkTrack.title !== 'Shared Track' &&
+            activeDeepLinkTrack.artist !== 'Unknown Artist'
+        );
+        const nextMerged =
+          activeDeepLinkTrack && incomingRicher
+            ? mergedTracks.map((t) => {
+                if (t.id !== activeDeepLinkTrack.id) return t;
+                const isPlaceholder =
+                  t.title === 'YouTube Track' ||
+                  t.title === 'Shared Track' ||
+                  t.artist === 'Unknown Artist';
+                return isPlaceholder ? { ...t, ...activeDeepLinkTrack } : t;
+              })
+            : mergedTracks;
+        const mergedIdSet = new Set(nextMerged.map((t) => t.id));
+        const preserved: Track[] = [];
+        for (const existing of prev) {
+          if (mergedIdSet.has(existing.id)) continue;
+          if (
+            existing.id === currentTrackIdRef.current ||
+            (activeDeepLinkTrack && existing.id === activeDeepLinkTrack.id)
+          ) {
+            preserved.push(existing);
+            mergedIdSet.add(existing.id);
+          }
+        }
+        if (activeDeepLinkTrack && !mergedIdSet.has(activeDeepLinkTrack.id)) {
+          preserved.push(activeDeepLinkTrack);
+        }
+        return preserved.length > 0 ? [...preserved, ...nextMerged] : nextMerged;
+      });
       setPlaylists(initial.playlists);
       const savedRoute = initialWorkspaceRef.current?.lastRoute;
       const hasInvite =
@@ -1120,7 +1229,9 @@ export default function App() {
         if (restoredSession.continuationState.startTrackId || restoredSession.continuationState.label) {
           setContinuationState(restoredSession.continuationState);
         }
-        if (restoredTrack) {
+        const hasActiveDeepLinkTrack =
+          Boolean(deepLinkAutoplayCheckRef.current) || Boolean(currentTrackIdRef.current);
+        if (restoredTrack && !hasActiveDeepLinkTrack) {
           currentTrackIdRef.current = restoredTrack.id;
           currentTimeSecRef.current = clampedResumeSec;
           setCurrentTrackId(restoredTrack.id);
@@ -2099,6 +2210,7 @@ export default function App() {
   const manualPauseAtRef = useRef<number>(0);
   const bgFallbackAttemptedTrackIdRef = useRef<string | null>(null);
   const ytErrorFallbackAttemptedIdsRef = useRef<Set<string>>(new Set());
+  const previewPrefetchAttemptedIdsRef = useRef<Set<string>>(new Set());
   const bgHiddenTrackLastTickRef = useRef<{ atMs: number; timeSec: number }>({
     atMs: 0,
     timeSec: 0,
@@ -2227,18 +2339,15 @@ export default function App() {
       return;
     }
 
-    const token = ++upgradeTokenRef.current;
+    ++upgradeTokenRef.current;
     let trackToPlay = track;
     let upgradedFromPreview = false;
 
     // Instant 0ms upgrade when a full-length playable version already exists in memory
-    if ((track.isPreview || track.source === 'preview') && !track.isLive) {
-      const localFull = pickBestFullTrackMatch(track, tracks);
+    if (needsFullTrackUpgrade(track)) {
+      const localFull = pickBestFullTrackMatch(track, tracksRef.current);
       if (localFull) {
-        trackToPlay = {
-          ...localFull.track,
-          artwork: localFull.track.artwork?.imageUrl ? localFull.track.artwork : track.artwork,
-        };
+        trackToPlay = mergeResolvedFullTrack(track, localFull.track);
         upgradedFromPreview = true;
       }
     }
@@ -2257,6 +2366,7 @@ export default function App() {
         : 0;
 
     hasUserInteractedPlaybackRef.current = true;
+    setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [trackToPlay, ...prev]));
     setCurrentTrackId(trackToPlay.id);
     setCurrentTimeSec(startSec);
     setIsPlaying(true);
@@ -2341,13 +2451,20 @@ export default function App() {
       }
       manualQueueTrackIdsRef.current.delete(trackToPlay.id);
       setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [...prev, trackToPlay]));
-      const wasInCurrentQueue = queueIdsRef.current.includes(trackToPlay.id);
+      const queueMatchId = upgradedFromPreview && queueIdsRef.current.includes(track.id)
+        ? track.id
+        : trackToPlay.id;
+      const wasInCurrentQueue = queueIdsRef.current.includes(queueMatchId);
       setQueueIds((prev) => {
-        const idx = prev.indexOf(trackToPlay.id);
+        const seen = new Set<string>();
+        const replaced = prev
+          .map((id) => (id === track.id ? trackToPlay.id : id))
+          .filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
+        const idx = replaced.indexOf(trackToPlay.id);
         if (idx >= 0) {
-          return prev.slice(idx);
+          return replaced.slice(idx);
         }
-        return [trackToPlay.id, ...prev];
+        return [trackToPlay.id, ...replaced];
       });
       if (!wasInCurrentQueue) {
         // Playing a standalone song outside the current queue starts fresh Track Radio from that song
@@ -2359,41 +2476,95 @@ export default function App() {
         setQueueContextLabel(trackToPlay.title);
       }
     }
+  }, [startEngineForTrack, showToast, recordTrackPlay, effectiveOffline, recordCollection, clearActiveCollection, openSettingsSection]);
 
-    // Background Smart Full-Track Upgrade for 30s previews (seamless swap if user is still listening)
-    if (!effectiveOffline && !upgradedFromPreview && (track.isPreview || track.source === 'preview') && !track.isLive) {
-      resolveFullTrack(track, tracks)
-        .then((hit) => {
-          if (!hit || upgradeTokenRef.current !== token) return;
-          if (currentTrackIdRef.current !== track.id) return;
-
-          const fullTrack = hit.track;
-          const resumeSec = Math.max(0, Math.min(fullTrack.durationSec - 2, currentTimeSecRef.current));
-
-          setTracks((prev) => (prev.some((t) => t.id === fullTrack.id) ? prev : [...prev, fullTrack]));
-          setQueueIds((prev) => {
-            const seen = new Set<string>();
-            return prev
-              .map((id) => (id === track.id ? fullTrack.id : id))
-              .filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
-          });
-          setRecentIds((prev) => {
-            const seen = new Set<string>();
-            return prev
-              .map((id) => (id === track.id ? fullTrack.id : id))
-              .filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
-          });
-          setCurrentTrackId(fullTrack.id);
-          if (isPlayingRef.current) {
-            startEngineForTrack(fullTrack, resumeSec);
-          }
-          showToast(`Playing full version of "${fullTrack.title}"`);
-        })
-        .catch(() => {
-          // Preview keeps playing cleanly if background resolution fails
-        });
+  const swapPreviewTrackInState = useCallback((previewTrackId: string, fullTrack: Track) => {
+    setTracks((prev) => (prev.some((t) => t.id === fullTrack.id) ? prev : [...prev, fullTrack]));
+    setQueueIds((prev) => {
+      if (!prev.includes(previewTrackId)) return prev;
+      const seen = new Set<string>();
+      return prev
+        .map((id) => (id === previewTrackId ? fullTrack.id : id))
+        .filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
+    });
+    setRecentIds((prev) => {
+      if (!prev.includes(previewTrackId)) return prev;
+      const seen = new Set<string>();
+      return prev
+        .map((id) => (id === previewTrackId ? fullTrack.id : id))
+        .filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
+    });
+    if (playlistContextTracksRef.current.some((t) => t.id === previewTrackId)) {
+      playlistContextTracksRef.current = playlistContextTracksRef.current.map((t) =>
+        t.id === previewTrackId ? fullTrack : t
+      );
     }
-  }, [startEngineForTrack, tracks, showToast, recordTrackPlay, effectiveOffline, recordCollection, clearActiveCollection, isHiddenTrack, openSettingsSection]);
+    if (continuationTrackIdsRef.current.has(previewTrackId)) {
+      continuationTrackIdsRef.current.delete(previewTrackId);
+      continuationTrackIdsRef.current.add(fullTrack.id);
+    }
+    setContinuationState((prev) =>
+      prev.startTrackId === previewTrackId ? { ...prev, startTrackId: fullTrack.id } : prev
+    );
+  }, []);
+
+  const resolveLocalFullTrackImmediate = useCallback(
+    (track: Track): { track: Track; upgraded: boolean } => {
+      if (!needsFullTrackUpgrade(track)) return { track, upgraded: false };
+      const localFull = pickBestFullTrackMatch(track, tracksRef.current);
+      if (!localFull) return { track, upgraded: false };
+      const merged = mergeResolvedFullTrack(track, localFull.track);
+      swapPreviewTrackInState(track.id, merged);
+      return { track: merged, upgraded: true };
+    },
+    [swapPreviewTrackInState]
+  );
+
+  // Centralized Smart Full-Track Upgrade: ensures ANY 30s preview entering playback via
+  // play, Next, Prev, Autoplay, Crossfade, Shuffle, or Session Restore upgrades cleanly to the full song.
+  useEffect(() => {
+    if (!currentTrack || effectiveOffline || !needsFullTrackUpgrade(currentTrack)) return;
+    const previewTrack = currentTrack;
+    const controller = new AbortController();
+
+    const applyResolved = (matchedTrack: Track) => {
+      if (controller.signal.aborted || currentTrackIdRef.current !== previewTrack.id) return;
+      const fullTrack = mergeResolvedFullTrack(previewTrack, matchedTrack);
+      const maxStart = Math.max(0, (fullTrack.durationSec || 180) - 2);
+      const resumeSec = Math.max(0, Math.min(maxStart, currentTimeSecRef.current));
+
+      swapPreviewTrackInState(previewTrack.id, fullTrack);
+      currentTrackIdRef.current = fullTrack.id;
+      setCurrentTrackId(fullTrack.id);
+
+      if (isPlayingRef.current) {
+        startEngineForTrack(fullTrack, resumeSec);
+        if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
+          if (!partyRoomRef.current.hostOnly || partyRoomRef.current.hostId === partySelfIdRef.current) {
+            const pt = trackToPartyTrack(fullTrack);
+            if (pt) partyClient.sendSetTrack(pt, resumeSec, true);
+          }
+        }
+        showToast(`Playing full version of "${fullTrack.title}"`);
+      }
+    };
+
+    const localHit = pickBestFullTrackMatch(previewTrack, tracksRef.current);
+    if (localHit) {
+      applyResolved(localHit.track);
+      return () => controller.abort();
+    }
+
+    resolveFullTrack(previewTrack, tracksRef.current, { signal: controller.signal })
+      .then((hit) => {
+        if (hit) applyResolved(hit.track);
+      })
+      .catch(() => {
+        // Preview keeps playing cleanly if background resolution fails
+      });
+
+    return () => controller.abort();
+  }, [currentTrack?.id, effectiveOffline, startEngineForTrack, swapPreviewTrackInState, showToast]);
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
@@ -2404,6 +2575,8 @@ export default function App() {
       }
     }
     hasUserInteractedPlaybackRef.current = true;
+    deepLinkAutoplayCheckRef.current = null;
+    setAutoplayBlockedState(null);
     if (isPlaying) {
       manualPauseAtRef.current = Date.now();
       if (usesExternalYouTubePlayer(currentTrack, effectiveOffline)) {
@@ -2415,11 +2588,29 @@ export default function App() {
       if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
         partyClient.sendPause(currentTimeSec);
       }
+      if (!isRemoteListenApplyRef.current && listenHostSessionIdRef.current) {
+        void updateLiveListenSession({
+          sessionId: listenHostSessionIdRef.current,
+          track: currentTrack,
+          isPlaying: false,
+          positionSec: currentTimeSec,
+          playbackRate: playbackRateRef.current,
+        });
+      }
     } else {
       startEngineForTrack(currentTrack, currentTimeSec);
       setIsPlaying(true);
       if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
         partyClient.sendPlay(currentTimeSec);
+      }
+      if (!isRemoteListenApplyRef.current && listenHostSessionIdRef.current) {
+        void updateLiveListenSession({
+          sessionId: listenHostSessionIdRef.current,
+          track: currentTrack,
+          isPlaying: true,
+          positionSec: currentTimeSec,
+          playbackRate: playbackRateRef.current,
+        });
       }
     }
   }, [currentTrack, effectiveOffline, isPlaying, currentTimeSec, startEngineForTrack, showToast]);
@@ -2715,7 +2906,26 @@ export default function App() {
         strictVibe: isSingleVibe,
       });
 
-      if (ranked.length > 0) return ranked;
+      if (ranked.length > 0) {
+        // Pre-upgrade any preview survivors in top autoplay slots so Autoplay never starts on a 30s preview
+        const previewIndices = ranked
+          .map((t, idx) => (needsFullTrackUpgrade(t) ? idx : -1))
+          .filter((idx) => idx >= 0)
+          .slice(0, 3);
+        if (previewIndices.length > 0) {
+          const upgradedList = [...ranked];
+          await Promise.allSettled(
+            previewIndices.map(async (idx) => {
+              const hit = await resolveFullTrack(upgradedList[idx], tracksRef.current);
+              if (hit) {
+                upgradedList[idx] = mergeResolvedFullTrack(upgradedList[idx], hit.track);
+              }
+            })
+          );
+          return upgradedList;
+        }
+        return ranked;
+      }
 
       // Graceful local fallback: require vibe match first so generic trending tracks
       // only play when zero related songs exist anywhere in memory or online.
@@ -2871,15 +3081,20 @@ export default function App() {
       setIsPlaying(true);
       return;
     }
-    const nextTrack = pickAdjacentOfflinePlayableTrack(
+    const rawNextTrack = pickAdjacentOfflinePlayableTrack(
       queueTracks,
       currentTrackId,
       'next',
       repeatMode === 'all',
       effectiveOffline
     );
-    if (nextTrack) {
+    if (rawNextTrack) {
+      const { track: nextTrack, upgraded } = resolveLocalFullTrackImmediate(rawNextTrack);
+      if (upgraded) {
+        setTracks((prev) => (prev.some((t) => t.id === nextTrack.id) ? prev : [...prev, nextTrack]));
+      }
       manualQueueTrackIdsRef.current.delete(nextTrack.id);
+      manualQueueTrackIdsRef.current.delete(rawNextTrack.id);
       if (
         continuationTrackIdsRef.current.has(nextTrack.id) ||
         shouldClearActiveCollectionForQueuePick({
@@ -2926,7 +3141,7 @@ export default function App() {
           sourceLabel || currentTrack?.title || 'Offline Autoplay',
           { likedTrackIds, anchorTrack: currentTrack, skipFeedback: skipFeedbackRef.current }
         );
-        const offlinePick =
+        const rawOfflinePick =
           rerankWithMMRAndDiversity(offlinePool, centroid, {
             excludeIds: new Set([...recentIds, ...queueIds, ...skipFeedbackRef.current.skippedTrackIds]),
             blockedArtistKeys: blockedArtistKeySet,
@@ -2935,7 +3150,8 @@ export default function App() {
             maxCount: 1,
           })[0] ?? pickNextAutoplayTrack(currentTrack, offlinePool, recentIds, queueIds);
 
-        if (offlinePick) {
+        if (rawOfflinePick) {
+          const { track: offlinePick } = resolveLocalFullTrackImmediate(rawOfflinePick);
           clearActiveCollection();
           continuationTrackIdsRef.current.add(offlinePick.id);
           setQueueIds((prev) => (prev.includes(offlinePick.id) ? prev : [...prev, offlinePick.id]));
@@ -2978,11 +3194,12 @@ export default function App() {
         })
           .then((picks) => {
             if (picks.length > 0) {
-              const first = picks[0];
+              const { track: first } = resolveLocalFullTrackImmediate(picks[0]);
+              const resolvedPicks = [first, ...picks.slice(1)];
               clearActiveCollection();
-              handleAddOnlineTracks(picks);
-              picks.forEach((p) => continuationTrackIdsRef.current.add(p.id));
-              setQueueIds((prev) => [...prev, ...picks.map((t) => t.id).filter((id) => !prev.includes(id))]);
+              handleAddOnlineTracks(resolvedPicks);
+              resolvedPicks.forEach((p) => continuationTrackIdsRef.current.add(p.id));
+              setQueueIds((prev) => [...prev, ...resolvedPicks.map((t) => t.id).filter((id) => !prev.includes(id))]);
               setContinuationState((prev) =>
                 prev.startTrackId
                   ? prev
@@ -3011,19 +3228,20 @@ export default function App() {
             }
 
             // Empty fallback: pick closest playable track still in local library
-            const fallbackPick = pickNextAutoplayTrack(
+            const rawFallbackPick = pickNextAutoplayTrack(
               seedTrack,
               tracks.filter((t) => !isHiddenTrack(t) && isOfflinePlayableTrack(t, effectiveOffline)),
               recentIds,
               queueIds
             );
-            if (!fallbackPick) {
+            if (!rawFallbackPick) {
               youtubePlayerController.pause();
               audioEngine.pause();
               setIsPlaying(false);
               setCurrentTimeSec(0);
               return;
             }
+            const { track: fallbackPick } = resolveLocalFullTrackImmediate(rawFallbackPick);
             clearActiveCollection();
             continuationTrackIdsRef.current.add(fallbackPick.id);
             setQueueIds((prev) => (prev.includes(fallbackPick.id) ? prev : [...prev, fallbackPick.id]));
@@ -3065,6 +3283,7 @@ export default function App() {
     startEngineForTrack,
     fetchSimilarForAutoplay,
     handleAddOnlineTracks,
+    resolveLocalFullTrackImmediate,
     showToast,
     recordTrackPlay,
     clearActiveCollection,
@@ -3087,14 +3306,15 @@ export default function App() {
       return;
     }
     if (queueTracks.length === 0) return;
-    const prevTrack = pickAdjacentOfflinePlayableTrack(
+    const rawPrevTrack = pickAdjacentOfflinePlayableTrack(
       queueTracks,
       currentTrackId,
       'prev',
       true,
       effectiveOffline
     );
-    if (prevTrack) {
+    if (rawPrevTrack) {
+      const { track: prevTrack } = resolveLocalFullTrackImmediate(rawPrevTrack);
       if (
         shouldClearActiveCollectionForQueuePick({
           trackId: prevTrack.id,
@@ -3115,7 +3335,7 @@ export default function App() {
     } else if (effectiveOffline) {
       showToast('No saved offline tracks in this queue.');
     }
-  }, [currentTimeSec, currentTrack, effectiveOffline, queueTracks, currentTrackId, startEngineForTrack, showToast, clearActiveCollection]);
+  }, [currentTimeSec, currentTrack, effectiveOffline, queueTracks, currentTrackId, startEngineForTrack, resolveLocalFullTrackImmediate, showToast, clearActiveCollection]);
 
   const handleNextRef = useRef<() => void>(() => {});
   useEffect(() => {
@@ -3146,26 +3366,55 @@ export default function App() {
     );
     const trackUrl = currentTrack
       ? buildDiscordTrackUrl({
+          trackId: currentTrack.id,
           trackTitle: currentTrack.title,
           trackArtist: currentTrack.artist,
+          source: currentTrack.source,
+          youtubeVideoId: currentTrack.youtubeVideoId ?? null,
+          streamUrl: currentTrack.streamUrl ?? null,
+          durationSec: currentTrack.durationSec ?? null,
+          artworkUrl,
+          isPreview: currentTrack.isPreview,
         })
       : null;
     const artistUrl = currentTrack ? buildDiscordArtistUrl(currentTrack.artist) : null;
-    const partyUrl = buildDiscordPartyUrl(partyRoom?.code ?? null);
-    const partyId = partyRoom?.code ?? null;
-    const partySize = partyRoom ? Math.max(1, partyRoom.members.length) : null;
-    const partyMax = partyRoom ? Math.max(partySize ?? 1, 25) : null;
+    const durationSec = currentTrack?.durationSec ?? null;
+    const positionSec = Number.isFinite(currentTimeSec) ? currentTimeSec : 0;
+    const liveListenUrl = listenHostSessionId
+      ? buildDiscordListenAlongUrl({
+          listenSessionId: listenHostSessionId,
+          trackTitle: currentTrack?.title ?? null,
+          trackArtist: currentTrack?.artist ?? null,
+          source: currentTrack?.source ?? null,
+          youtubeVideoId: currentTrack?.youtubeVideoId ?? null,
+          streamUrl: currentTrack?.streamUrl ?? null,
+          durationSec,
+          isPlaying,
+          positionSec,
+        })
+      : null;
+    const partyUrl = liveListenUrl ?? buildDiscordPartyUrl(partyRoom?.code ?? null);
+    const partyId = listenHostSessionId ?? partyRoom?.code ?? null;
+    const partySize = listenHostSessionId
+      ? Math.max(1, 1 + listenHostListenerCount)
+      : partyRoom
+      ? Math.max(1, partyRoom.members.length)
+      : null;
+    const partyMax = partyId ? Math.max(partySize ?? 1, 25) : null;
     const listenerName = user
       ? formatUserHandle({ username: user.username, displayName: user.displayName })
       : null;
-    const durationSec = currentTrack?.durationSec ?? null;
-    const positionSec = Number.isFinite(currentTimeSec) ? currentTimeSec : 0;
+    const cleanAlbum = sanitizeDiscordAlbumForPresence(
+      currentTrack?.album ?? null,
+      currentTrack?.title ?? null,
+      currentTrack?.artist ?? null
+    );
     const key = buildDiscordPresenceKey({
       isPlaying,
       trackId: currentTrack?.id ?? null,
       trackTitle: currentTrack?.title ?? null,
       trackArtist: currentTrack?.artist ?? null,
-      trackAlbum: currentTrack?.album ?? null,
+      trackAlbum: cleanAlbum,
       artworkUrl,
       trackUrl,
       artistUrl,
@@ -3194,7 +3443,7 @@ export default function App() {
       isPlaying,
       trackTitle: currentTrack?.title ?? null,
       trackArtist: currentTrack?.artist ?? null,
-      trackAlbum: currentTrack?.album ?? null,
+      trackAlbum: cleanAlbum,
       artworkUrl,
       trackUrl,
       artistUrl,
@@ -3218,10 +3467,16 @@ export default function App() {
     currentTrack?.title,
     currentTrack?.artist,
     currentTrack?.album,
+    currentTrack?.source,
+    currentTrack?.youtubeVideoId,
+    currentTrack?.streamUrl,
+    currentTrack?.isPreview,
     currentTrack?.artwork?.imageUrl,
     currentTrack?.durationSec,
     partyRoom?.code,
     partyRoom?.members.length,
+    listenHostSessionId,
+    listenHostListenerCount,
     user?.username,
     user?.displayName,
     currentTimeSec,
@@ -3390,14 +3645,26 @@ export default function App() {
     };
   }, [sleepMode, showToast]);
 
-  // Wire real HTMLAudioElement error notifications and ended auto-advance
+  // Wire real HTMLAudioElement error notifications, autoplay-block unlock banner, and ended auto-advance
   useEffect(() => {
     audioEngine.setCallbacks({
       onError: (msg, options) => {
-        showToast(msg);
+        if (!/blocked autoplay|click play again/i.test(msg)) {
+          showToast(msg);
+        }
         if (options?.fatal) {
           setIsPlaying(false);
         }
+      },
+      onAutoplayBlocked: (blockedTrack) => {
+        const check = deepLinkAutoplayCheckRef.current;
+        setAutoplayBlockedState({
+          track: blockedTrack,
+          seekSec: check?.seekSec ?? currentTimeSecRef.current,
+          listenAlong: check?.listenAlong ?? Boolean(listenFollowSessionRef.current),
+          startAtSec: check?.startAtSec ?? null,
+          label: check?.label,
+        });
       },
       onEnded: () => handleTrackEndedRef.current(),
     });
@@ -3452,16 +3719,20 @@ export default function App() {
           ) {
             const remaining = currentTrack.durationSec - realTime;
             if (remaining > 0.25 && remaining <= crossfadeSec) {
-              const nextTrack = pickAdjacentOfflinePlayableTrack(
+              const rawNextTrack = pickAdjacentOfflinePlayableTrack(
                 queueTracks,
                 currentTrack.id,
                 'next',
                 repeatMode === 'all',
                 effectiveOffline
               );
+              const nextTrack = rawNextTrack
+                ? resolveLocalFullTrackImmediate(rawNextTrack).track
+                : null;
               if (
                 nextTrack &&
                 nextTrack.id !== currentTrack.id &&
+                !needsFullTrackUpgrade(nextTrack) &&
                 !usesExternalYouTubePlayer(nextTrack, effectiveOffline)
               ) {
                 crossfadeTriggeredIdRef.current = currentTrack.id;
@@ -3541,17 +3812,41 @@ export default function App() {
     recordTrackPlay,
   ]);
 
-  // Prefetch next queued track ~20s before current track ends for gapless transitions
+  // Prefetch & pre-upgrade next queued track ~20s before current track ends so previews become full songs BEFORE playing
   useEffect(() => {
     if (!isPlaying || !currentTrack || currentTrack.isLive || currentTrack.durationSec <= 0) return;
     if (currentTrack.durationSec - currentTimeSec > 20) return;
     const idx = queueTracks.findIndex((t) => t.id === currentTrack.id);
     const nextTrack =
       queueTracks[idx + 1] ?? (repeatMode === 'all' ? queueTracks[0] : null);
-    if (nextTrack && nextTrack.id !== currentTrack.id) {
-      audioEngine.prefetch(nextTrack);
+    if (!nextTrack || nextTrack.id === currentTrack.id) return;
+
+    if (needsFullTrackUpgrade(nextTrack) && !effectiveOffline) {
+      const localHit = pickBestFullTrackMatch(nextTrack, tracksRef.current);
+      if (localHit) {
+        const fullTrack = mergeResolvedFullTrack(nextTrack, localHit.track);
+        swapPreviewTrackInState(nextTrack.id, fullTrack);
+        audioEngine.prefetch(fullTrack);
+        return;
+      }
+      if (!previewPrefetchAttemptedIdsRef.current.has(nextTrack.id)) {
+        previewPrefetchAttemptedIdsRef.current.add(nextTrack.id);
+        resolveFullTrack(nextTrack, tracksRef.current)
+          .then((hit) => {
+            if (!hit) return;
+            const fullTrack = mergeResolvedFullTrack(nextTrack, hit.track);
+            swapPreviewTrackInState(nextTrack.id, fullTrack);
+            audioEngine.prefetch(fullTrack);
+          })
+          .catch(() => {
+            // Keep clean prefetch fallback
+          });
+      }
+      return;
     }
-  }, [isPlaying, currentTrack, currentTimeSec, queueTracks, repeatMode]);
+
+    audioEngine.prefetch(nextTrack);
+  }, [isPlaying, currentTrack, currentTimeSec, queueTracks, repeatMode, effectiveOffline, swapPreviewTrackInState]);
 
   // Global desktop keyboard shortcuts (ignores form inputs)
   useEffect(() => {
@@ -3714,6 +4009,15 @@ export default function App() {
     }
     if (!isRemotePartyApplyRef.current && partyRoomRef.current) {
       partyClient.sendSeek(clamped);
+    }
+    if (!isRemoteListenApplyRef.current && listenHostSessionIdRef.current) {
+      void updateLiveListenSession({
+        sessionId: listenHostSessionIdRef.current,
+        track: currentTrack,
+        isPlaying: isPlayingRef.current,
+        positionSec: clamped,
+        playbackRate: playbackRateRef.current,
+      });
     }
   };
 
@@ -3950,10 +4254,13 @@ export default function App() {
   const clearSharedPlaylistQueryParam = useCallback(() => {
     try {
       const url = new URL(window.location.href);
-      if (url.searchParams.has(SHARED_PLAYLIST_QUERY_PARAM) || url.searchParams.has('playlistShare')) {
+      const nextHash = stripShareParamsFromHash(url.hash, [SHARED_PLAYLIST_HASH_PARAM]);
+      const queryChanged =
+        url.searchParams.has(SHARED_PLAYLIST_QUERY_PARAM) || url.searchParams.has('playlistShare');
+      if (queryChanged || nextHash !== url.hash) {
         url.searchParams.delete(SHARED_PLAYLIST_QUERY_PARAM);
         url.searchParams.delete('playlistShare');
-        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${nextHash}`);
       }
     } catch {
       // Ignore history errors
@@ -3963,9 +4270,11 @@ export default function App() {
   const clearSharedTrackQueryParam = useCallback(() => {
     try {
       const url = new URL(window.location.href);
-      if (url.searchParams.has(SHARED_TRACK_QUERY_PARAM)) {
+      const nextHash = stripShareParamsFromHash(url.hash, [SHARED_TRACK_HASH_PARAM]);
+      const queryChanged = url.searchParams.has(SHARED_TRACK_QUERY_PARAM);
+      if (queryChanged || nextHash !== url.hash) {
         url.searchParams.delete(SHARED_TRACK_QUERY_PARAM);
-        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${nextHash}`);
       }
     } catch {
       // Ignore history errors
@@ -4020,95 +4329,231 @@ export default function App() {
         });
     }
 
-    // Support safe `?q=<song>` (+ `?at=<unixStart>`, `?t=<posSec>`, `?listen=1`, `?autoplay=1`)
-    // deep links from Discord Rich Presence ("Play Track" & "Listen Along").
+    // Support direct Discord Rich Presence links (`?v=<ytId>&ti=...&ar=...&du=...`,
+    // `?s=<code>&su=<https>&...`, `?la=<sessionId>`, and legacy `?q=<song>`).
+    // NEVER redirect to Search — play directly or resolve silently in the background.
     try {
       const deepLink = parseDiscordDeepLink(window.location.search);
-      if (deepLink && !inviteCode && !collabInviteCode && !extractSharedPlaylistIdFromSearch(window.location.search) && !extractSharedTrackIdFromSearch(window.location.search)) {
-        setSearchQuery(deepLink.query);
-        navigate({ view: 'search', query: deepLink.query });
-        if (deepLink.listenAlong || deepLink.autoplay) {
-          pendingDiscordDeepLinkRef.current = deepLink;
-        }
+      if (
+        deepLink &&
+        !inviteCode &&
+        !collabInviteCode &&
+        !extractSharedPlaylistIdFromSearch(window.location.search) &&
+        !extractSharedTrackIdFromSearch(window.location.search)
+      ) {
         const nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.delete('q');
-        nextUrl.searchParams.delete('at');
-        nextUrl.searchParams.delete('t');
-        nextUrl.searchParams.delete('listen');
-        nextUrl.searchParams.delete('autoplay');
+        ['q', 'v', 's', 'su', 'ti', 'ar', 'du', 'im', 'pv', 'la', 'at', 't', 'listen', 'autoplay'].forEach(
+          (param) => nextUrl.searchParams.delete(param)
+        );
         window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+
+        if (deepLink.listenSessionId) {
+          setListenFollowEnded(false);
+          setListenFollowSessionId(deepLink.listenSessionId);
+        }
+
+        if (deepLink.directTrack) {
+          const dt = deepLink.directTrack;
+          const seekSec = deepLink.listenAlong
+            ? computeDiscordDeepLinkSeekSec(deepLink, dt.durationSec, Date.now() / 1000)
+            : 0;
+          setTracks((prev) => {
+            const idx = prev.findIndex((t) => t.id === dt.id);
+            if (idx === -1) return [dt, ...prev];
+            const existing = prev[idx];
+            const existingPlaceholder =
+              existing.title === 'YouTube Track' ||
+              existing.title === 'Shared Track' ||
+              existing.artist === 'Unknown Artist';
+            const incomingRicher =
+              dt.title !== 'YouTube Track' &&
+              dt.title !== 'Shared Track' &&
+              dt.artist !== 'Unknown Artist';
+            if (existingPlaceholder && incomingRicher) {
+              const next = prev.slice();
+              next[idx] = { ...existing, ...dt };
+              return next;
+            }
+            return prev;
+          });
+          deepLinkAutoplayCheckRef.current = {
+            track: dt,
+            seekSec,
+            listenAlong: deepLink.listenAlong,
+            startAtSec: deepLink.startAtSec,
+            label: deepLink.listenAlong ? 'Listen Along' : 'Discord',
+            startedAtMs: Date.now(),
+            baselineSec: seekSec,
+          };
+          // Wait one tick so initial state hydration completes cleanly before triggering playback
+          window.setTimeout(() => {
+            playTrack(dt, [dt], deepLink.listenAlong ? 'Listen Along' : 'Discord', seekSec);
+            hasUserInteractedPlaybackRef.current = false;
+          }, 80);
+          showToast(
+            deepLink.listenAlong && seekSec > 0
+              ? `Listening along to "${dt.title}" (${formatSyncTimestamp(seekSec)})`
+              : `Playing "${dt.title}"`
+          );
+        } else if (deepLink.query && (deepLink.listenAlong || deepLink.autoplay)) {
+          // Silent background resolve (no Search view jump!)
+          pendingDiscordDeepLinkRef.current = deepLink;
+          setDeepLinkResolvingQuery(deepLink.query);
+          let resolvedCancelled = false;
+          deepLinkResolveCancelRef.current = () => {
+            resolvedCancelled = true;
+            setDeepLinkResolvingQuery(null);
+            pendingDiscordDeepLinkRef.current = null;
+          };
+          void (async () => {
+            try {
+              const [ytRes, streamRes] = await Promise.all([
+                youtubeService.searchTracks(deepLink.query, 6).catch(() => ({ tracks: [] as Track[] })),
+                onlineStreamingService
+                  .searchWithFallback(deepLink.query, 6)
+                  .catch(() => ({ tracks: [] as Track[] })),
+              ]);
+              if (resolvedCancelled) return;
+              const candidates = [...ytRes.tracks, ...streamRes.tracks].filter(
+                (t) => t.playable && !t.isLive && !isHiddenTrackRef.current(t)
+              );
+              const best =
+                candidates.find((t) => !t.isPreview && t.source !== 'preview') ?? candidates[0] ?? null;
+              setDeepLinkResolvingQuery(null);
+              pendingDiscordDeepLinkRef.current = null;
+              if (!best) {
+                showToast(`Could not find "${deepLink.query}".`);
+                return;
+              }
+              const seekSec = deepLink.listenAlong
+                ? computeDiscordDeepLinkSeekSec(deepLink, best.durationSec, Date.now() / 1000)
+                : 0;
+              setTracks((prev) => (prev.some((t) => t.id === best.id) ? prev : [best, ...prev]));
+              deepLinkAutoplayCheckRef.current = {
+                track: best,
+                seekSec,
+                listenAlong: deepLink.listenAlong,
+                startAtSec: deepLink.startAtSec,
+                label: deepLink.listenAlong ? 'Listen Along' : 'Discord',
+                startedAtMs: Date.now(),
+                baselineSec: seekSec,
+              };
+              playTrack(best, candidates.slice(0, 12), deepLink.listenAlong ? 'Listen Along' : 'Discord', seekSec);
+              hasUserInteractedPlaybackRef.current = false;
+              showToast(
+                deepLink.listenAlong && seekSec > 0
+                  ? `Listening along to "${best.title}" (${formatSyncTimestamp(seekSec)})`
+                  : `Playing "${best.title}"`
+              );
+            } catch {
+              if (!resolvedCancelled) {
+                setDeepLinkResolvingQuery(null);
+                pendingDiscordDeepLinkRef.current = null;
+              }
+            }
+          })();
+        } else if (deepLink.query) {
+          setSearchQuery(deepLink.query);
+          navigate({ view: 'search', query: deepLink.query });
+        }
       }
     } catch {
       // Ignore malformed URLs
     }
 
     let cancelled = false;
-    const shareId = extractSharedPlaylistIdFromSearch(window.location.search);
-    if (shareId) {
-      setIncomingSharedState({ open: true, shared: null, loading: true, error: null });
-      fetch(resolveApiUrl(`/api/playlists/share/${encodeURIComponent(shareId)}`), {
-        headers: { Accept: 'application/json' },
-      })
-        .then(async (resp) => {
-          const body = (await resp.json().catch(() => null)) as
-            | { playlist?: SharedPlaylistPayload; error?: string }
-            | null;
-          if (!resp.ok || !body?.playlist) {
-            throw new Error(body?.error || 'Shared playlist link not found or expired.');
-          }
-          if (!cancelled) {
-            setIncomingSharedState({
-              open: true,
-              shared: body.playlist,
-              loading: false,
-              error: null,
-            });
-          }
+    const inlinePlaylist = extractSharedPlaylistPayloadFromHash(window.location.hash);
+    if (inlinePlaylist) {
+      setIncomingSharedState({
+        open: true,
+        shared: inlinePlaylist,
+        loading: false,
+        error: null,
+      });
+    } else {
+      const shareId = extractSharedPlaylistIdFromSearch(window.location.search);
+      if (shareId) {
+        setIncomingSharedState({ open: true, shared: null, loading: true, error: null });
+        fetch(resolveApiUrl(`/api/playlists/share/${encodeURIComponent(shareId)}`), {
+          headers: { Accept: 'application/json' },
         })
-        .catch((err) => {
-          if (!cancelled) {
-            setIncomingSharedState({
-              open: true,
-              shared: null,
-              loading: false,
-              error: err instanceof Error ? err.message : 'Could not load shared playlist.',
-            });
-          }
-        });
+          .then(async (resp) => {
+            if (!isJsonApiResponse(resp)) {
+              throw new Error('Shared playlist link could not be loaded on this host.');
+            }
+            const body = (await resp.json().catch(() => null)) as
+              | { playlist?: SharedPlaylistPayload; error?: string }
+              | null;
+            if (!body?.playlist) {
+              throw new Error(body?.error || 'Shared playlist link not found or expired.');
+            }
+            if (!cancelled) {
+              setIncomingSharedState({
+                open: true,
+                shared: body.playlist,
+                loading: false,
+                error: null,
+              });
+            }
+          })
+          .catch((err) => {
+            if (!cancelled) {
+              setIncomingSharedState({
+                open: true,
+                shared: null,
+                loading: false,
+                error: formatShareErrorMessage(err, 'playlist'),
+              });
+            }
+          });
+      }
     }
 
-    const sharedTrackId = extractSharedTrackIdFromSearch(window.location.search);
-    if (sharedTrackId) {
-      setIncomingSharedTrackState({ open: true, shared: null, loading: true, error: null });
-      fetch(resolveApiUrl(`/api/tracks/share/${encodeURIComponent(sharedTrackId)}`), {
-        headers: { Accept: 'application/json' },
-      })
-        .then(async (resp) => {
-          const body = (await resp.json().catch(() => null)) as
-            | { sharedTrack?: SharedTrackPayload; error?: string }
-            | null;
-          if (!resp.ok || !body?.sharedTrack) {
-            throw new Error(body?.error || 'Shared song link not found or expired.');
-          }
-          if (!cancelled) {
-            setIncomingSharedTrackState({
-              open: true,
-              shared: body.sharedTrack,
-              loading: false,
-              error: null,
-            });
-          }
+    const inlineTrack = extractSharedTrackPayloadFromHash(window.location.hash);
+    if (inlineTrack) {
+      setIncomingSharedTrackState({
+        open: true,
+        shared: inlineTrack,
+        loading: false,
+        error: null,
+      });
+    } else {
+      const sharedTrackId = extractSharedTrackIdFromSearch(window.location.search);
+      if (sharedTrackId) {
+        setIncomingSharedTrackState({ open: true, shared: null, loading: true, error: null });
+        fetch(resolveApiUrl(`/api/tracks/share/${encodeURIComponent(sharedTrackId)}`), {
+          headers: { Accept: 'application/json' },
         })
-        .catch((err) => {
-          if (!cancelled) {
-            setIncomingSharedTrackState({
-              open: true,
-              shared: null,
-              loading: false,
-              error: err instanceof Error ? err.message : 'Could not load shared song.',
-            });
-          }
-        });
+          .then(async (resp) => {
+            if (!isJsonApiResponse(resp)) {
+              throw new Error('Shared song link could not be loaded on this host.');
+            }
+            const body = (await resp.json().catch(() => null)) as
+              | { sharedTrack?: SharedTrackPayload; error?: string }
+              | null;
+            if (!body?.sharedTrack) {
+              throw new Error(body?.error || 'Shared song link not found or expired.');
+            }
+            if (!cancelled) {
+              setIncomingSharedTrackState({
+                open: true,
+                shared: body.sharedTrack,
+                loading: false,
+                error: null,
+              });
+            }
+          })
+          .catch((err) => {
+            if (!cancelled) {
+              setIncomingSharedTrackState({
+                open: true,
+                shared: null,
+                loading: false,
+                error: formatShareErrorMessage(err, 'track'),
+              });
+            }
+          });
+      }
     }
 
     return () => {
@@ -4116,56 +4561,264 @@ export default function App() {
     };
   }, []);
 
-  // Resolve one-click Discord "Listen Along" / "Play Track" deep links once search results arrive
+  // Detect browser autoplay block for YouTube IFrame deep-link launches (no NotAllowedError event from iframe).
   useEffect(() => {
-    const pending = pendingDiscordDeepLinkRef.current;
-    if (!pending || !searchSnapshot) return;
-    if (searchSnapshot.query.trim().toLowerCase() !== pending.query.trim().toLowerCase()) return;
-
-    const playableTracks = searchSnapshot.tracks.filter((t) => t.playable && !t.isLive && !isHiddenTrack(t));
-    const topTrack =
-      searchSnapshot.topResult?.kind === 'track' &&
-      searchSnapshot.topResult.track.playable &&
-      !searchSnapshot.topResult.track.isLive &&
-      !isHiddenTrack(searchSnapshot.topResult.track)
-        ? searchSnapshot.topResult.track
+    const check = deepLinkAutoplayCheckRef.current;
+    if (!check) return;
+    const timer = window.setTimeout(() => {
+      const activeCheck = deepLinkAutoplayCheckRef.current;
+      if (!activeCheck || hasUserInteractedPlaybackRef.current) return;
+      const ytState = usesExternalYouTubePlayer(activeCheck.track, effectiveOffline)
+        ? youtubePlayerController.getPlayerState()
         : null;
-    const ordered = topTrack
-      ? [topTrack, ...playableTracks.filter((t) => t.id !== topTrack.id)]
-      : playableTracks;
-    const fullMatch = ordered.find((t) => !t.isPreview && t.source !== 'preview') ?? null;
-
-    // Wait for remaining sources if we haven't found a full-length playable track yet
-    if (!fullMatch && searchSnapshot.pendingSources > 0) return;
-
-    const bestTrack = fullMatch ?? ordered[0] ?? null;
-    if (!bestTrack) {
-      if (searchSnapshot.pendingSources === 0) {
-        pendingDiscordDeepLinkRef.current = null;
+      const currentPos = currentTimeSecRef.current;
+      const actuallyAdvancing =
+        (ytState === 1) || // YT.PlayerState.PLAYING
+        (!usesExternalYouTubePlayer(activeCheck.track, effectiveOffline) &&
+          audioEngine.hasRealMedia() &&
+          currentPos > activeCheck.baselineSec + 0.2);
+      if (actuallyAdvancing) {
+        deepLinkAutoplayCheckRef.current = null;
+        return;
       }
+      setAutoplayBlockedState({
+        track: activeCheck.track,
+        seekSec: activeCheck.seekSec,
+        listenAlong: activeCheck.listenAlong,
+        startAtSec: activeCheck.startAtSec,
+        label: activeCheck.label,
+      });
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [currentTrackId, isPlaying, effectiveOffline]);
+
+  // Live Listen Along: publish host track changes automatically (debounced via key dedup, zero tick spam).
+  useEffect(() => {
+    if (!listenHostSessionId || !currentTrack || isRemoteListenApplyRef.current) return;
+    const key = `${listenHostSessionId}|${currentTrack.id}|${isPlaying ? 1 : 0}|${playbackRate}`;
+    if (lastListenHostSyncKeyRef.current === key) return;
+    lastListenHostSyncKeyRef.current = key;
+    void updateLiveListenSession({
+      sessionId: listenHostSessionId,
+      track: currentTrack,
+      isPlaying,
+      positionSec: currentTimeSecRef.current,
+      playbackRate,
+    });
+  }, [listenHostSessionId, currentTrack?.id, isPlaying, playbackRate, currentTrack]);
+
+  // Live Listen Along: track live listener count while hosting.
+  useEffect(() => {
+    if (!listenHostSessionId) {
+      setListenHostListenerCount(0);
       return;
     }
+    return subscribeToListenSessionListeners(listenHostSessionId, (count) => {
+      setListenHostListenerCount(count);
+    });
+  }, [listenHostSessionId]);
 
-    pendingDiscordDeepLinkRef.current = null;
-    const seekSec = pending.listenAlong
-      ? computeDiscordDeepLinkSeekSec(pending, bestTrack.durationSec, Date.now() / 1000)
-      : 0;
-    playTrack(
-      bestTrack,
-      ordered.slice(0, 12),
-      pending.listenAlong ? 'Listen Along' : 'Search',
-      seekSec
-    );
-    if (pending.listenAlong) {
-      showToast(
-        seekSec > 0
-          ? `Listening along to "${bestTrack.title}" (${formatSyncTimestamp(seekSec)})`
-          : `Listening along to "${bestTrack.title}"`
-      );
-    } else {
-      showToast(`Playing "${bestTrack.title}"`);
+  // Live Listen Along: subscribe to host session doc and sync track, play/pause, seek, & drift.
+  useEffect(() => {
+    if (!listenFollowSessionId) {
+      setListenFollowSession(null);
+      setListenFollowEnded(false);
+      return;
     }
-  }, [searchSnapshot, isHiddenTrack, playTrack, showToast]);
+    const currentUser = user;
+    if (currentUser) {
+      void joinListenerPresence(listenFollowSessionId, currentUser);
+    }
+    const unsub = subscribeToListenSession(listenFollowSessionId, {
+      onUpdate: (session) => {
+        if (!session || isListenSessionStale(session, Date.now())) {
+          setListenFollowEnded(true);
+          setListenFollowSession((prev) => prev ?? session);
+          return;
+        }
+        setListenFollowEnded(false);
+        setListenFollowSession(session);
+        const targetTrack = listenSessionTrackToTrack(session.track);
+        const targetPos = computeListenSessionPosition(session, Date.now());
+        const sameTrack = currentTrackIdRef.current === targetTrack.id;
+
+        isRemoteListenApplyRef.current = true;
+        try {
+          if (!sameTrack) {
+            setTracks((prev) => (prev.some((t) => t.id === targetTrack.id) ? prev : [targetTrack, ...prev]));
+            setCurrentTrackId(targetTrack.id);
+            setCurrentTimeSec(targetPos);
+            setIsPlaying(session.isPlaying);
+            setQueueContextLabel(`With ${session.hostName}`);
+            if (session.isPlaying) {
+              startEngineForTrack(targetTrack, targetPos);
+            } else {
+              youtubePlayerController.pause();
+              audioEngine.pause();
+            }
+          } else {
+            if (shouldSeekForListenSync(currentTimeSecRef.current, targetPos)) {
+              setCurrentTimeSec(targetPos);
+              if (usesExternalYouTubePlayer(targetTrack, effectiveOffline)) {
+                youtubePlayerController.seek(targetPos);
+              } else {
+                audioEngine.seek(targetPos);
+              }
+            }
+            if (session.isPlaying !== isPlayingRef.current) {
+              setIsPlaying(session.isPlaying);
+              if (session.isPlaying) {
+                startEngineForTrack(targetTrack, targetPos);
+              } else {
+                if (usesExternalYouTubePlayer(targetTrack, effectiveOffline)) {
+                  youtubePlayerController.pause();
+                } else {
+                  audioEngine.pause();
+                }
+              }
+            }
+          }
+        } finally {
+          window.setTimeout(() => {
+            isRemoteListenApplyRef.current = false;
+          }, 80);
+        }
+      },
+      onPermissionDenied: () => {
+        showToast('Live Listen Along sync is not enabled on this host yet — playing from direct link.');
+        setListenFollowSessionId(null);
+      },
+      onError: () => {
+        showToast('Could not connect to live Listen Along session.');
+      },
+    });
+    return () => {
+      unsub();
+      if (currentUser?.uid) {
+        void leaveListenerPresence(listenFollowSessionId, currentUser.uid);
+      }
+    };
+  }, [listenFollowSessionId, user, effectiveOffline, startEngineForTrack, showToast]);
+
+  const handleStartLiveListenHost = useCallback(async () => {
+    setListenHostStatusMessage(null);
+    if (!currentTrack) {
+      showToast('Play a song first to start a live Listen Along session.');
+      setListenHostStatusMessage('Play a streamable song first to go live.');
+      return;
+    }
+    setListenHostBusy(true);
+    try {
+      const result = await startLiveListenSession({
+        user,
+        track: currentTrack,
+        isPlaying,
+        positionSec: currentTimeSecRef.current,
+        playbackRate,
+      });
+      if (!result.ok) {
+        setListenHostStatusMessage(result.message);
+        showToast(result.message);
+        return;
+      }
+      setListenFollowSessionId(null);
+      setListenHostSessionId(result.sessionId);
+      lastListenHostSyncKeyRef.current = `${result.sessionId}|${currentTrack.id}|${isPlaying ? 1 : 0}|${playbackRate}`;
+      const inviteUrl = buildListenAlongInviteUrl(result.sessionId, currentTrack, {
+        baseUrl: VESPER_DISCORD_WEB_URL,
+        isPlaying,
+        positionSec: currentTimeSecRef.current,
+      });
+      if (inviteUrl) {
+        try {
+          await navigator.clipboard.writeText(inviteUrl);
+          showToast(`Live (${result.sessionId}) — link copied & synced with Discord.`);
+        } catch {
+          showToast(`Live Listen Along started (${result.sessionId}).`);
+        }
+      } else {
+        showToast(`Live Listen Along started (${result.sessionId}).`);
+      }
+    } finally {
+      setListenHostBusy(false);
+    }
+  }, [currentTrack, user, isPlaying, playbackRate, showToast]);
+
+  const handleStopLiveListenHost = useCallback(async () => {
+    const activeId = listenHostSessionIdRef.current;
+    setListenHostSessionId(null);
+    setListenHostListenerCount(0);
+    setListenHostStatusMessage(null);
+    lastListenHostSyncKeyRef.current = '';
+    if (activeId) {
+      await endLiveListenSession(activeId);
+    }
+    showToast('Stopped live Listen Along session.');
+  }, [showToast]);
+
+  const listenHostInviteUrl = useMemo(() => {
+    if (!listenHostSessionId) return '';
+    return (
+      buildListenAlongInviteUrl(listenHostSessionId, currentTrack, {
+        baseUrl: VESPER_DISCORD_WEB_URL,
+        isPlaying,
+        positionSec: currentTimeSec,
+      }) || `${VESPER_DISCORD_WEB_URL}/?la=${listenHostSessionId}&listen=1`
+    );
+  }, [listenHostSessionId, currentTrack, isPlaying, currentTimeSec]);
+
+  const handleCopyLiveListenLink = useCallback(async () => {
+    if (!listenHostInviteUrl) return;
+    try {
+      await navigator.clipboard.writeText(listenHostInviteUrl);
+      showToast('Copied Listen Along link.');
+    } catch {
+      showToast('Could not copy link to clipboard.');
+    }
+  }, [listenHostInviteUrl, showToast]);
+
+  const handleUnlockAutoplay = useCallback(() => {
+    const blocked = autoplayBlockedState;
+    deepLinkAutoplayCheckRef.current = null;
+    setAutoplayBlockedState(null);
+    hasUserInteractedPlaybackRef.current = true;
+    if (!blocked) return;
+    let targetSec = blocked.seekSec;
+    if (listenFollowSessionRef.current && !isListenSessionStale(listenFollowSessionRef.current, Date.now())) {
+      targetSec = computeListenSessionPosition(listenFollowSessionRef.current, Date.now());
+    } else if (blocked.listenAlong && blocked.startAtSec !== null) {
+      targetSec = computeDiscordDeepLinkSeekSec(
+        { startAtSec: blocked.startAtSec, targetPositionSec: blocked.seekSec },
+        blocked.track.durationSec,
+        Date.now() / 1000
+      );
+    }
+    playTrack(blocked.track, [blocked.track], blocked.label || 'Discord', targetSec);
+  }, [autoplayBlockedState, playTrack]);
+
+  const handleResyncFollowingSession = useCallback(() => {
+    const session = listenFollowSessionRef.current;
+    if (!session || isListenSessionStale(session, Date.now())) return;
+    const targetTrack = listenSessionTrackToTrack(session.track);
+    const targetPos = computeListenSessionPosition(session, Date.now());
+    isRemoteListenApplyRef.current = true;
+    try {
+      setCurrentTimeSec(targetPos);
+      if (usesExternalYouTubePlayer(targetTrack, effectiveOffline)) {
+        youtubePlayerController.seek(targetPos);
+        if (session.isPlaying) youtubePlayerController.resume();
+      } else {
+        audioEngine.seek(targetPos);
+        if (session.isPlaying) audioEngine.play(targetTrack, targetPos);
+      }
+      setIsPlaying(session.isPlaying);
+      showToast(`Synced to ${formatSyncTimestamp(targetPos)}`);
+    } finally {
+      window.setTimeout(() => {
+        isRemoteListenApplyRef.current = false;
+      }, 80);
+    }
+  }, [effectiveOffline, showToast]);
 
   useEffect(() => {
     partyClient.setCallbacks({
@@ -4292,6 +4945,13 @@ export default function App() {
       const rawUrl = (opts.playlistUrl || '').trim();
       if (!rawUrl) {
         return { ok: false, playlistName: 'Playlist Link', partyTracks: [], message: 'Paste a playlist link first.' };
+      }
+
+      const inlineSharedPlaylist = extractInlineSharedPlaylistFromInput(rawUrl);
+      if (inlineSharedPlaylist) {
+        const resolvedTracks = inlineSharedPlaylist.tracks.map(sharedTrackToTrack);
+        handleAddOnlineTracks(resolvedTracks.filter((t) => t.playable));
+        return convertTracksForParty(resolvedTracks, inlineSharedPlaylist.name);
       }
 
       const shareId = extractSharedPlaylistIdFromInput(rawUrl);
@@ -4664,13 +5324,14 @@ export default function App() {
     // Advance strictly to the next unblocked playable track from the current position
     const nextCandidates =
       idx >= 0 ? [...remainingIds.slice(idx), ...remainingIds.slice(0, idx)] : remainingIds;
-    const nextTrack =
+    const rawNextTrack =
       nextCandidates
         .map((id) => trackById.get(id))
         .find((t): t is Track => Boolean(t && t.playable && !isNowHidden(t) && isOfflinePlayableTrack(t, effectiveOffline))) ??
       null;
 
-    if (nextTrack) {
+    if (rawNextTrack) {
+      const { track: nextTrack } = resolveLocalFullTrackImmediate(rawNextTrack);
       if (
         shouldClearActiveCollectionForQueuePick({
           trackId: nextTrack.id,
@@ -4705,6 +5366,7 @@ export default function App() {
     effectiveOffline,
     settings.autoplay,
     startEngineForTrack,
+    resolveLocalFullTrackImmediate,
     showToast,
     handleUnblockTrack,
     clearActiveCollection,
@@ -4770,7 +5432,7 @@ export default function App() {
 
       const orderedAfter =
         idx >= 0 ? [...queueIds.slice(idx + 1), ...queueIds.slice(0, idx)] : queueIds;
-      const nextTrack =
+      const rawNextTrack =
         orderedAfter
           .map((id) => trackById.get(id))
           .find(
@@ -4778,7 +5440,8 @@ export default function App() {
               Boolean(t && t.id !== currentTrack.id && t.playable && !isNowHidden(t) && isOfflinePlayableTrack(t, effectiveOffline))
           ) ?? null;
 
-      if (nextTrack) {
+      if (rawNextTrack) {
+        const { track: nextTrack } = resolveLocalFullTrackImmediate(rawNextTrack);
         if (
           shouldClearActiveCollectionForQueuePick({
             trackId: nextTrack.id,
@@ -4814,6 +5477,7 @@ export default function App() {
       effectiveOffline,
       settings.autoplay,
       startEngineForTrack,
+      resolveLocalFullTrackImmediate,
       showToast,
       handleUnblockArtist,
       clearActiveCollection,
@@ -4974,8 +5638,9 @@ export default function App() {
       [historyKey]: reset ? [firstId] : [...(prev[historyKey] ?? []).filter((id) => id !== firstId), firstId].slice(-500),
     }));
 
-    const first = trackById.get(firstId) ?? playable.find((t) => t.id === firstId);
-    if (first) {
+    const rawFirst = trackById.get(firstId) ?? playable.find((t) => t.id === firstId);
+    if (rawFirst) {
+      const { track: first } = resolveLocalFullTrackImmediate(rawFirst);
       hasUserInteractedPlaybackRef.current = true;
       setCurrentTrackId(first.id);
       setCurrentTimeSec(0);
@@ -5005,21 +5670,22 @@ export default function App() {
 
       const isSwitchingTrack = Boolean(targetTrack && targetTrack.id !== currentTrackId && targetTrack.playable);
       if (isSwitchingTrack && targetTrack) {
+        const { track: resolvedTarget } = resolveLocalFullTrackImmediate(targetTrack);
         hasUserInteractedPlaybackRef.current = true;
         clearActiveCollection();
-        playlistContextTracksRef.current = [targetTrack];
-        playlistContextLabelRef.current = `More like ${targetTrack.title}`;
+        playlistContextTracksRef.current = [resolvedTarget];
+        playlistContextLabelRef.current = `More like ${resolvedTarget.title}`;
         continuationTrackIdsRef.current = new Set();
         prefetchedContextKeyRef.current = '';
         setContinuationState({ startTrackId: null, label: null });
-        setCurrentTrackId(targetTrack.id);
+        setCurrentTrackId(resolvedTarget.id);
         setCurrentTimeSec(0);
         setIsPlaying(true);
-        startEngineForTrack(targetTrack, 0);
-        setQueueIds((prev) => [targetTrack.id, ...prev.filter((id) => id !== targetTrack.id)]);
-        setQueueContextLabel(`More like ${targetTrack.title}`);
-        setRecentIds((prev) => [targetTrack.id, ...prev.filter((id) => id !== targetTrack.id)].slice(0, 24));
-        recordTrackPlay(targetTrack.id);
+        startEngineForTrack(resolvedTarget, 0);
+        setQueueIds((prev) => [resolvedTarget.id, ...prev.filter((id) => id !== resolvedTarget.id)]);
+        setQueueContextLabel(`More like ${resolvedTarget.title}`);
+        setRecentIds((prev) => [resolvedTarget.id, ...prev.filter((id) => id !== resolvedTarget.id)].slice(0, 24));
+        recordTrackPlay(resolvedTarget.id);
       }
 
       const existingIds = new Set([...recentIds, ...queueIds, track.id]);
@@ -5915,24 +6581,42 @@ export default function App() {
       }
       setSharePlaylistLoading(true);
       setSharePlaylistError(null);
+      const shareOrigin = getApiBaseUrl() || `${window.location.origin}${window.location.pathname}`;
+      const requestBody = playlistToShareRequest(playlist, orderedTracks, authorName);
       try {
-        const requestBody = playlistToShareRequest(playlist, orderedTracks, authorName);
-        const resp = await fetch(resolveApiUrl('/api/playlists/share'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody),
-        });
-        const body = (await resp.json().catch(() => null)) as
-          | { shareId?: string; error?: string }
-          | null;
-        if (!resp.ok || !body?.shareId) {
-          throw new Error(body?.error || 'Could not generate share link.');
+        if (!shouldPreferDirectKeylessApi()) {
+          try {
+            const resp = await fetch(resolveApiUrl('/api/playlists/share'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(requestBody),
+            });
+            if (isJsonApiResponse(resp)) {
+              const body = (await resp.json().catch(() => null)) as
+                | { shareId?: string; error?: string }
+                | null;
+              if (body?.shareId) {
+                setSharePlaylistUrl(buildSharedPlaylistUrl(shareOrigin, body.shareId));
+                return;
+              }
+            }
+          } catch {
+            // Fall through to self-contained share link when API backend is unavailable
+          }
         }
-        const shareOrigin = getApiBaseUrl() || `${window.location.origin}${window.location.pathname}`;
-        const url = buildSharedPlaylistUrl(shareOrigin, body.shareId);
-        setSharePlaylistUrl(url);
+        const inline = buildInlineSharedPlaylistUrl(shareOrigin, requestBody);
+        if (inline.url) {
+          setSharePlaylistUrl(inline.url);
+          return;
+        }
+        if (inline.tooLarge) {
+          throw new Error(
+            'This playlist is too large for a direct link right now. Publish it to Mini Community or share fewer tracks.'
+          );
+        }
+        throw new Error('Could not generate a share link for this playlist.');
       } catch (err) {
-        setSharePlaylistError(err instanceof Error ? err.message : 'Could not create playlist link.');
+        setSharePlaylistError(formatShareErrorMessage(err, 'playlist'));
       } finally {
         setSharePlaylistLoading(false);
       }
@@ -5995,23 +6679,36 @@ export default function App() {
       }
       setShareTrackLoading(true);
       setShareTrackError(null);
+      const shareOrigin = getApiBaseUrl() || `${window.location.origin}${window.location.pathname}`;
       try {
-        const resp = await fetch(resolveApiUrl('/api/tracks/share'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody),
-        });
-        const body = (await resp.json().catch(() => null)) as
-          | { shareId?: string; error?: string }
-          | null;
-        if (!resp.ok || !body?.shareId) {
-          throw new Error(body?.error || 'Could not generate track link.');
+        if (!shouldPreferDirectKeylessApi()) {
+          try {
+            const resp = await fetch(resolveApiUrl('/api/tracks/share'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(requestBody),
+            });
+            if (isJsonApiResponse(resp)) {
+              const body = (await resp.json().catch(() => null)) as
+                | { shareId?: string; error?: string }
+                | null;
+              if (body?.shareId) {
+                setShareTrackUrl(buildSharedTrackUrl(shareOrigin, body.shareId));
+                return;
+              }
+            }
+          } catch {
+            // Fall through to self-contained share link when API backend is unavailable
+          }
         }
-        const shareOrigin = getApiBaseUrl() || `${window.location.origin}${window.location.pathname}`;
-        const url = buildSharedTrackUrl(shareOrigin, body.shareId);
-        setShareTrackUrl(url);
+        const inlineUrl = buildInlineSharedTrackUrl(shareOrigin, requestBody);
+        if (inlineUrl) {
+          setShareTrackUrl(inlineUrl);
+          return;
+        }
+        throw new Error('Could not generate a share link for this track.');
       } catch (err) {
-        setShareTrackError(err instanceof Error ? err.message : 'Could not create song link.');
+        setShareTrackError(formatShareErrorMessage(err, 'track'));
       } finally {
         setShareTrackLoading(false);
       }
@@ -6201,7 +6898,7 @@ export default function App() {
     async (playlistId: string, silent = false) => {
       if (syncingPlaylistRef.current || effectiveOffline) return;
       const target = playlistsRef.current.find((p) => p.id === playlistId);
-      if (!target || !target.sourceUrl || !target.sourceUrl.includes('/playlist/')) {
+      if (!target || !isSpotifyPlaylistSourceUrl(target.sourceUrl)) {
         if (!silent) showToast('This playlist has no Spotify source link to sync.');
         return;
       }
@@ -6213,49 +6910,91 @@ export default function App() {
         const existingTracks = target.trackIds
           .map((id) => byId.get(id))
           .filter((t): t is Track => Boolean(t));
-        const res = await checkSpotifyPlaylistUpdates(target.sourceUrl, existingTracks, tracksRef.current);
+        const res = await checkSpotifyPlaylistUpdates(target.sourceUrl!, existingTracks, tracksRef.current);
         if (res.error) {
+          playlistSyncBackoffRef.current.set(playlistId, Date.now());
           if (!silent) showToast(res.error);
           return;
         }
+        playlistSyncBackoffRef.current.delete(playlistId);
 
         let addedTrackIds: string[] = [];
+        const spotifyMetaEnrich = new Map<string, { spotifyUri?: string; isrc?: string }>();
         if (res.preview && res.addedRows.length > 0) {
+          for (const item of res.preview.results) {
+            if (item.matchedTrack && (item.row.trackUri || item.row.isrc)) {
+              spotifyMetaEnrich.set(item.matchedTrack.id, {
+                spotifyUri: item.row.trackUri || undefined,
+                isrc: item.row.isrc || undefined,
+              });
+            }
+          }
           const existingIds = new Set(tracksRef.current.map((t) => t.id));
           const additions = res.matchedNewTracks.filter((t) => !existingIds.has(t.id));
           const baseTracks = additions.length > 0 ? [...tracksRef.current, ...additions] : tracksRef.current;
           const materialized = musicService.materializeImport(res.preview, baseTracks);
           const allNewTracks = [...additions, ...materialized.newTracks];
-          if (allNewTracks.length > 0) {
+          if (allNewTracks.length > 0 || spotifyMetaEnrich.size > 0) {
             setTracks((prev) => {
               const seen = new Set(prev.map((t) => t.id));
-              const append = allNewTracks.filter((t) => !seen.has(t.id));
-              return append.length > 0 ? [...prev, ...append] : prev;
+              let changed = false;
+              const enriched = prev.map((t) => {
+                const meta = spotifyMetaEnrich.get(t.id);
+                if (!meta) return t;
+                const nextUri = t.spotifyUri || meta.spotifyUri;
+                const nextIsrc = t.isrc || meta.isrc;
+                if (nextUri === t.spotifyUri && nextIsrc === t.isrc) return t;
+                changed = true;
+                return { ...t, spotifyUri: nextUri, isrc: nextIsrc };
+              });
+              const append = allNewTracks
+                .filter((t) => !seen.has(t.id))
+                .map((t) => {
+                  const meta = spotifyMetaEnrich.get(t.id);
+                  if (!meta) return t;
+                  return {
+                    ...t,
+                    spotifyUri: t.spotifyUri || meta.spotifyUri,
+                    isrc: t.isrc || meta.isrc,
+                  };
+                });
+              if (append.length > 0) {
+                return [...enriched, ...append];
+              }
+              return changed ? enriched : prev;
             });
           }
           addedTrackIds = materialized.playlist.trackIds;
         }
 
+        const existingTrackIdSet = new Set(target.trackIds);
+        const trulyAddedCount = addedTrackIds.filter((id) => !existingTrackIdSet.has(id)).length;
+
         setPlaylists((prev) =>
-          prev.map((pl) =>
-            pl.id === playlistId
-              ? {
-                  ...pl,
-                  trackIds:
-                    addedTrackIds.length > 0
-                      ? mergeSyncedPlaylistTracks(pl.trackIds, addedTrackIds)
-                      : pl.trackIds,
-                  lastSyncedAt: res.checkedAt,
-                  updatedAt:
-                    addedTrackIds.length > 0 ? new Date().toISOString().slice(0, 10) : pl.updatedAt,
-                }
-              : pl
-          )
+          prev.map((pl) => {
+            if (pl.id !== playlistId) return pl;
+            const nextTrackIds =
+              addedTrackIds.length > 0
+                ? mergeSyncedPlaylistTracks(pl.trackIds, addedTrackIds)
+                : pl.trackIds;
+            const shouldBackfillCover =
+              !pl.artwork.imageUrl && pl.useAutoCollage !== false && Boolean(res.coverUrl);
+            return {
+              ...pl,
+              trackIds: nextTrackIds,
+              lastSyncedAt: res.checkedAt,
+              updatedAt:
+                trulyAddedCount > 0 ? new Date().toISOString().slice(0, 10) : pl.updatedAt,
+              artwork: shouldBackfillCover
+                ? { ...pl.artwork, imageUrl: res.coverUrl }
+                : pl.artwork,
+            };
+          })
         );
 
-        if (addedTrackIds.length > 0) {
+        if (trulyAddedCount > 0) {
           showToast(
-            `Synced "${target.name}" — added ${addedTrackIds.length} new ${addedTrackIds.length === 1 ? 'track' : 'tracks'}.`
+            `Synced "${target.name}" — added ${trulyAddedCount} new ${trulyAddedCount === 1 ? 'track' : 'tracks'}.`
           );
         } else if (!silent) {
           showToast(`"${target.name}" is up to date.`);
@@ -6266,6 +7005,36 @@ export default function App() {
       }
     },
     [effectiveOffline, showToast]
+  );
+
+  const handleLinkPlaylistSourceUrl = useCallback(
+    (playlistId: string, rawUrl: string): boolean => {
+      const parsed = parseSpotifyUrl(rawUrl);
+      if (!parsed || parsed.kind !== 'playlist') {
+        showToast('Paste a valid Spotify playlist link (https://open.spotify.com/playlist/...).');
+        return false;
+      }
+      setPlaylists((prev) =>
+        prev.map((pl) =>
+          pl.id === playlistId
+            ? {
+                ...pl,
+                sourceUrl: parsed.canonicalUrl,
+                autoSync: true,
+                lastSyncedAt: undefined,
+              }
+            : pl
+        )
+      );
+      playlistsRef.current = playlistsRef.current.map((pl) =>
+        pl.id === playlistId
+          ? { ...pl, sourceUrl: parsed.canonicalUrl, autoSync: true, lastSyncedAt: undefined }
+          : pl
+      );
+      void handleCheckPlaylistUpdates(playlistId, false);
+      return true;
+    },
+    [handleCheckPlaylistUpdates, showToast]
   );
 
   const handleTogglePlaylistAutoSync = useCallback(
@@ -6286,6 +7055,7 @@ export default function App() {
       const due = playlistsRef.current.find(
         (pl) =>
           pl.origin === 'spotify_link' &&
+          !shouldBackoffPlaylistSync(playlistSyncBackoffRef.current.get(pl.id), nowMs) &&
           isPlaylistDueForSync(pl, nowMs, settings.playlistSyncIntervalMin)
       );
       if (due) {
@@ -6299,6 +7069,24 @@ export default function App() {
       window.clearInterval(interval);
     };
   }, [hydrated, effectiveOffline, settings.playlistSyncIntervalMin, handleCheckPlaylistUpdates]);
+
+  // Automatically recheck a Spotify-imported playlist shortly after opening it
+  // if its last check is older than the open-recheck cooldown (2 min).
+  useEffect(() => {
+    if (!hydrated || effectiveOffline || currentRoute.view !== 'playlist') return;
+    const target = playlistsRef.current.find((p) => p.id === currentRoute.playlistId);
+    if (!target) return;
+    const nowMs = Date.now();
+    if (shouldBackoffPlaylistSync(playlistSyncBackoffRef.current.get(target.id), nowMs)) return;
+    if (!isPlaylistDueForOpenRecheck(target, nowMs)) return;
+    const lastAttempt = lastOpenSyncCheckRef.current.get(target.id) ?? 0;
+    if (nowMs - lastAttempt < 120_000) return;
+    lastOpenSyncCheckRef.current.set(target.id, nowMs);
+    const timer = window.setTimeout(() => {
+      void handleCheckPlaylistUpdates(target.id, true);
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, effectiveOffline, currentRoute, handleCheckPlaylistUpdates]);
 
   const handleImportLocalFiles = useCallback(
     async (
@@ -7860,8 +8648,9 @@ export default function App() {
         });
         deletedCloudPlaylistIdsRef.current.clear();
         setLastCloudSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      } catch {
-        // Local storage already persisted; retry next change
+      } catch (err) {
+        cloudCreatedAtCacheRef.current = null;
+        console.warn('Auto cloud sync skipped:', err);
       } finally {
         setCloudSyncing(false);
       }
@@ -8061,21 +8850,37 @@ export default function App() {
         lyricsOffsetSec: activeLyricsOffsetSec,
         playlistSyncIntervalMin: settings.playlistSyncIntervalMin,
       });
-      cloudCreatedAtCacheRef.current = await saveCloudLibraryState(
-        statePayload,
-        cloudCreatedAtCacheRef.current
-      );
-      await syncCloudPlaylistsAndTracks({
-        uid: user.uid,
-        playlists,
-        tracks,
-        deletedPlaylistIds: Array.from(deletedCloudPlaylistIdsRef.current),
-      });
+      const runPush = async () => {
+        cloudCreatedAtCacheRef.current = await saveCloudLibraryState(
+          statePayload,
+          cloudCreatedAtCacheRef.current
+        );
+        await syncCloudPlaylistsAndTracks({
+          uid: user.uid,
+          playlists,
+          tracks,
+          deletedPlaylistIds: Array.from(deletedCloudPlaylistIdsRef.current),
+        });
+      };
+
+      try {
+        await runPush();
+      } catch (firstErr) {
+        cloudCreatedAtCacheRef.current = null;
+        const firstMsg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+        if (firstMsg.includes('permission-denied') || firstMsg.includes('insufficient permissions')) {
+          await ensureUserRootDocuments(user);
+          await runPush();
+        } else {
+          throw firstErr;
+        }
+      }
       deletedCloudPlaylistIdsRef.current.clear();
       setLastCloudSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       showToast('Cloud library synced.');
-    } catch {
-      showToast('Cloud sync failed. Check your connection.');
+    } catch (err) {
+      cloudCreatedAtCacheRef.current = null;
+      showToast(formatCloudSyncError(err));
     } finally {
       setCloudSyncing(false);
     }
@@ -9170,6 +9975,7 @@ export default function App() {
                   onSharePlaylist={handleOpenSharePlaylist}
                   onCheckPlaylistUpdates={(id) => void handleCheckPlaylistUpdates(id)}
                   onTogglePlaylistAutoSync={handleTogglePlaylistAutoSync}
+                  onLinkPlaylistSourceUrl={handleLinkPlaylistSourceUrl}
                   syncingPlaylistId={syncingPlaylistId}
                   onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
                   onPauseMainPlayback={() => {
@@ -9348,6 +10154,20 @@ export default function App() {
                 onChangeDiscordDisplayMode={handleChangeDiscordDisplayMode}
                 discordPauseBehavior={discordPauseBehavior}
                 onChangeDiscordPauseBehavior={handleChangeDiscordPauseBehavior}
+                listenAlongHosting={
+                  listenHostSessionId
+                    ? {
+                        sessionId: listenHostSessionId,
+                        listenerCount: listenHostListenerCount,
+                        inviteUrl: listenHostInviteUrl,
+                      }
+                    : null
+                }
+                listenAlongStatusMessage={listenHostStatusMessage}
+                listenAlongBusy={listenHostBusy}
+                onStartListenAlongHost={() => void handleStartLiveListenHost()}
+                onStopListenAlongHost={() => void handleStopLiveListenHost()}
+                onCopyListenAlongLink={() => void handleCopyLiveListenLink()}
                 onEditProfile={user ? () => setProfileEditOpen(true) : undefined}
                 requestedSection={settingsSectionRequest}
                 desktopUpdateState={desktopUpdateState}
@@ -9460,32 +10280,25 @@ export default function App() {
                   audioEngine.holdBackgroundSessionForExternalResolve(true);
                   void (async () => {
                     try {
-                      const directCandidates = tracksRef.current.filter(
-                        (t) =>
-                          t.id !== pausedTrack.id &&
-                          t.playable &&
-                          !t.youtubeVideoId &&
-                          t.source !== 'youtube' &&
-                          !usesExternalYouTubePlayer(t, effectiveOfflineRef.current)
+                      const directCandidates = filterFullLengthFallbackCandidates(
+                        tracksRef.current,
+                        pausedTrack.id
                       );
                       const localHit = pickBestFullTrackMatch(pausedTrack, directCandidates)?.track ?? null;
                       let fallbackTrack = localHit;
                       if (!fallbackTrack && !effectiveOfflineRef.current) {
                         const cleanQ = buildCleanResolverQuery(pausedTrack.title, pausedTrack.artist);
-                        const [audRes, jamRes, dzrRes] = await Promise.allSettled([
+                        const [audRes, jamRes, arcRes] = await Promise.allSettled([
                           onlineStreamingService.searchAudiusTracks(cleanQ, 6),
                           onlineStreamingService.searchJamendoTracks(cleanQ, 4),
-                          deezerService.searchTracks(cleanQ, 4),
+                          internetArchiveService.searchTracks(cleanQ, 4),
                         ]);
                         const fetched: Track[] = [];
                         if (audRes.status === 'fulfilled') fetched.push(...audRes.value.tracks);
                         if (jamRes.status === 'fulfilled') fetched.push(...jamRes.value.tracks);
-                        if (dzrRes.status === 'fulfilled') fetched.push(...dzrRes.value.tracks);
-                        const usable = fetched.filter(
-                          (t) => t.playable && Boolean(t.streamUrl) && t.source !== 'youtube'
-                        );
-                        fallbackTrack =
-                          pickBestFullTrackMatch(pausedTrack, usable)?.track ?? usable[0] ?? null;
+                        if (arcRes.status === 'fulfilled') fetched.push(...arcRes.value.tracks);
+                        const usable = filterFullLengthFallbackCandidates(fetched, pausedTrack.id);
+                        fallbackTrack = pickBestFullTrackMatch(pausedTrack, usable)?.track ?? null;
                       }
                       if (
                         fallbackTrack &&
@@ -9580,6 +10393,7 @@ export default function App() {
                         t.id !== targetId &&
                         t.playable &&
                         !t.isPreview &&
+                        !needsFullTrackUpgrade(t) &&
                         (!skipMoreYouTube || t.source !== 'youtube') &&
                         (!t.youtubeVideoId || !excludedIds.has(t.youtubeVideoId))
                     ),
@@ -10014,6 +10828,20 @@ export default function App() {
         onSaveQueueAsPlaylist={handleSavePartyQueueAsPlaylist}
         onSendChat={(text) => partyClient.sendChat(text)}
         onClearError={() => setPartyError(null)}
+        liveListenSession={
+          listenHostSessionId
+            ? {
+                sessionId: listenHostSessionId,
+                listenerCount: listenHostListenerCount,
+                inviteUrl: listenHostInviteUrl,
+              }
+            : null
+        }
+        liveListenBusy={listenHostBusy}
+        liveListenMessage={listenHostStatusMessage}
+        onStartLiveListen={() => void handleStartLiveListenHost()}
+        onStopLiveListen={() => void handleStopLiveListenHost()}
+        onCopyLiveListenLink={() => void handleCopyLiveListenLink()}
       />
 
       {profileEditOpen && user && (
@@ -10218,6 +11046,47 @@ export default function App() {
           onDismiss={(ver) => setDismissedUpdateVersion(ver)}
         />
       )}
+      {/* Floating Discord deep-link autoplay prompt & live Listen Along status pill */}
+      <ListenAlongBanner
+        autoplayBlocked={autoplayBlockedState}
+        onUnlockAutoplay={handleUnlockAutoplay}
+        onDismissAutoplayBlocked={() => {
+          deepLinkAutoplayCheckRef.current = null;
+          setAutoplayBlockedState(null);
+        }}
+        resolvingQuery={deepLinkResolvingQuery}
+        onDismissResolving={() => {
+          deepLinkResolveCancelRef.current?.();
+          deepLinkResolveCancelRef.current = null;
+        }}
+        hostingSession={
+          listenHostSessionId
+            ? {
+                sessionId: listenHostSessionId,
+                listenerCount: listenHostListenerCount,
+                inviteUrl: listenHostInviteUrl,
+              }
+            : null
+        }
+        onCopyHostLink={() => void handleCopyLiveListenLink()}
+        onStopHosting={() => void handleStopLiveListenHost()}
+        followingSession={
+          listenFollowSessionId && listenFollowSession
+            ? {
+                hostName: listenFollowSession.hostName,
+                isPlaying: listenFollowSession.isPlaying,
+                positionSec: computeListenSessionPosition(listenFollowSession, Date.now()),
+                ended: listenFollowEnded,
+              }
+            : null
+        }
+        onResyncFollowing={handleResyncFollowingSession}
+        onLeaveFollowing={() => {
+          setListenFollowSessionId(null);
+          setListenFollowSession(null);
+          setListenFollowEnded(false);
+        }}
+      />
       {/* Manual download source picker modal (audition, inspect length, replace wrong track) */}
       <DownloadSourcePickerModal
         open={downloadPickerState.open}

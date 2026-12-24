@@ -370,7 +370,11 @@ export function createMockMusicService(): MusicService {
         updatedAt: now,
         origin: isSpotifyLink ? 'spotify_link' : 'exportify',
         sourceUrl: isSpotifyLink && preview.sourceUrl ? preview.sourceUrl : undefined,
-        autoSync: Boolean(isSpotifyLink && preview.sourceUrl && preview.sourceUrl.includes('/playlist/')),
+        autoSync: Boolean(
+          isSpotifyLink &&
+            preview.sourceUrl &&
+            (preview.sourceUrl.includes('/playlist/') || preview.sourceUrl.startsWith('spotify:playlist:'))
+        ),
         lastSyncedAt: isSpotifyLink && preview.sourceUrl ? syncedNow : undefined,
         artwork: {
           imageUrl: preview.coverUrl,

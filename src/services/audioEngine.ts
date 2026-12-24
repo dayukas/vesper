@@ -82,6 +82,7 @@ class VesperAudioEngine {
   private usingCorsBypass = false;
   private errorHandler: ((message: string, options?: { fatal?: boolean }) => void) | null = null;
   private endedHandler: (() => void) | null = null;
+  private autoplayBlockedHandler: ((track: Track) => void) | null = null;
   private backgroundEnabled = true;
   private keepAliveAudio: HTMLAudioElement | null = null;
   private visibilityBound = false;
@@ -92,9 +93,11 @@ class VesperAudioEngine {
   public setCallbacks(callbacks: {
     onError?: (message: string, options?: { fatal?: boolean }) => void;
     onEnded?: () => void;
+    onAutoplayBlocked?: (track: Track) => void;
   }) {
     this.errorHandler = callbacks.onError ?? null;
     this.endedHandler = callbacks.onEnded ?? null;
+    this.autoplayBlockedHandler = callbacks.onAutoplayBlocked ?? null;
   }
 
   private clearStallWatchdog() {
@@ -745,10 +748,13 @@ class VesperAudioEngine {
       if (this.isAbortError(err)) return;
       if (this.playAttemptToken === attemptToken && this.isPlaying && this.currentTrack?.id === track.id) {
         this.clearStallWatchdog();
-        const msg =
-          err instanceof Error && err.name === 'NotAllowedError'
-            ? 'Click Play again to start audio in this browser.'
-            : `Stream unavailable for "${track.title}".`;
+        const isBlocked = err instanceof Error && err.name === 'NotAllowedError';
+        if (isBlocked) {
+          this.autoplayBlockedHandler?.(track);
+        }
+        const msg = isBlocked
+          ? 'Click Play again to start audio in this browser.'
+          : `Stream unavailable for "${track.title}".`;
         this.errorHandler?.(msg, { fatal: true });
       }
     });
@@ -812,6 +818,7 @@ class VesperAudioEngine {
           if (this.isAbortError(err) || this.playAttemptToken !== attemptToken) return;
           if (err instanceof Error && err.name === 'NotAllowedError') {
             this.clearStallWatchdog();
+            this.autoplayBlockedHandler?.(track);
             this.errorHandler?.('Browser blocked autoplay — press Play again.', { fatal: true });
           } else {
             this.playWithoutCorsFallback(track, mediaUrl, 0);
@@ -849,6 +856,7 @@ class VesperAudioEngine {
           if (this.isAbortError(err) || this.playAttemptToken !== attemptToken) return;
           if (err instanceof Error && err.name === 'NotAllowedError') {
             this.clearStallWatchdog();
+            this.autoplayBlockedHandler?.(track);
             this.errorHandler?.('Browser blocked autoplay — press Play again.', { fatal: true });
           } else {
             this.playWithoutCorsFallback(track, mediaUrl, startSec);
@@ -978,6 +986,7 @@ class VesperAudioEngine {
         ) {
           if (err instanceof Error && err.name === 'NotAllowedError') {
             this.clearStallWatchdog();
+            this.autoplayBlockedHandler?.(track);
             this.errorHandler?.('Browser blocked autoplay — press Play again.', { fatal: true });
           } else {
             this.playWithoutCorsFallback(track, mediaUrl, startSec);

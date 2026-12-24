@@ -208,7 +208,7 @@ async function searchYouTubeMusicSongs(q: string, limit: number): Promise<Array<
   ) => {
     if (!videoId || !title || !/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) return;
     if (seenIds.has(videoId)) return;
-    if (durationSec > 0 && (durationSec < 25 || durationSec > MAX_CURATED_TRACK_SEC)) return;
+    if (durationSec > 0 && (durationSec < 40 || durationSec > MAX_CURATED_TRACK_SEC)) return;
 
     const cleanArtist = artist.trim() || 'YouTube Music';
     const cleanAlbum = sanitizeCleanAlbum(album);

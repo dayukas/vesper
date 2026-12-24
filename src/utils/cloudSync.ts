@@ -455,3 +455,77 @@ export function mergeCloudAndLocalIds(cloudIds: string[], localIds: string[], ma
   }
   return merged;
 }
+
+/**
+ * Checks whether a cached Firestore `createdAt` value is a genuine Timestamp-like
+ * object (or Date) rather than a truthy primitive such as boolean `true`.
+ */
+export function isTimestampLike(val: unknown): boolean {
+  if (!val || typeof val !== 'object') return false;
+  if (val instanceof Date) return true;
+  const candidate = val as { toMillis?: unknown; seconds?: unknown };
+  return (
+    typeof candidate.toMillis === 'function' ||
+    (typeof candidate.seconds === 'number' && Number.isFinite(candidate.seconds))
+  );
+}
+
+/**
+ * Extracts a concise Firestore error message from either a JSON-serialized
+ * FirestoreErrorInfo wrapper or a raw Error/string.
+ */
+export function extractFirestoreErrorMessage(error: unknown): string {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+      ? error
+      : typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
+      ? error.message
+      : String(error ?? '');
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: unknown };
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+    } catch {
+      // Not valid JSON — fall through to raw message
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Returns an honest, actionable user-facing toast message for cloud sync failures
+ * instead of blaming the user's network for rule/schema/auth errors.
+ */
+export function formatCloudSyncError(error: unknown): string {
+  const msg = extractFirestoreErrorMessage(error);
+  const lower = msg.toLowerCase();
+
+  if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    return 'Cloud sync blocked by Firestore permissions. Ensure your account is verified and latest rules are deployed.';
+  }
+  if (lower.includes('unauthenticated')) {
+    return 'Cloud sync paused — sign in with Google again to reconnect.';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'Cloud sync hit the Firebase quota limit. Local changes stay saved on this device.';
+  }
+  if (lower.includes('invalid-argument')) {
+    return 'Cloud sync rejected invalid library data. Local changes stay saved on this device.';
+  }
+  if (
+    lower.includes('unavailable') ||
+    lower.includes('offline') ||
+    lower.includes('network') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('deadline-exceeded')
+  ) {
+    return 'Cloud sync failed. Check your connection.';
+  }
+  return 'Cloud sync failed. Local changes stay saved on this device.';
+}
+

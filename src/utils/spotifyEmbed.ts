@@ -192,19 +192,20 @@ export function buildSpotifyMetadataFromResponses(input: {
       partial,
       truncated,
       totalReportedTracks: tracks.length,
-      tracks: partial
-        ? [
-            {
-              trackUri: parsed.kind === 'track' ? `spotify:track:${parsed.id}` : undefined,
-              trackName: oembedTitle,
-              artistNames: subtitle || 'Unknown Artist',
-              albumName: oembedTitle,
-              durationMs: 0,
-              coverUrl,
-              releaseDate,
-            },
-          ]
-        : tracks,
+      tracks:
+        partial && parsed.kind === 'track'
+          ? [
+              {
+                trackUri: `spotify:track:${parsed.id}`,
+                trackName: oembedTitle,
+                artistNames: subtitle || 'Unknown Artist',
+                albumName: oembedTitle,
+                durationMs: 0,
+                coverUrl,
+                releaseDate,
+              },
+            ]
+          : tracks,
       note: truncated
         ? 'Public Spotify embeds include up to 100 tracks without ISRC. Use Exportify CSV for full large playlists.'
         : partial
@@ -223,18 +224,19 @@ export function buildSpotifyMetadataFromResponses(input: {
     partial: true,
     truncated: false,
     totalReportedTracks: parsed.kind === 'track' ? 1 : 0,
-    tracks: oembedTitle
-      ? [
-          {
-            trackUri: parsed.kind === 'track' ? `spotify:track:${parsed.id}` : undefined,
-            trackName: oembedTitle,
-            artistNames: 'Spotify Metadata',
-            albumName: oembedTitle,
-            durationMs: 0,
-            coverUrl: oembedThumb,
-          },
-        ]
-      : [],
+    tracks:
+      oembedTitle && parsed.kind === 'track'
+        ? [
+            {
+              trackUri: `spotify:track:${parsed.id}`,
+              trackName: oembedTitle,
+              artistNames: 'Spotify Metadata',
+              albumName: oembedTitle,
+              durationMs: 0,
+              coverUrl: oembedThumb,
+            },
+          ]
+        : [],
     note: 'Spotify only returned basic oEmbed metadata for this link. For full tracklists with ISRC, import an Exportify CSV.',
   };
 }

@@ -94,6 +94,7 @@ import {
 import { resolveMobileBackAction, type MobileBackState } from './mobileBack';
 import {
   buildDiscordArtistUrl,
+  buildDiscordListenAlongUrl,
   buildDiscordPartyUrl,
   buildDiscordPresenceKey,
   buildDiscordTrackUrl,
@@ -113,6 +114,7 @@ import {
   loadDiscordPauseBehaviorPreference,
   loadDiscordRpcPreference,
   parseDiscordDeepLink,
+  sanitizeDiscordAlbumForPresence,
   sanitizeDiscordArtworkUrl,
   sanitizeDiscordButtonUrl,
   saveCloseToTrayPreference,
@@ -120,7 +122,24 @@ import {
   saveDiscordPauseBehaviorPreference,
   saveDiscordRpcPreference,
   shouldPushDiscordPresenceUpdate,
+  VESPER_DISCORD_LOGO_URL,
+  buildDiscordPresenceText,
 } from './desktopShell';
+import {
+  buildListenAlongInviteUrl,
+  buildListenSessionHostPayload,
+  computeListenSessionPosition,
+  extractListenSessionIdFromSearch,
+  generateListenSessionId,
+  isListenSessionStale,
+  isValidListenSessionId,
+  LISTEN_SESSION_MAX_AGE_MS,
+  listenSessionTrackToTrack,
+  normalizeListenSessionId,
+  sanitizeIncomingListenSession,
+  shouldSeekForListenSync,
+  trackToListenSessionTrack,
+} from './listenAlong';
 import {
   AVATAR_PRESETS,
   clearLocalAvatarDataUrl,
@@ -282,7 +301,10 @@ import { autoMatchUnmatchedTracks } from '../services/autoMatchService';
 import {
   buildCleanResolverQuery,
   clearFullTrackResolverCache,
+  filterFullLengthFallbackCandidates,
   getTargetFullDurationSec,
+  mergeResolvedFullTrack,
+  needsFullTrackUpgrade,
   pickBestFullTrackMatch,
   resolveFullTrack,
 } from '../services/fullTrackResolverService';
@@ -451,25 +473,36 @@ import {
   type PartyTrack,
 } from './partySync';
 import {
+  buildInlineSharedPlaylistUrl,
+  buildInlineSharedTrackUrl,
   buildSharedPlaylistUrl,
   buildSharedTrackUrl,
+  extractInlineSharedPlaylistFromInput,
+  extractInlineSharedTrackFromInput,
   extractSharedPlaylistIdFromInput,
   extractSharedPlaylistIdFromSearch,
+  extractSharedPlaylistPayloadFromHash,
   extractSharedTrackIdFromInput,
   extractSharedTrackIdFromSearch,
+  extractSharedTrackPayloadFromHash,
+  formatShareErrorMessage,
   materializeSharedPlaylist,
   materializeSharedTrack,
   playlistToShareRequest,
   sanitizeSharedPlaylistInput,
   sanitizeSharedTrackInput,
   sanitizeSharedTrackPayload,
+  stripShareParamsFromHash,
   trackToShareRequest,
 } from './playlistShare';
 import {
   diffImportedPlaylistRows,
+  isPlaylistDueForOpenRecheck,
   isPlaylistDueForSync,
+  isSpotifyPlaylistSourceUrl,
   mergeSyncedPlaylistTracks,
   normalizePlaylistSyncInterval,
+  shouldBackoffPlaylistSync,
 } from './playlistSync';
 import {
   BLUEPRINT_ID_REGEX,
@@ -481,6 +514,9 @@ import {
   buildUserPublicProfilePayload,
   cloudPlaylistToPlaylist,
   cloudTrackToTrack,
+  extractFirestoreErrorMessage,
+  formatCloudSyncError,
+  isTimestampLike,
   mergeCloudAndLocalIds,
   sanitizeHttpUrlForCloud,
   toSafeFirestoreId,
@@ -9088,6 +9124,624 @@ test('settingsSearch tokenizes, matches multi-word queries, and summarizes order
     ]
   );
 });
+
+test('inline self-contained share links round-trip UTF-8 tracks and playlists without a server', () => {
+  const track = makeTrack({
+    id: 'yt-7liwa-douwi',
+    title: 'Douwi Douwi',
+    artist: '7liwa',
+    album: 'Single',
+    durationSec: 182,
+    source: 'youtube',
+    playable: true,
+    youtubeVideoId: 'abc123XYZ99',
+    artwork: {
+      imageUrl: 'https://i.ytimg.com/vi/abc123XYZ99/hqdefault.jpg',
+      palette: ['#18080e', '#3c1423', '#D01840'],
+      motif: 'rings',
+    },
+  });
+  const req = trackToShareRequest(track, 'Yukas');
+  assert.ok(req);
+  const inlineTrackUrl = buildInlineSharedTrackUrl('https://vesper.ds-yukas.workers.dev/', req);
+  assert.ok(inlineTrackUrl);
+  assert.match(inlineTrackUrl, /^https:\/\/vesper\.ds-yukas\.workers\.dev\/#st=/);
+
+  const parsedHash = new URL(inlineTrackUrl).hash;
+  const decodedTrack = extractSharedTrackPayloadFromHash(parsedHash);
+  assert.ok(decodedTrack);
+  assert.equal(decodedTrack.sharedBy, 'Yukas');
+  assert.equal(decodedTrack.track.title, 'Douwi Douwi');
+  assert.equal(decodedTrack.track.artist, '7liwa');
+  assert.equal(decodedTrack.track.youtubeVideoId, 'abc123XYZ99');
+  assert.equal(decodedTrack.track.playable, true);
+  assert.equal(extractInlineSharedTrackFromInput(inlineTrackUrl)?.track.title, 'Douwi Douwi');
+  assert.equal(stripShareParamsFromHash(`${parsedHash}&keep=1`, ['st']), '#keep=1');
+
+  // Playlist round-trip with Unicode characters
+  const pl = {
+    id: 'pl-casa',
+    name: 'Casablanca Nights — 🇲🇦',
+    description: 'Moroccan rap essentials',
+    trackIds: ['yt-7liwa-douwi'],
+    createdAt: '2026-12-24',
+    updatedAt: '2026-12-24',
+    origin: 'user' as const,
+    artwork: { palette: ['#101018', '#301020', '#D01840'] as [string, string, string], motif: 'waves' as const },
+  };
+  const plReq = playlistToShareRequest(pl, [track], 'Yukas');
+  const inlinePl = buildInlineSharedPlaylistUrl('https://vesper.ds-yukas.workers.dev/', plReq);
+  assert.equal(inlinePl.tooLarge, false);
+  assert.ok(inlinePl.url);
+  const decodedPl = extractSharedPlaylistPayloadFromHash(new URL(inlinePl.url).hash);
+  assert.ok(decodedPl);
+  assert.equal(decodedPl.name, 'Casablanca Nights — 🇲🇦');
+  assert.equal(decodedPl.tracks.length, 1);
+  assert.equal(decodedPl.tracks[0].title, 'Douwi Douwi');
+  assert.equal(extractInlineSharedPlaylistFromInput(inlinePl.url)?.name, 'Casablanca Nights — 🇲🇦');
+
+  // Malformed hash returns null safely & raw fetch error is humanized
+  assert.equal(extractSharedTrackPayloadFromHash('#st=!!!invalid!!!'), null);
+  assert.doesNotMatch(
+    formatShareErrorMessage(new TypeError('Failed to fetch'), 'track'),
+    /failed to fetch/i
+  );
+});
+
+test('Discord direct Play Track and Listen Along URLs stay under 512 bytes and round-trip cleanly', () => {
+  // Hash fragment URLs on the official Vesper origin are accepted; third-party origins are still rejected
+  assert.equal(
+    sanitizeDiscordButtonUrl('https://vesper.ds-yukas.workers.dev/#st=abc123'),
+    'https://vesper.ds-yukas.workers.dev/#st=abc123'
+  );
+  assert.equal(sanitizeDiscordButtonUrl('https://evil.example/#st=abc123'), null);
+
+  // Direct YouTube Play Track URL includes videoId + compact metadata and stays <= 480 bytes base (room for params)
+  const ytUrl = buildDiscordTrackUrl({
+    trackTitle: 'Khssara',
+    trackArtist: 'Duke',
+    source: 'youtube',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+    durationSec: 153,
+    artworkUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+  });
+  assert.ok(ytUrl);
+  assert.ok(ytUrl.length <= 480);
+  const ytParsed = new URL(ytUrl);
+  assert.equal(ytParsed.searchParams.get('v'), 'dQw4w9WgXcQ');
+  assert.equal(ytParsed.searchParams.get('ti'), 'Khssara');
+  assert.equal(ytParsed.searchParams.get('ar'), 'Duke');
+  assert.equal(ytParsed.searchParams.get('du'), '153');
+
+  // Very long artwork URL is dropped cleanly so base URL still fits under 480 bytes
+  const longArtUrl = buildDiscordTrackUrl({
+    trackTitle: 'Khssara',
+    trackArtist: 'Duke',
+    source: 'youtube',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+    durationSec: 153,
+    artworkUrl: `https://cdn.example.com/${'x'.repeat(500)}.jpg`,
+  });
+  assert.ok(longArtUrl);
+  assert.ok(longArtUrl.length <= 480);
+  assert.equal(new URL(longArtUrl).searchParams.get('im'), null);
+  assert.equal(new URL(longArtUrl).searchParams.get('v'), 'dQw4w9WgXcQ');
+
+  // Non-YouTube direct HTTPS stream URL works; http:// or overly long stream URL falls back to legacy ?q=
+  const directStreamUrl = buildDiscordTrackUrl({
+    trackTitle: 'Midnight City',
+    trackArtist: 'M83',
+    source: 'audius',
+    streamUrl: 'https://creatornode.audius.co/tracks/stream/42',
+    durationSec: 244,
+  });
+  assert.ok(directStreamUrl);
+  const directStreamParsed = new URL(directStreamUrl);
+  assert.equal(directStreamParsed.searchParams.get('s'), 'au');
+  assert.equal(directStreamParsed.searchParams.get('su'), 'https://creatornode.audius.co/tracks/stream/42');
+
+  const insecureFallback = buildDiscordTrackUrl({
+    trackTitle: 'Midnight City',
+    trackArtist: 'M83',
+    source: 'audius',
+    streamUrl: 'http://insecure.example.com/song.mp3',
+    durationSec: 244,
+  });
+  assert.equal(insecureFallback, 'https://vesper.ds-yukas.workers.dev/?q=Midnight%20City%20M83');
+
+  const longStreamFallback = buildDiscordTrackUrl({
+    trackTitle: 'Midnight City',
+    trackArtist: 'M83',
+    source: 'audius',
+    streamUrl: `https://creatornode.audius.co/tracks/stream/${'9'.repeat(500)}`,
+    durationSec: 244,
+  });
+  assert.equal(longStreamFallback, 'https://vesper.ds-yukas.workers.dev/?q=Midnight%20City%20M83');
+
+  // Live Listen Along URL includes la=, listen=1, v=, and at= when playing (or t= when paused), <= 512 bytes
+  const nowSec = 1_766_522_200;
+  const laPlayingUrl = buildDiscordListenAlongUrl({
+    listenSessionId: 'ab-cd1234',
+    trackTitle: 'Khssara',
+    trackArtist: 'Duke',
+    source: 'youtube',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+    durationSec: 153,
+    isPlaying: true,
+    positionSec: 40,
+    nowSec,
+  });
+  assert.ok(laPlayingUrl);
+  assert.ok(laPlayingUrl.length <= 512);
+  const laPlayingParsed = new URL(laPlayingUrl);
+  assert.equal(laPlayingParsed.searchParams.get('la'), 'ABCD1234');
+  assert.equal(laPlayingParsed.searchParams.get('listen'), '1');
+  assert.equal(laPlayingParsed.searchParams.get('v'), 'dQw4w9WgXcQ');
+  assert.equal(laPlayingParsed.searchParams.get('at'), String(nowSec - 40));
+
+  const laPausedUrl = buildDiscordListenAlongUrl({
+    listenSessionId: 'ABCD1234',
+    trackTitle: 'Khssara',
+    trackArtist: 'Duke',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+    durationSec: 153,
+    isPlaying: false,
+    positionSec: 55,
+    nowSec,
+  });
+  assert.ok(laPausedUrl);
+  assert.equal(new URL(laPausedUrl).searchParams.get('t'), '55');
+  assert.equal(new URL(laPausedUrl).searchParams.get('at'), null);
+  assert.equal(buildDiscordListenAlongUrl({ listenSessionId: 'bad' }), null);
+
+  // parseDiscordDeepLink decodes direct YouTube, direct HTTPS stream, la= live session, and legacy ?q=
+  const decodedYt = parseDiscordDeepLink(ytParsed.search + '&autoplay=1', nowSec);
+  assert.ok(decodedYt);
+  assert.equal(decodedYt.autoplay, true);
+  assert.equal(decodedYt.listenAlong, false);
+  assert.equal(decodedYt.directTrack?.youtubeVideoId, 'dQw4w9WgXcQ');
+  assert.equal(decodedYt.directTrack?.title, 'Khssara');
+  assert.equal(decodedYt.directTrack?.artist, 'Duke');
+  assert.equal(decodedYt.directTrack?.durationSec, 153);
+
+  const decodedStream = parseDiscordDeepLink(directStreamParsed.search, nowSec);
+  assert.ok(decodedStream);
+  assert.equal(decodedStream.autoplay, true);
+  assert.equal(decodedStream.directTrack?.source, 'audius');
+  assert.equal(decodedStream.directTrack?.streamUrl, 'https://creatornode.audius.co/tracks/stream/42');
+
+  const decodedLa = parseDiscordDeepLink(laPlayingParsed.search, nowSec);
+  assert.ok(decodedLa);
+  assert.equal(decodedLa.listenSessionId, 'ABCD1234');
+  assert.equal(decodedLa.listenAlong, true);
+  assert.equal(decodedLa.directTrack?.youtubeVideoId, 'dQw4w9WgXcQ');
+  assert.equal(computeDiscordDeepLinkSeekSec(decodedLa, 153, nowSec), 40);
+});
+
+test('listenAlong session helpers validate IDs, sanitize tracks, compute drift, and build invite links', () => {
+  const generated = generateListenSessionId();
+  assert.equal(isValidListenSessionId(generated), true);
+  assert.equal(normalizeListenSessionId('ab-cd 12!'), 'ABCD12');
+  assert.equal(isValidListenSessionId('AB'), false);
+  assert.equal(extractListenSessionIdFromSearch('?la=ab-cd1234&listen=1'), 'ABCD1234');
+  assert.equal(extractListenSessionIdFromSearch('?la=x'), null);
+
+  // Track conversion rejects local tracks and YouTube tracks missing videoId
+  const localTrack = makeTrack({ id: 'loc-1', source: 'local', playable: true, streamUrl: 'blob:local' });
+  assert.equal(trackToListenSessionTrack(localTrack), null);
+  const brokenYt = makeTrack({ id: 'yt-missing', source: 'youtube', playable: true, youtubeVideoId: undefined });
+  assert.equal(trackToListenSessionTrack(brokenYt), null);
+
+  const validYt = makeTrack({
+    id: 'yt-khssara',
+    title: 'Khssara',
+    artist: 'Duke',
+    album: 'Single',
+    durationSec: 153,
+    source: 'youtube',
+    playable: true,
+    youtubeVideoId: 'dQw4w9WgXcQ',
+    artwork: {
+      imageUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      palette: ['#101018', '#3a0d1c', '#D01840'],
+      motif: 'waves',
+    },
+  });
+  const st = trackToListenSessionTrack(validYt);
+  assert.ok(st);
+  const roundTripped = listenSessionTrackToTrack(st);
+  assert.equal(roundTripped.youtubeVideoId, 'dQw4w9WgXcQ');
+  assert.equal(roundTripped.title, 'Khssara');
+  assert.equal(roundTripped.playable, true);
+
+  const payload = buildListenSessionHostPayload({
+    sessionId: generated,
+    user: {
+      uid: 'uid_host',
+      displayName: 'Yukas',
+      username: 'yukas',
+      email: 'y@example.com',
+      emailVerified: true,
+      photoUrl: 'avatar:crimson',
+    },
+    track: st,
+    isPlaying: true,
+    positionSec: 40,
+    playbackRate: 1.25,
+    nowMs: 1_000_000,
+  });
+  assert.equal(payload.hostName, 'Yukas');
+  assert.equal(payload.active, true);
+  assert.equal(payload.playbackRate, 1.25);
+
+  // Position calculation honors playback rate and clamps near duration end; paused stays fixed
+  assert.equal(computeListenSessionPosition(payload, 1_016_000), 60);
+  assert.equal(computeListenSessionPosition(payload, 1_999_000), 152);
+  assert.equal(computeListenSessionPosition({ ...payload, isPlaying: false }, 1_099_000), 40);
+
+  // Drift seek thresholds (default 2.4s, forced 0.8s)
+  assert.equal(shouldSeekForListenSync(40, 42.0), false);
+  assert.equal(shouldSeekForListenSync(40, 42.6), true);
+  assert.equal(shouldSeekForListenSync(40, 41.0, { force: true }), true);
+  assert.equal(shouldSeekForListenSync(40, 40.5, { force: true }), false);
+
+  // Staleness check
+  assert.equal(isListenSessionStale(payload, 1_000_000 + LISTEN_SESSION_MAX_AGE_MS - 1000), false);
+  assert.equal(isListenSessionStale(payload, 1_000_000 + LISTEN_SESSION_MAX_AGE_MS + 1000), true);
+  assert.equal(isListenSessionStale({ ...payload, active: false }, 1_000_000), true);
+
+  // Incoming session sanitizer rejects invalid sessionId or missing track videoId
+  assert.ok(sanitizeIncomingListenSession(payload));
+  assert.equal(sanitizeIncomingListenSession({ ...payload, sessionId: 'no' }), null);
+  assert.equal(sanitizeIncomingListenSession({ ...payload, track: { ...st, youtubeVideoId: '' } }), null);
+
+  // Invite URL contains la=, listen=1, v=, and <= 512 bytes
+  const invite = buildListenAlongInviteUrl(generated, validYt, { isPlaying: true, positionSec: 40, nowSec: 1_766_522_200 });
+  assert.ok(invite);
+  assert.ok(invite.length <= 512);
+  assert.match(invite, new RegExp(`la=${generated}`));
+  assert.match(invite, /listen=1/);
+  assert.match(invite, /v=dQw4w9WgXcQ/);
+});
+
+test('Discord presence formatting removes duplicate Vesper/album lines and uses live HTTPS logo URL', () => {
+  assert.equal(VESPER_DISCORD_LOGO_URL, 'https://vesper.ds-yukas.workers.dev/pwa-512x512.png');
+
+  // Platform names, Single, Vesper, and title/artist duplicates are stripped
+  assert.equal(sanitizeDiscordAlbumForPresence('Single', 'DIPLOMATICO', 'ElGrandeToto'), null);
+  assert.equal(sanitizeDiscordAlbumForPresence('DIPLOMATICO - Single', 'DIPLOMATICO', 'ElGrandeToto'), null);
+  assert.equal(sanitizeDiscordAlbumForPresence('YouTube Music', 'Khssara', 'Duke'), null);
+  assert.equal(sanitizeDiscordAlbumForPresence('Vesper', 'Khssara', 'Duke'), null);
+  assert.equal(sanitizeDiscordAlbumForPresence('DIPLOMATICO', 'DIPLOMATICO', 'ElGrandeToto'), null);
+  assert.equal(sanitizeDiscordAlbumForPresence('ElGrandeToto', 'DIPLOMATICO', 'ElGrandeToto'), null);
+  assert.equal(sanitizeDiscordAlbumForPresence('ARABIA / BLUE LOVE', 'BLUE LOVE', 'ElGrandeToto'), 'ARABIA / BLUE LOVE');
+  assert.equal(sanitizeDiscordAlbumForPresence('BLÉDARD', 'DAZOU LYAM', 'Shaw'), 'BLÉDARD');
+
+  // Single matches Spotify's clean 2-line look (no "Vesper" on line 3)
+  assert.deepEqual(
+    buildDiscordPresenceText({
+      isPlaying: true,
+      trackTitle: 'DIPLOMATICO',
+      trackArtist: 'ElGrandeToto',
+      trackAlbum: 'Single',
+    }),
+    { details: 'DIPLOMATICO', state: 'ElGrandeToto', largeText: null }
+  );
+
+  // Real album prints artist once on line 2 and album once on line 3
+  assert.deepEqual(
+    buildDiscordPresenceText({
+      isPlaying: true,
+      trackTitle: 'BLUE LOVE',
+      trackArtist: 'ElGrandeToto',
+      trackAlbum: 'ARABIA / BLUE LOVE',
+    }),
+    { details: 'BLUE LOVE', state: 'ElGrandeToto', largeText: 'ARABIA / BLUE LOVE' }
+  );
+
+  // Paused state keeps artist + paused timestamp on line 2 and album once on line 3
+  assert.deepEqual(
+    buildDiscordPresenceText({
+      isPlaying: false,
+      trackTitle: 'BLUE LOVE',
+      trackArtist: 'ElGrandeToto',
+      trackAlbum: 'ARABIA / BLUE LOVE',
+      positionSec: 4,
+    }),
+    { details: 'BLUE LOVE', state: 'ElGrandeToto · Paused at 0:04', largeText: 'ARABIA / BLUE LOVE' }
+  );
+
+  // When artist is missing, album appears in state ONLY (never duplicated in largeText)
+  assert.deepEqual(
+    buildDiscordPresenceText({
+      isPlaying: true,
+      trackTitle: 'DAZOU LYAM',
+      trackArtist: '',
+      trackAlbum: 'BLÉDARD',
+    }),
+    { details: 'DAZOU LYAM', state: 'BLÉDARD', largeText: null }
+  );
+
+  // Idle state never repeats "Vesper"
+  assert.deepEqual(
+    buildDiscordPresenceText({ isPlaying: false, trackTitle: null, listenerName: '@yukas' }),
+    { details: 'Browsing library', state: '@yukas', largeText: null }
+  );
+  assert.deepEqual(
+    buildDiscordPresenceText({ isPlaying: false, trackTitle: null }),
+    { details: 'Browsing library', state: 'Picking the next track', largeText: null }
+  );
+});
+
+test('cloud sync rejects non-timestamp createdAt cache values and formats honest Firestore errors', () => {
+  // Never allow boolean `true` (previous bug) to poison Firestore `createdAt is timestamp`
+  assert.equal(isTimestampLike(true), false);
+  assert.equal(isTimestampLike(false), false);
+  assert.equal(isTimestampLike(null), false);
+  assert.equal(isTimestampLike(undefined), false);
+  assert.equal(isTimestampLike('2026-12-24T00:00:00Z'), false);
+  assert.equal(isTimestampLike({}), false);
+
+  assert.equal(isTimestampLike(new Date()), true);
+  assert.equal(isTimestampLike({ toMillis: () => 1700000000000 }), true);
+  assert.equal(isTimestampLike({ seconds: 1700000000, nanoseconds: 0 }), true);
+
+  // Unwrap JSON FirestoreErrorInfo payloads from handleFirestoreError
+  const permWrapped = new Error(
+    JSON.stringify({
+      error: 'Missing or insufficient permissions.',
+      operationType: 'write',
+      path: 'users/abc/library/state',
+    })
+  );
+  assert.equal(extractFirestoreErrorMessage(permWrapped), 'Missing or insufficient permissions.');
+  assert.equal(
+    formatCloudSyncError(permWrapped),
+    'Cloud sync blocked by Firestore permissions. Ensure your account is verified and latest rules are deployed.'
+  );
+
+  assert.equal(
+    formatCloudSyncError(new Error('Failed to get document because the client is offline.')),
+    'Cloud sync failed. Check your connection.'
+  );
+  assert.equal(
+    formatCloudSyncError(new Error('unauthenticated: token expired')),
+    'Cloud sync paused — sign in with Google again to reconnect.'
+  );
+  assert.equal(
+    formatCloudSyncError(new Error('resource-exhausted: Quota exceeded')),
+    'Cloud sync hit the Firebase quota limit. Local changes stay saved on this device.'
+  );
+  assert.equal(
+    formatCloudSyncError(new Error('invalid-argument: field createdAt expected timestamp')),
+    'Cloud sync rejected invalid library data. Local changes stay saved on this device.'
+  );
+});
+
+test('Spotify playlist sync recognizes all playlist URLs, diffs collaborative tracks cleanly, and applies open cooldown + backoff', () => {
+  assert.equal(isSpotifyPlaylistSourceUrl('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M'), true);
+  assert.equal(isSpotifyPlaylistSourceUrl('https://open.spotify.com/intl-fr/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc'), true);
+  assert.equal(isSpotifyPlaylistSourceUrl('https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M'), true);
+  assert.equal(isSpotifyPlaylistSourceUrl('https://open.spotify.com/user/yukas/playlist/37i9dQZF1DXcBWIGoYBM5M'), true);
+  assert.equal(isSpotifyPlaylistSourceUrl('spotify:playlist:37i9dQZF1DXcBWIGoYBM5M'), true);
+
+  assert.equal(isSpotifyPlaylistSourceUrl('https://open.spotify.com/track/37i9dQZF1DXcBWIGoYBM5M'), false);
+  assert.equal(isSpotifyPlaylistSourceUrl('https://open.spotify.com/album/37i9dQZF1DXcBWIGoYBM5M'), false);
+  assert.equal(isSpotifyPlaylistSourceUrl('https://evil.example/playlist/37i9dQZF1DXcBWIGoYBM5M'), false);
+  assert.equal(isSpotifyPlaylistSourceUrl(undefined), false);
+
+  // Deaduo-style collaborative playlist diff: resolved YT titles + accents + variants
+  const existingTracks = [
+    makeTrack({ id: 'e1', title: 'Last Christmas (Official Video)', artist: 'Wham! - Topic' }),
+    makeTrack({ id: 'e2', title: 'Habibi', artist: 'Ricky Rich' }),
+    makeTrack({ id: 'e3', title: 'Doue', artist: 'kulturr' }),
+  ];
+  const remoteRows = [
+    { trackName: 'IMITADORA FUNK - Slowed', artistNames: 'wither, zhyar', albumName: 'IMITADORA FUNK', durationMs: 89000 },
+    { trackName: 'Whisper My Name', artistNames: 'Drake', albumName: 'ICEMAN', durationMs: 223000 },
+    { trackName: 'Doué', artistNames: 'kulturr', albumName: 'Doué', durationMs: 214000 },
+    { trackName: 'Last Christmas', artistNames: 'Wham!', albumName: 'Last Christmas', durationMs: 317000 },
+    { trackName: 'Habibi', artistNames: 'Ricky Rich, ARAM Mafia', albumName: 'Habibi', durationMs: 179000 },
+  ];
+  const diff = diffImportedPlaylistRows(remoteRows, existingTracks);
+  assert.deepEqual(
+    diff.map((r) => r.trackName),
+    ['IMITADORA FUNK - Slowed', 'Whisper My Name']
+  );
+
+  // Variant suffix ("- Slowed") must remain distinct from base track
+  const baseOnly = [makeTrack({ id: 'v1', title: 'IMITADORA FUNK', artist: 'wither' })];
+  const slowedDiff = diffImportedPlaylistRows(
+    [{ trackName: 'IMITADORA FUNK - Slowed', artistNames: 'wither, zhyar', albumName: 'Single', durationMs: 89000 }],
+    baseOnly
+  );
+  assert.equal(slowedDiff.length, 1);
+
+  // Open recheck cooldown (2 min) & failure backoff (5 min)
+  const now = Date.parse('2026-12-24T12:00:00.000Z');
+  assert.equal(
+    isPlaylistDueForOpenRecheck(
+      {
+        origin: 'spotify_link',
+        sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        autoSync: true,
+        lastSyncedAt: '2026-12-24T11:57:00.000Z',
+      },
+      now
+    ),
+    true
+  );
+  assert.equal(
+    isPlaylistDueForOpenRecheck(
+      {
+        origin: 'spotify_link',
+        sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        autoSync: true,
+        lastSyncedAt: '2026-12-24T11:59:30.000Z',
+      },
+      now
+    ),
+    false
+  );
+  assert.equal(
+    isPlaylistDueForOpenRecheck(
+      {
+        origin: 'user',
+        sourceUrl: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        autoSync: true,
+      },
+      now
+    ),
+    false
+  );
+  assert.equal(shouldBackoffPlaylistSync(now - 60_000, now), true);
+  assert.equal(shouldBackoffPlaylistSync(now - 6 * 60_000, now), false);
+  assert.equal(shouldBackoffPlaylistSync(undefined, now), false);
+});
+
+test('spotifyEmbed never fabricates a bogus playlist-title track when only oEmbed responds', () => {
+  const playlistOembedOnly = buildSpotifyMetadataFromResponses({
+    parsed: {
+      kind: 'playlist',
+      id: '1nrQdIAa3BRRp7woNh4N7z',
+      canonicalUrl: 'https://open.spotify.com/playlist/1nrQdIAa3BRRp7woNh4N7z',
+    },
+    embedHtml: '<html>no next data</html>',
+    oembedJson: JSON.stringify({
+      title: 'Deaduo',
+      thumbnail_url: 'https://i.scdn.co/image/deaduo640',
+    }),
+  });
+  assert.ok(playlistOembedOnly);
+  assert.equal(playlistOembedOnly.partial, true);
+  assert.equal(playlistOembedOnly.tracks.length, 0);
+  assert.equal(playlistOembedOnly.name, 'Deaduo');
+});
+
+test('needsFullTrackUpgrade, mergeResolvedFullTrack, and filterFullLengthFallbackCandidates block 30s preview hijacks', () => {
+  const previewAilleurs = makeTrack({
+    id: 'dzr-1244241932',
+    title: 'Ailleurs (feat. Lefa)',
+    artist: 'ElGrandeToto',
+    album: 'Caméléon',
+    year: 2021,
+    durationSec: 30,
+    fullDurationSec: 214,
+    source: 'deezer',
+    isPreview: true,
+    playable: true,
+    streamUrl: 'https://cdns-preview.dzcdn.net/stream.mp3',
+    artwork: {
+      imageUrl: 'https://cdn-images.dzcdn.net/images/cover/cameleon/500x500.jpg',
+      palette: ['#180b12', '#4a1023', '#f06078'],
+      motif: 'waves',
+    },
+  });
+  const ytFullAilleurs = makeTrack({
+    id: 'yt-abc12345',
+    title: 'Ailleurs (feat. Lefa)',
+    artist: 'ElGrandeToto',
+    album: 'YouTube Music',
+    durationSec: 214,
+    source: 'youtube',
+    youtubeVideoId: 'abc12345',
+    isPreview: false,
+    playable: true,
+  });
+  const audiusFull = makeTrack({
+    id: 'aud-999',
+    title: 'Ailleurs',
+    artist: 'ElGrandeToto',
+    durationSec: 215,
+    source: 'audius',
+    isPreview: false,
+    playable: true,
+    streamUrl: 'https://discovery.audius.co/v1/tracks/999/stream',
+  });
+  const shortClip = makeTrack({
+    id: 'aud-short',
+    title: 'Short Teaser',
+    artist: 'ElGrandeToto',
+    durationSec: 28,
+    source: 'audius',
+    isPreview: false,
+    playable: true,
+    streamUrl: 'https://discovery.audius.co/v1/tracks/short/stream',
+  });
+
+  assert.equal(needsFullTrackUpgrade(previewAilleurs), true);
+  assert.equal(needsFullTrackUpgrade(ytFullAilleurs), false);
+  assert.equal(needsFullTrackUpgrade(audiusFull), false);
+  assert.equal(
+    needsFullTrackUpgrade(makeTrack({ source: 'deezer', isPreview: false, durationSec: 30, playable: true })),
+    true
+  );
+
+  const merged = mergeResolvedFullTrack(previewAilleurs, ytFullAilleurs);
+  assert.equal(merged.id, 'yt-abc12345');
+  assert.equal(merged.durationSec, 214);
+  assert.equal(merged.isPreview, false);
+  assert.equal(merged.album, 'Caméléon');
+  assert.equal(merged.year, 2021);
+  assert.equal(merged.artwork.imageUrl, 'https://cdn-images.dzcdn.net/images/cover/cameleon/500x500.jpg');
+
+  // Background-pause fallback filter must NEVER select Deezer 30s previews, YouTube tracks, or <45s clips
+  const fallbackPool = filterFullLengthFallbackCandidates(
+    [previewAilleurs, ytFullAilleurs, shortClip, audiusFull],
+    'yt-paused'
+  );
+  assert.deepEqual(fallbackPool.map((t) => t.id), ['aud-999']);
+  assert.equal(pickBestFullTrackMatch(previewAilleurs, [previewAilleurs, shortClip]), null);
+});
+
+test('rerankWithMMRAndDiversity and enforceDiversityOrder always place full tracks ahead of 30s previews', () => {
+  const seed = makeTrack({
+    id: 'yt-seed-elg',
+    title: 'DIPLOMATICO',
+    artist: 'ElGrandeToto',
+    source: 'youtube',
+    youtubeVideoId: 'seed123',
+    genre: 'Hip-Hop',
+    durationSec: 197,
+  });
+  const centroid = buildPlaylistTasteCentroid([seed], 'ElGrandeToto', { anchorTrack: seed });
+  const twoFull = [
+    makeTrack({ id: 'yt-full-1', title: 'Track One', artist: 'ElGrandeToto', genre: 'Hip-Hop', source: 'youtube', youtubeVideoId: 'f1', durationSec: 205 }),
+    makeTrack({ id: 'yt-full-2', title: 'Track Two', artist: 'Draganov', genre: 'Hip-Hop', source: 'youtube', youtubeVideoId: 'f2', durationSec: 198 }),
+  ];
+  const fourPreviews = [1, 2, 3, 4].map((n) =>
+    makeTrack({
+      id: `dz-prev-${n}`,
+      title: `Preview ${n}`,
+      artist: 'ElGrandeToto',
+      genre: 'Hip-Hop',
+      source: 'deezer',
+      isPreview: true,
+      durationSec: 30,
+      fullDurationSec: 200,
+      streamUrl: `https://cdns-preview.dzcdn.net/${n}.mp3`,
+    })
+  );
+
+  const ranked = rerankWithMMRAndDiversity([...fourPreviews, ...twoFull], centroid, {
+    anchorTrack: seed,
+    relatedArtists: ['ElGrandeToto', 'Draganov'],
+    maxCount: 6,
+    strictVibe: true,
+  });
+  assert.equal(ranked.slice(0, 2).every((t) => !t.isPreview), true);
+
+  const mixOrdered = enforceDiversityOrder([...fourPreviews, ...twoFull], {
+    targetCount: 6,
+    windowSize: 2,
+    maxPerArtist: 2,
+    maxTotalPerArtist: 6,
+    seedKey: 'daily-preview-order-check',
+  });
+  assert.equal(mixOrdered.slice(0, 2).every((t) => !t.isPreview), true);
+});
+
+
 
 
 

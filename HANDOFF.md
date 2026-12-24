@@ -452,3 +452,104 @@ Last updated: 2026-12-22
   - `TAURI_ENV_PLATFORM=windows bun run build:web` and `TAURI_ENV_PLATFORM=android bun run build:web` succeeded without `dist/sw.js`; `tsc --noEmit` and Vite applet build succeeded (no `src-tauri/` or `firestore.rules` changes).
   - Round 1 & Round 2 `playwright-cli` browser checks across `1440x900` desktop and `390x844` mobile confirmed saving/switching/reverting/updating/renaming/duplicating/deleting versions with reload persistence, clean `HomeCanvasPreview` interactions, structured Settings search with category filtering and empty-state recovery, zero mobile horizontal overflow, 0 console errors/warnings, and `.playwright-cli/` cleaned up.
 
+## 33. Share Track & Share Playlist Desktop/Static Fix (2026-12-24)
+- **Root Cause**: `Share Track` and `Share Playlist` posted exclusively to `/api/tracks/share` and `/api/playlists/share`. On Windows Tauri desktop and the static Cloudflare Workers host (`https://vesper.ds-yukas.workers.dev`), those Express routes do not exist, causing `Failed to fetch` immediately when clicking **Create Link** (reproduced in screenshot for *Douwi Douwi* by *7liwa*).
+- **Fix (`src/utils/playlistShare.ts`, `src/App.tsx`, `src/components/Modals.tsx`)**:
+  - Added compact, UTF-8 safe, zero-dependency URL-hash share encoders/decoders (`#st=...` for tracks, `#sp=...` for playlists, validated through `sanitizeSharedTrackPayload` / `sanitizeSharedPlaylistPayload` with a 24 KB limit).
+  - Updated `createShareLinkForTrack` and `createShareLinkForPlaylist` to skip doomed API calls when `shouldPreferDirectKeylessApi()` is true, validate responses with `isJsonApiResponse()`, and seamlessly fall back to self-contained `#st=` / `#sp=` links if the share backend is unreachable or returns non-JSON.
+  - Updated incoming share URL handling and `Start Party` link pasting to decode `#st=` / `#sp=` links locally with zero server calls, strip share hash params cleanly on close (`stripShareParamsFromHash`), and humanize raw network errors (`formatShareErrorMessage`).
+  - Added a subtle `"Direct link — works across web and desktop without a server."` note beneath generated direct links in both modals.
+  - Added round-trip UTF-8 regression tests in `src/utils/logic.test.ts` covering track/playlist encoding, decoding, hash stripping, malformed inputs, and error formatting.
+
+
+
+## 34. Direct Discord `Play Track` & Real-Time `Listen Along` Overhaul (2026-12-24)
+- **Root Causes**:
+  - `Play Track` previously emitted `?q=<title artist>`, causing `App.tsx` to redirect straight to the Search page instead of playing the track directly.
+  - `Listen Along` had no live cross-device backend on the static Cloudflare Workers host (`https://vesper.ds-yukas.workers.dev`) or Windows desktop Tauri, falling back to a one-shot `?at=<unixStart>&listen=1` snapshot.
+- **Direct Playback Fix (`src/utils/desktopShell.ts`, `src-tauri/src/discord_rpc.rs`, `src/App.tsx`, `src/services/audioEngine.ts`)**:
+  - `buildDiscordTrackUrl()` now generates compact direct URLs (`?v=<ytId>&ti=...&ar=...&du=...[&im=...]`, or `?s=<2char>&su=<https>&ti=...&ar=...&du=...`) capped at 480 bytes (reserving room inside Discord's 512-byte limit for `&at=...&listen=1` / `&autoplay=1`), dropping artwork first if needed and keeping legacy `?q=` compatibility for older links and callers.
+  - `sanitizeDiscordButtonUrl()` / Rust `sanitize_button_url()` now allow `#` hash fragments on `https://vesper.ds-yukas.workers.dev`, and Rust `append_button_params()` inserts query params before any `#fragment` without duplicating keys.
+  - Startup deep-link handling in `src/App.tsx` plays direct `?v=` / `?s=&su=` tracks immediately without redirecting to Search (and resolves legacy `?q=` links silently in the background when `autoplay=1` / `listen=1`).
+  - Added `onAutoplayBlocked` callback in `src/services/audioEngine.ts` + 2.2s YouTube IFrame check to surface a clean one-tap unlock prompt (`ListenAlongBanner`) whenever browsers block unmuted autoplay.
+  - **Bug caught & fixed during live browser verification**: initial library hydration (`setTracks(mergedTracks)`) previously wiped out runtime-injected Discord deep-link tracks, leaving PlayerBar stuck on `"Select a track to start listening."` — fixed by preserving active/deep-link tracks during hydration, skipping stale restored sessions when a deep link is active, and upserting `trackToPlay` in `playTrack()`.
+- **Real-Time Firestore `Listen Along` (`src/utils/listenAlong.ts`, `src/services/listenAlongService.ts`, `src/components/ListenAlongBanner.tsx`, `src/components/PartyDrawer.tsx`, `src/components/SettingsView.tsx`, `firebase-blueprint.json`, `firestore.rules`)**:
+  - Added pure session helpers (`listenAlong.ts`) for 6–12 char codes, drift correction (`2.4s` normal / `0.8s` forced), stale checks (6h), track sanitization, and compact `<= 512`-byte `?la=<CODE>&listen=1&v=<ytId>...` invite links.
+  - Added Firestore `listenSessions/{sessionId}` + `listeners/{listenerId}` live sync service (host writes strictly on play/pause/seek/track/rate changes, never on ticks; graceful fallback to time-anchored `?v=...&at=...&listen=1` links when signed out or if rules aren't deployed).
+  - Added floating `ListenAlongBanner` (autoplay unlock, silent resolve, hosting bar with listener count/copy/stop, and follower bar with live timestamp/resync/leave).
+  - Exposed **Discord Live Listen Along** inside `PartyDrawer` (Web + Desktop) and `SettingsView` (Desktop Discord section).
+- **Verification**:
+  - **195/195 unit tests passed** (`npx --yes tsx --test src/utils/logic.test.ts`).
+  - `npx eslint firestore.rules` passed cleanly; `compile_applet` and `lint_applet` (`tsc --noEmit`) passed cleanly.
+  - All 3 platform builds succeeded (`WINDOWS_OK_NO_SW`, `ANDROID_OK_NO_SW`, `WEB_OK_WITH_SW`).
+  - Live `playwright-cli` verification confirmed direct `Play Track` (`?v=...&autoplay=1`) stays on Home, strips URL params, and loads/plays *Khssara — Duke* immediately in PlayerBar; direct `Listen Along` (`?v=...&at=...&listen=1`) jumps directly to the live timestamp with the `ListenAlongBanner` prompt; and the Party Drawer shows the `Discord Live Listen Along` card cleanly with 0 app console errors. `.playwright-cli/` cleaned up.
+- **Manual Follow-Ups Required**:
+  1. **Deploy `firestore.rules` manually** in Firebase Console (project `impressive-client-pg33w`, DB `ai-studio-vesper-2d3c1a6e-f843-4b74-8ac4-94f3a8400a4b`) — `deploy_firebase` returned `GraphQL errors: The caller does not have permission`. Until deployed, live Firestore `listenSessions` sync returns `permission-denied` and falls back to time-anchored `?v=...&at=...&listen=1` links.
+  2. **Rebuild Windows desktop app** via `.github/workflows/release-windows.yml` so the `src-tauri/src/discord_rpc.rs` changes ship in the installer (`cargo` is not available in this container).
+
+## 35. Discord Card Logo & Duplicate Vesper/Album Fix (2026-12-24)
+- **Root Causes (from Discord screenshots vs Spotify)**:
+  - Discord renders `Listening` (`type: 2`) cards as: Header (`Listening to Vesper`), Line 1 (`details`), Line 2 (`state`), Line 3 (`assets.large_text`).
+  - Falling back to `large_text: "Vesper"` printed `"Vesper"` twice on singles (*DIPLOMATICO* by *ElGrandeToto*), and older installed Windows `.exe` builds also put `artist · album` in `state` while repeating `album` in `large_text` (*BLUE LOVE* / *ARABIA / BLUE LOVE*, *DAZOU LYAM* / *BLÉDARD*).
+  - Idle state also repeated `"Vesper"` in `details` and `large_text`.
+  - `VESPER_LOGO_ASSET = "vesper_logo"` never rendered when unuploaded in the Discord Developer Portal; replaced with the verified live HTTPS URL `https://vesper.ds-yukas.workers.dev/pwa-512x512.png` (HTTP 200 `image/png`).
+- **Fixes (`src-tauri/src/discord_rpc.rs`, `src/utils/desktopShell.ts`, `src/App.tsx`, `src/utils/logic.test.ts`)**:
+  - Switched Rust `VESPER_LOGO_ASSET` → `VESPER_LOGO_URL = "https://vesper.ds-yukas.workers.dev/pwa-512x512.png"` for `small_image` and fallback/idle `large_image`.
+  - Expanded `is_meaningful_album` (Rust) and added `sanitizeDiscordAlbumForPresence` + `buildDiscordPresenceText` + `VESPER_DISCORD_LOGO_URL` (TS) to filter `"Single"`, `" - Single"`, `" (Single)"`, `"Vesper"`, platform names (`"YouTube Music"`, `"Audius"`, etc.), and albums matching title or artist.
+  - Omitted `assets.large_text` whenever there is no meaningful album (giving singles a crisp 2-line Spotify-style card) or when `state` already shows the album; changed idle to `Browsing library` / `Picking the next track` (or `@handle`) with no `large_text`.
+  - Wired `sanitizeDiscordAlbumForPresence` into `src/App.tsx` before `buildDiscordPresenceKey` and `syncDiscordRpcPresence`.
+- **Verification**:
+  - **196/196 unit tests passed** (`npx --yes tsx --test src/utils/logic.test.ts`).
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), and all 3 platform builds (`WINDOWS_OK_NO_SW`, `ANDROID_OK_NO_SW`, `WEB_OK_WITH_SW`) passed cleanly.
+- **Notes / Manual Follow-Ups**:
+  - Discord's tiny monochrome icon next to `"Listening to Spotify"` is reserved strictly for Discord's native first-party Spotify connection; custom RPC apps can only show their logo via `small_image` / fallback `large_image` and their **App Icon** inside the Discord Developer Portal (upload `public/pwa-512x512.png` under *General Information → App Icon* for app listings).
+  - Rebuild the Windows desktop installer via `.github/workflows/release-windows.yml` so the updated `src-tauri/src/discord_rpc.rs` ships (`cargo` is unavailable in this container).
+
+## 36. Cloud Sync Fix, Spotify Playlist Recheck Overhaul & Responsive PlaylistView (2026-12-24)
+- **Cloud Sync Root Cause & Fix (`src/utils/cloudSync.ts`, `src/services/firebaseService.ts`, `src/App.tsx`)**:
+  - Fixed critical bug in `saveCloudLibraryState` where initial creation returned boolean `true` (`existingCreated ?? true`) instead of a timestamp/null, poisoning subsequent updates against Firestore rules (`data.createdAt is timestamp`). Added `isTimestampLike(val)` validation and now return `existingCreated ?? null`.
+  - Added `extractFirestoreErrorMessage` and `formatCloudSyncError` to surface real error categories (`permission-denied`, `unauthenticated`, `resource-exhausted`, `invalid-argument`, vs. genuine offline/network errors) instead of always displaying `"Cloud sync failed. Check your connection."`.
+  - `handleSyncNow` now clears `cloudCreatedAtCacheRef`, retries once after `ensureUserRootDocuments(user)` on permission errors, and displays the formatted error message.
+- **Spotify Imported Playlist Update Recheck Fix (`src/utils/playlistSync.ts`, `src/utils/spotifyEmbed.ts`, `src/services/spotifyImportService.ts`, `src/services/musicService.ts`, `src-tauri/src/desktop_spotify.rs`, `src/App.tsx`)**:
+  - Added `PLAYLIST_OPEN_RECHECK_COOLDOWN_MS` (2 min), `PLAYLIST_SYNC_FAILURE_BACKOFF_MS` (5 min), `isSpotifyPlaylistSourceUrl` (covers `/playlist/`, `intl-xx`, `/embed/playlist/`, `/user/{user}/playlist/`, and `spotify:playlist:` URIs), `isPlaylistDueForOpenRecheck`, and `shouldBackoffPlaylistSync`.
+  - Upgraded `diffImportedPlaylistRows` with Unicode diacritic stripping (`Doué` vs `Doue`), `- Topic` stripping, edition-suffix normalization, and multi-artist overlap matching while keeping distinct variants (`- Slowed`) separate.
+  - Guarded `buildSpotifyMetadataFromResponses` and `checkSpotifyPlaylistUpdates` so oEmbed-only fallback responses on playlists never fabricate a bogus track named after the playlist itself.
+  - Added `Accept-Language: en-US,en;q=0.9` and safe allowlisted redirect following (up to 2 hops on `https://open.spotify.com`) in `src-tauri/src/desktop_spotify.rs`.
+  - Wired automatic recheck 800ms after opening a `spotify_link` playlist (2-min cooldown), failure backoff in background `runDueCheck`, immutable `spotifyUri`/`isrc` enrichment onto matched tracks, cover backfill when `useAutoCollage !== false`, and `handleLinkPlaylistSourceUrl` for legacy imports missing `sourceUrl`.
+- **PlaylistView Sync UI & Responsive Toolbar (`src/components/PlaylistView.tsx`)**:
+  - Added compact `Sync` button directly in the action bar for synced Spotify playlists and an inline `Link to sync` button + Spotify URL form for legacy `spotify_link` imports missing `sourceUrl`.
+  - Tightened action bar padding and added `min-w-0 flex-wrap` with `shrink-0 whitespace-nowrap` on `Drag rows to reorder` so controls wrap cleanly with zero horizontal clipping even with the Right Panel open.
+- **Discord Deep-Link Metadata Upgrade Fix (`src/App.tsx`)**:
+  - Caught during live browser verification: if a stale cached track in `localStorage`/session storage had placeholder metadata (`YouTube Track`, `Shared Track`, `Unknown Artist`), incoming richer Discord direct-play deep links (`?v=...&ti=...&ar=...`) previously kept the placeholder title/artist during state merge and hydration. Fixed both `deepLink.directTrack` upsert and hydrated `mergedTracks` merge so richer deep-link metadata cleanly replaces placeholder entries.
+- **Verification**:
+  - **199/199 unit tests passed** (`npx --yes tsx --test src/utils/logic.test.ts`).
+  - `compile_applet` and `lint_applet` (`tsc --noEmit`) passed cleanly.
+  - All 3 platform builds succeeded (`WINDOWS_OK_NO_SW`, `ANDROID_OK_NO_SW`, `WEB_OK_WITH_SW`).
+  - Live `playwright-cli` verification at `1440x900` (with Right Panel open) confirmed `Deaduo` displays `Auto-sync on · 1m ago` and `Sync` with zero overflow/clipping (`mainClientW: 872, mainScrollW: 872, clippedButtons: []`), `Deaduo Legacy` displays `Link to sync` with the inline Spotify URL form, and Discord deep-link `?v=hVAFYXNcCRA&ti=Kilowat&ar=Stormy&du=195&autoplay=1` cleans the URL and upgrades placeholder `YouTube Track` metadata to `Kilowat` / `Stormy`. `.playwright-cli/` cleaned up.
+- **Manual Follow-Ups Required**:
+  1. **Rebuild Windows desktop installer** via `.github/workflows/release-windows.yml` to ship the Rust updates in `src-tauri/src/desktop_spotify.rs` (and earlier `discord_rpc.rs`; `cargo` is unavailable in this container).
+  2. **Deploy latest `firestore.rules` manually** in Firebase Console if cloud sync still reports a permissions error (`deploy_firebase` previously failed with `The caller does not have permission`).
+  3. **Live Spotify playlist syncing on static web host** (`vesper.ds-yukas.workers.dev`) requires a running `/api/spotify/metadata` backend configured via `VITE_API_BASE_URL` (Windows desktop fetches public Spotify embed/oEmbed directly in Rust).
+
+## 37. Full-Track Upgrade Across All Playback Paths & 30s Preview Prevention (2026-12-24)
+- **Root Causes Identified (from `"boom like do 30 sec musics"` + `Ailleurs (feat. Lefa)` at `0:17 / 0:30` screenshot)**:
+  1. Only `playTrack()` triggered `resolveFullTrack` / `pickBestFullTrackMatch`; advancing via `handleNext`, `handlePrev`, `crossfade`, Autoplay, `handleSmartShufflePlay`, `handleMoreLikeThis`, block-skip, or session restore left 30-second Deezer/iTunes previews playing stuck at `0:30`.
+  2. `YouTubeMiniDock` background-pause fallback (`src/App.tsx`) queried `deezerService.searchTracks` and used `pickBestFullTrackMatch(...) ?? usable[0]`, silently switching full-length songs mid-playback onto 30-second Deezer previews whenever YouTube paused in the background and Audius/Jamendo had no hit.
+  3. `rerankWithMMRAndDiversity` (`src/utils/vibeQueue.ts`) fell back to raw `vibePool` (mixing 30s previews into top slots) whenever fewer than 6 full on-vibe songs existed, and `enforceDiversityOrder` (`src/utils/discoveryEngine.ts`) jittered full tracks and previews together, letting previews jump ahead in mixes.
+  4. `server.ts` YouTube Music search (`searchYouTubeMusicSongs`) allowed `25–39s` teaser clips instead of matching `innertube.ts`'s `40s` minimum floor.
+- **Key Fixes**:
+  - **`src/services/fullTrackResolverService.ts`**: Exported `needsFullTrackUpgrade`, `mergeResolvedFullTrack`, and `filterFullLengthFallbackCandidates` (strictly excluding `isPreview`, `preview`, `deezer`, `youtube`, `radio`, and `< 45s` clips) and guarded `pickBestFullTrackMatch` against preview candidates even on ISRC matches.
+  - **`src/App.tsx`**:
+    - Replaced the `playTrack()`-only resolver with a centralized `[currentTrack?.id, effectiveOffline]` effect (`swapPreviewTrackInState` + `resolveFullTrack`) so ANY 30s preview entering playback by any route immediately upgrades to the full-length recording while keeping original album cover art, year, and album title.
+    - Applied instant local matching (`resolveLocalFullTrackImmediate`) across `handleNext`, `handlePrev`, `crossfade` (preventing crossfade into un-upgraded previews), `handleSmartShufflePlay`, `handleMoreLikeThis`, `handleBlockCurrentTrack`, and `handleBlockCurrentArtist`.
+    - Pre-upgrades upcoming queued previews ~20s early in the gapless prefetch `useEffect` and resolves top preview candidates inside `fetchSimilarForAutoplay` before returning `picks`.
+    - Hardened `YouTubeMiniDock` background-pause fallback (and error fallback) with `filterFullLengthFallbackCandidates` (replacing Deezer preview lookup with Internet Archive and removing the `?? usable[0]` preview fallback).
+  - **`src/utils/vibeQueue.ts` & `src/utils/discoveryEngine.ts`**: Always select full-length tracks strictly before any 30s preview fallback in `rerankWithMMRAndDiversity` and partition full playable tracks, 30s previews, and metadata fallbacks separately before seeded jitter in `enforceDiversityOrder`.
+  - **`server.ts`**: Raised `searchYouTubeMusicSongs` minimum track duration from `25s` to `40s`.
+- **Verification**:
+  - **201/201 unit tests passed** (`npx --yes tsx --test src/utils/logic.test.ts`).
+  - `compile_applet` and `lint_applet` (`tsc --noEmit`) passed cleanly.
+  - Sequential builds passed for Windows, Android, and Web PWA (`dist/` + `sw.js`).
+  - Live `playwright-cli` verification on `http://localhost:3000` confirmed clicking **Next track** onto a queued 30s Deezer preview (`Ailleurs (feat. Lefa)` by `ElGrandeToto`, `0:30`) automatically resolved and switched to the full `4:01` track with toast `Playing full version of "Ailleurs (feat. Lefa)"`. `.playwright-cli/` cleaned up.
+
+

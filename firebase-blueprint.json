@@ -887,6 +887,104 @@
         "order",
         "addedAt"
       ]
+    },
+    "ListenSession": {
+      "title": "ListenSession",
+      "description": "Live Listen Along broadcast session (zero PII, link-only get access).",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "hostUsername": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "hostPhotoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "track": {
+          "type": "object"
+        },
+        "isPlaying": {
+          "type": "boolean"
+        },
+        "positionSec": {
+          "type": "number"
+        },
+        "playbackRate": {
+          "type": "number"
+        },
+        "anchorMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionId",
+        "hostUid",
+        "hostName",
+        "hostUsername",
+        "hostPhotoUrl",
+        "active",
+        "track",
+        "isPlaying",
+        "positionSec",
+        "playbackRate",
+        "anchorMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ListenSessionListener": {
+      "title": "ListenSessionListener",
+      "description": "Signed-in listener presence doc inside a live Listen Along session.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "photoUrl", "joinedAt"]
     }
   },
   "firestore": {
@@ -955,6 +1053,18 @@
         "$ref": "#/entities/PublicPlaylistTrack"
       },
       "description": "Track snapshots inside each public Mini Community playlist (capped at 100 tracks)."
+    },
+    "/listenSessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/ListenSession"
+      },
+      "description": "Live Listen Along playback session document (link-only get access, host-only writes, zero PII)."
+    },
+    "/listenSessions/{sessionId}/listeners/{listenerId}": {
+      "schema": {
+        "$ref": "#/entities/ListenSessionListener"
+      },
+      "description": "Active listener presence records visible to the session host."
     }
   }
 }

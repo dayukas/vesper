@@ -6,8 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 const DISCORD_APP_ID: &str = "1585377115266617348";
-const VESPER_LOGO_ASSET: &str = "vesper_logo";
 const VESPER_WEB_URL: &str = "https://vesper.ds-yukas.workers.dev";
+// Direct HTTPS logo works immediately in Discord without requiring a Developer Portal asset key upload.
+const VESPER_LOGO_URL: &str = "https://vesper.ds-yukas.workers.dev/pwa-512x512.png";
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(15);
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(800);
 const MAX_DISCORD_TEXT_CHARS: usize = 128;
@@ -159,17 +160,50 @@ fn clean_text(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn is_meaningful_album(album: &str, title: &str) -> bool {
+fn is_meaningful_album(album: &str, title: &str, artist: Option<&str>) -> bool {
     let trimmed = album.trim();
     if trimmed.is_empty() {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower == "single" || lower == "unknown album" || lower == "unknown" {
+    if matches!(
+        lower.as_str(),
+        "single"
+            | "unknown album"
+            | "unknown"
+            | "vesper"
+            | "music"
+            | "youtube music"
+            | "youtube"
+            | "audius"
+            | "deezer"
+            | "jamendo"
+            | "soundcloud"
+            | "internet archive"
+            | "hearthis.at"
+            | "openverse"
+            | "ccmixter"
+            | "fma"
+            | "preview"
+            | "shared track"
+            | "listen along"
+            | "various artists"
+    ) {
         return false;
     }
-    // Avoid repeating identical track title as "Artist · Title" right beneath "Title".
-    lower != title.trim().to_ascii_lowercase()
+    if lower.ends_with(" - single") || lower.ends_with(" (single)") {
+        return false;
+    }
+    // Avoid repeating identical track title or artist name as a redundant album line.
+    if lower == title.trim().to_ascii_lowercase() {
+        return false;
+    }
+    if let Some(ar) = artist {
+        if lower == ar.trim().to_ascii_lowercase() {
+            return false;
+        }
+    }
+    true
 }
 
 fn sanitize_artwork_url(raw: Option<&str>) -> Option<String> {
@@ -215,6 +249,7 @@ fn sanitize_button_url(raw: Option<&str>) -> Option<String> {
     if lower != VESPER_WEB_URL
         && !lower.starts_with("https://vesper.ds-yukas.workers.dev/")
         && !lower.starts_with("https://vesper.ds-yukas.workers.dev?")
+        && !lower.starts_with("https://vesper.ds-yukas.workers.dev#")
     {
         return None;
     }
@@ -232,8 +267,31 @@ fn clean_button_label(label: &str) -> String {
 }
 
 fn append_button_params(base_url: &str, params: &str) -> String {
-    let sep = if base_url.contains('?') { '&' } else { '?' };
-    let candidate = format!("{}{}{}", base_url, sep, params);
+    let (before_hash, hash_suffix) = match base_url.find('#') {
+        Some(idx) => (&base_url[..idx], &base_url[idx..]),
+        None => (base_url, ""),
+    };
+    let existing_keys: Vec<&str> = before_hash
+        .split_once('?')
+        .map(|(_, q)| {
+            q.split('&')
+                .filter_map(|pair| pair.split_once('=').map(|(k, _)| k))
+                .collect()
+        })
+        .unwrap_or_default();
+    let filtered: Vec<&str> = params
+        .split('&')
+        .filter(|pair| {
+            pair.split_once('=')
+                .map(|(k, _)| !existing_keys.contains(&k))
+                .unwrap_or(false)
+        })
+        .collect();
+    if filtered.is_empty() {
+        return base_url.to_string();
+    }
+    let sep = if before_hash.contains('?') { '&' } else { '?' };
+    let candidate = format!("{}{}{}{}", before_hash, sep, filtered.join("&"), hash_suffix);
     sanitize_button_url(Some(&candidate)).unwrap_or_else(|| base_url.to_string())
 }
 
@@ -481,11 +539,12 @@ fn build_activity_json(
 
         let meaningful_album = album
             .as_deref()
-            .filter(|al| is_meaningful_album(al, &track_title));
+            .filter(|al| is_meaningful_album(al, &track_title, artist.as_deref()));
 
         // Keep state focused on the artist (and exact frozen timestamp when paused) so Discord
         // does not print the album name twice underneath itself (state + large_text).
         let paused_stamp = format_mm_ss(compute_paused_pos_sec(payload));
+        let state_used_album = payload.is_playing && artist.is_none() && meaningful_album.is_some();
         let state_text = match (payload.is_playing, artist.as_deref()) {
             (false, Some(a)) => {
                 let paused = format!("{} · Paused at {}", a.trim_end(), paused_stamp);
@@ -495,7 +554,7 @@ fn build_activity_json(
             (true, Some(a)) => a.to_string(),
             (true, None) => meaningful_album
                 .map(|al| al.to_string())
-                .unwrap_or_else(|| "Listening on Vesper".to_string()),
+                .unwrap_or_else(|| "Picking a track".to_string()),
         };
         activity.insert("state".to_string(), serde_json::json!(state_text));
         if let Some(ref url) = safe_artist_url {
@@ -510,10 +569,6 @@ fn build_activity_json(
             }
             activity.insert("timestamps".to_string(), serde_json::Value::Object(ts));
         }
-
-        let large_text = meaningful_album
-            .map(|al| al.to_string())
-            .unwrap_or_else(|| "Vesper".to_string());
 
         let small_text = match (payload.is_playing, safe_listener.as_deref()) {
             (true, Some(listener)) => {
@@ -531,13 +586,23 @@ fn build_activity_json(
         let mut assets_map = serde_json::Map::new();
         if let Some(url) = artwork {
             assets_map.insert("large_image".to_string(), serde_json::json!(url));
-            assets_map.insert("large_text".to_string(), serde_json::json!(large_text));
-            assets_map.insert("small_image".to_string(), serde_json::json!(VESPER_LOGO_ASSET));
+            // Only emit large_text for a real, distinct album so Discord renders a clean
+            // 2-line Spotify-style card on singles instead of printing "Vesper" a second time.
+            if let Some(al) = meaningful_album {
+                if !state_used_album {
+                    assets_map.insert("large_text".to_string(), serde_json::json!(al));
+                }
+            }
+            assets_map.insert("small_image".to_string(), serde_json::json!(VESPER_LOGO_URL));
             assets_map.insert("small_text".to_string(), serde_json::json!(small_text));
             assets_map.insert("small_url".to_string(), serde_json::json!(VESPER_WEB_URL));
         } else {
-            assets_map.insert("large_image".to_string(), serde_json::json!(VESPER_LOGO_ASSET));
-            assets_map.insert("large_text".to_string(), serde_json::json!(large_text));
+            assets_map.insert("large_image".to_string(), serde_json::json!(VESPER_LOGO_URL));
+            if let Some(al) = meaningful_album {
+                if !state_used_album {
+                    assets_map.insert("large_text".to_string(), serde_json::json!(al));
+                }
+            }
         }
         if let Some(ref url) = safe_track_url {
             assets_map.insert(
@@ -549,21 +614,19 @@ fn build_activity_json(
         }
         activity.insert("assets".to_string(), serde_json::Value::Object(assets_map));
     } else {
-        // Idle state when app is open with no active track: "Listening to Vesper".
+        // Header already reads "Listening to Vesper", so avoid repeating "Vesper" in details/large_text.
         let idle_state = if let Some(ref listener) = safe_listener {
-            clean_text(Some(&format!("Browsing library · {}", listener.trim())))
-                .unwrap_or_else(|| "Browsing library".to_string())
+            clean_text(Some(listener.trim())).unwrap_or_else(|| "Picking the next track".to_string())
         } else {
-            "Browsing library".to_string()
+            "Picking the next track".to_string()
         };
         activity.insert("status_display_type".to_string(), serde_json::json!(0));
-        activity.insert("details".to_string(), serde_json::json!("Listening to Vesper"));
+        activity.insert("details".to_string(), serde_json::json!("Browsing library"));
         activity.insert("state".to_string(), serde_json::json!(idle_state));
         activity.insert(
             "assets".to_string(),
             serde_json::json!({
-                "large_image": VESPER_LOGO_ASSET,
-                "large_text": "Vesper Music Player",
+                "large_image": VESPER_LOGO_URL,
                 "large_url": VESPER_WEB_URL
             }),
         );

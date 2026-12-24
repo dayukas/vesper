@@ -98,6 +98,8 @@ fn run_curl_get(url: &str, headers_only: bool, accept: &str) -> Result<DesktopSp
         "-A",
         USER_AGENT,
         "-H",
+        "Accept-Language: en-US,en;q=0.9",
+        "-H",
         accept,
         "-w",
         "\n__VESPER_HTTP_STATUS__:%{http_code}",
@@ -199,6 +201,32 @@ fn resolve_short_link(raw_url: &str) -> Result<DesktopSpotifyHttpResponse, Strin
     Err("Could not resolve Spotify short link.".to_string())
 }
 
+fn fetch_spotify_allowlisted_page(
+    initial_url: &str,
+    accept: &str,
+) -> Result<DesktopSpotifyHttpResponse, String> {
+    let mut current = initial_url.to_string();
+    for _ in 0..=2 {
+        let resp = run_curl_get(&current, false, accept)?;
+        if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+            let hdrs = run_curl_get(&current, true, accept)?;
+            if let Some(location) = extract_location_header(&hdrs.body) {
+                let resolved = if location.starts_with('/') {
+                    format!("https://open.spotify.com{}", location)
+                } else {
+                    location
+                };
+                if is_allowed_open_spotify_url(&resolved) {
+                    current = resolved;
+                    continue;
+                }
+            }
+        }
+        return Ok(resp);
+    }
+    Err("Spotify redirected too many times.".to_string())
+}
+
 #[tauri::command]
 pub async fn desktop_spotify_public_fetch(
     resource: String,
@@ -211,7 +239,7 @@ pub async fn desktop_spotify_public_fetch(
         "embed" => {
             let (kind, id) = parse_resource_target(&target_trimmed)?;
             let url = format!("https://open.spotify.com/embed/{}/{}", kind, id);
-            run_curl_get(&url, false, "Accept: text/html,application/xhtml+xml")
+            fetch_spotify_allowlisted_page(&url, "Accept: text/html,application/xhtml+xml")
         }
         "oembed" => {
             let (kind, id) = parse_resource_target(&target_trimmed)?;
@@ -219,7 +247,7 @@ pub async fn desktop_spotify_public_fetch(
                 "https://open.spotify.com/oembed?url=https%3A%2F%2Fopen.spotify.com%2F{}%2F{}",
                 kind, id
             );
-            run_curl_get(&url, false, "Accept: application/json")
+            fetch_spotify_allowlisted_page(&url, "Accept: application/json")
         }
         "resolve_short" => resolve_short_link(&target_trimmed),
         _ => Err("Unsupported Spotify metadata resource.".to_string()),

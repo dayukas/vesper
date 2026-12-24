@@ -1,7 +1,11 @@
 import type { ExportifyRow, Playlist, Track } from '../types/music';
 import { normalizeText } from './formatters';
+import { normalizeMatchKey } from './trackMatcher';
 
 export type PlaylistSyncIntervalMin = 0 | 15 | 30 | 60;
+
+export const PLAYLIST_OPEN_RECHECK_COOLDOWN_MS = 2 * 60_000;
+export const PLAYLIST_SYNC_FAILURE_BACKOFF_MS = 5 * 60_000;
 
 export function normalizePlaylistSyncInterval(raw: unknown): PlaylistSyncIntervalMin {
   if (raw === 0 || raw === 15 || raw === 30 || raw === 60) {
@@ -16,20 +20,73 @@ export function normalizePlaylistSyncInterval(raw: unknown): PlaylistSyncInterva
   return 30;
 }
 
+function stripDiacritics(raw: string): string {
+  return (raw || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+/**
+ * Accepts any public Spotify playlist URL or URI format (including `intl-*`,
+ * `/embed/playlist/`, `/user/{user}/playlist/`, and `spotify:playlist:...`).
+ */
+export function isSpotifyPlaylistSourceUrl(sourceUrl?: string | null): boolean {
+  if (typeof sourceUrl !== 'string') return false;
+  const trimmed = sourceUrl.trim();
+  if (!trimmed) return false;
+  if (/^spotify:playlist:[A-Za-z0-9]{15,30}$/.test(trimmed)) return true;
+
+  const candidate = trimmed.startsWith('open.spotify.com/')
+    ? `https://${trimmed}`
+    : trimmed.startsWith('http://open.spotify.com/')
+    ? trimmed.replace(/^http:/i, 'https:')
+    : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'open.spotify.com') {
+      return false;
+    }
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    let idx = 0;
+    if (segments[idx] && /^intl-[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[idx])) idx += 1;
+    if (segments[idx] === 'embed') idx += 1;
+    if (segments[idx]?.toLowerCase() === 'user' && segments[idx + 2]?.toLowerCase() === 'playlist') {
+      idx += 2;
+    }
+    return (
+      segments[idx]?.toLowerCase() === 'playlist' &&
+      Boolean(segments[idx + 1]) &&
+      /^[A-Za-z0-9]{15,30}$/.test(segments[idx + 1])
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeSyncRowKey(title: string, artist: string): string {
-  const cleanTitle = normalizeText(title)
+  const cleanTitle = stripDiacritics(normalizeMatchKey(title))
     .replace(/\b(feat|ft|featuring)\b.*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const primaryArtist = artist.split(',')[0]?.trim() || artist;
-  const cleanArtist = normalizeText(primaryArtist).replace(/\s+/g, ' ').trim();
+  const primaryArtist = artist.split(/[,;&]|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || artist;
+  const cleanArtist = stripDiacritics(
+    normalizeText(primaryArtist).replace(/\s*-\s*topic$/i, '')
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
   return `${cleanTitle}::${cleanArtist}`;
+}
+
+function splitRowArtistSet(artist: string): string[] {
+  return artist
+    .split(/[,;&]|\bfeat\.?\b|\bft\.?\b/i)
+    .map((part) => stripDiacritics(normalizeText(part.replace(/\s*-\s*topic$/i, ''))).trim())
+    .filter((part) => part.length >= 2);
 }
 
 /**
  * Returns only incoming rows from an updated external playlist that are not
  * already represented in the existing playlist tracks (matched by Spotify URI,
- * ISRC, or normalized title+primary-artist key). Also deduplicates within rows.
+ * ISRC, normalized edition-stripped title + primary artist, or YouTube-channel
+ * title + overlapping artist). Also deduplicates within incoming rows.
  */
 export function diffImportedPlaylistRows(
   rows: ExportifyRow[],
@@ -38,12 +95,26 @@ export function diffImportedPlaylistRows(
   const seenUris = new Set<string>();
   const seenIsrcs = new Set<string>();
   const seenKeys = new Set<string>();
+  const seenTitleArtists: Array<{ title: string; artists: Set<string> }> = [];
+
+  const registerTitleArtist = (title: string, artist: string) => {
+    const cleanTitle = stripDiacritics(normalizeMatchKey(title))
+      .replace(/\b(feat|ft|featuring)\b.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanTitle) return;
+    const artists = new Set(splitRowArtistSet(artist));
+    if (artists.size > 0) {
+      seenTitleArtists.push({ title: cleanTitle, artists });
+    }
+  };
 
   for (const t of existingTracks) {
     if (t.spotifyUri) seenUris.add(t.spotifyUri.trim().toLowerCase());
     if (t.isrc) seenIsrcs.add(t.isrc.trim().toUpperCase());
     const key = normalizeSyncRowKey(t.title, t.artist);
     if (key !== '::') seenKeys.add(key);
+    registerTitleArtist(t.title, t.artist);
   }
 
   const additions: ExportifyRow[] = [];
@@ -57,9 +128,25 @@ export function diffImportedPlaylistRows(
     const key = normalizeSyncRowKey(row.trackName, row.artistNames);
     if (key !== '::' && seenKeys.has(key)) continue;
 
+    const cleanRowTitle = stripDiacritics(normalizeMatchKey(row.trackName))
+      .replace(/\b(feat|ft|featuring)\b.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const rowArtists = splitRowArtistSet(row.artistNames);
+    const hasArtistOverlapMatch =
+      cleanRowTitle.length >= 2 &&
+      rowArtists.length > 0 &&
+      seenTitleArtists.some(
+        (entry) =>
+          entry.title === cleanRowTitle &&
+          rowArtists.some((a) => entry.artists.has(a))
+      );
+    if (hasArtistOverlapMatch) continue;
+
     if (uri) seenUris.add(uri);
     if (isrc) seenIsrcs.add(isrc);
     if (key !== '::') seenKeys.add(key);
+    registerTitleArtist(row.trackName, row.artistNames);
     additions.push(row);
   }
 
@@ -82,8 +169,7 @@ export function isPlaylistDueForSync(
   nowMs: number,
   intervalMin: number
 ): boolean {
-  if (!playlist.sourceUrl || !playlist.sourceUrl.trim()) return false;
-  if (!playlist.sourceUrl.includes('/playlist/')) return false;
+  if (!isSpotifyPlaylistSourceUrl(playlist.sourceUrl)) return false;
   if (playlist.autoSync === false) return false;
   if (!Number.isFinite(intervalMin) || intervalMin <= 0) return false;
 
@@ -91,6 +177,33 @@ export function isPlaylistDueForSync(
   const lastMs = Date.parse(playlist.lastSyncedAt);
   if (!Number.isFinite(lastMs)) return true;
   return nowMs - lastMs >= intervalMin * 60_000;
+}
+
+/**
+ * Triggers a light automatic recheck when opening a Spotify-imported playlist
+ * if the last successful check is older than `cooldownMs` (default 2 min).
+ */
+export function isPlaylistDueForOpenRecheck(
+  playlist: Pick<Playlist, 'origin' | 'sourceUrl' | 'autoSync' | 'lastSyncedAt'>,
+  nowMs: number,
+  cooldownMs: number = PLAYLIST_OPEN_RECHECK_COOLDOWN_MS
+): boolean {
+  if (playlist.origin !== 'spotify_link') return false;
+  if (!isSpotifyPlaylistSourceUrl(playlist.sourceUrl)) return false;
+  if (playlist.autoSync === false) return false;
+  if (!playlist.lastSyncedAt) return true;
+  const lastMs = Date.parse(playlist.lastSyncedAt);
+  if (!Number.isFinite(lastMs)) return true;
+  return nowMs - lastMs >= cooldownMs;
+}
+
+export function shouldBackoffPlaylistSync(
+  lastFailedAtMs: number | undefined,
+  nowMs: number,
+  backoffMs: number = PLAYLIST_SYNC_FAILURE_BACKOFF_MS
+): boolean {
+  if (!lastFailedAtMs || !Number.isFinite(lastFailedAtMs)) return false;
+  return nowMs - lastFailedAtMs < backoffMs;
 }
 
 export function formatLastSyncedLabel(iso?: string, nowMs = Date.now()): string {
@@ -106,3 +219,4 @@ export function formatLastSyncedLabel(iso?: string, nowMs = Date.now()): string 
   const diffDay = Math.floor(diffHr / 24);
   return `${diffDay}d ago`;
 }
+
