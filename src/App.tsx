@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, Ghost } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Ghost } from 'lucide-react';
 import type {
   AppSettings,
   CacheStats,
   EQSettings,
+  GlassAccentId,
   ImportPreview,
   LibrarySourceFilter,
   LyricLine,
   MiniPlayerCorner,
+  MiniPlayerThemeId,
   NavRoute,
   Playlist,
   ProviderStatus,
   RepeatMode,
   RightPanelTab,
+  ThemeMode,
   Track,
   UnmatchedLinkPayload,
   YouTubeMiniPlayerMode,
@@ -194,6 +197,15 @@ import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
 import { MiniPlayer } from './components/MiniPlayer';
 import { YouTubeMiniDock } from './components/YouTubeMiniDock';
 import { applyThemeToDocument, DEFAULT_GLASS_ACCENT, DEFAULT_MINI_PLAYER_THEME, DEFAULT_THEME_MODE } from './utils/theme';
+import {
+  applyCustomizationToDocument,
+  DEFAULT_CUSTOMIZATION,
+  loadCustomization,
+  resolveEffectiveRightPanelSide,
+  saveCustomization,
+  type UiCustomization,
+  type WorkspacePreset,
+} from './utils/customization';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import type { FailedDownloadItem } from './components/OfflineLibrarySection';
 import { DownloadSourcePickerModal } from './components/DownloadSourcePickerModal';
@@ -571,6 +583,11 @@ export default function App() {
     }
   });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [customization, setCustomization] = useState<UiCustomization>(() => loadCustomization());
+
+  useEffect(() => {
+    saveCustomization(customization);
+  }, [customization]);
 
   useEffect(() => {
     applyThemeToDocument(
@@ -617,6 +634,15 @@ export default function App() {
   const [searchSnapshot, setSearchSnapshot] = useState<UnifiedSearchSnapshot | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
   const [ambientRgb, setAmbientRgb] = useState<string>('208, 24, 64');
+
+  useEffect(() => {
+    applyCustomizationToDocument(
+      customization,
+      settings.theme ?? DEFAULT_THEME_MODE,
+      settings.glassAccent ?? DEFAULT_GLASS_ACCENT,
+      ambientRgb
+    );
+  }, [customization, settings.theme, settings.glassAccent, ambientRgb]);
   const [remoteLyrics, setRemoteLyrics] = useState<Record<string, LyricLine[]>>({});
   const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
   const [playCounts, setPlayCounts] = useState<Record<string, number>>(() => loadPlayCounts());
@@ -6665,6 +6691,111 @@ export default function App() {
     });
   };
 
+  const handleUpdateCustomization = useCallback((patch: Partial<UiCustomization>) => {
+    setCustomization((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleUpdateMiniPlayerStyle = useCallback(
+    (patch: Partial<UiCustomization['miniPlayer']>) => {
+      setCustomization((prev) => ({
+        ...prev,
+        miniPlayer: { ...prev.miniPlayer, ...patch },
+      }));
+    },
+    []
+  );
+
+  const handleApplyWorkspacePreset = useCallback(
+    (preset: WorkspacePreset) => {
+      setCustomization((prev) => ({
+        ...prev,
+        ...preset.patch,
+        miniPlayer: preset.patch.miniPlayer
+          ? { ...prev.miniPlayer, ...preset.patch.miniPlayer }
+          : prev.miniPlayer,
+        homeShelves: preset.patch.homeShelves
+          ? preset.patch.homeShelves.map((s) => ({ ...s }))
+          : prev.homeShelves,
+      }));
+      if (preset.theme || preset.glassAccent || preset.miniPlayerTheme) {
+        setSettings((prev) => ({
+          ...prev,
+          ...(preset.theme ? { theme: preset.theme } : {}),
+          ...(preset.glassAccent ? { glassAccent: preset.glassAccent } : {}),
+          ...(preset.miniPlayerTheme ? { miniPlayerTheme: preset.miniPlayerTheme } : {}),
+        }));
+      }
+      showToast(`Applied "${preset.label}" workspace preset.`);
+    },
+    [showToast]
+  );
+
+  const handleImportWorkspacePreset = useCallback(
+    (payload: {
+      theme?: ThemeMode;
+      glassAccent?: GlassAccentId;
+      miniPlayerTheme?: MiniPlayerThemeId;
+      customization: UiCustomization;
+      label?: string;
+    }) => {
+      setCustomization(payload.customization);
+      if (payload.theme || payload.glassAccent || payload.miniPlayerTheme) {
+        setSettings((prev) => ({
+          ...prev,
+          ...(payload.theme ? { theme: payload.theme } : {}),
+          ...(payload.glassAccent ? { glassAccent: payload.glassAccent } : {}),
+          ...(payload.miniPlayerTheme ? { miniPlayerTheme: payload.miniPlayerTheme } : {}),
+        }));
+      }
+      showToast(
+        payload.label
+          ? `Applied “${payload.label}” version.`
+          : 'Imported workspace preset.'
+      );
+    },
+    [showToast]
+  );
+
+  const handleResetAppearance = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      theme: DEFAULT_THEME_MODE,
+      glassAccent: DEFAULT_GLASS_ACCENT,
+      miniPlayerTheme: DEFAULT_MINI_PLAYER_THEME,
+    }));
+    setCustomization((prev) => ({
+      ...prev,
+      accentMode: DEFAULT_CUSTOMIZATION.accentMode,
+      customAccentHex: DEFAULT_CUSTOMIZATION.customAccentHex,
+      fontPreset: DEFAULT_CUSTOMIZATION.fontPreset,
+      fontScale: DEFAULT_CUSTOMIZATION.fontScale,
+      cornerRadius: DEFAULT_CUSTOMIZATION.cornerRadius,
+      surfaceDepth: DEFAULT_CUSTOMIZATION.surfaceDepth,
+      artworkStyle: DEFAULT_CUSTOMIZATION.artworkStyle,
+      ambientGlowIntensity: DEFAULT_CUSTOMIZATION.ambientGlowIntensity,
+      glassBlurIntensity: DEFAULT_CUSTOMIZATION.glassBlurIntensity,
+      reduceMotion: DEFAULT_CUSTOMIZATION.reduceMotion,
+      showAmbientEdgeLine: DEFAULT_CUSTOMIZATION.showAmbientEdgeLine,
+      miniPlayer: { ...DEFAULT_CUSTOMIZATION.miniPlayer },
+    }));
+    showToast('Appearance reset to default Obsidian look.');
+  }, [showToast]);
+
+  const handleResetAllCustomization = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      theme: DEFAULT_THEME_MODE,
+      glassAccent: DEFAULT_GLASS_ACCENT,
+      miniPlayerTheme: DEFAULT_MINI_PLAYER_THEME,
+    }));
+    setCustomization({
+      ...DEFAULT_CUSTOMIZATION,
+      miniPlayer: { ...DEFAULT_CUSTOMIZATION.miniPlayer },
+      homeShelves: DEFAULT_CUSTOMIZATION.homeShelves.map((s) => ({ ...s })),
+    });
+    showToast('All appearance & layout settings reset to defaults.');
+  }, [showToast]);
+
   const handleSetMiniPlayerClickThrough = useCallback(
     (enabled: boolean) => {
       setMiniPlayerClickThrough(enabled);
@@ -6752,6 +6883,7 @@ export default function App() {
       continuationLabel: continuationState.label,
       lyricsOffsetSec: activeLyricsOffsetSec,
       miniPlayerTheme: settings.miniPlayerTheme ?? DEFAULT_MINI_PLAYER_THEME,
+      miniPlayerStyle: customization.miniPlayer,
       alwaysOnTop: miniPlayerAlwaysOnTop,
       clickThrough: miniPlayerClickThrough,
     }),
@@ -6767,6 +6899,7 @@ export default function App() {
       continuationState.label,
       activeLyricsOffsetSec,
       settings.miniPlayerTheme,
+      customization.miniPlayer,
       miniPlayerAlwaysOnTop,
       miniPlayerClickThrough,
     ]
@@ -8455,66 +8588,293 @@ export default function App() {
     [failedDownloads]
   );
 
+  const effectiveRightPanelSide = resolveEffectiveRightPanelSide(
+    customization.sidebarSide,
+    customization.rightPanelSide
+  );
+
+  const sidebarNode = customization.showSidebar ? (
+    <Sidebar
+      route={currentRoute}
+      tracks={tracks}
+      playlists={combinedPlaylists}
+      collabMemberCounts={collabMemberCounts}
+      collabRoleById={collabRoleById}
+      likedCount={likedTrackIds.size}
+      mobileOpen={mobileSidebarOpen}
+      playlistDownloadProgress={playlistDownloadProgress}
+      side={customization.sidebarSide}
+      showPlaylists={customization.showSidebarPlaylists}
+      compactRail={customization.sidebarStyle === 'compact'}
+      preferredWidth={customization.sidebarWidth}
+      onCompactRailChange={(compact) =>
+        handleUpdateCustomization({ sidebarStyle: compact ? 'compact' : 'full' })
+      }
+      onWidthChange={(width) => handleUpdateCustomization({ sidebarWidth: width })}
+      onCloseMobile={handleCloseMobileSidebar}
+      onNavigate={navigate}
+      onOpenCreatePlaylist={handleSidebarOpenCreatePlaylist}
+      onOpenJoinCollab={() => {
+        setMobileSidebarOpen(false);
+        setJoinCollabCodeError(null);
+        setJoinCollabCodeOpen(true);
+      }}
+      onDeletePlaylist={handleSidebarDeletePlaylist}
+      onDropTrackToPlaylist={handleAddToPlaylist}
+      onDropTrackToLiked={handleDropTrackToLiked}
+      onDropTrackToOffline={handleDropTrackToOffline}
+      onDropFilesToTarget={handleDropFilesToTarget}
+    />
+  ) : null;
+
+  const rightPanelNode = (
+    <>
+      {!rightPanelOpen && (
+        <button
+          type="button"
+          onClick={() => {
+            setRightPanelTab('now_playing');
+            setRightPanelOpen(true);
+          }}
+          aria-label="Show Now Playing panel"
+          className={`vesper-right-edge-toggle group relative hidden w-[40px] shrink-0 cursor-pointer items-center justify-center ${
+            effectiveRightPanelSide === 'left' ? 'border-r' : 'border-l'
+          } border-white/[0.08] bg-[#0a0a0e] transition-colors duration-150 hover:bg-[#111116] focus-visible:bg-[#111116] focus-visible:outline-none md:flex`}
+        >
+          <span
+            className={`vesper-right-edge-handle flex h-[104px] w-[28px] flex-col items-center justify-center gap-2.5 rounded-xl border border-white/[0.14] bg-[#14141a] text-[#e4e4ec] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_10px_28px_-6px_rgba(0,0,0,0.65)] transition-all duration-150 ease-out ${
+              effectiveRightPanelSide === 'left'
+                ? 'group-hover:translate-x-[1px]'
+                : 'group-hover:-translate-x-[1px]'
+            } group-hover:text-white group-active:scale-[0.97] group-focus-visible:ring-2 group-focus-visible:ring-[#F06078]/65`}
+          >
+            <span
+              aria-hidden="true"
+              className="vesper-right-edge-grip h-2.5 w-[2px] rounded-full bg-white/[0.22] transition-colors duration-150"
+            />
+            {effectiveRightPanelSide === 'left' ? (
+              <ChevronRight
+                className="h-[19px] w-[19px] shrink-0 stroke-[2.25] transition-transform duration-150 ease-out group-hover:translate-x-[1.5px]"
+                aria-hidden="true"
+              />
+            ) : (
+              <ChevronLeft
+                className="h-[19px] w-[19px] shrink-0 stroke-[2.25] transition-transform duration-150 ease-out group-hover:-translate-x-[1.5px]"
+                aria-hidden="true"
+              />
+            )}
+            <span
+              aria-hidden="true"
+              className="vesper-right-edge-grip h-2.5 w-[2px] rounded-full bg-white/[0.22] transition-colors duration-150"
+            />
+          </span>
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute ${
+              effectiveRightPanelSide === 'left'
+                ? 'left-[calc(100%+10px)] -translate-x-1'
+                : 'right-[calc(100%+10px)] translate-x-1'
+            } top-1/2 z-30 -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/[0.14] bg-[#121218]/95 px-2.5 py-1.5 text-[12px] font-medium tracking-[0.01em] text-[#f4f4f8] opacity-0 shadow-[0_12px_28px_rgba(0,0,0,0.65)] backdrop-blur-md transition-all duration-150 ease-out group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100`}
+          >
+            Now Playing
+          </span>
+        </button>
+      )}
+
+      {rightPanelOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/55 md:hidden"
+            aria-hidden="true"
+            onClick={() => setRightPanelOpen(false)}
+          />
+          <RightPanel
+            tab={rightPanelTab}
+            side={effectiveRightPanelSide}
+            preferredWidth={customization.rightPanelWidth}
+            onWidthChange={(width) => handleUpdateCustomization({ rightPanelWidth: width })}
+            currentTrack={currentTrack}
+            currentTimeSec={currentTimeSec}
+            lyrics={activeLyrics}
+            queueTracks={queueTracks}
+            recentTracks={recentTracks}
+            queueContextLabel={queueContextLabel}
+            smartShuffle={smartShuffle}
+            isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
+            onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
+            onMoreLikeThis={currentTrack ? () => void handleMoreLikeThis(currentTrack) : undefined}
+            continuationStartIndex={continuationStartIndex}
+            continuationLabel={continuationState.label}
+            onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+            onShareTrack={handleOpenShareTrack}
+            onTabChange={setRightPanelTab}
+            onClose={() => setRightPanelOpen(false)}
+            onSeek={handleSeek}
+            onPlayFromQueue={(t) => playTrack(t)}
+            onPlayRecent={(t) => playTrack(t, recentTracks, 'Recently played')}
+            onMoveQueueItem={handleMoveQueueItem}
+            onReorderQueueItem={handleReorderQueueItem}
+            onRemoveQueueItem={handleRemoveQueueItem}
+            onClearQueue={handleClearQueue}
+            onSaveQueueAsPlaylist={handleSaveQueueAsPlaylist}
+            lyricsOffsetSec={activeLyricsOffsetSec}
+            onAdjustLyricsOffset={handleAdjustLyricsOffset}
+            onResetLyricsOffset={handleResetLyricsOffset}
+            onToggleSmartShuffle={handleToggleSmartShuffle}
+            onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
+          />
+        </>
+      )}
+    </>
+  );
+
+  const playerBarNode = (
+    <PlayerBar
+      currentTrack={currentTrack}
+      isPlaying={isPlaying}
+      currentTimeSec={currentTimeSec}
+      durationSec={currentTrack?.durationSec ?? 0}
+      volume={volume}
+      muted={muted}
+      smartShuffle={smartShuffle}
+      repeatMode={repeatMode}
+      isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
+      rightPanelOpen={rightPanelOpen}
+      rightPanelTab={rightPanelTab}
+      eq={eq}
+      position={customization.playerBarPosition}
+      compact={customization.playerBarStyle === 'compact'}
+      layout={customization.playerBarLayout}
+      progressPlacement={customization.playerBarProgressPlacement}
+      showAlbumArt={customization.showAlbumArtInPlayerBar}
+      showLike={customization.showLikeInPlayerBar}
+      showShare={customization.showShareInPlayerBar}
+      showShuffleRepeat={customization.showShuffleRepeatInPlayerBar}
+      showLyrics={customization.showLyricsInPlayerBar}
+      showQueue={customization.showQueueInPlayerBar}
+      showMiniPlayer={customization.showMiniPlayerInPlayerBar}
+      showTools={customization.showToolsInPlayerBar}
+      showEq={customization.showEqInPlayerBar}
+      showVolume={customization.showVolumeInPlayerBar}
+      showAmbientEdgeLine={customization.showAmbientEdgeLine}
+      onTogglePlay={handleTogglePlay}
+      onPrev={handlePrev}
+      onNext={handleNext}
+      onSeek={handleSeek}
+      onVolumeChange={handleVolumeChange}
+      onToggleMute={handleToggleMute}
+      onToggleSmartShuffle={handleToggleSmartShuffle}
+      onCycleRepeat={handleCycleRepeat}
+      onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
+      onToggleRightPanel={handleToggleRightPanel}
+      onEqChange={handleEqChange}
+      onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
+      onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
+      onShareTrack={handleOpenShareTrack}
+      miniPlayerOpen={miniPlayerOpen || detachedMiniPlayerOpen}
+      miniPlayerClickThrough={miniPlayerClickThrough}
+      onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
+      onUnlockMiniPlayerClickThrough={() => handleSetMiniPlayerClickThrough(false)}
+      sleepMode={sleepMode}
+      sleepRemainingSec={sleepRemainingSec}
+      playbackRate={playbackRate}
+      loopA={loopA}
+      loopB={loopB}
+      shuffleMode={shuffleMode}
+      onSetSleepMinutes={handleSetSleepMinutes}
+      onSetSleepEndOfTrack={handleSetSleepEndOfTrack}
+      onSetPlaybackRate={handleSetPlaybackRate}
+      onSetLoopA={handleSetLoopA}
+      onSetLoopB={handleSetLoopB}
+      onClearLoop={handleClearLoop}
+      onSetShuffleMode={handleSetShuffleMode}
+      onBlockCurrentTrack={handleBlockCurrentTrack}
+      onBlockCurrentArtist={handleBlockCurrentArtist}
+      onMoreLikeThis={currentTrack ? () => void handleMoreLikeThis(currentTrack) : undefined}
+      onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
+      onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
+      onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+      downloadingTrackId={downloadingTrackId}
+      backgroundPlayback={settings.backgroundPlayback !== false}
+      onToggleBackgroundPlayback={toggleBackgroundPlayback}
+    />
+  );
+
   return (
     <div
       className="vesper-app-shell flex h-[100dvh] w-full flex-col overflow-hidden bg-[#070709] text-[#FCFCFC]"
       style={{ '--vesper-ambient-rgb': ambientRgb } as React.CSSProperties}
     >
+      {customization.playerBarPosition === 'top' && playerBarNode}
+
       {/* Main Desktop Workspace Row */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar
-          route={currentRoute}
-          tracks={tracks}
-          playlists={combinedPlaylists}
-          collabMemberCounts={collabMemberCounts}
-          collabRoleById={collabRoleById}
-          likedCount={likedTrackIds.size}
-          mobileOpen={mobileSidebarOpen}
-          playlistDownloadProgress={playlistDownloadProgress}
-          onCloseMobile={handleCloseMobileSidebar}
-          onNavigate={navigate}
-          onOpenCreatePlaylist={handleSidebarOpenCreatePlaylist}
-          onOpenJoinCollab={() => {
-            setMobileSidebarOpen(false);
-            setJoinCollabCodeError(null);
-            setJoinCollabCodeOpen(true);
-          }}
-          onDeletePlaylist={handleSidebarDeletePlaylist}
-          onDropTrackToPlaylist={handleAddToPlaylist}
-          onDropTrackToLiked={handleDropTrackToLiked}
-          onDropTrackToOffline={handleDropTrackToOffline}
-          onDropFilesToTarget={handleDropFilesToTarget}
-        />
+        {customization.sidebarSide === 'left' && sidebarNode}
+        {effectiveRightPanelSide === 'left' && rightPanelNode}
 
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <TopBar
-            searchQuery={searchQuery}
-            canGoBack={historyIndex > 0}
-            canGoForward={historyIndex < history.length - 1}
-            isHomeActive={currentRoute.view === 'home'}
-            onGoBack={goBack}
-            onGoForward={goForward}
-            onGoHome={handleGoHome}
-            onSearchChange={handleSearchChange}
-            onSearchSubmit={handleSearchSubmit}
-            onSearchFocus={handleSearchFocus}
-            onOpenMobileMenu={handleOpenMobileSidebar}
-            partyActive={Boolean(partyRoom)}
-            partyMemberCount={partyRoom?.members.length ?? 0}
-            onToggleParty={handleToggleParty}
-            offlineMode={settings.offlineMode}
-            isOnline={isOnline}
-            onToggleOfflineMode={handleToggleOfflineMode}
-            user={displayUser}
-            authBusy={authBusy}
-            cloudSyncing={cloudSyncing}
-            onSignIn={handleTopBarSignIn}
-            onOpenAccount={handleTopBarOpenAccount}
-            onEditProfile={user ? () => setProfileEditOpen(true) : undefined}
-            onOpenImportLink={handleSidebarOpenImportLink}
-            onOpenImportCsv={handleSidebarOpenImportCsv}
-            onSignOut={user ? () => void handleSignOutAccount() : undefined}
-          />
+        <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+          {customization.topBarPosition === 'above' && (
+            <TopBar
+              searchQuery={searchQuery}
+              canGoBack={historyIndex > 0}
+              canGoForward={historyIndex < history.length - 1}
+              isHomeActive={currentRoute.view === 'home'}
+              showHistoryArrows={customization.showHistoryArrows}
+              showPartyButton={customization.showPartyButton}
+              showOfflineControl={customization.showOfflineControl}
+              showRestoreSidebarButton={!customization.showSidebar}
+              onRestoreSidebar={() => handleUpdateCustomization({ showSidebar: true })}
+              position="above"
+              searchAlign={customization.topBarSearchAlign}
+              compact={customization.topBarStyle === 'compact'}
+              onGoBack={goBack}
+              onGoForward={goForward}
+              onGoHome={handleGoHome}
+              onSearchChange={handleSearchChange}
+              onSearchSubmit={handleSearchSubmit}
+              onSearchFocus={handleSearchFocus}
+              onOpenMobileMenu={handleOpenMobileSidebar}
+              partyActive={Boolean(partyRoom)}
+              partyMemberCount={partyRoom?.members.length ?? 0}
+              onToggleParty={handleToggleParty}
+              offlineMode={settings.offlineMode}
+              isOnline={isOnline}
+              onToggleOfflineMode={handleToggleOfflineMode}
+              user={displayUser}
+              authBusy={authBusy}
+              cloudSyncing={cloudSyncing}
+              onSignIn={handleTopBarSignIn}
+              onOpenAccount={handleTopBarOpenAccount}
+              onEditProfile={user ? () => setProfileEditOpen(true) : undefined}
+              onOpenImportLink={handleSidebarOpenImportLink}
+              onOpenImportCsv={handleSidebarOpenImportCsv}
+              onSignOut={user ? () => void handleSignOutAccount() : undefined}
+            />
+          )}
+
+          {customization.topBarPosition === 'hidden' && (
+            <div className="pointer-events-none absolute top-3 right-3 z-30 flex items-center gap-1.5">
+              {!customization.showSidebar && (
+                <button
+                  type="button"
+                  onClick={() => handleUpdateCustomization({ showSidebar: true })}
+                  aria-label="Show sidebar"
+                  className="pointer-events-auto cursor-pointer rounded-full border border-white/[0.14] bg-[#121218]/90 px-3 py-1.5 text-[11.5px] font-medium text-[#e4e4ec] shadow-lg backdrop-blur-md transition-colors hover:bg-[#1a1a22] hover:text-[#FCFCFC]"
+                >
+                  Show sidebar
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleUpdateCustomization({ topBarPosition: 'above' })}
+                aria-label="Show search bar"
+                data-testid="restore-topbar-btn"
+                className="pointer-events-auto cursor-pointer rounded-full border border-white/[0.14] bg-[#121218]/90 px-3 py-1.5 text-[11.5px] font-medium text-[#e4e4ec] shadow-lg backdrop-blur-md transition-colors hover:bg-[#1a1a22] hover:text-[#FCFCFC]"
+              >
+                Show search
+              </button>
+            </div>
+          )}
 
           <OfflineIndicator
             offlineMode={settings.offlineMode}
@@ -8569,6 +8929,7 @@ export default function App() {
                 onOpenPublishCommunity={() => handleOpenPublishCommunity(null)}
                 onRefreshCommunity={() => void refreshCommunityPlaylists(true)}
                 currentUserUid={user?.uid ?? null}
+                homeShelves={customization.homeShelves}
               />
             )}
 
@@ -8992,144 +9353,67 @@ export default function App() {
                 desktopUpdateState={desktopUpdateState}
                 onCheckForDesktopUpdates={() => void handleCheckDesktopUpdates({ manual: true })}
                 onInstallDesktopUpdate={() => void handleInstallDesktopUpdate()}
+                customization={customization}
+                ambientRgb={ambientRgb}
+                currentTrack={currentTrack}
+                isPlaying={isPlaying}
+                onClose={() => (historyIndex > 0 ? goBack() : navigate({ view: 'home' }))}
+                onUpdateCustomization={handleUpdateCustomization}
+                onUpdateMiniPlayerStyle={handleUpdateMiniPlayerStyle}
+                onApplyPreset={handleApplyWorkspacePreset}
+                onImportPreset={handleImportWorkspacePreset}
+                onResetAppearance={handleResetAppearance}
+                onResetAllCustomization={handleResetAllCustomization}
               />
             )}
           </main>
+
+          {customization.topBarPosition === 'below' && (
+            <TopBar
+              searchQuery={searchQuery}
+              canGoBack={historyIndex > 0}
+              canGoForward={historyIndex < history.length - 1}
+              isHomeActive={currentRoute.view === 'home'}
+              showHistoryArrows={customization.showHistoryArrows}
+              showPartyButton={customization.showPartyButton}
+              showOfflineControl={customization.showOfflineControl}
+              showRestoreSidebarButton={!customization.showSidebar}
+              onRestoreSidebar={() => handleUpdateCustomization({ showSidebar: true })}
+              position="below"
+              searchAlign={customization.topBarSearchAlign}
+              compact={customization.topBarStyle === 'compact'}
+              onGoBack={goBack}
+              onGoForward={goForward}
+              onGoHome={handleGoHome}
+              onSearchChange={handleSearchChange}
+              onSearchSubmit={handleSearchSubmit}
+              onSearchFocus={handleSearchFocus}
+              onOpenMobileMenu={handleOpenMobileSidebar}
+              partyActive={Boolean(partyRoom)}
+              partyMemberCount={partyRoom?.members.length ?? 0}
+              onToggleParty={handleToggleParty}
+              offlineMode={settings.offlineMode}
+              isOnline={isOnline}
+              onToggleOfflineMode={handleToggleOfflineMode}
+              user={displayUser}
+              authBusy={authBusy}
+              cloudSyncing={cloudSyncing}
+              onSignIn={handleTopBarSignIn}
+              onOpenAccount={handleTopBarOpenAccount}
+              onEditProfile={user ? () => setProfileEditOpen(true) : undefined}
+              onOpenImportLink={handleSidebarOpenImportLink}
+              onOpenImportCsv={handleSidebarOpenImportCsv}
+              onSignOut={user ? () => void handleSignOutAccount() : undefined}
+            />
+          )}
         </div>
 
-        {!rightPanelOpen && (
-          <button
-            type="button"
-            onClick={() => {
-              setRightPanelTab('now_playing');
-              setRightPanelOpen(true);
-            }}
-            aria-label="Show Now Playing panel"
-            className="vesper-right-edge-toggle group relative hidden w-[40px] shrink-0 cursor-pointer items-center justify-center border-l border-white/[0.08] bg-[#0a0a0e] transition-colors duration-150 hover:bg-[#111116] focus-visible:bg-[#111116] focus-visible:outline-none md:flex"
-          >
-            <span
-              className="vesper-right-edge-handle flex h-[104px] w-[28px] flex-col items-center justify-center gap-2.5 rounded-xl border border-white/[0.14] bg-[#14141a] text-[#e4e4ec] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_10px_28px_-6px_rgba(0,0,0,0.65)] transition-all duration-150 ease-out group-hover:-translate-x-[1px] group-hover:text-white group-active:scale-[0.97] group-focus-visible:ring-2 group-focus-visible:ring-[#F06078]/65"
-            >
-              <span
-                aria-hidden="true"
-                className="vesper-right-edge-grip h-2.5 w-[2px] rounded-full bg-white/[0.22] transition-colors duration-150"
-              />
-              <ChevronLeft
-                className="h-[19px] w-[19px] shrink-0 stroke-[2.25] transition-transform duration-150 ease-out group-hover:-translate-x-[1.5px]"
-                aria-hidden="true"
-              />
-              <span
-                aria-hidden="true"
-                className="vesper-right-edge-grip h-2.5 w-[2px] rounded-full bg-white/[0.22] transition-colors duration-150"
-              />
-            </span>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute right-[calc(100%+10px)] top-1/2 z-30 -translate-y-1/2 translate-x-1 whitespace-nowrap rounded-lg border border-white/[0.14] bg-[#121218]/95 px-2.5 py-1.5 text-[12px] font-medium tracking-[0.01em] text-[#f4f4f8] opacity-0 shadow-[0_12px_28px_rgba(0,0,0,0.65)] backdrop-blur-md transition-all duration-150 ease-out group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100"
-            >
-              Now Playing
-            </span>
-          </button>
-        )}
-
-        {rightPanelOpen && (
-          <>
-            <div
-              className="fixed inset-0 z-40 bg-black/55 md:hidden"
-              aria-hidden="true"
-              onClick={() => setRightPanelOpen(false)}
-            />
-            <RightPanel
-              tab={rightPanelTab}
-              currentTrack={currentTrack}
-              currentTimeSec={currentTimeSec}
-              lyrics={activeLyrics}
-              queueTracks={queueTracks}
-              recentTracks={recentTracks}
-              queueContextLabel={queueContextLabel}
-              smartShuffle={smartShuffle}
-              isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
-              onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
-              onMoreLikeThis={currentTrack ? () => void handleMoreLikeThis(currentTrack) : undefined}
-              continuationStartIndex={continuationStartIndex}
-              continuationLabel={continuationState.label}
-              onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
-              onShareTrack={handleOpenShareTrack}
-              onTabChange={setRightPanelTab}
-              onClose={() => setRightPanelOpen(false)}
-              onSeek={handleSeek}
-              onPlayFromQueue={(t) => playTrack(t)}
-              onPlayRecent={(t) => playTrack(t, recentTracks, 'Recently played')}
-              onMoveQueueItem={handleMoveQueueItem}
-              onReorderQueueItem={handleReorderQueueItem}
-              onRemoveQueueItem={handleRemoveQueueItem}
-              onClearQueue={handleClearQueue}
-              onSaveQueueAsPlaylist={handleSaveQueueAsPlaylist}
-              lyricsOffsetSec={activeLyricsOffsetSec}
-              onAdjustLyricsOffset={handleAdjustLyricsOffset}
-              onResetLyricsOffset={handleResetLyricsOffset}
-              onToggleSmartShuffle={handleToggleSmartShuffle}
-              onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
-            />
-          </>
-        )}
+        {effectiveRightPanelSide === 'right' && rightPanelNode}
+        {customization.sidebarSide === 'right' && sidebarNode}
       </div>
 
       {/* Persistent Transport Bar */}
-      <PlayerBar
-        currentTrack={currentTrack}
-        isPlaying={isPlaying}
-        currentTimeSec={currentTimeSec}
-        durationSec={currentTrack?.durationSec ?? 0}
-        volume={volume}
-        muted={muted}
-        smartShuffle={smartShuffle}
-        repeatMode={repeatMode}
-        isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
-        rightPanelOpen={rightPanelOpen}
-        rightPanelTab={rightPanelTab}
-        eq={eq}
-        onTogglePlay={handleTogglePlay}
-        onPrev={handlePrev}
-        onNext={handleNext}
-        onSeek={handleSeek}
-        onVolumeChange={handleVolumeChange}
-        onToggleMute={handleToggleMute}
-        onToggleSmartShuffle={handleToggleSmartShuffle}
-        onCycleRepeat={handleCycleRepeat}
-        onToggleLike={() => currentTrack && handleToggleLike(currentTrack.id)}
-        onToggleRightPanel={handleToggleRightPanel}
-        onEqChange={handleEqChange}
-        onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
-        onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
-        onShareTrack={handleOpenShareTrack}
-        miniPlayerOpen={miniPlayerOpen || detachedMiniPlayerOpen}
-        miniPlayerClickThrough={miniPlayerClickThrough}
-        onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
-        onUnlockMiniPlayerClickThrough={() => handleSetMiniPlayerClickThrough(false)}
-        sleepMode={sleepMode}
-        sleepRemainingSec={sleepRemainingSec}
-        playbackRate={playbackRate}
-        loopA={loopA}
-        loopB={loopB}
-        shuffleMode={shuffleMode}
-        onSetSleepMinutes={handleSetSleepMinutes}
-        onSetSleepEndOfTrack={handleSetSleepEndOfTrack}
-        onSetPlaybackRate={handleSetPlaybackRate}
-        onSetLoopA={handleSetLoopA}
-        onSetLoopB={handleSetLoopB}
-        onClearLoop={handleClearLoop}
-        onSetShuffleMode={handleSetShuffleMode}
-        onBlockCurrentTrack={handleBlockCurrentTrack}
-        onBlockCurrentArtist={handleBlockCurrentArtist}
-        onMoreLikeThis={currentTrack ? () => void handleMoreLikeThis(currentTrack) : undefined}
-        onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
-        onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
-        onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
-        downloadingTrackId={downloadingTrackId}
-        backgroundPlayback={settings.backgroundPlayback !== false}
-        onToggleBackgroundPlayback={toggleBackgroundPlayback}
-      />
+      {customization.playerBarPosition !== 'top' && playerBarNode}
 
       {/* Mobile Bottom Tab Bar */}
       <MobileNavBar route={currentRoute} onNavigate={navigate} />
@@ -9417,6 +9701,7 @@ export default function App() {
           continuationLabel={continuationState.label}
           lyricsOffsetSec={activeLyricsOffsetSec}
           miniPlayerTheme={settings.miniPlayerTheme}
+          miniPlayerStyle={customization.miniPlayer}
           clickThrough={miniPlayerClickThrough}
           onToggleClickThrough={() => handleSetMiniPlayerClickThrough(!miniPlayerClickThrough)}
           onMiniPlayerThemeChange={(nextTheme) =>

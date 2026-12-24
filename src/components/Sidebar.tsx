@@ -79,6 +79,12 @@ interface SidebarProps {
   collabMemberCounts?: Record<string, number>;
   collabRoleById?: Record<string, 'owner' | 'collaborator'>;
   onOpenJoinCollab?: () => void;
+  side?: 'left' | 'right';
+  showPlaylists?: boolean;
+  compactRail?: boolean;
+  preferredWidth?: number;
+  onCompactRailChange?: (compact: boolean) => void;
+  onWidthChange?: (width: number) => void;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -99,6 +105,12 @@ export const Sidebar = memo(function Sidebar({
   collabMemberCounts,
   collabRoleById,
   onOpenJoinCollab,
+  side = 'left',
+  showPlaylists = true,
+  compactRail = false,
+  preferredWidth,
+  onCompactRailChange,
+  onWidthChange,
 }: SidebarProps) {
   const [sidebarState, setSidebarState] = useState<SavedSidebarState>(() => loadSidebarState());
   const [dragging, setDragging] = useState(false);
@@ -107,6 +119,19 @@ export const Sidebar = memo(function Sidebar({
   const lastExpandedWidthRef = useRef<number>(
     sidebarState.width >= MIN_EXPANDED_WIDTH ? sidebarState.width : DEFAULT_WIDTH
   );
+  const lastSyncedPreferredWidthRef = useRef<number | undefined>(preferredWidth);
+  const liveWidthRef = useRef<number>(sidebarState.width);
+  liveWidthRef.current = sidebarState.width;
+
+  useEffect(() => {
+    if (dragging) return;
+    if (typeof preferredWidth !== 'number' || !Number.isFinite(preferredWidth)) return;
+    if (lastSyncedPreferredWidthRef.current === preferredWidth) return;
+    lastSyncedPreferredWidthRef.current = preferredWidth;
+    const clamped = Math.min(MAX_EXPANDED_WIDTH, Math.max(MIN_EXPANDED_WIDTH, Math.round(preferredWidth)));
+    lastExpandedWidthRef.current = clamped;
+    setSidebarState((prev) => (prev.width === clamped ? prev : { ...prev, width: clamped }));
+  }, [preferredWidth, dragging]);
 
   useEffect(() => {
     const clearDrop = () => setDropTargetKey(null);
@@ -164,7 +189,7 @@ export const Sidebar = memo(function Sidebar({
     }
   };
 
-  const collapsed = mobileOpen ? false : sidebarState.collapsed;
+  const collapsed = mobileOpen ? false : compactRail ? true : sidebarState.collapsed;
   const width = sidebarState.width;
   const isWide = !collapsed && width >= 340;
 
@@ -184,7 +209,8 @@ export const Sidebar = memo(function Sidebar({
     setDragging(true);
 
     const onMove = (ev: PointerEvent) => {
-      const nextRaw = startWidth + (ev.clientX - startX);
+      const delta = side === 'right' ? startX - ev.clientX : ev.clientX - startX;
+      const nextRaw = startWidth + delta;
       if (nextRaw < SNAP_COLLAPSE_THRESHOLD) {
         setSidebarState((prev) => (prev.collapsed ? prev : { ...prev, collapsed: true }));
         return;
@@ -200,6 +226,11 @@ export const Sidebar = memo(function Sidebar({
       window.removeEventListener('pointerup', onUp);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
+      if (onWidthChange) {
+        const synced = Math.min(380, Math.max(MIN_EXPANDED_WIDTH, Math.round(liveWidthRef.current)));
+        lastSyncedPreferredWidthRef.current = synced;
+        onWidthChange(synced);
+      }
     };
 
     document.body.style.userSelect = 'none';
@@ -209,6 +240,14 @@ export const Sidebar = memo(function Sidebar({
   };
 
   const toggleCollapsed = () => {
+    if (compactRail && onCompactRailChange) {
+      onCompactRailChange(false);
+      setSidebarState((prev) => ({
+        collapsed: false,
+        width: Math.max(MIN_EXPANDED_WIDTH, prev.width || lastExpandedWidthRef.current),
+      }));
+      return;
+    }
     setSidebarState((prev) =>
       prev.collapsed
         ? { collapsed: false, width: Math.max(MIN_EXPANDED_WIDTH, lastExpandedWidthRef.current) }
@@ -221,9 +260,13 @@ export const Sidebar = memo(function Sidebar({
       if (prev.collapsed) return { collapsed: false, width: WIDE_WIDTH };
       if (prev.width >= 340) {
         lastExpandedWidthRef.current = DEFAULT_WIDTH;
+        lastSyncedPreferredWidthRef.current = DEFAULT_WIDTH;
+        onWidthChange?.(DEFAULT_WIDTH);
         return { collapsed: false, width: DEFAULT_WIDTH };
       }
       lastExpandedWidthRef.current = WIDE_WIDTH;
+      lastSyncedPreferredWidthRef.current = WIDE_WIDTH;
+      onWidthChange?.(WIDE_WIDTH);
       return { collapsed: false, width: WIDE_WIDTH };
     });
   };
@@ -277,11 +320,15 @@ export const Sidebar = memo(function Sidebar({
       )}
       <aside
         style={{ '--sidebar-w': `${appliedWidth}px` } as React.CSSProperties}
+        data-sidebar-side={side}
+        data-sidebar-style={compactRail ? 'compact' : 'full'}
         className={`${
           mobileOpen
-            ? 'vesper-safe-top vesper-safe-bottom fixed inset-y-0 left-0 z-50 flex w-[280px] max-w-[85vw] shadow-2xl md:relative md:inset-auto md:z-auto md:w-[var(--sidebar-w)] md:pt-0 md:pb-0 md:shadow-none'
+            ? `vesper-safe-top vesper-safe-bottom fixed inset-y-0 ${side === 'right' ? 'right-0' : 'left-0'} z-50 flex w-[280px] max-w-[85vw] shadow-2xl md:relative md:inset-auto md:z-auto md:w-[var(--sidebar-w)] md:pt-0 md:pb-0 md:shadow-none`
             : 'relative hidden md:flex md:w-[var(--sidebar-w)]'
-        } min-h-0 shrink-0 flex-col border-r border-white/[0.06] bg-[#08080c] select-none ${
+        } min-h-0 shrink-0 flex-col ${
+          side === 'right' ? 'border-l' : 'border-r'
+        } border-white/[0.06] bg-[#08080c] select-none ${
           dragging ? '' : 'transition-[width] duration-200 ease-out'
         }`}
         aria-label="Primary Sidebar"
@@ -408,32 +455,32 @@ export const Sidebar = memo(function Sidebar({
           </div>
         ) : (
           <div className="shrink-0 space-y-2.5 pb-2.5">
-            <div className="flex items-center justify-between pl-0.5 pr-0.5">
+            <div className="flex items-center justify-between gap-1 pl-0.5 pr-0">
               <button
                 type="button"
                 onClick={toggleCollapsed}
                 title="Hide Your Library"
                 aria-label="Hide Your Library"
-                className="group flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06]"
+                className="group flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-white/[0.06]"
               >
                 <PanelLeftClose
-                  className="h-[21px] w-[21px] shrink-0 text-[#b4b4c2] transition-colors group-hover:text-[#FCFCFC]"
+                  className="h-[18px] w-[18px] shrink-0 text-[#b4b4c2] transition-colors group-hover:text-[#FCFCFC]"
                   strokeWidth={1.9}
                   aria-hidden="true"
                 />
-                <h2 className="truncate font-display text-[14.5px] font-semibold tracking-tight text-[#e2e2ea] transition-colors group-hover:text-[#FCFCFC]">
+                <h2 className="truncate whitespace-nowrap font-display text-[14px] font-semibold tracking-tight text-[#e2e2ea] transition-colors group-hover:text-[#FCFCFC]">
                   Your Library
                 </h2>
               </button>
 
-              <div className="flex shrink-0 items-center gap-0.5">
+              <div className="flex shrink-0 items-center gap-0">
                 {onOpenJoinCollab && (
                   <button
                     type="button"
                     onClick={onOpenJoinCollab}
                     title="Join shared playlist by code or link"
                     aria-label="Join shared playlist"
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                    className="flex h-6.5 w-6.5 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
                   >
                     <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -443,9 +490,9 @@ export const Sidebar = memo(function Sidebar({
                   onClick={onOpenCreatePlaylist}
                   title="Create playlist"
                   aria-label="Create new playlist"
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                  className="flex h-6.5 w-6.5 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
                 >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -472,6 +519,8 @@ export const Sidebar = memo(function Sidebar({
             if (scrolled !== playlistsScrolled) setPlaylistsScrolled(scrolled);
           }}
           className={`vesper-sidebar-scroll min-h-0 flex-1 overflow-y-auto pt-0.5 pb-6 ${
+            !showPlaylists ? 'hidden' : ''
+          } ${
             collapsed ? 'flex flex-col items-center gap-1.5' : 'space-y-0.5'
           } ${
             playlistsScrolled
@@ -762,7 +811,9 @@ export const Sidebar = memo(function Sidebar({
         onPointerDown={startResize}
         onDoubleClick={toggleCollapsed}
         title="Drag to resize · Double-click to collapse/expand"
-        className={`group/resize absolute top-0 right-[-3px] bottom-0 z-20 hidden w-[6px] cursor-col-resize md:block ${
+        className={`group/resize absolute top-0 ${
+          side === 'right' ? 'left-[-3px]' : 'right-[-3px]'
+        } bottom-0 z-20 hidden w-[6px] cursor-col-resize md:block ${
           dragging ? 'bg-[#D01840]/55' : 'hover:bg-[#D01840]/40'
         } transition-colors`}
       />

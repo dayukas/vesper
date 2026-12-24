@@ -4,18 +4,15 @@ import {
   ArrowDownToLine,
   Ban,
   Check,
-  Cloud,
   Download,
   Folder,
   FolderPlus,
   Globe,
-  HardDrive,
-  HardDriveDownload,
-  Keyboard,
+  LayoutTemplate,
   Loader2,
   LogIn,
   LogOut,
-  Minimize2,
+  Maximize2,
   Palette,
   Pencil,
   RefreshCw,
@@ -31,8 +28,11 @@ import type {
   AppSettings,
   CacheStats,
   DiskCacheLimitMb,
+  GlassAccentId,
   MiniPlayerCorner,
+  MiniPlayerThemeId,
   ProviderStatus,
+  ThemeMode,
   Track,
   YouTubeMiniPlayerMode,
 } from '../types/music';
@@ -53,13 +53,43 @@ import {
   DEFAULT_GLASS_ACCENT,
   DEFAULT_MINI_PLAYER_THEME,
   DEFAULT_THEME_MODE,
-  getGlassAccentOption,
-  getMiniPlayerThemeOption,
-  GLASS_ACCENT_OPTIONS,
-  MINI_PLAYER_THEME_OPTIONS,
 } from '../utils/theme';
+import {
+  createSavedPreset,
+  DEFAULT_CUSTOMIZATION,
+  deleteSavedPreset,
+  duplicateSavedPreset,
+  loadActivePresetId,
+  loadSavedPresets,
+  renameSavedPreset,
+  saveActivePresetId,
+  saveUserPresets,
+  updateSavedPreset,
+  type SavedUserPreset,
+  type UiCustomization,
+  type WorkspacePreset,
+} from '../utils/customization';
+import { AppearanceSettings } from './AppearanceSettings';
+import { AdvancedLayoutEditor } from './AdvancedLayoutEditor';
+import { VersionSwitcherBar } from './VersionSwitcherBar';
+import {
+  matchesSettingsQuery,
+  SETTINGS_QUICK_SEARCH_SUGGESTIONS,
+  summarizeSettingsSearchCategories,
+  type SettingsSearchCategoryId,
+} from '../utils/settingsSearch';
 
-export type SettingsSectionId = 'general' | 'library' | 'playback' | 'sources' | 'privacy';
+export type SettingsSectionId =
+  | 'general'
+  | 'appearance'
+  | 'advanced'
+  | 'library'
+  | 'playback'
+  | 'sources'
+  | 'privacy';
+
+type PrimarySectionId = Exclude<SettingsSectionId, 'advanced'>;
+type AppearanceSubTab = 'look' | 'layout';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -108,6 +138,23 @@ interface SettingsViewProps {
   onCheckForDesktopUpdates?: () => void;
   onInstallDesktopUpdate?: () => void;
   requestedSection?: { section: SettingsSectionId; nonce: number } | null;
+  customization?: UiCustomization;
+  ambientRgb?: string;
+  currentTrack?: Track | null;
+  isPlaying?: boolean;
+  onClose?: () => void;
+  onUpdateCustomization?: (patch: Partial<UiCustomization>) => void;
+  onUpdateMiniPlayerStyle?: (patch: Partial<UiCustomization['miniPlayer']>) => void;
+  onApplyPreset?: (preset: WorkspacePreset) => void;
+  onImportPreset?: (payload: {
+    theme?: ThemeMode;
+    glassAccent?: GlassAccentId;
+    miniPlayerTheme?: MiniPlayerThemeId;
+    customization: UiCustomization;
+    label?: string;
+  }) => void;
+  onResetAppearance?: () => void;
+  onResetAllCustomization?: () => void;
 }
 
 const CACHE_LIMIT_OPTIONS: Array<{ value: DiskCacheLimitMb; label: string }> = [
@@ -137,18 +184,63 @@ const SHORTCUTS: Array<{ keys: string; label: string }> = [
   { keys: '⌘K', label: 'Search' },
 ];
 
-const NAV_ITEMS: Array<{
-  id: SettingsSectionId;
-  label: string;
-  description: string;
-  icon: typeof Palette;
+const NAV_GROUPS: Array<{
+  heading: string;
+  items: Array<{
+    id: PrimarySectionId;
+    label: string;
+    icon: typeof Palette;
+  }>;
 }> = [
-  { id: 'general', label: 'General', description: 'Account, theme & app', icon: Palette },
-  { id: 'library', label: 'Library & Storage', description: 'Files, offline & cache', icon: Folder },
-  { id: 'playback', label: 'Playback', description: 'Audio, shuffle & video', icon: Sliders },
-  { id: 'sources', label: 'Sources', description: 'Providers & shortcuts', icon: Globe },
-  { id: 'privacy', label: 'Hidden & Blocked', description: 'Muted tracks & artists', icon: Ban },
+  {
+    heading: 'Preferences',
+    items: [
+      { id: 'general', label: 'General', icon: Sliders },
+      { id: 'appearance', label: 'Appearance', icon: Palette },
+    ],
+  },
+  {
+    heading: 'Library & Audio',
+    items: [
+      { id: 'library', label: 'Library & Storage', icon: Folder },
+      { id: 'playback', label: 'Playback', icon: Volume2 },
+    ],
+  },
+  {
+    heading: 'System',
+    items: [
+      { id: 'sources', label: 'Sources', icon: Globe },
+      { id: 'privacy', label: 'Hidden & Blocked', icon: Ban },
+    ],
+  },
 ];
+
+const SECTION_META: Record<PrimarySectionId, { title: string; subtitle: string }> = {
+  general: {
+    title: 'General',
+    subtitle: 'Configure your interface layout, account sync, and desktop behavior.',
+  },
+  appearance: {
+    title: 'Appearance',
+    subtitle: 'Customize themes, mini player styling, layout placement, and workspace presets.',
+  },
+  library: {
+    title: 'Library & Storage',
+    subtitle: 'Manage local audio files, offline downloads, disk cache, and backups.',
+  },
+  playback: {
+    title: 'Playback',
+    subtitle: 'Tune audio output, crossfade transitions, smart shuffle, and video playback.',
+  },
+  sources: {
+    title: 'Sources',
+    subtitle: 'Review built-in music catalogs, metadata providers, and keyboard shortcuts.',
+  },
+  privacy: {
+    title: 'Hidden & Blocked',
+    subtitle: 'Manage songs and artists hidden from recommendations and autoplay.',
+  },
+};
 
 function ToggleSwitch({
   checked,
@@ -188,18 +280,16 @@ function SegmentedRadio<T extends string | number>({
   onChange,
   ariaLabel,
   mono = false,
-  tone = 'accent',
 }: {
   value: T;
   options: ReadonlyArray<{ value: T; label: string }>;
   onChange: (next: T) => void;
   ariaLabel: string;
   mono?: boolean;
-  tone?: 'accent' | 'neutral';
 }) {
   return (
     <div
-      className="inline-flex shrink-0 flex-wrap items-center gap-0.5 rounded-lg bg-white/[0.05] p-0.5 ring-1 ring-inset ring-white/[0.06]"
+      className="inline-flex shrink-0 flex-wrap items-center rounded-full border border-white/[0.08] bg-white/[0.03] p-0.5"
       role="radiogroup"
       aria-label={ariaLabel}
     >
@@ -212,13 +302,11 @@ function SegmentedRadio<T extends string | number>({
             role="radio"
             aria-checked={active}
             onClick={() => onChange(opt.value)}
-            className={`cursor-pointer rounded-md px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors ${
+            className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
               mono ? 'font-mono tabular-nums' : ''
             } ${
               active
-                ? tone === 'accent'
-                  ? 'bg-[#D01840] text-[#FCFCFC]'
-                  : 'bg-white/[0.14] text-[#FCFCFC]'
+                ? 'bg-white/[0.14] text-[#FCFCFC]'
                 : 'text-[#9696a4] hover:text-[#FCFCFC]'
             }`}
           >
@@ -230,49 +318,33 @@ function SegmentedRadio<T extends string | number>({
   );
 }
 
-function SectionCard({
+function SectionGroup({
   id,
   headingId,
   title,
-  description,
-  icon: Icon,
   headerAction,
   children,
 }: {
   id?: string;
   headingId: string;
   title: string;
-  description?: string;
-  icon: typeof Palette;
   headerAction?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <section
-      id={id}
-      aria-labelledby={headingId}
-      className="vesper-settings-card rounded-2xl border border-white/[0.07] bg-[#0e0e13]"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#D01840]/12 text-[#F06078]">
-            <Icon className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <h2
-              id={headingId}
-              className="font-display text-[15.5px] font-semibold tracking-tight text-[#FCFCFC]"
-            >
-              {title}
-            </h2>
-            {description && (
-              <p className="mt-0.5 text-[12.5px] leading-relaxed text-[#9696a4]">{description}</p>
-            )}
-          </div>
-        </div>
+    <section id={id} aria-labelledby={headingId}>
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <h2
+          id={headingId}
+          className="text-[13.5px] font-semibold tracking-tight text-[#FCFCFC]"
+        >
+          {title}
+        </h2>
         {headerAction && <div className="shrink-0">{headerAction}</div>}
       </div>
-      <div className="divide-y divide-white/[0.06] px-5">{children}</div>
+      <div className="vesper-settings-card overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d0d11]/90 divide-y divide-white/[0.06]">
+        {children}
+      </div>
     </section>
   );
 }
@@ -290,29 +362,19 @@ function SettingRow({
 }) {
   return (
     <div
-      className={`flex flex-wrap justify-between gap-x-6 gap-y-3 py-4 sm:flex-nowrap ${
+      className={`flex flex-wrap justify-between gap-x-6 gap-y-3 px-4 py-3.5 sm:flex-nowrap ${
         align === 'center' ? 'items-center' : 'items-start'
       }`}
     >
       <div className="min-w-0 flex-1">
         <p className="text-[13.5px] font-medium text-[#FCFCFC]">{title}</p>
         {description && (
-          <p className="mt-0.5 text-[12.5px] leading-relaxed text-[#9696a4]">{description}</p>
+          <p className="mt-0.5 text-[12px] leading-relaxed text-[#9696a4]">{description}</p>
         )}
       </div>
       <div className="flex shrink-0 items-center gap-2">{control}</div>
     </div>
   );
-}
-
-function matchesQuery(query: string, ...terms: string[]): boolean {
-  if (!query) return true;
-  const hay = terms.join(' ').toLowerCase();
-  return query
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean)
-    .every((token) => hay.includes(token));
 }
 
 export function SettingsView({
@@ -362,38 +424,151 @@ export function SettingsView({
   onCheckForDesktopUpdates,
   onInstallDesktopUpdate,
   requestedSection = null,
+  customization = DEFAULT_CUSTOMIZATION,
+  ambientRgb,
+  currentTrack = null,
+  isPlaying = false,
+  onClose,
+  onUpdateCustomization,
+  onUpdateMiniPlayerStyle,
+  onApplyPreset,
+  onImportPreset,
+  onResetAppearance,
+  onResetAllCustomization,
 }: SettingsViewProps) {
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    () => requestedSection?.section ?? 'general'
+  const [activeSection, setActiveSection] = useState<PrimarySectionId>(() =>
+    requestedSection?.section === 'advanced' ? 'appearance' : requestedSection?.section ?? 'general'
+  );
+  const [appearanceSubTab, setAppearanceSubTab] = useState<AppearanceSubTab>(() =>
+    requestedSection?.section === 'advanced' ? 'layout' : 'look'
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchCategoryFilter, setSearchCategoryFilter] = useState<
+    'all' | SettingsSearchCategoryId
+  >('all');
   const [newFolderPath, setNewFolderPath] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
   const backupFileRef = useRef<HTMLInputElement>(null);
+  const [savedPresets, setSavedPresets] = useState<SavedUserPreset[]>(() => loadSavedPresets());
+  const [activePresetId, setActivePresetId] = useState<string | null>(() => {
+    const presets = loadSavedPresets();
+    const rawId = loadActivePresetId();
+    return rawId && presets.some((p) => p.id === rawId) ? rawId : null;
+  });
+
+  useEffect(() => {
+    setSearchCategoryFilter('all');
+  }, [searchQuery]);
+
+  const activeThemeForVersions = settings.theme ?? DEFAULT_THEME_MODE;
+  const activeGlassForVersions = settings.glassAccent ?? DEFAULT_GLASS_ACCENT;
+  const activeMiniForVersions = settings.miniPlayerTheme ?? DEFAULT_MINI_PLAYER_THEME;
+
+  const clearActivePresetSelection = () => {
+    setActivePresetId(null);
+    saveActivePresetId(null);
+  };
+
+  const handleSaveNewVersion = (name: string) => {
+    const created = createSavedPreset(name, {
+      theme: activeThemeForVersions,
+      glassAccent: activeGlassForVersions,
+      miniPlayerTheme: activeMiniForVersions,
+      customization,
+    });
+    const nextList = [created, ...savedPresets].slice(0, 12);
+    setSavedPresets(nextList);
+    setActivePresetId(created.id);
+    saveUserPresets(nextList);
+    saveActivePresetId(created.id);
+  };
+
+  const handleUpdateActiveVersion = (id?: string) => {
+    const targetId = id ?? activePresetId;
+    if (!targetId) return;
+    const nextList = updateSavedPreset(savedPresets, targetId, {
+      theme: activeThemeForVersions,
+      glassAccent: activeGlassForVersions,
+      miniPlayerTheme: activeMiniForVersions,
+      customization,
+    });
+    setSavedPresets(nextList);
+    saveUserPresets(nextList);
+  };
+
+  const handleApplyVersion = (preset: SavedUserPreset) => {
+    setActivePresetId(preset.id);
+    saveActivePresetId(preset.id);
+    onImportPreset?.({
+      theme: preset.theme,
+      glassAccent: preset.glassAccent,
+      miniPlayerTheme: preset.miniPlayerTheme,
+      customization: preset.customization,
+      label: preset.name,
+    });
+  };
+
+  const handleRenameVersion = (id: string, nextName: string) => {
+    const nextList = renameSavedPreset(savedPresets, id, nextName);
+    setSavedPresets(nextList);
+    saveUserPresets(nextList);
+  };
+
+  const handleDuplicateVersion = (id: string) => {
+    const { presets: nextList, created } = duplicateSavedPreset(savedPresets, id);
+    setSavedPresets(nextList);
+    saveUserPresets(nextList);
+    if (created) {
+      setActivePresetId(created.id);
+      saveActivePresetId(created.id);
+    }
+  };
+
+  const handleDeleteVersion = (id: string) => {
+    const nextList = deleteSavedPreset(savedPresets, id);
+    setSavedPresets(nextList);
+    saveUserPresets(nextList);
+    if (activePresetId === id) {
+      clearActivePresetSelection();
+    }
+  };
 
   useEffect(() => {
     if (!requestedSection) return;
-    setActiveSection(requestedSection.section);
+    if (requestedSection.section === 'advanced') {
+      setActiveSection('appearance');
+      setAppearanceSubTab('layout');
+    } else {
+      setActiveSection(requestedSection.section);
+      if (requestedSection.section === 'appearance') {
+        setAppearanceSubTab('look');
+      }
+    }
     setSearchQuery('');
   }, [requestedSection?.nonce, requestedSection?.section]);
 
   const query = searchQuery.trim();
   const isSearching = query.length > 0;
 
-  const visibleNavItems = useMemo(
+  const visibleNavGroups = useMemo(
     () =>
-      NAV_ITEMS.filter((item) => {
-        if (item.id === 'privacy' && !onUnblockTrack) return false;
-        return true;
-      }),
+      NAV_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => !(item.id === 'privacy' && !onUnblockTrack)),
+      })).filter((group) => group.items.length > 0),
     [onUnblockTrack]
   );
 
+  const flatVisibleItems = useMemo(
+    () => visibleNavGroups.flatMap((g) => g.items),
+    [visibleNavGroups]
+  );
+
   useEffect(() => {
-    if (!visibleNavItems.some((item) => item.id === activeSection)) {
+    if (!flatVisibleItems.some((item) => item.id === activeSection)) {
       setActiveSection('general');
     }
-  }, [activeSection, visibleNavItems]);
+  }, [activeSection, flatVisibleItems]);
 
   const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -434,9 +609,7 @@ export function SettingsView({
 
   const activeTheme = settings.theme ?? DEFAULT_THEME_MODE;
   const activeGlassAccent = settings.glassAccent ?? DEFAULT_GLASS_ACCENT;
-  const glassMeta = getGlassAccentOption(activeGlassAccent);
   const activeMiniPlayerTheme = settings.miniPlayerTheme ?? DEFAULT_MINI_PLAYER_THEME;
-  const miniThemeMeta = getMiniPlayerThemeOption(activeMiniPlayerTheme);
   const blockedCount = blockedTracks.length + blockedArtists.length;
 
   const providers = useMemo(
@@ -529,70 +702,226 @@ export function SettingsView({
     [providerStatus]
   );
 
-  // Match visibility helpers (when searching, show matching cards from all sections)
-  const showCard = (section: SettingsSectionId, keywords: string) =>
-    isSearching ? matchesQuery(query, keywords) : activeSection === section;
+  // Match visibility helpers (when searching, show matching sections across all tabs)
+  const rawMatchCard = (section: PrimarySectionId, keywords: string) =>
+    isSearching ? matchesSettingsQuery(query, keywords) : activeSection === section;
 
-  const showAccountCard = showCard(
+  const rawGeneralLayoutCard = isSearching
+    ? Boolean(onUpdateCustomization) &&
+      matchesSettingsQuery(
+        query,
+        'interface layout standard studio focus listening sidebar distraction free workspace style'
+      )
+    : activeSection === 'general' && Boolean(onUpdateCustomization);
+  const rawAccountCard = rawMatchCard(
     'general',
     'account cloud sync google sign in sign out firebase profile pwa install backup cross device'
   );
-  const showAppearanceCard = showCard(
-    'general',
-    'appearance theme obsidian pure black oled amoled 100% true black glassy frosted liquid glass accent color mini player transparent crystal clear glow matte'
-  );
-  const showDesktopTrayCard =
+  const rawDesktopTrayCard =
     isDesktopRuntime &&
     (Boolean(onToggleCloseToTray) || Boolean(onToggleDiscordRpc)) &&
-    showCard('general', 'desktop close system tray background windows quit discord rich presence activity status profile listening paused timer logo');
-  const showDesktopUpdatesCard =
+    rawMatchCard(
+      'general',
+      'desktop close system tray background windows quit discord rich presence activity status profile listening paused timer logo'
+    );
+  const rawDesktopUpdatesCard =
     isDesktopRuntime &&
     Boolean(desktopUpdateState) &&
-    showCard('general', 'desktop updates version release github check install');
+    rawMatchCard('general', 'desktop updates version release github check install');
 
-  const showLocalFilesCard = showCard(
+  const rawVersionsSearchBar =
+    isSearching &&
+    matchesSettingsQuery(
+      query,
+      'version versions save my version preset custom look switch update revert'
+    );
+  const rawAppearanceThemesCard = isSearching
+    ? matchesSettingsQuery(
+        query,
+        'appearance theme obsidian pure black oled amoled glassy liquid glass midnight forest velvet pine sunset ember dusk graphite accent color custom hex match cover artwork'
+      )
+    : activeSection === 'appearance' && appearanceSubTab === 'look';
+  const rawAppearanceMiniCard = isSearching
+    ? matchesSettingsQuery(
+        query,
+        'mini player studio theme clear glass frosted tinted ambient minimal obsidian opacity blur lyrics text size alignment glow border'
+      )
+    : activeSection === 'appearance' && appearanceSubTab === 'look';
+  const rawAppearanceSurfaceCard = isSearching
+    ? matchesSettingsQuery(
+        query,
+        'typography font size scale modern editorial system mono corner radius sharp rounded soft pill surface depth flat layered elevated album artwork blur glow reduce animations motion'
+      )
+    : activeSection === 'appearance' && appearanceSubTab === 'look';
+
+  const rawAdvancedLayoutCard = isSearching
+    ? matchesSettingsQuery(
+        query,
+        'advanced layout editor drag drop move place blueprint inspector home canvas cards per row columns grid sidebar left right icon rail width player bar bottom floating top compact full track center deck right edge progress inline top bar search align below hidden right panel queue spacing density comfortable spacious content width focus classic undo redo'
+      )
+    : activeSection === 'appearance' && appearanceSubTab === 'layout';
+  const rawAdvancedHomeCard = isSearching
+    ? matchesSettingsQuery(
+        query,
+        'home page builder sections drag reorder hide show shelves spotlight recent made for community mixes stations trending moods artists'
+      )
+    : activeSection === 'appearance' && appearanceSubTab === 'layout';
+  const rawAdvancedElementsCard = isSearching
+    ? matchesSettingsQuery(
+        query,
+        'interface elements hide show sidebar playlists history arrows party button offline album cover like share shuffle repeat lyrics queue mini player tools equalizer eq volume'
+      )
+    : activeSection === 'appearance' && appearanceSubTab === 'layout';
+  const rawAdvancedPresetsCard = isSearching
+    ? matchesSettingsQuery(
+        query,
+        'workspace presets saved layouts version versions my version save duplicate rename overwrite custom minimal focus studio console wide cinema oled stealth export import json backup share reset'
+      )
+    : activeSection === 'appearance' && appearanceSubTab === 'layout';
+
+  const rawLocalFilesCard = rawMatchCard(
     'library',
     'add local audio files import mp3 flac wav m4a alac ogg folders watch directory scan path'
   );
-  const showOfflineCard = showCard(
+  const rawOfflineCard = rawMatchCard(
     'library',
     'offline mode saved downloaded music airplane storage bytes clear remove save file quality strict match preview providers source picker'
   );
-  const showCacheCard = showCard(
+  const rawCacheCard = rawMatchCard(
     'library',
     'disk cache limit 500 mb 1 gb 2 gb storage shards clear cache library backup json export import restore'
   );
 
-  const showAudioCard = showCard(
+  const rawAudioCard = rawMatchCard(
     'playback',
     'audio output device routing wasapi exclusive lossless dac windows mixer bit perfect'
   );
-  const showPlaybackCard = showCard(
+  const rawPlaybackCard = rawMatchCard(
     'playback',
     'playback background screen lock crossfade gapless fewer repeats smart shuffle true random start screen home explore library favorites infinite autoplay playlist sync auto recheck spotify interval youtube video mini player corner audio only compact expanded'
   );
 
-  const showSourcesCard = showCard(
+  const rawSourcesCard = rawMatchCard(
     'sources',
     `online streaming sources providers built in api ${providers.map((p) => `${p.name} ${p.role} ${p.desc}`).join(' ')}`
   );
-  const showShortcutsCard = showCard(
+  const rawShortcutsCard = rawMatchCard(
     'sources',
     `keyboard shortcuts hotkeys ${SHORTCUTS.map((s) => `${s.keys} ${s.label}`).join(' ')}`
   );
 
-  const showHiddenCard =
+  const rawHiddenCard =
     Boolean(onUnblockTrack) &&
-    showCard(
+    rawMatchCard(
       'privacy',
       `hidden blocked tracks artists never play again restore unblock mute ${blockedArtists.join(' ')} ${blockedTracks
         .map((t) => `${t.title} ${t.artist}`)
         .join(' ')}`
     );
 
+  const searchCategorySummaries = useMemo(
+    () =>
+      isSearching
+        ? summarizeSettingsSearchCategories([
+            { id: 'general', category: 'general', visible: rawGeneralLayoutCard },
+            { id: 'account', category: 'general', visible: rawAccountCard },
+            { id: 'desktopTray', category: 'general', visible: rawDesktopTrayCard },
+            { id: 'desktopUpdates', category: 'general', visible: rawDesktopUpdatesCard },
+            { id: 'versions', category: 'appearance', visible: rawVersionsSearchBar },
+            { id: 'themes', category: 'appearance', visible: rawAppearanceThemesCard },
+            { id: 'mini', category: 'appearance', visible: rawAppearanceMiniCard },
+            { id: 'surface', category: 'appearance', visible: rawAppearanceSurfaceCard },
+            { id: 'advLayout', category: 'layout', visible: rawAdvancedLayoutCard },
+            { id: 'advHome', category: 'layout', visible: rawAdvancedHomeCard },
+            { id: 'advElements', category: 'layout', visible: rawAdvancedElementsCard },
+            { id: 'advPresets', category: 'layout', visible: rawAdvancedPresetsCard },
+            { id: 'localFiles', category: 'library', visible: rawLocalFilesCard },
+            { id: 'offline', category: 'library', visible: rawOfflineCard },
+            { id: 'cache', category: 'library', visible: rawCacheCard },
+            { id: 'audio', category: 'playback', visible: rawAudioCard },
+            { id: 'playback', category: 'playback', visible: rawPlaybackCard },
+            { id: 'sources', category: 'sources', visible: rawSourcesCard },
+            { id: 'shortcuts', category: 'sources', visible: rawShortcutsCard },
+            { id: 'hidden', category: 'privacy', visible: rawHiddenCard },
+          ])
+        : [],
+    [
+      isSearching,
+      rawGeneralLayoutCard,
+      rawAccountCard,
+      rawDesktopTrayCard,
+      rawDesktopUpdatesCard,
+      rawVersionsSearchBar,
+      rawAppearanceThemesCard,
+      rawAppearanceMiniCard,
+      rawAppearanceSurfaceCard,
+      rawAdvancedLayoutCard,
+      rawAdvancedHomeCard,
+      rawAdvancedElementsCard,
+      rawAdvancedPresetsCard,
+      rawLocalFilesCard,
+      rawOfflineCard,
+      rawCacheCard,
+      rawAudioCard,
+      rawPlaybackCard,
+      rawSourcesCard,
+      rawShortcutsCard,
+      rawHiddenCard,
+    ]
+  );
+
+  const effectiveSearchCategory =
+    !isSearching ||
+    searchCategoryFilter === 'all' ||
+    !searchCategorySummaries.some((s) => s.id === searchCategoryFilter)
+      ? 'all'
+      : searchCategoryFilter;
+
+  const allowSearchCategory = (cat: SettingsSearchCategoryId) =>
+    !isSearching || effectiveSearchCategory === 'all' || effectiveSearchCategory === cat;
+
+  const showGeneralLayoutCard = rawGeneralLayoutCard && allowSearchCategory('general');
+  const showAccountCard = rawAccountCard && allowSearchCategory('general');
+  const showDesktopTrayCard = rawDesktopTrayCard && allowSearchCategory('general');
+  const showDesktopUpdatesCard = rawDesktopUpdatesCard && allowSearchCategory('general');
+
+  const showVersionsSearchBar = rawVersionsSearchBar && allowSearchCategory('appearance');
+  const showAppearanceThemesCard = rawAppearanceThemesCard && allowSearchCategory('appearance');
+  const showAppearanceMiniCard = rawAppearanceMiniCard && allowSearchCategory('appearance');
+  const showAppearanceSurfaceCard = rawAppearanceSurfaceCard && allowSearchCategory('appearance');
+  const showAppearanceCard =
+    showAppearanceThemesCard || showAppearanceMiniCard || showAppearanceSurfaceCard;
+
+  const showAdvancedLayoutCard = rawAdvancedLayoutCard && allowSearchCategory('layout');
+  const showAdvancedHomeCard = rawAdvancedHomeCard && allowSearchCategory('layout');
+  const showAdvancedElementsCard = rawAdvancedElementsCard && allowSearchCategory('layout');
+  const showAdvancedPresetsCard = rawAdvancedPresetsCard && allowSearchCategory('layout');
+  const showAdvancedCard =
+    showAdvancedLayoutCard ||
+    showAdvancedHomeCard ||
+    showAdvancedElementsCard ||
+    showAdvancedPresetsCard;
+
+  const showLocalFilesCard = rawLocalFilesCard && allowSearchCategory('library');
+  const showOfflineCard = rawOfflineCard && allowSearchCategory('library');
+  const showCacheCard = rawCacheCard && allowSearchCategory('library');
+
+  const showAudioCard = rawAudioCard && allowSearchCategory('playback');
+  const showPlaybackCard = rawPlaybackCard && allowSearchCategory('playback');
+
+  const showSourcesCard = rawSourcesCard && allowSearchCategory('sources');
+  const showShortcutsCard = rawShortcutsCard && allowSearchCategory('sources');
+
+  const showHiddenCard = rawHiddenCard && allowSearchCategory('privacy');
+
+  const totalMatchingCards = searchCategorySummaries.reduce((acc, s) => acc + s.count, 0);
+
   const hasAnyVisibleCard =
+    showGeneralLayoutCard ||
     showAccountCard ||
+    showVersionsSearchBar ||
     showAppearanceCard ||
+    showAdvancedCard ||
     showDesktopTrayCard ||
     showDesktopUpdatesCard ||
     showLocalFilesCard ||
@@ -604,1556 +933,1595 @@ export function SettingsView({
     showShortcutsCard ||
     showHiddenCard;
 
+  const sectionHeader = isSearching
+    ? {
+        title: 'Search Settings',
+        subtitle:
+          totalMatchingCards > 0
+            ? `${totalMatchingCards} matching ${totalMatchingCards === 1 ? 'section' : 'sections'} for “${query}”.`
+            : `No settings found matching “${query}”.`,
+      }
+    : SECTION_META[activeSection];
+
+  const isFocusLayout = !customization.showSidebar;
+
+  const selectSection = (id: PrimarySectionId) => {
+    setSearchQuery('');
+    setActiveSection(id);
+  };
+
   return (
-    <div className="mx-auto max-w-[1040px] px-4 py-5 pb-14 sm:px-6 md:py-7 md:pb-16">
-      {/* Page Header + Search */}
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.07] pb-5">
-        <div className="min-w-0">
-          <h1 className="font-display text-[26px] font-bold tracking-tight text-[#FCFCFC] sm:text-[30px]">
-            Settings
-          </h1>
-          <p className="mt-1 text-[13.5px] text-[#9696a4]">
-            Manage your account, appearance, local files, storage, and playback preferences.
-          </p>
+    <div className="flex min-h-full flex-col lg:flex-row">
+      {/* ───────────── Desktop Left Navigation Rail ───────────── */}
+      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:max-h-screen lg:w-[204px] lg:shrink-0 lg:flex-col lg:border-r lg:border-white/[0.06] lg:bg-[#09090d]/70 xl:w-[232px]">
+        <div className="px-3.5 pt-4 pb-3">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#80808f]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }
+              }}
+              placeholder="Search settings"
+              aria-label="Search settings"
+              data-testid="settings-search-input"
+              className="h-9 w-full rounded-full border border-white/[0.08] bg-white/[0.04] pr-7 pl-8.5 text-[12.5px] text-[#FCFCFC] placeholder-[#80808f] transition-colors focus:border-white/[0.22] focus:bg-white/[0.06] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear settings search"
+                className="absolute top-1/2 right-2 flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[#9696a4] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="relative w-full sm:w-[270px]">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#9696a4]"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search settings…"
-            aria-label="Search settings"
-            data-testid="settings-search-input"
-            className="h-9.5 w-full rounded-lg border border-white/[0.08] bg-white/[0.04] pr-8 pl-9 text-[13px] text-[#FCFCFC] placeholder-[#9696a4] transition-colors focus:border-[#F06078]/60 focus:bg-white/[0.06] focus:outline-none"
-          />
-          {searchQuery && (
+        <nav
+          aria-label="Settings categories"
+          className="flex-1 space-y-5 overflow-y-auto px-3 pb-4"
+        >
+          {visibleNavGroups.map((group) => (
+            <div key={group.heading}>
+              <p className="mb-1.5 px-2.5 text-[11.5px] font-medium text-[#7e7e8e]">
+                {group.heading}
+              </p>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = !isSearching && activeSection === item.id;
+                  const count =
+                    item.id === 'library'
+                      ? offlineTracks.length
+                      : item.id === 'privacy'
+                      ? blockedCount
+                      : 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectSection(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13.5px] font-medium transition-colors ${
+                        active
+                          ? 'bg-white/[0.08] text-[#FCFCFC]'
+                          : 'text-[#a0a0af] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 transition-colors ${
+                            active ? 'text-[#FCFCFC]' : 'text-[#80808f] group-hover:text-[#d4d4de]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {count > 0 && (
+                        <span className="shrink-0 font-mono text-[11px] text-[#9696a4] tabular-nums">
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        {/* Pinned Account Footer */}
+        <div className="border-t border-white/[0.06] p-3">
+          {user ? (
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear settings search"
-              className="absolute top-1/2 right-2 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[#9696a4] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+              onClick={() => {
+                if (onEditProfile) onEditProfile();
+                else selectSection('general');
+              }}
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.05]"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <UserAvatar
+                photoUrl={user.photoUrl}
+                displayName={user.displayName}
+                sizeClass="h-8 w-8"
+                textClass="text-[12px]"
+                iconClass="h-4 w-4"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[12.5px] font-medium text-[#FCFCFC]">
+                  {user.displayName}
+                </p>
+                <p className="truncate text-[11px] text-[#80808f]">
+                  {user.email || formatUserHandle(user)}
+                </p>
+              </div>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                if (onSignIn && isOnline && !settings.offlineMode) onSignIn();
+                else selectSection('general');
+              }}
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.05]"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-[#B8B8C0]">
+                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[12.5px] font-medium text-[#FCFCFC]">Guest session</p>
+                <p className="truncate text-[11px] text-[#80808f]">Sign in to sync</p>
+              </div>
             </button>
           )}
         </div>
-      </div>
+      </aside>
 
-      {/* Main Two-Column Settings Layout */}
-      <div className="mt-6 flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
-        {/* Mobile Horizontal Tabs */}
+      {/* ───────────── Mobile Top Search & Horizontal Tabs ───────────── */}
+      <div className="space-y-3 border-b border-white/[0.06] px-4 pt-4 pb-3 sm:px-6 lg:hidden">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#80808f]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }
+              }}
+              placeholder="Search settings"
+              aria-label="Search settings"
+              className="h-9.5 w-full rounded-full border border-white/[0.08] bg-white/[0.04] pr-8 pl-8.5 text-[13px] text-[#FCFCFC] placeholder-[#80808f] focus:border-white/[0.22] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear settings search"
+                className="absolute top-1/2 right-2 flex h-5.5 w-5.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[#9696a4] hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              className="flex h-9.5 w-9.5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#9696a4] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+            >
+              <X className="h-4.5 w-4.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
         {!isSearching && (
-          <nav
-            aria-label="Settings categories"
-            className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 lg:hidden"
-          >
-            {visibleNavItems.map((item) => {
+          <nav aria-label="Settings categories" className="-mx-4 flex gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+            {flatVisibleItems.map((item) => {
               const Icon = item.icon;
               const active = activeSection === item.id;
-              const count =
-                item.id === 'library'
-                  ? offlineTracks.length
-                  : item.id === 'privacy'
-                    ? blockedCount
-                    : 0;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveSection(item.id)}
+                  onClick={() => selectSection(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                  className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
                     active
-                      ? 'bg-[#D01840]/18 text-[#FCFCFC] ring-1 ring-inset ring-[#F06078]/35'
-                      : 'bg-white/[0.03] text-[#9696a4] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                      ? 'bg-white/[0.12] text-[#FCFCFC]'
+                      : 'bg-white/[0.03] text-[#9696a4] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
                   }`}
                 >
-                  <Icon
-                    className={`h-3.5 w-3.5 ${active ? 'text-[#F06078]' : ''}`}
-                    aria-hidden="true"
-                  />
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{item.label}</span>
-                  {count > 0 && (
-                    <span className="font-mono text-[11px] text-[#9696a4] tabular-nums">
-                      {count}
-                    </span>
-                  )}
                 </button>
               );
             })}
           </nav>
         )}
+      </div>
 
-        {/* Desktop Sticky Category Sidebar */}
-        <aside className="hidden lg:block lg:w-[216px] lg:shrink-0">
-          <nav
-            aria-label="Settings categories"
-            className="sticky top-6 flex flex-col gap-1"
-          >
-            {visibleNavItems.map((item) => {
-              const Icon = item.icon;
-              const active = !isSearching && activeSection === item.id;
-              const count =
-                item.id === 'library'
-                  ? offlineTracks.length
-                  : item.id === 'privacy'
-                    ? blockedCount
-                    : 0;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setActiveSection(item.id);
-                  }}
-                  aria-current={active ? 'page' : undefined}
-                  className={`group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors ${
-                    active
-                      ? 'bg-white/[0.07] text-[#FCFCFC]'
-                      : 'text-[#9696a4] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <Icon
-                      className={`h-4 w-4 shrink-0 transition-colors ${
-                        active ? 'text-[#F06078]' : 'text-[#9696a4] group-hover:text-[#FCFCFC]'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0">
-                      <p className="truncate text-[13.5px] font-medium leading-tight">
-                        {item.label}
-                      </p>
-                      <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#9696a4]">
-                        {item.description}
-                      </p>
-                    </div>
-                  </div>
-                  {count > 0 && (
-                    <span className="shrink-0 font-mono text-[11px] text-[#9696a4] tabular-nums">
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </aside>
-
-        {/* Active Section Content */}
-        <div className="min-w-0 flex-1 space-y-5">
-          {isSearching && hasAnyVisibleCard && (
-            <div className="flex items-center justify-between gap-2 text-[12.5px] text-[#9696a4]">
-              <span>
-                Showing results for <span className="font-medium text-[#FCFCFC]">&ldquo;{query}&rdquo;</span>
-              </span>
+      {/* ───────────── Right Main Content Pane ───────────── */}
+      <div className="min-w-0 flex-1 px-4 py-6 pb-16 sm:px-7 lg:px-7 lg:py-8 xl:px-12">
+        <div className="mx-auto max-w-[760px]">
+          {/* Section Title + Optional Close Button */}
+          <div className="mb-6 flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <h1 className="font-display text-[24px] font-semibold tracking-tight text-[#FCFCFC]">
+                {sectionHeader.title}
+              </h1>
+              <p className="mt-1 text-[13px] leading-relaxed text-[#9696a4]">
+                {sectionHeader.subtitle}
+              </p>
+            </div>
+            {onClose && (
               <button
                 type="button"
+                onClick={onClose}
+                aria-label="Close settings"
+                title="Close settings"
+                className="hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#9696a4] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] lg:flex"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          {/* Merged Appearance Sub-Tab Switcher + Quick Versions Bar */}
+          {!isSearching && activeSection === 'appearance' && (
+            <>
+              <div
+                role="tablist"
+                aria-label="Appearance sections"
+                className="mb-4 inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.03] p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="appearance-tab-look"
+                  aria-selected={appearanceSubTab === 'look'}
+                  onClick={() => setAppearanceSubTab('look')}
+                  className={`cursor-pointer rounded-full px-4 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                    appearanceSubTab === 'look'
+                      ? 'bg-white/[0.14] text-[#FCFCFC]'
+                      : 'text-[#9696a4] hover:text-[#FCFCFC]'
+                  }`}
+                >
+                  Look &amp; Theme
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="appearance-tab-layout"
+                  aria-selected={appearanceSubTab === 'layout'}
+                  onClick={() => setAppearanceSubTab('layout')}
+                  className={`cursor-pointer rounded-full px-4 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                    appearanceSubTab === 'layout'
+                      ? 'bg-white/[0.14] text-[#FCFCFC]'
+                      : 'text-[#9696a4] hover:text-[#FCFCFC]'
+                  }`}
+                >
+                  Layout &amp; Advanced
+                </button>
+              </div>
+              <VersionSwitcherBar
+                activeTheme={activeTheme}
+                activeGlassAccent={activeGlassAccent}
+                activeMiniPlayerTheme={activeMiniPlayerTheme}
+                customization={customization}
+                savedPresets={savedPresets}
+                activePresetId={activePresetId}
+                onSaveNewVersion={handleSaveNewVersion}
+                onUpdateActiveVersion={() => handleUpdateActiveVersion()}
+                onApplyVersion={handleApplyVersion}
+              />
+            </>
+          )}
+
+          {isSearching && totalMatchingCards > 0 && (
+            <div
+              data-testid="settings-search-filters"
+              className="mb-5 flex flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.06] pb-3.5"
+            >
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="tablist"
+                aria-label="Filter matching settings by category"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveSearchCategory === 'all'}
+                  onClick={() => setSearchCategoryFilter('all')}
+                  className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                    effectiveSearchCategory === 'all'
+                      ? 'bg-white/[0.14] text-[#FCFCFC]'
+                      : 'bg-white/[0.03] text-[#9696a4] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+                  }`}
+                >
+                  All <span className="ml-1 font-mono text-[11px] opacity-75 tabular-nums">{totalMatchingCards}</span>
+                </button>
+                {searchCategorySummaries.map((cat) => {
+                  const selected = effectiveSearchCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      data-testid={`search-cat-${cat.id}`}
+                      onClick={() => setSearchCategoryFilter(cat.id)}
+                      className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                        selected
+                          ? 'bg-white/[0.14] text-[#FCFCFC]'
+                          : 'bg-white/[0.03] text-[#9696a4] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+                      }`}
+                    >
+                      {cat.label}{' '}
+                      <span className="ml-1 font-mono text-[11px] opacity-75 tabular-nums">
+                        {cat.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                data-testid="settings-search-clear-btn"
                 onClick={() => setSearchQuery('')}
-                className="cursor-pointer font-medium text-[#F06078] transition-colors hover:text-[#FCFCFC]"
+                className="cursor-pointer text-[12px] font-medium whitespace-nowrap text-[#F06078] transition-colors hover:text-[#FCFCFC]"
               >
                 Clear search
               </button>
             </div>
+          )}
+
+          {showVersionsSearchBar && (
+            <VersionSwitcherBar
+              activeTheme={activeTheme}
+              activeGlassAccent={activeGlassAccent}
+              activeMiniPlayerTheme={activeMiniPlayerTheme}
+              customization={customization}
+              savedPresets={savedPresets}
+              activePresetId={activePresetId}
+              onSaveNewVersion={handleSaveNewVersion}
+              onUpdateActiveVersion={() => handleUpdateActiveVersion()}
+              onApplyVersion={handleApplyVersion}
+            />
           )}
 
           {!hasAnyVisibleCard && (
-            <div className="vesper-settings-card flex flex-col items-center justify-center rounded-2xl border border-white/[0.07] bg-[#0e0e13] px-6 py-12 text-center">
-              <Search className="h-6 w-6 text-[#9696a4]" aria-hidden="true" />
-              <p className="mt-3 font-display text-[15px] font-semibold text-[#FCFCFC]">
+            <div
+              data-testid="settings-search-empty"
+              className="flex flex-col items-center justify-center rounded-xl border border-white/[0.08] bg-[#0d0d11]/90 px-6 py-10 text-center"
+            >
+              <Search className="h-5 w-5 text-[#9696a4]" aria-hidden="true" />
+              <p className="mt-3 text-[14.5px] font-semibold text-[#FCFCFC]">
                 No settings match &ldquo;{query}&rdquo;
               </p>
-              <p className="mt-1 text-[13px] text-[#9696a4]">
-                Try searching for theme, local files, offline, cache, crossfade, or shortcuts.
+              <p className="mt-1 text-[12.5px] text-[#9696a4]">
+                Try a keyword below or clear your search to browse all settings.
               </p>
+              <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+                {SETTINGS_QUICK_SEARCH_SUGGESTIONS.map((term) => (
+                  <button
+                    key={term}
+                    type="button"
+                    onClick={() => setSearchQuery(term)}
+                    className="cursor-pointer rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[12px] font-medium text-[#B8B8C4] transition-colors hover:border-white/[0.2] hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                  >
+                    {term}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="mt-4 inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.08] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14]"
+                className="mt-5 inline-flex h-8.5 cursor-pointer items-center rounded-lg bg-white/[0.09] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.15]"
               >
                 Clear search
               </button>
             </div>
           )}
 
-          {/* ───────────── GENERAL: Account & Cloud Sync ───────────── */}
-          {showAccountCard && (
-            <SectionCard
-              headingId="settings-account-heading"
-              title="Account & Cloud Sync"
-              description="Sync playlists, Favorites, history, EQ, and settings across devices with Google."
-              icon={Cloud}
-              headerAction={<PWAInstallButton />}
-            >
-              <div className="py-4">
-                {user ? (
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex min-w-0 items-center gap-3.5">
-                      <UserAvatar
-                        photoUrl={user.photoUrl}
-                        displayName={user.displayName}
-                        sizeClass="h-11 w-11"
-                        textClass="text-[15px]"
-                        iconClass="h-5 w-5"
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-[14px] font-semibold text-[#FCFCFC]">
-                          {user.displayName}
-                          {user.username ? (
-                            <span className="ml-1.5 font-normal text-[#9696a4]">
-                              {formatUserHandle(user)}
-                            </span>
-                          ) : null}
-                        </p>
-                        <p className="truncate text-[12.5px] text-[#9696a4]">
-                          {user.email} · <span className="text-[#70d69c]">Cloud connected</span>
-                        </p>
-                        {lastCloudSyncedAt && (
-                          <p className="mt-0.5 text-[11.5px] text-[#9696a4] tabular-nums">
-                            Last synced {lastCloudSyncedAt}
-                          </p>
-                        )}
-                      </div>
-                    </div>
+          <div className="space-y-7">
+            {/* ───────────── GENERAL: 2-Up Workspace Style Selector ───────────── */}
+            {showGeneralLayoutCard && (
+              <section aria-labelledby="settings-workspace-style-heading">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <h2
+                    id="settings-workspace-style-heading"
+                    className="text-[13.5px] font-semibold tracking-tight text-[#FCFCFC]"
+                  >
+                    Interface Layout
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSection('appearance');
+                      setAppearanceSubTab('layout');
+                    }}
+                    className="cursor-pointer text-[12px] font-medium text-[#9696a4] transition-colors hover:text-[#FCFCFC]"
+                  >
+                    Customize layout →
+                  </button>
+                </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      {onEditProfile && (
-                        <button
-                          type="button"
-                          onClick={onEditProfile}
-                          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
-                        >
-                          <Pencil className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                          <span>Edit profile</span>
-                        </button>
-                      )}
-                      {onSyncNow && (
-                        <button
-                          type="button"
-                          disabled={cloudSyncing || !isOnline || settings.offlineMode}
-                          onClick={onSyncNow}
-                          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] disabled:cursor-not-allowed disabled:opacity-45"
-                        >
-                          {cloudSyncing ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
-                          ) : (
-                            <RefreshCw className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                          )}
-                          <span>{cloudSyncing ? 'Syncing…' : 'Sync Now'}</span>
-                        </button>
-                      )}
-                      {onSignOut && (
-                        <button
-                          type="button"
-                          onClick={onSignOut}
-                          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] px-3.5 text-[12.5px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038]"
-                        >
-                          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Sign out</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="min-w-0">
-                      <p className="text-[13.5px] font-medium text-[#FCFCFC]">Guest session</p>
-                      <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
-                        Your library stays local right now. Sign in with Google to back it up to the cloud.
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    aria-pressed={!isFocusLayout}
+                    onClick={() =>
+                      onUpdateCustomization?.({
+                        showSidebar: true,
+                        playerBarStyle: 'full',
+                      })
+                    }
+                    className={`flex cursor-pointer flex-col items-start gap-2 rounded-xl border p-4 text-left transition-colors ${
+                      !isFocusLayout
+                        ? 'border-[#F06078]/60 bg-[#D01840]/12'
+                        : 'border-white/[0.08] bg-[#0d0d11]/90 hover:border-white/[0.18]'
+                    }`}
+                  >
+                    <LayoutTemplate
+                      className={`h-4 w-4 ${!isFocusLayout ? 'text-[#FCFCFC]' : 'text-[#9696a4]'}`}
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="text-[14px] font-semibold text-[#FCFCFC]">Standard Studio</p>
+                      <p className="mt-0.5 text-[12px] leading-snug text-[#9696a4]">
+                        Full workspace with your navigation rail, playlists, and transport bar.
                       </p>
                     </div>
-                    {onSignIn && (
-                      <button
-                        type="button"
-                        disabled={!isOnline || settings.offlineMode}
-                        onClick={onSignIn}
-                        data-testid="settings-google-signin-btn"
-                        className="inline-flex h-9.5 shrink-0 cursor-pointer items-center gap-2 rounded-lg bg-[#D01840] px-4 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:cursor-not-allowed disabled:opacity-45"
-                      >
-                        {authBusy ? (
-                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <LogIn className="h-4 w-4" aria-hidden="true" />
-                        )}
-                        <span>{authBusy ? 'Waiting for browser…' : 'Sign in with Google'}</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            </SectionCard>
-          )}
-
-          {/* ───────────── GENERAL: Appearance & Theme ───────────── */}
-          {showAppearanceCard && (
-            <SectionCard
-              headingId="settings-appearance-heading"
-              title="Appearance & Theme"
-              description="Switch between Obsidian matte dark, 100% Pure Black OLED, and frosted Glassy surfaces."
-              icon={Palette}
-            >
-              {/* Theme Mode Cards */}
-              <div className="py-4">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <button
-                    type="button"
-                    aria-pressed={activeTheme === 'obsidian'}
-                    onClick={() => onUpdateSettings({ theme: 'obsidian' })}
-                    className={`flex cursor-pointer flex-col gap-3 rounded-xl border p-3 text-left transition-colors ${
-                      activeTheme === 'obsidian'
-                        ? 'border-[#F06078] bg-white/[0.05]'
-                        : 'border-white/[0.07] bg-white/[0.02] hover:border-white/[0.16]'
-                    }`}
-                  >
-                    <div className="relative h-20 w-full overflow-hidden rounded-lg border border-white/[0.08] bg-[#070709] p-2.5">
-                      <div className="flex h-full gap-2">
-                        <div className="w-8 rounded bg-[#09090e] ring-1 ring-white/[0.06]" />
-                        <div className="flex flex-1 flex-col justify-between">
-                          <div className="flex items-center gap-1.5">
-                            <span className="h-2 w-10 rounded-full bg-white/[0.22]" />
-                            <span className="h-2 w-2 rounded-full bg-[#D01840]" />
-                          </div>
-                          <div className="grid grid-cols-3 gap-1.5">
-                            <span className="h-7 rounded bg-[#141419] ring-1 ring-white/[0.05]" />
-                            <span className="h-7 rounded bg-[#141419] ring-1 ring-white/[0.05]" />
-                            <span className="h-7 rounded bg-[#141419] ring-1 ring-white/[0.05]" />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <p className="font-display text-[13.5px] font-semibold text-[#FCFCFC]">
-                          Obsidian
-                        </p>
-                        <p className="text-[12px] text-[#9696a4]">
-                          Matte dark · Default
-                        </p>
-                      </div>
-                      {activeTheme === 'obsidian' && (
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC]">
-                          <Check className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
-                        </span>
-                      )}
-                    </div>
                   </button>
 
                   <button
                     type="button"
-                    aria-pressed={activeTheme === 'black'}
-                    onClick={() => onUpdateSettings({ theme: 'black' })}
-                    className={`flex cursor-pointer flex-col gap-3 rounded-xl border p-3 text-left transition-colors ${
-                      activeTheme === 'black'
-                        ? 'border-[#F06078] bg-white/[0.05]'
-                        : 'border-white/[0.09] bg-black hover:border-white/[0.22]'
+                    aria-pressed={isFocusLayout}
+                    onClick={() =>
+                      onUpdateCustomization?.({
+                        showSidebar: false,
+                        playerBarPosition: 'floating',
+                        playerBarStyle: 'compact',
+                      })
+                    }
+                    className={`flex cursor-pointer flex-col items-start gap-2 rounded-xl border p-4 text-left transition-colors ${
+                      isFocusLayout
+                        ? 'border-[#F06078]/60 bg-[#D01840]/12'
+                        : 'border-white/[0.08] bg-[#0d0d11]/90 hover:border-white/[0.18]'
                     }`}
                   >
-                    <div className="relative h-20 w-full overflow-hidden rounded-lg border border-white/[0.14] bg-[#000000] p-2.5">
-                      <div className="flex h-full gap-2">
-                        <div className="w-8 rounded border border-white/[0.12] bg-[#000000]" />
-                        <div className="flex flex-1 flex-col justify-between">
-                          <div className="flex items-center gap-1.5">
-                            <span className="h-2 w-10 rounded-full bg-white/[0.34]" />
-                            <span className="h-2 w-2 rounded-full bg-[#D01840]" />
-                          </div>
-                          <div className="grid grid-cols-3 gap-1.5">
-                            <span className="h-7 rounded border border-white/[0.12] bg-[#000000]" />
-                            <span className="h-7 rounded border border-white/[0.12] bg-[#000000]" />
-                            <span className="h-7 rounded border border-white/[0.12] bg-[#000000]" />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <p className="font-display text-[13.5px] font-semibold text-[#FCFCFC]">
-                          Pure Black
-                        </p>
-                        <p className="text-[12px] text-[#9696a4]">
-                          100% true black · OLED
-                        </p>
-                      </div>
-                      {activeTheme === 'black' && (
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC]">
-                          <Check className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
-                        </span>
-                      )}
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-pressed={activeTheme === 'glassy'}
-                    onClick={() => onUpdateSettings({ theme: 'glassy' })}
-                    className={`flex cursor-pointer flex-col gap-3 rounded-xl border p-3 text-left transition-colors ${
-                      activeTheme === 'glassy'
-                        ? 'border-[#F06078] bg-white/[0.06]'
-                        : 'border-white/[0.07] bg-white/[0.02] hover:border-white/[0.16]'
-                    }`}
-                  >
-                    <div
-                      className="relative h-20 w-full overflow-hidden rounded-lg border border-white/[0.18] p-2.5"
-                      style={{
-                        background: `radial-gradient(circle at 18% 20%, rgba(${glassMeta.rgb}, 0.45) 0%, transparent 58%), radial-gradient(circle at 86% 78%, rgba(${glassMeta.secondaryRgb}, 0.42) 0%, transparent 60%), #080c17`,
-                      }}
-                    >
-                      <div className="flex h-full gap-2">
-                        <div className="w-8 rounded border border-white/[0.16] bg-white/[0.08] backdrop-blur-md" />
-                        <div className="flex flex-1 flex-col justify-between">
-                          <div className="flex items-center gap-1.5">
-                            <span className="h-2 w-10 rounded-full bg-white/[0.45]" />
-                            <span
-                              className="h-2 w-2 rounded-full"
-                              style={{ backgroundColor: glassMeta.accent }}
-                            />
-                          </div>
-                          <div className="grid grid-cols-3 gap-1.5">
-                            <span className="h-7 rounded border border-white/[0.14] bg-white/[0.1] backdrop-blur-md" />
-                            <span className="h-7 rounded border border-white/[0.14] bg-white/[0.1] backdrop-blur-md" />
-                            <span className="h-7 rounded border border-white/[0.14] bg-white/[0.1] backdrop-blur-md" />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <p className="font-display text-[13.5px] font-semibold text-[#FCFCFC]">
-                          Glassy
-                        </p>
-                        <p className="text-[12px] text-[#9696a4]">
-                          Frosted liquid glass · {glassMeta.label}
-                        </p>
-                      </div>
-                      {activeTheme === 'glassy' && (
-                        <span
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#070709]"
-                          style={{ backgroundColor: glassMeta.accent }}
-                        >
-                          <Check className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
-                        </span>
-                      )}
+                    <Maximize2
+                      className={`h-4 w-4 ${isFocusLayout ? 'text-[#FCFCFC]' : 'text-[#9696a4]'}`}
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="text-[14px] font-semibold text-[#FCFCFC]">Focus Listening</p>
+                      <p className="mt-0.5 text-[12px] leading-snug text-[#9696a4]">
+                        Hide the sidebar with a compact floating player for distraction-free browsing.
+                      </p>
                     </div>
                   </button>
                 </div>
-              </div>
+              </section>
+            )}
 
-              {/* Glassy Accent Swatches */}
-              <div className="py-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[13.5px] font-medium text-[#FCFCFC]">Glassy theme color</p>
-                    <p className="mt-0.5 text-[12px] text-[#9696a4]">
-                      {activeTheme === 'glassy'
-                        ? 'Choose the glow and accent color used across Glassy surfaces.'
-                        : 'Select a swatch to preview and switch straight to Glassy.'}
-                    </p>
-                  </div>
-                  <span className="text-[12px] font-medium text-[#B8B8C0]">{glassMeta.label}</span>
-                </div>
-
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {GLASS_ACCENT_OPTIONS.map((opt) => {
-                    const isSelected = activeGlassAccent === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={isSelected}
-                        onClick={() => onUpdateSettings({ theme: 'glassy', glassAccent: opt.id })}
-                        className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
-                          isSelected
-                            ? 'border-white/[0.3] bg-white/[0.1] text-[#FCFCFC]'
-                            : 'border-white/[0.08] bg-white/[0.02] text-[#B8B8C0] hover:border-white/[0.18] hover:text-[#FCFCFC]'
-                        }`}
-                      >
-                        <span
-                          className="h-3 w-3 shrink-0 rounded-full ring-1 ring-white/25"
-                          style={{
-                            background: `linear-gradient(135deg, ${opt.soft}, ${opt.accent} 55%, ${opt.deep})`,
-                          }}
-                          aria-hidden="true"
+            {/* ───────────── GENERAL: Account & Cloud Sync ───────────── */}
+            {showAccountCard && (
+              <SectionGroup
+                headingId="settings-account-heading"
+                title="Account & Sync"
+                headerAction={<PWAInstallButton />}
+              >
+                <div className="px-4 py-4">
+                  {user ? (
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex min-w-0 items-center gap-3.5">
+                        <UserAvatar
+                          photoUrl={user.photoUrl}
+                          displayName={user.displayName}
+                          sizeClass="h-10 w-10"
+                          textClass="text-[14px]"
+                          iconClass="h-4.5 w-4.5"
                         />
-                        <span className="whitespace-nowrap">{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Mini Player Theme */}
-              <div className="py-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[13.5px] font-medium text-[#FCFCFC]">Mini player theme</p>
-                    <p className="mt-0.5 text-[12px] text-[#9696a4]">
-                      Set the transparency and tint of the floating lyrics and queue window.
-                    </p>
-                  </div>
-                  <span className="text-[12px] font-medium text-[#B8B8C0]">
-                    {miniThemeMeta.label}
-                  </span>
-                </div>
-
-                <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {MINI_PLAYER_THEME_OPTIONS.map((opt) => {
-                    const selected = activeMiniPlayerTheme === opt.id;
-                    const overlayStyle: React.CSSProperties =
-                      opt.id === 'clear'
-                        ? {
-                            background: 'transparent',
-                            backdropFilter: 'none',
-                            borderColor: 'rgba(255, 255, 255, 0.36)',
-                          }
-                        : opt.id === 'glass'
-                          ? {
-                              background: 'rgba(18, 24, 40, 0.36)',
-                              backdropFilter: 'blur(8px)',
-                              borderColor: 'rgba(255, 255, 255, 0.24)',
-                            }
-                          : opt.id === 'ambient'
-                            ? {
-                                background: `linear-gradient(155deg, rgba(${glassMeta.rgb}, 0.34), rgba(10, 12, 22, 0.42))`,
-                                backdropFilter: 'blur(9px)',
-                                borderColor: `rgba(${glassMeta.rgb}, 0.45)`,
-                              }
-                            : {
-                                background: '#070709',
-                                borderColor: 'rgba(255, 255, 255, 0.14)',
-                              };
-
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => onUpdateSettings({ miniPlayerTheme: opt.id })}
-                        className={`flex cursor-pointer flex-col gap-2 rounded-xl border p-2 text-left transition-colors ${
-                          selected
-                            ? 'border-[#F06078] bg-white/[0.06]'
-                            : 'border-white/[0.07] bg-white/[0.02] hover:border-white/[0.16]'
-                        }`}
-                      >
-                        <div
-                          className="relative h-11 w-full overflow-hidden rounded-lg"
-                          style={{
-                            background: `linear-gradient(135deg, rgba(${glassMeta.rgb}, 0.65) 0%, #3b1d5a 52%, rgba(${glassMeta.secondaryRgb}, 0.65) 100%)`,
-                          }}
-                        >
-                          <div className="flex h-full items-center justify-center p-1.5">
-                            <div
-                              className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded border px-1.5"
-                              style={overlayStyle}
-                            >
-                              <span
-                                className="h-1 w-8 rounded-full bg-white/90"
-                                style={{ boxShadow: '0 1px 4px rgba(0,0,0,0.8)' }}
-                              />
-                              <span
-                                className="h-1 w-6 rounded-full bg-white/55"
-                                style={{ boxShadow: '0 1px 4px rgba(0,0,0,0.8)' }}
-                              />
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between gap-1 px-0.5">
-                          <span className="truncate text-[12px] font-medium text-[#FCFCFC]">
-                            {opt.label}
-                          </span>
-                          {selected && (
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#F06078]"
-                              aria-hidden="true"
-                            />
+                        <div className="min-w-0">
+                          <p className="truncate text-[13.5px] font-semibold text-[#FCFCFC]">
+                            {user.displayName}
+                            {user.username ? (
+                              <span className="ml-1.5 font-normal text-[#9696a4]">
+                                {formatUserHandle(user)}
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className="truncate text-[12px] text-[#9696a4]">
+                            {user.email} · <span className="text-[#70d69c]">Cloud connected</span>
+                          </p>
+                          {lastCloudSyncedAt && (
+                            <p className="mt-0.5 text-[11px] text-[#9696a4] tabular-nums">
+                              Last synced {lastCloudSyncedAt}
+                            </p>
                           )}
                         </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </SectionCard>
-          )}
+                      </div>
 
-          {/* ───────────── GENERAL (Desktop only): Desktop Behavior ───────────── */}
-          {showDesktopTrayCard && (
-            <SectionCard
-              headingId="settings-desktop-tray-heading"
-              title="Desktop Behavior"
-              description="Windows desktop integration and background playback controls."
-              icon={Minimize2}
-            >
-              {onToggleCloseToTray && (
-                <SettingRow
-                  title="Close to System Tray"
-                  description="Keep music playing when you close the window. Right-click the Vesper tray icon for quick controls or to quit."
-                  control={
-                    <ToggleSwitch
-                      checked={closeToTray}
-                      onChange={() => onToggleCloseToTray(!closeToTray)}
-                      ariaLabel="Close to System Tray"
-                    />
-                  }
-                />
-              )}
-              {onToggleDiscordRpc && (
-                <SettingRow
-                  title="Show activity on Discord"
-                  description="Display Vesper and the song you're listening to on your Discord profile when the Discord app is running."
-                  control={
-                    <ToggleSwitch
-                      checked={discordRpcEnabled}
-                      onChange={() => onToggleDiscordRpc(!discordRpcEnabled)}
-                      ariaLabel="Show activity on Discord"
-                    />
-                  }
-                />
-              )}
-              {onToggleDiscordRpc && discordRpcEnabled && onChangeDiscordDisplayMode && (
-                <SettingRow
-                  title="Discord member-list status"
-                  description="Choose what friends see next to your name in Discord server lists while playing."
-                  control={
-                    <div className="inline-flex rounded-lg bg-white/[0.05] p-0.5" role="group" aria-label="Discord status display mode">
-                      {(
-                        [
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {onEditProfile && (
+                          <button
+                            type="button"
+                            onClick={onEditProfile}
+                            className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
+                          >
+                            <Pencil className="h-3.5 w-3.5 text-[#9696a4]" aria-hidden="true" />
+                            <span>Edit profile</span>
+                          </button>
+                        )}
+                        {onSyncNow && (
+                          <button
+                            type="button"
+                            disabled={cloudSyncing || !isOnline || settings.offlineMode}
+                            onClick={onSyncNow}
+                            className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            {cloudSyncing ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5 text-[#9696a4]" aria-hidden="true" />
+                            )}
+                            <span>{cloudSyncing ? 'Syncing…' : 'Sync now'}</span>
+                          </button>
+                        )}
+                        {onSignOut && (
+                          <button
+                            type="button"
+                            onClick={onSignOut}
+                            className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] px-3 text-[12px] font-medium text-[#B8B8C0] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038]"
+                          >
+                            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Sign out</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="text-[13.5px] font-medium text-[#FCFCFC]">Guest session</p>
+                        <p className="mt-0.5 text-[12px] text-[#9696a4]">
+                          Your library stays local right now. Sign in with Google to back it up and sync across devices.
+                        </p>
+                      </div>
+                      {onSignIn && (
+                        <button
+                          type="button"
+                          disabled={!isOnline || settings.offlineMode}
+                          onClick={onSignIn}
+                          data-testid="settings-google-signin-btn"
+                          className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {authBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{authBusy ? 'Waiting for browser…' : 'Sign in with Google'}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </SectionGroup>
+            )}
+
+            {/* ───────────── GENERAL (Desktop only): Desktop Behavior ───────────── */}
+            {showDesktopTrayCard && (
+              <SectionGroup headingId="settings-desktop-tray-heading" title="Application">
+                {onToggleCloseToTray && (
+                  <SettingRow
+                    title="Keep in system tray"
+                    description="Keep music playing in the background when you close the window."
+                    control={
+                      <ToggleSwitch
+                        checked={closeToTray}
+                        onChange={() => onToggleCloseToTray(!closeToTray)}
+                        ariaLabel="Keep in system tray"
+                      />
+                    }
+                  />
+                )}
+                {onToggleDiscordRpc && (
+                  <SettingRow
+                    title="Show activity on Discord"
+                    description="Display Vesper and the song you're listening to on your Discord profile."
+                    control={
+                      <ToggleSwitch
+                        checked={discordRpcEnabled}
+                        onChange={() => onToggleDiscordRpc(!discordRpcEnabled)}
+                        ariaLabel="Show activity on Discord"
+                      />
+                    }
+                  />
+                )}
+                {onToggleDiscordRpc && discordRpcEnabled && onChangeDiscordDisplayMode && (
+                  <SettingRow
+                    title="Discord status label"
+                    description="Choose what appears next to your name in Discord server lists."
+                    control={
+                      <SegmentedRadio<DiscordDisplayMode>
+                        value={discordDisplayMode}
+                        options={[
                           { value: 'track', label: 'Track' },
                           { value: 'artist', label: 'Artist' },
                           { value: 'app', label: 'Vesper' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          aria-pressed={discordDisplayMode === opt.value}
-                          onClick={() => onChangeDiscordDisplayMode(opt.value)}
-                          className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                            discordDisplayMode === opt.value
-                              ? 'bg-[#D01840] text-[#FCFCFC]'
-                              : 'text-[#9696a4] hover:text-[#FCFCFC]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  }
-                />
-              )}
-              {onToggleDiscordRpc && discordRpcEnabled && onChangeDiscordPauseBehavior && (
-                <SettingRow
-                  title="When paused"
-                  description="Clear status matches Spotify and stops Discord from counting upward while paused. Upload Vesper's icon in Discord Developer Portal to show the logo next to Listening to Vesper."
-                  control={
-                    <div className="inline-flex rounded-lg bg-white/[0.05] p-0.5" role="group" aria-label="Discord pause behavior">
-                      {(
-                        [
-                          { value: 'clear', label: 'Clear status' },
+                        ]}
+                        onChange={onChangeDiscordDisplayMode}
+                        ariaLabel="Discord status display mode"
+                      />
+                    }
+                  />
+                )}
+                {onToggleDiscordRpc && discordRpcEnabled && onChangeDiscordPauseBehavior && (
+                  <SettingRow
+                    title="When paused"
+                    description="Clear status matches Spotify and keeps Discord from counting upward while paused."
+                    control={
+                      <SegmentedRadio<DiscordPauseBehavior>
+                        value={discordPauseBehavior}
+                        options={[
+                          { value: 'clear', label: 'Clear' },
                           { value: 'show_paused', label: 'Show paused' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          aria-pressed={discordPauseBehavior === opt.value}
-                          onClick={() => onChangeDiscordPauseBehavior(opt.value)}
-                          className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                            discordPauseBehavior === opt.value
-                              ? 'bg-[#D01840] text-[#FCFCFC]'
-                              : 'text-[#9696a4] hover:text-[#FCFCFC]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  }
-                />
-              )}
-            </SectionCard>
-          )}
+                        ]}
+                        onChange={onChangeDiscordPauseBehavior}
+                        ariaLabel="Discord pause behavior"
+                      />
+                    }
+                  />
+                )}
+              </SectionGroup>
+            )}
 
-          {/* ───────────── GENERAL (Desktop only): Updates ───────────── */}
-          {showDesktopUpdatesCard && desktopUpdateState && (
-            <SectionCard
-              headingId="settings-updates-heading"
-              title="Desktop Updates"
-              description={
-                desktopUpdateState.currentVersion
-                  ? `Vesper v${desktopUpdateState.currentVersion} · Signed releases from GitHub`
-                  : 'Signed releases from GitHub'
-              }
-              icon={ArrowDownToLine}
-              headerAction={
-                <div className="flex items-center gap-2">
-                  {desktopUpdateState.status === 'available' &&
-                    desktopUpdateState.availableUpdate &&
-                    onInstallDesktopUpdate && (
+            {/* ───────────── GENERAL (Desktop only): Updates ───────────── */}
+            {showDesktopUpdatesCard && desktopUpdateState && (
+              <SectionGroup
+                headingId="settings-updates-heading"
+                title="Updates"
+                headerAction={
+                  <div className="flex items-center gap-2">
+                    {desktopUpdateState.status === 'available' &&
+                      desktopUpdateState.availableUpdate &&
+                      onInstallDesktopUpdate && (
+                        <button
+                          type="button"
+                          onClick={onInstallDesktopUpdate}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#D01840] px-3 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e11d48]"
+                        >
+                          <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Update to v{desktopUpdateState.availableUpdate.version}</span>
+                        </button>
+                      )}
+                    {onCheckForDesktopUpdates && (
                       <button
                         type="button"
-                        onClick={onInstallDesktopUpdate}
-                        className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg bg-[#D01840] px-3.5 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e11d48]"
+                        onClick={onCheckForDesktopUpdates}
+                        disabled={
+                          desktopUpdateState.status === 'checking' ||
+                          desktopUpdateState.status === 'downloading' ||
+                          desktopUpdateState.status === 'installing'
+                        }
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Update to v{desktopUpdateState.availableUpdate.version}</span>
+                        {desktopUpdateState.status === 'checking' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5 text-[#9696a4]" aria-hidden="true" />
+                        )}
+                        <span>
+                          {desktopUpdateState.status === 'checking'
+                            ? 'Checking…'
+                            : 'Check for updates'}
+                        </span>
                       </button>
                     )}
-
-                  {onCheckForDesktopUpdates && (
-                    <button
-                      type="button"
-                      onClick={onCheckForDesktopUpdates}
-                      disabled={
-                        desktopUpdateState.status === 'checking' ||
-                        desktopUpdateState.status === 'downloading' ||
-                        desktopUpdateState.status === 'installing'
-                      }
-                      className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {desktopUpdateState.status === 'checking' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>
-                        {desktopUpdateState.status === 'checking'
-                          ? 'Checking…'
-                          : 'Check for Updates'}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              }
-            >
-              <div className="py-3.5 text-[12.5px]">
-                {desktopUpdateState.status === 'up-to-date' && (
-                  <p className="text-[#70d69c]">You&apos;re running the latest version of Vesper.</p>
-                )}
-                {desktopUpdateState.status === 'available' && desktopUpdateState.availableUpdate && (
-                  <p className="text-[#F06078]">
-                    Version {desktopUpdateState.availableUpdate.version} is ready to install.
-                  </p>
-                )}
-                {desktopUpdateState.status === 'downloading' && desktopUpdateState.availableUpdate && (
-                  <div className="space-y-2">
-                    <p className="text-[#FCFCFC] tabular-nums">
-                      Downloading v{desktopUpdateState.availableUpdate.version}
-                      {desktopUpdateState.progressPct !== null
-                        ? ` · ${desktopUpdateState.progressPct}%`
-                        : '…'}
+                  </div>
+                }
+              >
+                <div className="px-4 py-3.5 text-[12.5px]">
+                  {desktopUpdateState.status === 'up-to-date' && (
+                    <p className="text-[#70d69c]">
+                      You&apos;re running the latest version
+                      {desktopUpdateState.currentVersion
+                        ? ` (v${desktopUpdateState.currentVersion}).`
+                        : ' of Vesper.'}
                     </p>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#D01840] to-[#F06078] transition-[width] duration-200"
-                        style={{ width: `${desktopUpdateState.progressPct ?? 30}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-                {desktopUpdateState.status === 'installing' && (
-                  <p className="text-[#FCFCFC]">Installing update and restarting Vesper…</p>
-                )}
-                {desktopUpdateState.status === 'error' && (
-                  <p className="text-[#e0a870]">
-                    {desktopUpdateState.errorMessage || 'Could not check for updates right now.'}
-                  </p>
-                )}
-                {desktopUpdateState.status === 'checking' && (
-                  <p className="text-[#9696a4]">
-                    Checking GitHub Releases for a newer signed build…
-                  </p>
-                )}
-                {desktopUpdateState.status === 'idle' && (
-                  <p className="text-[#9696a4]">
-                    Vesper checks automatically for signed updates while you&apos;re online.
-                  </p>
-                )}
-              </div>
-            </SectionCard>
-          )}
-
-          {/* ───────────── LIBRARY: Local Audio Files & Folders ───────────── */}
-          {showLocalFilesCard && (
-            <SectionCard
-              headingId="settings-folders-heading"
-              title="Local Audio Files & Folders"
-              description="Import tracks directly from your device or watch directories for lossless audio."
-              icon={Folder}
-            >
-              {onOpenAddLocal && (
-                <SettingRow
-                  title="Add local audio files"
-                  description="Import MP3, FLAC, WAV, ALAC, M4A, or OGG files straight into your Vesper library."
-                  control={
-                    <button
-                      type="button"
-                      onClick={onOpenAddLocal}
-                      data-testid="settings-add-local-files-btn"
-                      className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
-                    >
-                      <FolderPlus className="h-4 w-4" aria-hidden="true" />
-                      <span>Add Local Files</span>
-                    </button>
-                  }
-                />
-              )}
-
-              <div className="py-4">
-                <p className="text-[13.5px] font-medium text-[#FCFCFC]">Watched folders</p>
-                <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
-                  Directories scanned for FLAC, WAV, ALAC, MP3, and M4A tracks.
-                </p>
-
-                {settings.localFolders.length === 0 ? (
-                  <p className="mt-3 text-[12.5px] text-[#9696a4]">
-                    No folders added yet. Enter a local path below to start watching it.
-                  </p>
-                ) : (
-                  <div className="mt-3 divide-y divide-white/[0.06] border-y border-white/[0.06]">
-                    {settings.localFolders.map((folder) => (
-                      <div
-                        key={folder}
-                        className="flex items-center justify-between gap-3 py-2.5"
-                      >
-                        <p className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-[#FCFCFC]">
-                          {folder}
-                        </p>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onScanFolder(folder)}
-                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.11] hover:text-[#FCFCFC]"
-                          >
-                            <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                            <span>Scan</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveFolder(folder)}
-                            aria-label={`Remove folder ${folder}`}
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#9696a4] transition-colors hover:bg-white/[0.07] hover:text-[#F85038]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <form onSubmit={handleAddFolder} className="mt-3.5 flex flex-wrap items-center gap-2">
-                  <label htmlFor="settings-add-folder" className="sr-only">
-                    Add local music folder path
-                  </label>
-                  <input
-                    id="settings-add-folder"
-                    type="text"
-                    value={newFolderPath}
-                    onChange={(e) => {
-                      setNewFolderPath(e.target.value);
-                      if (folderError) setFolderError(null);
-                    }}
-                    placeholder="e.g., ~/Music/HiRes or D:\Lossless"
-                    className="h-9.5 min-w-[200px] flex-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 font-mono text-[13px] text-[#FCFCFC] placeholder-[#9696a4] focus:border-[#F06078]/60 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="inline-flex h-9.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.08] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#D01840]"
-                  >
-                    <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Add Folder</span>
-                  </button>
-                </form>
-                {folderError && (
-                  <p className="mt-2 text-[12px] text-[#F85038]" role="alert">
-                    {folderError}
-                  </p>
-                )}
-              </div>
-            </SectionCard>
-          )}
-
-          {/* ───────────── LIBRARY: Offline Mode & Saved Music ───────────── */}
-          {showOfflineCard && (
-            <SectionCard
-              headingId="settings-offline-heading"
-              title="Offline Mode & Saved Music"
-              description="Save songs inside Vesper for zero-signal playback, or export audio files to your device."
-              icon={HardDriveDownload}
-              headerAction={
-                onClearOfflineTracks && offlineTracks.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={onClearOfflineTracks}
-                    className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="tabular-nums">Clear ({offlineTracks.length})</span>
-                  </button>
-                ) : undefined
-              }
-            >
-              <SettingRow
-                title="Offline Mode"
-                description={
-                  isOnline
-                    ? 'Pauses online streaming queries and plays only saved offline and local songs.'
-                    : 'You are currently offline — Vesper is running in offline mode automatically.'
-                }
-                control={
-                  <ToggleSwitch
-                    checked={settings.offlineMode}
-                    onChange={() => onUpdateSettings({ offlineMode: !settings.offlineMode })}
-                    ariaLabel="Toggle Offline Mode"
-                  />
-                }
-              />
-
-              <SettingRow
-                title="Strict track matching"
-                description="Rejects remixes, extended mixes, covers, and wrong-length versions so offline downloads match the studio track."
-                control={
-                  <ToggleSwitch
-                    checked={settings.offlineStrictMatch !== false}
-                    onChange={() =>
-                      onUpdateSettings({ offlineStrictMatch: settings.offlineStrictMatch === false })
-                    }
-                    ariaLabel="Toggle strict track matching for downloads"
-                  />
-                }
-              />
-
-              <SettingRow
-                title="Allow 30s preview fallback"
-                description="When no full-length open stream matches, fall back to official iTunes or Deezer 30-second previews."
-                control={
-                  <ToggleSwitch
-                    checked={settings.offlineAllowPreviewFallback !== false}
-                    onChange={() =>
-                      onUpdateSettings({
-                        offlineAllowPreviewFallback: settings.offlineAllowPreviewFallback === false,
-                      })
-                    }
-                    ariaLabel="Toggle 30s preview fallback for downloads"
-                  />
-                }
-              />
-
-              <SettingRow
-                title="Download quality preference"
-                description="Prefer lossless/high-bitrate sources when available, or smaller standard files to save space."
-                control={
-                  <SegmentedRadio
-                    value={settings.offlineQuality === 'standard' ? 'standard' : 'best'}
-                    options={[
-                      { value: 'best', label: 'Best' },
-                      { value: 'standard', label: 'Standard' },
-                    ]}
-                    onChange={(value) => onUpdateSettings({ offlineQuality: value })}
-                    ariaLabel="Offline download quality preference"
-                  />
-                }
-              />
-
-              <SettingRow
-                title="Source selection"
-                description="Automatically download the best verified match, or open the source picker to preview and choose yourself."
-                control={
-                  <SegmentedRadio
-                    value={settings.offlineSourceMode === 'manual' ? 'manual' : 'auto'}
-                    options={[
-                      { value: 'auto', label: 'Auto-pick' },
-                      { value: 'manual', label: 'Ask me' },
-                    ]}
-                    onChange={(value) => onUpdateSettings({ offlineSourceMode: value })}
-                    ariaLabel="Offline source selection mode"
-                  />
-                }
-              />
-
-              <div className="border-t border-white/[0.06] py-3.5">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[13px] font-medium text-[#FCFCFC]">Download providers</p>
-                    <p className="text-[12px] text-[#9696a4]">
-                      Toggle which open-audio and preview sources Vesper checks when downloading.
-                    </p>
-                  </div>
-                  {(settings.offlineDisabledProviders?.length ?? 0) > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onUpdateSettings({ offlineDisabledProviders: [] })}
-                      className="text-[12px] font-medium text-[#F06078] hover:underline whitespace-nowrap"
-                    >
-                      Enable all
-                    </button>
                   )}
-                </div>
-                <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-2">
-                  {OFFLINE_PROVIDER_OPTIONS.map((prov) => {
-                    const disabled = (settings.offlineDisabledProviders ?? []).includes(prov.id);
-                    return (
-                      <label
-                        key={prov.id}
-                        className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#c8c8d4] whitespace-nowrap"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={!disabled}
-                          onChange={() => {
-                            const next = new Set(settings.offlineDisabledProviders ?? []);
-                            if (next.has(prov.id)) next.delete(prov.id);
-                            else next.add(prov.id);
-                            onUpdateSettings({ offlineDisabledProviders: Array.from(next) });
-                          }}
-                          className="h-3.5 w-3.5 accent-[#D01840]"
+                  {desktopUpdateState.status === 'available' && desktopUpdateState.availableUpdate && (
+                    <p className="text-[#F06078]">
+                      Version {desktopUpdateState.availableUpdate.version} is ready to install.
+                    </p>
+                  )}
+                  {desktopUpdateState.status === 'downloading' && desktopUpdateState.availableUpdate && (
+                    <div className="space-y-2">
+                      <p className="text-[#FCFCFC] tabular-nums">
+                        Downloading v{desktopUpdateState.availableUpdate.version}
+                        {desktopUpdateState.progressPct !== null
+                          ? ` · ${desktopUpdateState.progressPct}%`
+                          : '…'}
+                      </p>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-[#D01840] to-[#F06078] transition-[width] duration-200"
+                          style={{ width: `${desktopUpdateState.progressPct ?? 30}%` }}
                         />
-                        <span>{prov.label}</span>
-                      </label>
-                    );
-                  })}
+                      </div>
+                    </div>
+                  )}
+                  {desktopUpdateState.status === 'installing' && (
+                    <p className="text-[#FCFCFC]">Installing update and restarting Vesper…</p>
+                  )}
+                  {desktopUpdateState.status === 'error' && (
+                    <p className="text-[#e0a870]">
+                      {desktopUpdateState.errorMessage || 'Could not check for updates right now.'}
+                    </p>
+                  )}
+                  {desktopUpdateState.status === 'checking' && (
+                    <p className="text-[#9696a4]">
+                      Checking GitHub Releases for a newer signed build…
+                    </p>
+                  )}
+                  {desktopUpdateState.status === 'idle' && (
+                    <p className="text-[#9696a4]">
+                      {desktopUpdateState.currentVersion
+                        ? `Vesper v${desktopUpdateState.currentVersion} · Checks automatically for signed updates while online.`
+                        : 'Checks automatically for signed updates while online.'}
+                    </p>
+                  )}
                 </div>
-              </div>
+              </SectionGroup>
+            )}
 
-              <div className="border-t border-white/[0.06] py-4">
-                <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                  <span className="font-medium text-[#FCFCFC] tabular-nums">
-                    Saved in app ({offlineTracks.length}{' '}
-                    {offlineTracks.length === 1 ? 'track' : 'tracks'})
-                  </span>
-                  <span className="font-mono text-[#B8B8C0] tabular-nums">
-                    {formatBytes(offlineTotalBytes)}
-                  </span>
-                </div>
+            {/* ───────────── APPEARANCE: Look & Theme ───────────── */}
+            {showAppearanceCard && (
+              <AppearanceSettings
+                activeTheme={activeTheme}
+                activeGlassAccent={activeGlassAccent}
+                activeMiniPlayerTheme={activeMiniPlayerTheme}
+                customization={customization}
+                ambientRgb={ambientRgb}
+                currentTrack={currentTrack}
+                isPlaying={isPlaying}
+                showThemesCard={showAppearanceThemesCard}
+                showMiniPlayerCard={showAppearanceMiniCard}
+                showSurfaceCard={showAppearanceSurfaceCard}
+                onChangeTheme={(theme, glassAccent) =>
+                  onUpdateSettings(glassAccent ? { theme, glassAccent } : { theme })
+                }
+                onChangeMiniPlayerTheme={(miniPlayerTheme) =>
+                  onUpdateSettings({ miniPlayerTheme })
+                }
+                onUpdateCustomization={(patch) => onUpdateCustomization?.(patch)}
+                onUpdateMiniPlayerStyle={(patch) => onUpdateMiniPlayerStyle?.(patch)}
+                onResetAppearance={() => {
+                  clearActivePresetSelection();
+                  onResetAppearance?.();
+                }}
+              />
+            )}
 
-                {offlineTracks.length === 0 ? (
-                  <p className="mt-2 text-[12.5px] text-[#9696a4]">
-                    No downloaded songs yet. Click the download icon on any track to save it offline.
-                  </p>
-                ) : (
-                  <div className="mt-3 max-h-56 divide-y divide-white/[0.06] overflow-y-auto border-y border-white/[0.06] pr-1">
-                    {offlineTracks.map((t) => (
-                      <div
-                        key={t.id}
-                        className="flex items-center justify-between gap-3 py-2.5"
+            {/* ───────────── APPEARANCE: Layout & Advanced ───────────── */}
+            {showAdvancedCard && (
+              <AdvancedLayoutEditor
+                activeTheme={activeTheme}
+                activeGlassAccent={activeGlassAccent}
+                activeMiniPlayerTheme={activeMiniPlayerTheme}
+                customization={customization}
+                showLayoutCard={showAdvancedLayoutCard}
+                showHomeBuilderCard={showAdvancedHomeCard}
+                showElementsCard={showAdvancedElementsCard}
+                showPresetsCard={showAdvancedPresetsCard}
+                forceExpandSections={
+                  isSearching &&
+                  matchesSettingsQuery(
+                    query,
+                    'home page builder sections drag reorder hide show shelves spotlight recent made for community mixes stations trending moods artists'
+                  )
+                }
+                onUpdateCustomization={(patch) => onUpdateCustomization?.(patch)}
+                onApplyPreset={(preset) => {
+                  clearActivePresetSelection();
+                  onApplyPreset?.(preset);
+                }}
+                onImportPreset={(payload) => {
+                  clearActivePresetSelection();
+                  onImportPreset?.(payload);
+                }}
+                onResetAll={() => {
+                  clearActivePresetSelection();
+                  onResetAllCustomization?.();
+                }}
+                savedPresets={savedPresets}
+                activePresetId={activePresetId}
+                onSaveNewVersion={handleSaveNewVersion}
+                onUpdateActiveVersion={handleUpdateActiveVersion}
+                onApplyVersion={handleApplyVersion}
+                onRenameVersion={handleRenameVersion}
+                onDuplicateVersion={handleDuplicateVersion}
+                onDeleteVersion={handleDeleteVersion}
+              />
+            )}
+
+            {/* ───────────── LIBRARY: Local Audio Files & Folders ───────────── */}
+            {showLocalFilesCard && (
+              <SectionGroup
+                headingId="settings-folders-heading"
+                title="Local Files & Folders"
+              >
+                {onOpenAddLocal && (
+                  <SettingRow
+                    title="Add local audio files"
+                    description="Import MP3, FLAC, WAV, ALAC, M4A, or OGG files straight into your library."
+                    control={
+                      <button
+                        type="button"
+                        onClick={onOpenAddLocal}
+                        data-testid="settings-add-local-files-btn"
+                        className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg bg-[#D01840] px-3.5 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709]"
                       >
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-[13px] font-medium text-[#FCFCFC]">
-                            {t.title}
+                        <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Add files</span>
+                      </button>
+                    }
+                  />
+                )}
+
+                <div className="px-4 py-3.5">
+                  <p className="text-[13.5px] font-medium text-[#FCFCFC]">Watched folders</p>
+                  <p className="mt-0.5 text-[12px] text-[#9696a4]">
+                    Directories scanned for FLAC, WAV, ALAC, MP3, and M4A tracks.
+                  </p>
+
+                  {settings.localFolders.length === 0 ? (
+                    <p className="mt-2.5 text-[12px] text-[#9696a4]">
+                      No folders added yet. Enter a local path below to start watching it.
+                    </p>
+                  ) : (
+                    <div className="mt-3 divide-y divide-white/[0.06] border-y border-white/[0.06]">
+                      {settings.localFolders.map((folder) => (
+                        <div
+                          key={folder}
+                          className="flex items-center justify-between gap-3 py-2.5"
+                        >
+                          <p className="min-w-0 flex-1 truncate font-mono text-[12px] text-[#FCFCFC]">
+                            {folder}
                           </p>
-                          <p className="truncate text-[12px] text-[#9696a4] tabular-nums">
-                            {t.artist} · {formatBytes(t.offlineSizeBytes ?? 0)}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {onDownloadTrackFile && (
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => onDownloadTrackFile(t)}
-                              title="Save file to computer"
-                              className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[11.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] hover:text-[#70d69c]"
+                              onClick={() => onScanFolder(folder)}
+                              className="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[11.5px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.11] hover:text-[#FCFCFC]"
                             >
-                              <Download className="h-3 w-3" aria-hidden="true" />
-                              <span>Save File</span>
+                              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                              <span>Scan</span>
                             </button>
-                          )}
-                          {onRemoveOfflineTrack && (
                             <button
                               type="button"
-                              onClick={() => onRemoveOfflineTrack(t.id)}
-                              aria-label={`Remove offline copy of ${t.title}`}
+                              onClick={() => handleRemoveFolder(folder)}
+                              aria-label={`Remove folder ${folder}`}
                               className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-lg text-[#9696a4] transition-colors hover:bg-white/[0.07] hover:text-[#F85038]"
                             >
                               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
-                          )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </SectionCard>
-          )}
+                      ))}
+                    </div>
+                  )}
 
-          {/* ───────────── LIBRARY: Disk Cache & Backup ───────────── */}
-          {showCacheCard && (
-            <SectionCard
-              headingId="settings-cache-heading"
-              title="Cache & Backup"
-              description="Storage limit for stream metadata, artwork thumbnails, lyrics, and local backups."
-              icon={HardDrive}
-              headerAction={
-                <SegmentedRadio
-                  value={settings.diskCacheLimitMb}
-                  options={CACHE_LIMIT_OPTIONS}
-                  onChange={(value) => onUpdateSettings({ diskCacheLimitMb: value })}
-                  ariaLabel="Disk cache limit"
-                  mono
-                />
-              }
-            >
-              <div className="flex flex-wrap items-center gap-4 py-4">
-                <div className="min-w-[200px] flex-1">
-                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[12.5px]">
-                    <span className="text-[#9696a4] tabular-nums">
-                      {cacheStats.entries} {cacheStats.entries === 1 ? 'entry' : 'entries'} ·{' '}
-                      {cacheStats.activeBuckets}/{cacheStats.totalBuckets} shards
-                    </span>
-                    <span className="font-mono text-[#FCFCFC] tabular-nums">
-                      {formatCacheSize(cacheStats)} /{' '}
-                      {settings.diskCacheLimitMb === 500
-                        ? '500 MB'
-                        : `${settings.diskCacheLimitMb / 1024} GB`}
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
-                    <div
-                      className="h-full rounded-full transition-[width] duration-200"
-                      style={{
-                        width: `${cachePct}%`,
-                        background: 'linear-gradient(90deg, #D01840, #F06078)',
+                  <form onSubmit={handleAddFolder} className="mt-3 flex flex-wrap items-center gap-2">
+                    <label htmlFor="settings-add-folder" className="sr-only">
+                      Add local music folder path
+                    </label>
+                    <input
+                      id="settings-add-folder"
+                      type="text"
+                      value={newFolderPath}
+                      onChange={(e) => {
+                        setNewFolderPath(e.target.value);
+                        if (folderError) setFolderError(null);
                       }}
+                      placeholder="e.g., ~/Music/HiRes or D:\Lossless"
+                      className="h-9 min-w-[200px] flex-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 font-mono text-[12.5px] text-[#FCFCFC] placeholder-[#80808f] focus:border-white/[0.22] focus:outline-none"
                     />
-                  </div>
+                    <button
+                      type="submit"
+                      className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.08] px-3.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14]"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Add folder</span>
+                    </button>
+                  </form>
+                  {folderError && (
+                    <p className="mt-2 text-[12px] text-[#F85038]" role="alert">
+                      {folderError}
+                    </p>
+                  )}
                 </div>
+              </SectionGroup>
+            )}
 
-                <button
-                  type="button"
-                  disabled={cacheStats.usedBytes === 0 && cacheStats.entries === 0}
-                  onClick={onClearCache}
-                  className="inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Clear Cache</span>
-                </button>
-              </div>
-
-              {(onExportBackup || onImportBackup) && (
+            {/* ───────────── LIBRARY: Offline Mode & Saved Music ───────────── */}
+            {showOfflineCard && (
+              <SectionGroup
+                headingId="settings-offline-heading"
+                title="Offline & Downloads"
+                headerAction={
+                  onClearOfflineTracks && offlineTracks.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={onClearOfflineTracks}
+                      className="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] px-2.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038]"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      <span className="tabular-nums">Clear ({offlineTracks.length})</span>
+                    </button>
+                  ) : undefined
+                }
+              >
                 <SettingRow
-                  title="Library backup (.json)"
-                  description="Export or restore your playlists, likes, listening history, followed artists, and settings."
+                  title="Offline mode"
+                  description={
+                    isOnline
+                      ? 'Pauses online streaming queries and plays only saved offline and local songs.'
+                      : 'You are currently offline — Vesper is running in offline mode automatically.'
+                  }
                   control={
-                    <div className="flex items-center gap-2">
-                      {onExportBackup && (
-                        <button
-                          type="button"
-                          onClick={onExportBackup}
-                          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
+                    <ToggleSwitch
+                      checked={settings.offlineMode}
+                      onChange={() => onUpdateSettings({ offlineMode: !settings.offlineMode })}
+                      ariaLabel="Toggle Offline Mode"
+                    />
+                  }
+                />
+
+                <SettingRow
+                  title="Strict track matching"
+                  description="Rejects remixes, extended mixes, covers, and wrong-length versions."
+                  control={
+                    <ToggleSwitch
+                      checked={settings.offlineStrictMatch !== false}
+                      onChange={() =>
+                        onUpdateSettings({ offlineStrictMatch: settings.offlineStrictMatch === false })
+                      }
+                      ariaLabel="Toggle strict track matching for downloads"
+                    />
+                  }
+                />
+
+                <SettingRow
+                  title="Allow 30s preview fallback"
+                  description="Fall back to official iTunes or Deezer previews if no full open stream matches."
+                  control={
+                    <ToggleSwitch
+                      checked={settings.offlineAllowPreviewFallback !== false}
+                      onChange={() =>
+                        onUpdateSettings({
+                          offlineAllowPreviewFallback: settings.offlineAllowPreviewFallback === false,
+                        })
+                      }
+                      ariaLabel="Toggle 30s preview fallback for downloads"
+                    />
+                  }
+                />
+
+                <SettingRow
+                  title="Download quality"
+                  description="Prefer highest bitrate sources or smaller standard files to save space."
+                  control={
+                    <SegmentedRadio
+                      value={settings.offlineQuality === 'standard' ? 'standard' : 'best'}
+                      options={[
+                        { value: 'best', label: 'Best' },
+                        { value: 'standard', label: 'Standard' },
+                      ]}
+                      onChange={(value) => onUpdateSettings({ offlineQuality: value })}
+                      ariaLabel="Offline download quality preference"
+                    />
+                  }
+                />
+
+                <SettingRow
+                  title="Source selection"
+                  description="Pick the best verified match automatically or preview sources yourself."
+                  control={
+                    <SegmentedRadio
+                      value={settings.offlineSourceMode === 'manual' ? 'manual' : 'auto'}
+                      options={[
+                        { value: 'auto', label: 'Auto-pick' },
+                        { value: 'manual', label: 'Ask me' },
+                      ]}
+                      onChange={(value) => onUpdateSettings({ offlineSourceMode: value })}
+                      ariaLabel="Offline source selection mode"
+                    />
+                  }
+                />
+
+                <div className="px-4 py-3.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[13px] font-medium text-[#FCFCFC]">Download providers</p>
+                      <p className="text-[12px] text-[#9696a4]">
+                        Choose which sources Vesper checks when downloading tracks.
+                      </p>
+                    </div>
+                    {(settings.offlineDisabledProviders?.length ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ offlineDisabledProviders: [] })}
+                        className="cursor-pointer text-[12px] font-medium whitespace-nowrap text-[#F06078] hover:underline"
+                      >
+                        Enable all
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-2">
+                    {OFFLINE_PROVIDER_OPTIONS.map((prov) => {
+                      const disabled = (settings.offlineDisabledProviders ?? []).includes(prov.id);
+                      return (
+                        <label
+                          key={prov.id}
+                          className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] whitespace-nowrap text-[#c8c8d4]"
                         >
-                          <Download className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                          <span>Export</span>
-                        </button>
-                      )}
-                      {onImportBackup && (
-                        <>
                           <input
-                            ref={backupFileRef}
-                            type="file"
-                            accept="application/json,.json"
-                            className="hidden"
-                            onChange={handleBackupFileSelected}
+                            type="checkbox"
+                            checked={!disabled}
+                            onChange={() => {
+                              const next = new Set(settings.offlineDisabledProviders ?? []);
+                              if (next.has(prov.id)) next.delete(prov.id);
+                              else next.add(prov.id);
+                              onUpdateSettings({ offlineDisabledProviders: Array.from(next) });
+                            }}
+                            className="h-3.5 w-3.5 accent-[#D01840]"
                           />
-                          <button
-                            type="button"
-                            onClick={() => backupFileRef.current?.click()}
-                            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[#D01840] px-3.5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#e01e4a]"
-                          >
-                            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Import</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  }
-                />
-              )}
-            </SectionCard>
-          )}
-
-          {/* ───────────── PLAYBACK: Audio Output ───────────── */}
-          {showAudioCard && (
-            <SectionCard
-              headingId="settings-audio-heading"
-              title="Audio Output"
-              description="Device routing and exclusive mode for lossless desktop playback."
-              icon={Volume2}
-            >
-              <div className="py-4">
-                <label
-                  htmlFor="settings-audio-device"
-                  className="mb-1.5 block text-[13px] font-medium text-[#FCFCFC]"
-                >
-                  Output device
-                </label>
-                <select
-                  id="settings-audio-device"
-                  value={settings.audioOutputDevice}
-                  onChange={(e) => onUpdateSettings({ audioOutputDevice: e.target.value })}
-                  className="h-10 w-full rounded-lg border border-white/[0.08] bg-[#141419] px-3 text-[13px] text-[#FCFCFC] focus:border-[#F06078]/60 focus:outline-none"
-                >
-                  {AUDIO_OUTPUT_DEVICES.map((device) => (
-                    <option key={device} value={device} className="bg-[#141419] text-[#FCFCFC]">
-                      {device}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <SettingRow
-                title="WASAPI Exclusive Mode"
-                description="Bypass the Windows mixer for bit-perfect FLAC/WAV output when connected to the desktop audio engine."
-                control={
-                  <ToggleSwitch
-                    checked={settings.wasapiExclusive}
-                    onChange={() => onUpdateSettings({ wasapiExclusive: !settings.wasapiExclusive })}
-                    ariaLabel="Toggle WASAPI Exclusive Mode"
-                  />
-                }
-              />
-            </SectionCard>
-          )}
-
-          {/* ───────────── PLAYBACK: Controls & Queue ───────────── */}
-          {showPlaybackCard && (
-            <SectionCard
-              headingId="settings-playback-heading"
-              title="Playback & Smart Shuffle"
-              description="Tune transitions, background listening, queue ordering, and mini-player video mode."
-              icon={Sliders}
-            >
-              <SettingRow
-                title="Background Playback"
-                description="Keep audio playing with your screen locked or while switching apps, with lock-screen media controls."
-                control={
-                  <ToggleSwitch
-                    checked={settings.backgroundPlayback !== false}
-                    onChange={() =>
-                      onUpdateSettings({
-                        backgroundPlayback: !(settings.backgroundPlayback !== false),
-                      })
-                    }
-                    ariaLabel="Toggle Background Playback"
-                    testId="settings-background-playback-switch"
-                  />
-                }
-              />
-
-              {/* Crossfade Slider */}
-              <div className="py-4">
-                <div className="mb-2.5 flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="settings-crossfade-slider"
-                    className="text-[13.5px] font-medium text-[#FCFCFC]"
-                  >
-                    Crossfade duration
-                  </label>
-                  <span className="font-mono text-[12.5px] font-medium text-[#F06078] tabular-nums">
-                    {settings.crossfadeSec === 0 ? 'Off' : `${settings.crossfadeSec.toFixed(1)}s`}
-                  </span>
-                </div>
-                <div className="relative flex h-5 items-center">
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.09]">
-                    <div
-                      className="h-full rounded-full transition-[width] duration-75"
-                      style={{
-                        width: `${(settings.crossfadeSec / 12) * 100}%`,
-                        background: 'linear-gradient(90deg, #D01840, #F06078)',
-                      }}
-                    />
+                          <span>{prov.label}</span>
+                        </label>
+                      );
+                    })}
                   </div>
-                  <input
-                    id="settings-crossfade-slider"
-                    type="range"
-                    min={0}
-                    max={12}
-                    step={0.5}
-                    value={settings.crossfadeSec}
-                    onChange={(e) => onUpdateSettings({ crossfadeSec: Number(e.target.value) })}
-                    aria-label="Crossfade duration in seconds"
-                    className="vesper-range absolute inset-0 h-full w-full"
-                  />
                 </div>
-                <div className="mt-1 flex justify-between font-mono text-[11px] text-[#9696a4] tabular-nums">
-                  <span>0s (Gapless)</span>
-                  <span>6s</span>
-                  <span>12s</span>
-                </div>
-              </div>
 
-              <SettingRow
-                title="Fewer Repeats"
-                description="Widens artist and track spacing across shuffled queues for fresher sessions."
-                control={
-                  <ToggleSwitch
-                    checked={settings.fewerRepeats}
-                    onChange={() => onUpdateSettings({ fewerRepeats: !settings.fewerRepeats })}
-                    ariaLabel="Toggle Fewer Repeats smart shuffle"
-                  />
-                }
-              />
+                <div className="px-4 py-3.5">
+                  <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                    <span className="font-medium text-[#FCFCFC] tabular-nums">
+                      Saved in app ({offlineTracks.length}{' '}
+                      {offlineTracks.length === 1 ? 'track' : 'tracks'})
+                    </span>
+                    <span className="font-mono text-[#B8B8C0] tabular-nums">
+                      {formatBytes(offlineTotalBytes)}
+                    </span>
+                  </div>
 
-              {onSetShuffleMode && (
-                <SettingRow
-                  title="Shuffle Algorithm"
-                  description="Smart spaces out artists; True Random uses an unbiased Fisher-Yates order."
-                  control={
-                    <SegmentedRadio
-                      value={shuffleMode}
-                      options={[
-                        { value: 'smart', label: 'Smart' },
-                        { value: 'true', label: 'True Random' },
-                      ]}
-                      onChange={onSetShuffleMode}
-                      ariaLabel="Shuffle algorithm"
-                    />
-                  }
-                />
-              )}
-
-              {onSetStartScreen && (
-                <SettingRow
-                  title="Start Screen"
-                  description="Choose which page opens first when you launch Vesper."
-                  control={
-                    <SegmentedRadio
-                      value={startScreen}
-                      options={[
-                        { value: 'home', label: 'Home' },
-                        { value: 'explore', label: 'Explore' },
-                        { value: 'library', label: 'Library' },
-                        { value: 'favorites', label: 'Favorites' },
-                      ]}
-                      onChange={onSetStartScreen}
-                      ariaLabel="Default start screen"
-                    />
-                  }
-                />
-              )}
-
-              <SettingRow
-                title="Infinite Autoplay"
-                description="Automatically queues similar songs when playback reaches the end."
-                control={
-                  <ToggleSwitch
-                    checked={settings.autoplay}
-                    onChange={() => onUpdateSettings({ autoplay: !settings.autoplay })}
-                    ariaLabel="Toggle Infinite Autoplay"
-                  />
-                }
-              />
-
-              <SettingRow
-                title="Playlist Auto-Recheck"
-                description="Checks imported Spotify links for new songs and syncs them automatically."
-                control={
-                  <SegmentedRadio
-                    value={settings.playlistSyncIntervalMin}
-                    options={[
-                      { value: 15, label: '15 min' },
-                      { value: 30, label: '30 min' },
-                      { value: 60, label: '1 hr' },
-                      { value: 0, label: 'Off' },
-                    ]}
-                    onChange={(value) => onUpdateSettings({ playlistSyncIntervalMin: value })}
-                    ariaLabel="Imported playlist auto-recheck interval"
-                  />
-                }
-              />
-
-              <div className="space-y-3 py-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[13.5px] font-medium text-[#FCFCFC]">
-                      YouTube Video Mini-Player
+                  {offlineTracks.length === 0 ? (
+                    <p className="mt-2 text-[12px] text-[#9696a4]">
+                      No downloaded songs yet. Click the download icon on any track to save it offline.
                     </p>
-                    <p className="mt-0.5 text-[12.5px] text-[#9696a4]">
-                      Stream audio-only or float a draggable video window.
-                    </p>
-                  </div>
-                  <SegmentedRadio
-                    value={settings.youtubeMiniPlayerMode}
-                    options={MINI_PLAYER_MODE_OPTIONS}
-                    onChange={(value) => onUpdateSettings({ youtubeMiniPlayerMode: value })}
-                    ariaLabel="YouTube mini-player mode"
-                  />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <span className="text-[12.5px] text-[#9696a4]">Default floating corner</span>
-                  <SegmentedRadio
-                    value={settings.youtubeMiniPlayerCorner}
-                    options={MINI_PLAYER_CORNER_OPTIONS}
-                    onChange={(value) => onUpdateSettings({ youtubeMiniPlayerCorner: value })}
-                    ariaLabel="Mini-player default corner"
-                    tone="neutral"
-                  />
-                </div>
-              </div>
-            </SectionCard>
-          )}
-
-          {/* ───────────── SOURCES: Built-in Streaming & Metadata ───────────── */}
-          {showSourcesCard && (
-            <SectionCard
-              headingId="settings-online-heading"
-              title="Online Streaming Sources"
-              description="Built-in music and metadata catalogs enabled for every listener — no API keys needed."
-              icon={Globe}
-              headerAction={
-                <span className="font-mono text-[11.5px] font-medium text-[#F06078]">
-                  12 built in
-                </span>
-              }
-            >
-              <div className="grid grid-cols-1 divide-y divide-white/[0.06] py-1 sm:grid-cols-2 sm:gap-x-8 sm:divide-y-0">
-                {providers.map((provider, idx) => (
-                  <div
-                    key={provider.name}
-                    className={`flex items-start justify-between gap-3 py-3.5 ${
-                      idx >= 2 ? 'sm:border-t sm:border-white/[0.06]' : ''
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-[13.5px] font-medium text-[#FCFCFC]">{provider.name}</p>
-                      <p className="mt-0.5 text-[11.5px] text-[#9696a4]">
-                        <span className="font-mono">{provider.role}</span> ·{' '}
-                        <span className={provider.active ? 'text-[#F06078]' : 'text-[#9696a4]'}>
-                          {provider.status}
-                        </span>
-                      </p>
-                      <p className="mt-1 text-[12px] leading-relaxed text-[#9696a4]">
-                        {provider.desc}
-                      </p>
+                  ) : (
+                    <div className="mt-3 max-h-56 divide-y divide-white/[0.06] overflow-y-auto border-y border-white/[0.06] pr-1">
+                      {offlineTracks.map((t) => (
+                        <div
+                          key={t.id}
+                          className="flex items-center justify-between gap-3 py-2.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[13px] font-medium text-[#FCFCFC]">
+                              {t.title}
+                            </p>
+                            <p className="truncate text-[12px] text-[#9696a4] tabular-nums">
+                              {t.artist} · {formatBytes(t.offlineSizeBytes ?? 0)}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {onDownloadTrackFile && (
+                              <button
+                                type="button"
+                                onClick={() => onDownloadTrackFile(t)}
+                                title="Save file to computer"
+                                className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[11.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12] hover:text-[#70d69c]"
+                              >
+                                <Download className="h-3 w-3" aria-hidden="true" />
+                                <span>Save File</span>
+                              </button>
+                            )}
+                            {onRemoveOfflineTrack && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveOfflineTrack(t.id)}
+                                aria-label={`Remove offline copy of ${t.title}`}
+                                className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-lg text-[#9696a4] transition-colors hover:bg-white/[0.07] hover:text-[#F85038]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                    <Check
-                      className={`mt-0.5 h-4 w-4 shrink-0 ${
-                        provider.active ? 'text-[#F06078]' : 'text-white/25'
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </div>
-                ))}
-              </div>
-            </SectionCard>
-          )}
+                  )}
+                </div>
+              </SectionGroup>
+            )}
 
-          {/* ───────────── SOURCES: Keyboard Shortcuts ───────────── */}
-          {showShortcutsCard && (
-            <SectionCard
-              headingId="settings-shortcuts-heading"
-              title="Keyboard Shortcuts"
-              description="Quick keys for playback, seeking, lyrics, queue, and instant search."
-              icon={Keyboard}
-            >
-              <div className="grid grid-cols-1 gap-x-8 py-2 sm:grid-cols-2">
-                {SHORTCUTS.map((shortcut) => (
-                  <div
-                    key={shortcut.keys}
-                    className="flex items-center justify-between gap-3 border-b border-white/[0.06] py-2.5 last:border-b-0 sm:[&:nth-last-child(-n+2)]:border-b-0"
-                  >
-                    <span className="text-[13px] text-[#B8B8C0]">{shortcut.label}</span>
-                    <kbd className="rounded-md bg-white/[0.07] px-2 py-1 font-mono text-[11px] font-medium text-[#FCFCFC] ring-1 ring-inset ring-white/[0.08]">
-                      {shortcut.keys}
-                    </kbd>
+            {/* ───────────── LIBRARY: Disk Cache & Backup ───────────── */}
+            {showCacheCard && (
+              <SectionGroup
+                headingId="settings-cache-heading"
+                title="Cache & Backup"
+                headerAction={
+                  <SegmentedRadio
+                    value={settings.diskCacheLimitMb}
+                    options={CACHE_LIMIT_OPTIONS}
+                    onChange={(value) => onUpdateSettings({ diskCacheLimitMb: value })}
+                    ariaLabel="Disk cache limit"
+                    mono
+                  />
+                }
+              >
+                <div className="flex flex-wrap items-center gap-4 px-4 py-3.5">
+                  <div className="min-w-[200px] flex-1">
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px]">
+                      <span className="text-[#9696a4] tabular-nums">
+                        {cacheStats.entries} {cacheStats.entries === 1 ? 'entry' : 'entries'} ·{' '}
+                        {cacheStats.activeBuckets}/{cacheStats.totalBuckets} shards
+                      </span>
+                      <span className="font-mono text-[#FCFCFC] tabular-nums">
+                        {formatCacheSize(cacheStats)} /{' '}
+                        {settings.diskCacheLimitMb === 500
+                          ? '500 MB'
+                          : `${settings.diskCacheLimitMb / 1024} GB`}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-200"
+                        style={{
+                          width: `${cachePct}%`,
+                          background: 'linear-gradient(90deg, #D01840, #F06078)',
+                        }}
+                      />
+                    </div>
                   </div>
-                ))}
-              </div>
-            </SectionCard>
-          )}
 
-          {/* ───────────── PRIVACY: Hidden Tracks & Artists ───────────── */}
-          {showHiddenCard && onUnblockTrack && (
-            <SectionCard
-              headingId="settings-hidden-heading"
-              title="Hidden Tracks & Artists"
-              description="Blocked from Home, Mixes, and Infinite Autoplay. Restore anything anytime."
-              icon={Ban}
-              headerAction={
-                blockedCount > 0 ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      onClearBlockedTracks?.();
-                      onClearBlockedArtists?.();
-                    }}
-                    className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/45 hover:text-[#F06078]"
+                    disabled={cacheStats.usedBytes === 0 && cacheStats.entries === 0}
+                    onClick={onClearCache}
+                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F85038]/50 hover:text-[#F85038] disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="tabular-nums">Restore all ({blockedCount})</span>
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Clear cache</span>
                   </button>
-                ) : undefined
-              }
-            >
-              {blockedCount === 0 ? (
-                <div className="py-6 text-center">
-                  <p className="text-[13.5px] font-medium text-[#FCFCFC]">Nothing hidden yet</p>
-                  <p className="mt-1 text-[12.5px] text-[#9696a4]">
-                    Open Playback Tools in the player bar to hide a song or artist permanently.
-                  </p>
                 </div>
-              ) : (
-                <>
-                  {blockedArtists.length > 0 && onUnblockArtist && (
-                    <div className="py-4">
-                      <p className="mb-2.5 text-[11.5px] font-semibold uppercase tracking-wide text-[#9696a4] tabular-nums">
-                        Hidden Artists ({blockedArtists.length})
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {blockedArtists.map((artist) => (
-                          <button
-                            key={artist}
-                            type="button"
-                            onClick={() => onUnblockArtist(artist)}
-                            title={`Restore ${artist}`}
-                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-1.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/45 hover:text-[#F06078]"
-                          >
-                            <span>{artist}</span>
-                            <RotateCcw className="h-3 w-3 text-[#9696a4]" aria-hidden="true" />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
 
-                  {blockedTracks.length > 0 && (
-                    <div className="py-4">
-                      <p className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-[#9696a4] tabular-nums">
-                        Hidden Songs ({blockedTracks.length})
-                      </p>
-                      <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
-                        {blockedTracks.map((entry) => (
-                          <div
-                            key={entry.id}
-                            className="flex items-center justify-between gap-3 py-2.5"
+                {(onExportBackup || onImportBackup) && (
+                  <SettingRow
+                    title="Library backup (.json)"
+                    description="Export or restore your playlists, likes, listening history, followed artists, and settings."
+                    control={
+                      <div className="flex items-center gap-2">
+                        {onExportBackup && (
+                          <button
+                            type="button"
+                            onClick={onExportBackup}
+                            className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.07] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.12]"
                           >
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-[13.5px] font-medium text-[#FCFCFC]">
-                                {entry.title}
-                              </p>
-                              <p className="truncate text-[12px] text-[#9696a4]">{entry.artist}</p>
-                            </div>
+                            <Download className="h-3.5 w-3.5 text-[#9696a4]" aria-hidden="true" />
+                            <span>Export</span>
+                          </button>
+                        )}
+                        {onImportBackup && (
+                          <>
+                            <input
+                              ref={backupFileRef}
+                              type="file"
+                              accept="application/json,.json"
+                              className="hidden"
+                              onChange={handleBackupFileSelected}
+                            />
                             <button
                               type="button"
-                              onClick={() => onUnblockTrack(entry.id)}
-                              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.06] px-3 text-[12px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC]"
+                              onClick={() => backupFileRef.current?.click()}
+                              className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.1] px-3 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#D01840]"
                             >
-                              <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                              <span>Restore</span>
+                              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Import</span>
                             </button>
-                          </div>
-                        ))}
+                          </>
+                        )}
                       </div>
+                    }
+                  />
+                )}
+              </SectionGroup>
+            )}
+
+            {/* ───────────── PLAYBACK: Audio Output ───────────── */}
+            {showAudioCard && (
+              <SectionGroup headingId="settings-audio-heading" title="Audio Output">
+                <div className="px-4 py-3.5">
+                  <label
+                    htmlFor="settings-audio-device"
+                    className="mb-1.5 block text-[13px] font-medium text-[#FCFCFC]"
+                  >
+                    Output device
+                  </label>
+                  <select
+                    id="settings-audio-device"
+                    value={settings.audioOutputDevice}
+                    onChange={(e) => onUpdateSettings({ audioOutputDevice: e.target.value })}
+                    className="h-9.5 w-full rounded-lg border border-white/[0.08] bg-[#141419] px-3 text-[13px] text-[#FCFCFC] focus:border-white/[0.22] focus:outline-none"
+                  >
+                    {AUDIO_OUTPUT_DEVICES.map((device) => (
+                      <option key={device} value={device} className="bg-[#141419] text-[#FCFCFC]">
+                        {device}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <SettingRow
+                  title="WASAPI Exclusive Mode"
+                  description="Bypass the Windows mixer for bit-perfect FLAC/WAV output on desktop."
+                  control={
+                    <ToggleSwitch
+                      checked={settings.wasapiExclusive}
+                      onChange={() =>
+                        onUpdateSettings({ wasapiExclusive: !settings.wasapiExclusive })
+                      }
+                      ariaLabel="Toggle WASAPI Exclusive Mode"
+                    />
+                  }
+                />
+              </SectionGroup>
+            )}
+
+            {/* ───────────── PLAYBACK: Controls & Queue ───────────── */}
+            {showPlaybackCard && (
+              <SectionGroup headingId="settings-playback-heading" title="Playback & Shuffle">
+                <SettingRow
+                  title="Background playback"
+                  description="Keep audio playing with your screen locked or while switching apps."
+                  control={
+                    <ToggleSwitch
+                      checked={settings.backgroundPlayback !== false}
+                      onChange={() =>
+                        onUpdateSettings({
+                          backgroundPlayback: !(settings.backgroundPlayback !== false),
+                        })
+                      }
+                      ariaLabel="Toggle Background Playback"
+                      testId="settings-background-playback-switch"
+                    />
+                  }
+                />
+
+                <div className="px-4 py-3.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="settings-crossfade-slider"
+                      className="text-[13.5px] font-medium text-[#FCFCFC]"
+                    >
+                      Crossfade duration
+                    </label>
+                    <span className="font-mono text-[12px] font-medium text-[#B8B8C0] tabular-nums">
+                      {settings.crossfadeSec === 0 ? 'Off' : `${settings.crossfadeSec.toFixed(1)}s`}
+                    </span>
+                  </div>
+                  <div className="relative flex h-5 items-center">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.09]">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-75"
+                        style={{
+                          width: `${(settings.crossfadeSec / 12) * 100}%`,
+                          background: 'linear-gradient(90deg, #D01840, #F06078)',
+                        }}
+                      />
                     </div>
-                  )}
-                </>
-              )}
-            </SectionCard>
-          )}
+                    <input
+                      id="settings-crossfade-slider"
+                      type="range"
+                      min={0}
+                      max={12}
+                      step={0.5}
+                      value={settings.crossfadeSec}
+                      onChange={(e) => onUpdateSettings({ crossfadeSec: Number(e.target.value) })}
+                      aria-label="Crossfade duration in seconds"
+                      className="vesper-range absolute inset-0 h-full w-full"
+                    />
+                  </div>
+                  <div className="mt-1 flex justify-between font-mono text-[11px] text-[#9696a4] tabular-nums">
+                    <span>0s (Gapless)</span>
+                    <span>6s</span>
+                    <span>12s</span>
+                  </div>
+                </div>
+
+                <SettingRow
+                  title="Fewer repeats"
+                  description="Widens artist and track spacing across shuffled queues."
+                  control={
+                    <ToggleSwitch
+                      checked={settings.fewerRepeats}
+                      onChange={() => onUpdateSettings({ fewerRepeats: !settings.fewerRepeats })}
+                      ariaLabel="Toggle Fewer Repeats smart shuffle"
+                    />
+                  }
+                />
+
+                {onSetShuffleMode && (
+                  <SettingRow
+                    title="Shuffle algorithm"
+                    description="Smart spaces out artists; True Random uses unbiased Fisher-Yates order."
+                    control={
+                      <SegmentedRadio
+                        value={shuffleMode}
+                        options={[
+                          { value: 'smart', label: 'Smart' },
+                          { value: 'true', label: 'True Random' },
+                        ]}
+                        onChange={onSetShuffleMode}
+                        ariaLabel="Shuffle algorithm"
+                      />
+                    }
+                  />
+                )}
+
+                {onSetStartScreen && (
+                  <SettingRow
+                    title="Start screen"
+                    description="Choose which page opens first when you launch Vesper."
+                    control={
+                      <SegmentedRadio
+                        value={startScreen}
+                        options={[
+                          { value: 'home', label: 'Home' },
+                          { value: 'explore', label: 'Explore' },
+                          { value: 'library', label: 'Library' },
+                          { value: 'favorites', label: 'Favorites' },
+                        ]}
+                        onChange={onSetStartScreen}
+                        ariaLabel="Default start screen"
+                      />
+                    }
+                  />
+                )}
+
+                <SettingRow
+                  title="Infinite autoplay"
+                  description="Queue similar songs automatically when playback reaches the end."
+                  control={
+                    <ToggleSwitch
+                      checked={settings.autoplay}
+                      onChange={() => onUpdateSettings({ autoplay: !settings.autoplay })}
+                      ariaLabel="Toggle Infinite Autoplay"
+                    />
+                  }
+                />
+
+                <SettingRow
+                  title="Playlist auto-recheck"
+                  description="Check imported Spotify links for new songs automatically."
+                  control={
+                    <SegmentedRadio
+                      value={settings.playlistSyncIntervalMin}
+                      options={[
+                        { value: 15, label: '15m' },
+                        { value: 30, label: '30m' },
+                        { value: 60, label: '1h' },
+                        { value: 0, label: 'Off' },
+                      ]}
+                      onChange={(value) => onUpdateSettings({ playlistSyncIntervalMin: value })}
+                      ariaLabel="Imported playlist auto-recheck interval"
+                    />
+                  }
+                />
+
+                <div className="space-y-3 px-4 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13.5px] font-medium text-[#FCFCFC]">
+                        YouTube video mini-player
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#9696a4]">
+                        Stream audio-only or float a draggable video window.
+                      </p>
+                    </div>
+                    <SegmentedRadio
+                      value={settings.youtubeMiniPlayerMode}
+                      options={MINI_PLAYER_MODE_OPTIONS}
+                      onChange={(value) => onUpdateSettings({ youtubeMiniPlayerMode: value })}
+                      ariaLabel="YouTube mini-player mode"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-[12px] text-[#9696a4]">Default floating corner</span>
+                    <SegmentedRadio
+                      value={settings.youtubeMiniPlayerCorner}
+                      options={MINI_PLAYER_CORNER_OPTIONS}
+                      onChange={(value) => onUpdateSettings({ youtubeMiniPlayerCorner: value })}
+                      ariaLabel="Mini-player default corner"
+                    />
+                  </div>
+                </div>
+              </SectionGroup>
+            )}
+
+            {/* ───────────── SOURCES: Built-in Streaming & Metadata ───────────── */}
+            {showSourcesCard && (
+              <SectionGroup
+                headingId="settings-online-heading"
+                title="Online Streaming Sources"
+                headerAction={
+                  <span className="font-mono text-[11.5px] text-[#9696a4]">12 built in</span>
+                }
+              >
+                <div className="grid grid-cols-1 divide-y divide-white/[0.06] sm:grid-cols-2 sm:divide-y-0">
+                  {providers.map((provider, idx) => (
+                    <div
+                      key={provider.name}
+                      className={`flex items-start justify-between gap-3 px-4 py-3.5 ${
+                        idx >= 2 ? 'sm:border-t sm:border-white/[0.06]' : ''
+                      } ${idx % 2 === 1 ? 'sm:border-l sm:border-white/[0.06]' : ''}`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-medium text-[#FCFCFC]">{provider.name}</p>
+                        <p className="mt-0.5 text-[11.5px] text-[#9696a4]">
+                          <span className="font-mono">{provider.role}</span> ·{' '}
+                          <span className={provider.active ? 'text-[#70d69c]' : 'text-[#9696a4]'}>
+                            {provider.status}
+                          </span>
+                        </p>
+                        <p className="mt-1 text-[12px] leading-relaxed text-[#9696a4]">
+                          {provider.desc}
+                        </p>
+                      </div>
+                      <Check
+                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                          provider.active ? 'text-[#70d69c]' : 'text-white/25'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </SectionGroup>
+            )}
+
+            {/* ───────────── SOURCES: Keyboard Shortcuts ───────────── */}
+            {showShortcutsCard && (
+              <SectionGroup headingId="settings-shortcuts-heading" title="Keyboard Shortcuts">
+                <div className="grid grid-cols-1 sm:grid-cols-2">
+                  {SHORTCUTS.map((shortcut, idx) => (
+                    <div
+                      key={shortcut.keys}
+                      className={`flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-2.5 last:border-b-0 sm:[&:nth-last-child(-n+2)]:border-b-0 ${
+                        idx % 2 === 1 ? 'sm:border-l sm:border-white/[0.06]' : ''
+                      }`}
+                    >
+                      <span className="text-[12.5px] text-[#B8B8C0]">{shortcut.label}</span>
+                      <kbd className="rounded-md bg-white/[0.07] px-2 py-0.5 font-mono text-[11px] font-medium text-[#FCFCFC] ring-1 ring-inset ring-white/[0.08]">
+                        {shortcut.keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </SectionGroup>
+            )}
+
+            {/* ───────────── PRIVACY: Hidden Tracks & Artists ───────────── */}
+            {showHiddenCard && onUnblockTrack && (
+              <SectionGroup
+                headingId="settings-hidden-heading"
+                title="Hidden Tracks & Artists"
+                headerAction={
+                  blockedCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearBlockedTracks?.();
+                        onClearBlockedArtists?.();
+                      }}
+                      className="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] px-2.5 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/45 hover:text-[#F06078]"
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      <span className="tabular-nums">Restore all ({blockedCount})</span>
+                    </button>
+                  ) : undefined
+                }
+              >
+                {blockedCount === 0 ? (
+                  <div className="px-4 py-8 text-center">
+                    <p className="text-[13.5px] font-medium text-[#FCFCFC]">Nothing hidden yet</p>
+                    <p className="mt-1 text-[12px] text-[#9696a4]">
+                      Open Playback Tools in the player bar to hide a song or artist permanently.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {blockedArtists.length > 0 && onUnblockArtist && (
+                      <div className="px-4 py-3.5">
+                        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[#9696a4] tabular-nums">
+                          Hidden Artists ({blockedArtists.length})
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {blockedArtists.map((artist) => (
+                            <button
+                              key={artist}
+                              type="button"
+                              onClick={() => onUnblockArtist(artist)}
+                              title={`Restore ${artist}`}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.09] bg-white/[0.04] px-3 py-1 text-[12px] font-medium text-[#FCFCFC] transition-colors hover:border-[#F06078]/45 hover:text-[#F06078]"
+                            >
+                              <span>{artist}</span>
+                              <RotateCcw className="h-3 w-3 text-[#9696a4]" aria-hidden="true" />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {blockedTracks.length > 0 && (
+                      <div className="px-4 py-3.5">
+                        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[#9696a4] tabular-nums">
+                          Hidden Songs ({blockedTracks.length})
+                        </p>
+                        <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
+                          {blockedTracks.map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="flex items-center justify-between gap-3 py-2.5"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-[13px] font-medium text-[#FCFCFC]">
+                                  {entry.title}
+                                </p>
+                                <p className="truncate text-[12px] text-[#9696a4]">
+                                  {entry.artist}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onUnblockTrack(entry.id)}
+                                className="inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12px] font-medium text-[#B8B8C0] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC]"
+                              >
+                                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                                <span>Restore</span>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </SectionGroup>
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -60,6 +60,12 @@ import {
 } from '../utils/recentPlaylists';
 import { isArtistBlocked, isTrackHidden, type VibeBoostEntry } from '../utils/playbackTools';
 import { getPlaylistOfflineSummary, isTrackAvailableOffline } from '../utils/offline';
+import {
+  DEFAULT_HOME_SHELVES,
+  normalizeHomeShelves,
+  type HomeShelfConfig,
+  type HomeShelfId,
+} from '../utils/customization';
 
 const POPULAR_ARTISTS = [
   'The Weeknd',
@@ -123,6 +129,7 @@ interface HomeViewProps {
   onOpenPublishCommunity?: () => void;
   onRefreshCommunity?: () => void;
   currentUserUid?: string | null;
+  homeShelves?: HomeShelfConfig[];
 }
 
 function getArtistInitials(name: string): string {
@@ -178,6 +185,7 @@ export const HomeView = memo(function HomeView({
   onOpenPublishCommunity,
   onRefreshCommunity,
   currentUserUid = null,
+  homeShelves,
 }: HomeViewProps) {
   const openArtist = useCallback(
     (artistName: string) => onNavigate({ view: 'artist', artistName }),
@@ -1158,10 +1166,12 @@ export const HomeView = memo(function HomeView({
     return getPlaylistOfflineSummary(activeSpotlightPlaylist.trackIds, trackById);
   }, [activeSpotlightPlaylist, trackById]);
 
-  return (
-    <div className="vesper-view-enter mx-auto max-w-[1220px] min-w-0 space-y-6 overflow-x-clip px-4 pb-8 sm:px-5 sm:pb-10 xl:px-6">
-      {/* 1. Atmospheric Stage Hero (Unboxed, integrated into canvas; 1 playlist = clean static, 2+ = corner switcher) */}
-      {activeSpotlightPlaylist ? (
+  const orderedShelves = useMemo(
+    () => (homeShelves ? normalizeHomeShelves(homeShelves) : [...DEFAULT_HOME_SHELVES]),
+    [homeShelves]
+  );
+
+  const spotlightSection = activeSpotlightPlaylist ? (
         <section
           aria-label="Your playlists spotlight"
           onClick={() => onNavigate({ view: 'playlist', playlistId: activeSpotlightPlaylist.id })}
@@ -1490,9 +1500,9 @@ export const HomeView = memo(function HomeView({
             </div>
           </div>
         </section>
-      )}
+      );
 
-      {/* 2. Recent Playlists & Mixes (Adaptive quick-access grid; hidden when empty) */}
+  const recentSection = (
       <RecentPlaylistsGrid
         entries={homeRecentShortcuts}
         activeKey={activeCollectionKey}
@@ -1506,8 +1516,9 @@ export const HomeView = memo(function HomeView({
         onPlay={handlePlayShortcut}
         onClear={onClearRecentCollections}
       />
+  );
 
-      {/* 3. Curated Discovery Shelves (Made For -> Your top mixes -> Recommended Stations -> More like ...) */}
+  const madeForSection = (
       <MadeForShelf
         id="heading-made-for"
         eyebrow="Made For"
@@ -1523,8 +1534,10 @@ export const HomeView = memo(function HomeView({
         onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
         onOpenArtist={openArtist}
       />
+  );
 
-      {onOpenCommunityPlaylist && onPlayCommunityPlaylist && onOpenPublishCommunity && (
+  const communitySection =
+      onOpenCommunityPlaylist && onPlayCommunityPlaylist && onOpenPublishCommunity ? (
         <MiniCommunityShelf
           id="heading-mini-community"
           items={communityPlaylists}
@@ -1540,8 +1553,9 @@ export const HomeView = memo(function HomeView({
           onOpenPublish={onOpenPublishCommunity}
           onRefresh={onRefreshCommunity}
         />
-      )}
+      ) : null;
 
+  const topMixesSection = (
       <TopMixesShelf
         id="heading-top-mixes"
         title="Your top mixes"
@@ -1556,7 +1570,9 @@ export const HomeView = memo(function HomeView({
         onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
         onOpenArtist={openArtist}
       />
+  );
 
+  const stationsSection = (
       <RecommendedStationsShelf
         id="heading-recommended-stations"
         eyebrow="Non-stop music based on your favorite songs and artists."
@@ -1572,30 +1588,34 @@ export const HomeView = memo(function HomeView({
         onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
         onOpenArtist={openArtist}
       />
+  );
 
-      {curatedShelves.moreLikeArtists.map((shelf) => (
-        <MoreLikeArtistShelfSection
-          key={shelf.id}
-          shelf={shelf}
-          currentTrackId={currentTrackId}
-          activeCollectionKey={activeCollectionKey}
-          isPlaying={isPlaying}
-          loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
-          getArtistImage={getArtistImageForShelf}
-          onArtistImageError={handleArtistImageError}
-          onOpenMix={handleOpenCuratedCard}
-          onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
-          onPlayTrack={(track, ctx, label) => {
-            onAddOnlineTracks?.([track, ...ctx.slice(0, 12)]);
-            onPlayTrack(track, ctx, label);
-          }}
-          onTogglePlay={onTogglePlay}
-          onOpenArtist={openArtist}
-        />
-      ))}
+  const moreLikeSection = (
+      <div className="space-y-6">
+        {curatedShelves.moreLikeArtists.map((shelf) => (
+          <MoreLikeArtistShelfSection
+            key={shelf.id}
+            shelf={shelf}
+            currentTrackId={currentTrackId}
+            activeCollectionKey={activeCollectionKey}
+            isPlaying={isPlaying}
+            loadingMixId={loadingCuratedMixId ?? loadingLocalMixId}
+            getArtistImage={getArtistImageForShelf}
+            onArtistImageError={handleArtistImageError}
+            onOpenMix={handleOpenCuratedCard}
+            onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
+            onPlayTrack={(track, ctx, label) => {
+              onAddOnlineTracks?.([track, ...ctx.slice(0, 12)]);
+              onPlayTrack(track, ctx, label);
+            }}
+            onTogglePlay={onTogglePlay}
+            onOpenArtist={openArtist}
+          />
+        ))}
+      </div>
+  );
 
-      {/* 5. Trending Now (Clean 2-column compact numbered rows to break card-grid fatigue) */}
-      {trendingTracks.length > 0 && (
+  const trendingSection = trendingTracks.length > 0 ? (
         <section aria-labelledby="heading-trending-now">
           <div className="mb-2.5 flex items-baseline justify-between">
             <h2 id="heading-trending-now" className="font-display text-[18.5px] font-bold tracking-tight text-[#FCFCFC]">
@@ -1675,9 +1695,9 @@ export const HomeView = memo(function HomeView({
             })}
           </div>
         </section>
-      )}
+      ) : null;
 
-      {/* 7. Browse by Mood */}
+  const moodsSection = (
       <section aria-labelledby="heading-mood-browse">
         <div className="mb-2.5 flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06]">
           <h2 id="heading-mood-browse" className="pb-2 font-display text-[18.5px] font-bold tracking-tight text-[#FCFCFC]">
@@ -1764,8 +1784,9 @@ export const HomeView = memo(function HomeView({
           })}
         </div>
       </section>
+  );
 
-      {/* 8. Personalized Artists (Borderless circular portraits directly on canvas) */}
+  const artistsSection = (
       <section aria-labelledby="heading-home-artists">
         <h2 id="heading-home-artists" className="mb-3 font-display text-[18.5px] font-bold tracking-tight text-[#FCFCFC]">
           {tasteProfile.hasSignal ? 'Your Artists' : 'Popular Artists'}
@@ -1820,6 +1841,30 @@ export const HomeView = memo(function HomeView({
           })}
         </div>
       </section>
+  );
+
+  const shelfNodeMap: Record<HomeShelfId, React.ReactNode> = {
+    spotlight: spotlightSection,
+    recent: recentSection,
+    madeFor: madeForSection,
+    community: communitySection,
+    topMixes: topMixesSection,
+    stations: stationsSection,
+    moreLike: moreLikeSection,
+    trending: trendingSection,
+    moods: moodsSection,
+    artists: artistsSection,
+  };
+
+  return (
+    <div className="vesper-view-enter vesper-home-container mx-auto max-w-[1220px] min-w-0 space-y-6 overflow-x-clip px-4 pb-8 sm:px-5 sm:pb-10 xl:px-6">
+      {orderedShelves.map((shelf) =>
+        shelf.visible ? (
+          <div key={shelf.id} data-home-shelf={shelf.id}>
+            {shelfNodeMap[shelf.id]}
+          </div>
+        ) : null
+      )}
 
       {/* Quiet single-line Unmatched banner (only when unmatched tracks exist) */}
       {unmatchedTracks.length > 0 && (

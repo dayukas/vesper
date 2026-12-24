@@ -100,11 +100,25 @@ export type OfflineQualityPreference = 'best' | 'standard';
 
 export type OfflineSourceSelectionMode = 'auto' | 'manual';
 
-export type ThemeMode = 'obsidian' | 'black' | 'glassy';
+export type ThemeMode =
+  | 'obsidian'
+  | 'black'
+  | 'glassy'
+  | 'midnight'
+  | 'forest'
+  | 'sunset'
+  | 'graphite';
 
 export type GlassAccentId = 'ice' | 'rose' | 'violet' | 'emerald' | 'amber';
 
-export type MiniPlayerThemeId = 'clear' | 'glass' | 'ambient' | 'obsidian';
+export type MiniPlayerThemeId =
+  | 'clear'
+  | 'glass'
+  | 'frosted'
+  | 'tinted'
+  | 'ambient'
+  | 'minimal'
+  | 'obsidian';
 
 export interface AppSettings {
   localFolders: string[];

@@ -33,6 +33,14 @@ export interface DesktopMiniPlayerStatePayload {
   continuationLabel: string | null;
   lyricsOffsetSec: number;
   miniPlayerTheme: MiniPlayerThemeId;
+  miniPlayerStyle?: {
+    opacity: number;
+    blurPx: number;
+    lyricScale: number;
+    lyricAlign: 'left' | 'center';
+    showAmbientGlow: boolean;
+    showBorderGlow: boolean;
+  };
   alwaysOnTop: boolean;
   clickThrough?: boolean;
 }

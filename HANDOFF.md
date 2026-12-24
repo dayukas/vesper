@@ -361,6 +361,94 @@ Last updated: 2026-12-22
   - Added an inline warning inside `OfflineLibrarySection` Download Options when all 10 download providers are unchecked.
   - Verified with 178/178 unit tests (`src/utils/logic.test.ts`), `compile_applet`, `lint_applet` (`tsc --noEmit`), and all 3 platform builds (`windows` / `android` without `dist/sw.js`, `web` with `dist/sw.js`).
 
+## 28. Settings Appearance Studio & Advanced Workspace Layout Editor (2026-12-24)
+- **Themes & Accent Engine (`src/types/music.ts`, `src/utils/theme.ts`, `src/utils/customization.ts`, `src/index.css`)**:
+  - Expanded app themes to 7 curated dark surfaces (`obsidian`, `black`, `glassy`, `midnight`, `forest` Velvet Pine, `sunset` Ember Dusk, `graphite`) and Mini Player surfaces to 7 (`clear`, `glass`, `frosted`, `tinted`, `ambient`, `minimal`, `obsidian`).
+  - Added pure, Node-safe customization engine (`src/utils/customization.ts`, persisted under `vesper_ui_customization_v1`) covering accent modes (`theme`, `custom` hex with validation & readable contrast derivation, `artwork` cover match), font presets/scale, corner radius, surface depth, artwork style, ambient glow & glass blur intensity, reduce motion, mini player style (`opacity`, `blurPx`, `lyricScale`, `lyricAlign`, ambient/border glow), workspace layout, 10 ordered/toggleable Home shelves, 5 workspace presets, and validated JSON preset export/copy/import.
+  - Fixed CSS dynamic accent override selectors in `src/index.css` to use exact utility tokens (`[class~="..."]`) plus explicit opacity-modifier and hover mappings so hover-only resize handles and translucent tinted badges/cards stay translucent across all themes (instead of `[class*="bg-[#D01840]"]` turning them solid opaque).
+- **Appearance Studio (`src/components/AppearanceSettings.tsx`)**:
+  - Visual 7-theme gallery (4-column desktop grid), Glassy aurora palette swatches, universal accent color selector with hex input & live swatches, Mini Player Studio with **live preview card** and full controls, plus Typography/Surfaces/Motion tuning.
+- **Advanced Workspace Layout Editor (`src/components/AdvancedLayoutEditor.tsx`)**:
+  - Interactive click-to-swap live workspace blueprint synced with real DOM layout, sidebar left/right/hide, player bar bottom/floating/top & full/compact, right panel auto/right/left (with `RightPanel` flipped borders & resize delta in `src/components/RightPanel.tsx`), UI density, content max width, 5 one-click presets, JSON export/copy/file import/paste import, Home Page Builder (10 shelves reorder/hide/reset), and TopBar/Sidebar/PlayerBar element visibility toggles.
+- **Wiring (`src/components/SettingsView.tsx`, `src/App.tsx`, `src/components/Sidebar.tsx`, `src/components/TopBar.tsx`, `src/components/PlayerBar.tsx`, `src/components/HomeView.tsx`, `src/components/MiniPlayer.tsx`, `src/components/DetachedMiniPlayerWindow.tsx`, `src/utils/desktopMiniPlayer.ts`)**:
+  - Split Settings into 7 sections (`General`, `Appearance`, `Advanced`, `Library & Storage`, `Playback`, `Sources`, `Hidden & Blocked`).
+  - Propagated `miniPlayerStyle` to both inline and detached Mini Player windows (including `mpLyricScale` and `mpLyricAlign`, defaulting to `center` to match classic Vesper).
+  - Updated `App.tsx` workspace shell to physically reorder Sidebar, Right Panel, and Player Bar (top/bottom/floating), apply `homeShelves` ordering/visibility, and persist across reloads.
+  - Did not modify `firestore.rules` (no `DeployRules` permission) or `src-tauri/` (`cargo` unavailable in container).
+- **Verification**:
+  - **189/189 unit tests passed** (`bunx tsx --test src/utils/logic.test.ts`), including new coverage for themes, hex validation/accent tokens, Home shelf immutability, clamping bounds, JSON import/export validation, right-panel side resolution, and DOM attribute/CSS var application.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `TAURI_ENV_PLATFORM=windows bun run build:web` (no `dist/sw.js`), and `TAURI_ENV_PLATFORM=android bun run build:web` (no `dist/sw.js`) all succeeded.
+  - Live `playwright-cli` browser verification at `1440x900` confirmed theme switching, Mini Player Studio preview/controls, live layout flipping (Sidebar Right + Floating Player Bar + flipped Now Playing toggle), reload persistence, Reset All, zero console errors/warnings, and resolved the round-1 accent-override opacity, 4-column grid, and header alignment defects in round-2 screenshots.
 
 
+
+
+
+
+
+## 29. Reference-Style Settings Redesign, Merged Appearance Studio & Top PlayerBar Fixes (2026-12-24)
+- **Settings UI Redesign (`src/components/SettingsView.tsx`, `src/App.tsx`)**:
+  - Rebuilt Settings into a calm two-column dark studio layout inspired by the attached reference: compact left rail (`204px` at `lg`, `232px` at `xl`) with rounded search input at top, uppercase micro-group headings (`PREFERENCES`, `LIBRARY & AUDIO`, `SYSTEM`), quiet single-line nav items, and a pinned user/guest profile footer.
+  - Replaced heavy stacked card headers with open section titles above hairline-bordered grouped lists (`rounded-xl border border-white/[0.08] bg-[#0d0d11]/90 divide-y divide-white/[0.06]`) and neutral pill segmented controls (`bg-white/[0.14]` active state).
+  - Added a 2-up `Interface Layout` selector on `General` (`Standard Studio` / `Focus Listening`), a top-right close button (`onClose`), and passed `currentTrack` / `isPlaying` from `App.tsx` into `SettingsView`.
+- **Merged Appearance & Adaptive Layout Studio (`src/components/AppearanceSettings.tsx`, `src/components/AdvancedLayoutEditor.tsx`)**:
+  - Folded `Advanced` directly inside `Appearance` via a clean `Look & Theme | Layout & Advanced` sub-tab switcher (while preserving `requestedSection.section === 'advanced'` deep-link routing straight to `Layout & Advanced`, and searching across both sub-views globally).
+  - Made `Look & Theme` adaptive: accent panels expand cleanly per active mode (custom hex picker vs. live artwork color swatch vs. Glassy tints), Mini Player preview reflects the real playing track when active, corner radius, font, blur, opacity, glow, and alignment, and disables unused blur/border controls on `Clear` / `Minimal` surfaces.
+  - Upgraded `Layout & Advanced` with 4 adaptive quick layout cards (`Classic`, `Floating Dock`, `Top Deck`, `Focus Mode`), a cleaner theme-aware interactive live blueprint (click to flip Sidebar/Queue or move Player Bar; `+ Sidebar` restore chip in taller Top Bar strip when hidden), smart hidden-sidebar recovery banner (collapses sidebar-only controls when hidden), dynamic contextual descriptions for Player Bar and Queue panel positions, progressive disclosure for `Home Page Sections` (`X of 10 shown`), and collapsible preset JSON paste area.
+- **Top-Docked PlayerBar & Sidebar Header Fixes (`src/components/PlayerBar.tsx`, `src/components/EqualizerPopover.tsx`, `src/components/PlaybackToolsPopover.tsx`, `src/components/Sidebar.tsx`)**:
+  - Fixed `EqualizerPopover` by declaring and destructuring `openDirection?: 'up' | 'down'` so popovers open downward inside the viewport when the Player Bar is docked at the top.
+  - Verified volume slider stays visible (`96px` wide) at `1024x768`, ambient edge glow line sits on the bottom edge of the top bar, and tightened `Sidebar` `"Your Library"` header spacing so the title stays untruncated (`scrollWidth: 74, clientWidth: 74`).
+- **Verification**:
+  - **189/189 unit tests passed** (`bunx tsx --test src/utils/logic.test.ts`).
+  - `TAURI_ENV_PLATFORM=windows bun run build:web` and `TAURI_ENV_PLATFORM=android bun run build:web` both succeeded without `dist/sw.js`.
+  - Round 1 & Round 2 `playwright-cli` browser checks verified `1440x900` and `1024x768` layouts, Focus Mode adaptive recovery state, Home Page Sections progressive disclosure, global search across merged Appearance/Layout tabs, Top Deck reload persistence, downward Equalizer popover, visible volume slider, and 0 console errors.
+
+## 30. Adaptive Workspace Studio, PlayerBar Collision Fix & Drag-and-Drop Customization (2026-12-24)
+- **Top PlayerBar Collision Fix (`src/components/PlayerBar.tsx`)**:
+  - Fixed the `Repeat` / right utility button collision seen around `960–1180px` desktop widths by switching from the rigid `md:grid-cols-[...]` layout to `md:flex md:items-center md:justify-between md:gap-3 lg:gap-4` (`xl:grid` only at `>= 1280px` for `standard` and `track-center`; `md:flex` for `controls-right`), with `shrink-0` on transport/utility zones, `min-w-0 flex-1` on track info, compact button sizing below `lg`, hairline dividers hidden below `lg`, and responsive volume slider widths.
+  - Replaced dynamic Tailwind class interpolation on the full-width `edge` scrub bar with static ternary classes (`edgeOnBottom ? 'bottom-0 items-end' : 'top-0 items-start'`), and added `data-player-layout` / `data-progress-placement` plus conditional separators when button groups are hidden.
+- **Expanded Adaptive Layout Controls (`src/utils/customization.ts`, `src/components/TopBar.tsx`, `src/components/Sidebar.tsx`, `src/components/RightPanel.tsx`, `src/components/AppearanceSettings.tsx`, `src/App.tsx`)**:
+  - Added `playerBarLayout` (`standard` | `track-center` | `controls-right`), `playerBarProgressPlacement` (`inline` | `edge`), `topBarPosition` (`above` | `below` | `hidden` with floating `Show search` / `Show sidebar` restore pills in `App.tsx`), `topBarSearchAlign` (`left` | `center` | `right`), `topBarStyle` (`comfortable` | `compact`), `sidebarStyle` (`full` | `compact` Icon Rail), `sidebarWidth` (`224–380px`), `rightPanelWidth` (`280–440px`), 6 individual Player Bar button toggles (`Share`, `Lyrics`, `Queue`, `Mini Player`, `Tools`, `EQ`), `fontScale` (`90–115%`) in `AppearanceSettings.tsx`, `reorderHomeShelf`, `getLayoutAdaptationSuggestion`, and `SavedUserPreset` helpers (`vesper_saved_presets_v1`).
+  - Wired adaptive borders, safe-area padding, dropdown flip directions, and height/alignment updates in `TopBar.tsx`; added two-way `lastSyncedPreferredWidthRef` + `liveWidthRef` syncing in both `Sidebar.tsx` and `RightPanel.tsx` so edge drag-resizing and Settings sliders stay aligned without feedback loops.
+  - Updated `SettingsView.tsx` search keywords for all new layout, bar arrangement, width, font scale, undo, and saved layout controls.
+- **Drag-and-Drop Workspace Studio (`src/components/AdvancedLayoutEditor.tsx`)**:
+  - Added Undo/Redo history stack (up to 25 snapshots), HTML5 drag-and-drop + click-to-move live blueprint (Sidebar, Queue, Top Bar, Player Bar) with dashed drop-zone overlays and hidden-region restore chips, a smart one-click adaptive suggestion banner, modular Player Bar zone arranger preview, grouped `Interface Elements` toggles (`WORKSPACE`, `TOP BAR`, 2-column `PLAYER BAR` grid), drag-and-drop reorderable `Home Page Sections`, and `My Saved Layouts` CRUD (create/apply/delete with theme, accent, mini-player theme, and layout restore).
+  - Did not modify `firestore.rules` or `src-tauri/` (Rust desktop binary build not run because `cargo` is unavailable in container).
+- **Verification (`src/utils/logic.test.ts` + builds + Playwright)**:
+  - **192/192 unit tests passed** (`bunx tsx --test src/utils/logic.test.ts`), covering adaptive layout clamping & suggestions, `reorderHomeShelf`, saved user preset CRUD/cap, and `applyCustomizationToDocument` `dataset.*` updates.
+  - `TAURI_ENV_PLATFORM=windows bun run build:web` and `TAURI_ENV_PLATFORM=android bun run build:web` both succeeded without `dist/sw.js`.
+  - Round 1 `playwright-cli` browser verification inspected 6 desktop screenshots across `1440x900`, `1280x800`, and `1024x768` (`Classic`, `Top Deck` `track-center` + `edge`, `Top` + `standard` + `inline` exact collision repro, `controls-right` + `Icon Rail` + `Top Bar Below`, and `Home Page Sections` + toggles): zero button overlap, zero console errors, temporary `.playwright-cli/` removed.
+
+## 31. Editable Home Canvas Blueprint, Contextual Inspector & Appearance Polish (2026-12-24)
+- **Editable Home Canvas & Contextual Live Inspector (`src/components/AdvancedLayoutEditor.tsx`)**:
+  - Replaced the static `"Your Music"` box in the Interactive blueprint with a live, editable `Home Canvas` displaying all 10 `homeShelves` tiles in the active content width, column count, and visible/total count (`Width · N cols · X/10`). Each tile is drag-and-drop reorderable (`reorderHomeShelf`) and click-to-toggle (`toggleHomeShelf`), with inline recovery controls for hidden Sidebar/Top Bar regions.
+  - Added a contextual live inspector (`data-testid="blueprint-inspector"`) directly beneath the blueprint with tabs for `Canvas`, `Player Bar`, `Top Bar`, `Sidebar`, and `Queue`, highlighting only the currently active region with the accent border (neutral unselected `Player Bar` styling for a single focal anchor).
+  - Replaced the decorative active dot on quick-layout cards with a clean `Active` text label, softened micro-group headings to calm sentence-case, added inline `Width` and `Columns` labels in the `Canvas` inspector, and added a `Cards per row on Home` row inside `Sidebar & Panels`.
+- **Home Grid Columns, Visibility Helper & Font Scale Wiring (`src/utils/customization.ts`, `src/index.css`)**:
+  - Added `HomeShelfColumnsPreset` (`'auto' | '3' | '4' | '5' | '6'`), `homeShelfColumns` on `UiCustomization` (default `'auto'`, exported via `root.dataset.homeColumns`), and `setAllHomeShelvesVisibility(shelves, visible)`.
+  - Fixed unwired `--vesper-font-scale` by adding `html[data-font-preset] { font-size: calc(16px * var(--vesper-font-scale, 1)); }`, plus vertical rhythm rules for `data-density="compact"|"spacious"` and desktop `.lg:grid-cols-6` overrides for `data-home-columns="3"|"4"|"5"|"6"` (applies to expanded `"Show all"` desktop grids; horizontal carousels remain scrollable).
+  - Added `.vesper-mini-art` styling so `data-artwork-style="square"|"soft"` visibly updates the live specimen thumbnail.
+- **Appearance & Settings Calm Polish (`src/components/AppearanceSettings.tsx`, `src/components/SettingsView.tsx`)**:
+  - Refined theme cards to single-elevation surfaces (`border-white/[0.07] bg-[#0c0c10]`) with accessible checkmark contrast (`getReadableTextOnHex`).
+  - Added a live `Typography & Surfaces` specimen preview card (`data-testid="surface-live-preview"`) reflecting the active track title/artwork (or fallback), artwork rounding, display font, corner radius, surface depth, and a non-interactive `Sample` accent label.
+  - Softened `SettingsView.tsx` navigation group headings to calm sentence-case and expanded search keywords for blueprint, inspector, home canvas, and column grid controls.
+- **Verification**:
+  - **192/192 unit tests passed** (`bunx tsx --test src/utils/logic.test.ts`), covering `dataset.homeColumns`, `setAllHomeShelvesVisibility`, and `homeShelfColumns` normalization.
+  - `TAURI_ENV_PLATFORM=windows bun run build:web` and `TAURI_ENV_PLATFORM=android bun run build:web` succeeded without `dist/sw.js` (no `src-tauri/` or `firestore.rules` changes; native Rust binaries not rebuilt).
+  - Round 1 & Round 2 `playwright-cli` browser checks at `1440x900` confirmed clean theme/surface specimen cards, live drag/toggle edits in the `Home Canvas` blueprint, single focal accent border switching across inspector tabs, font scale `115%` with zero clipping, 0 console errors/warnings, and `.playwright-cli/` removed.
+
+## 32. Realistic Home Canvas Preview, Custom Version Switcher & Clean Settings Search (2026-12-24)
+- **Realistic Miniature Home Canvas (`src/components/HomeCanvasPreview.tsx`, `src/components/AdvancedLayoutEditor.tsx`)**:
+  - Replaced the flat shelf tile buttons inside the Interactive blueprint with `HomeCanvasPreview`, rendering a scrollable vertical miniature Home screen (`Spotlight` banner with artwork + accent play circle, `Recent` 3×2 mini grid, `Trending` numbered rows, `Moods` tabs + cards, `Artists` circles, and dynamic `3/4/5/6` column card shelves) synced live to `maxContentWidth`, `homeShelfColumns`, `cornerRadius`, `artworkStyle`, and resolved `accentHex`.
+  - Kept shelf rows clean at rest on desktop (reveal ↑ / ↓ / Hide actions on hover/focus while remaining accessible on touch), wired drag-and-drop shelf reordering (`reorderHomeShelf`), inline `+ Sidebar` / `+ Top Bar` restore buttons, and a compact `Hidden:` shelf restore tray beneath the canvas.
+- **Custom User Versions (`src/components/VersionSwitcherBar.tsx`, `src/utils/customization.ts`, `src/components/SettingsView.tsx`, `src/components/AdvancedLayoutEditor.tsx`)**:
+  - Added `VersionSwitcherBar` across both `Look & Theme` and `Layout & Advanced` tabs inside Appearance Settings with active swatch + name + `Saved` / `Unsaved changes` state, one-click `Revert` (restore saved snapshot), `Update` (overwrite active version), `Save version` / `Save as new` inline form, and quick-switch horizontal tabs.
+  - Added `ACTIVE_PRESET_ID_STORAGE_KEY`, `updateSavedPreset`, `renameSavedPreset`, `duplicateSavedPreset`, `doesPresetMatchState`, `loadActivePresetId`, and `saveActivePresetId` in `src/utils/customization.ts`, and lifted `savedPresets` / `activePresetId` state to `SettingsView.tsx` so `VersionSwitcherBar` and `My Versions` (with `VersionMiniBlueprint` thumbnails, inline Rename, Duplicate, Update, and Delete) stay synchronized.
+- **Upgraded Settings Search (`src/utils/settingsSearch.ts`, `src/components/SettingsView.tsx`)**:
+  - Added `src/utils/settingsSearch.ts` with token matching (`tokenizeSettingsQuery`, `matchesSettingsQuery`), ordered category summaries (`summarizeSettingsSearchCategories`), and quick search suggestions (`SETTINGS_QUICK_SEARCH_SUGGESTIONS`).
+  - Integrated category filter tabs (`All N` plus per-category counts) in Search Results, made `Interface Layout` and `VersionSwitcherBar` searchable, gated `forceExpandSections` so `Home Page Sections` only auto-expands when searching Home shelf terms, added `Escape`-to-clear on search inputs, and added clickable recovery suggestions in the no-match state.
+- **Verification**:
+  - **193/193 unit tests passed** (`bunx tsx --test src/utils/logic.test.ts`).
+  - `TAURI_ENV_PLATFORM=windows bun run build:web` and `TAURI_ENV_PLATFORM=android bun run build:web` succeeded without `dist/sw.js`; `tsc --noEmit` and Vite applet build succeeded (no `src-tauri/` or `firestore.rules` changes).
+  - Round 1 & Round 2 `playwright-cli` browser checks across `1440x900` desktop and `390x844` mobile confirmed saving/switching/reverting/updating/renaming/duplicating/deleting versions with reload persistence, clean `HomeCanvasPreview` interactions, structured Settings search with category filtering and empty-state recovery, zero mobile horizontal overflow, 0 console errors/warnings, and `.playwright-cli/` cleaned up.
 

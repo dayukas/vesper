@@ -48,6 +48,14 @@ interface TopBarProps {
   onOpenAccount?: () => void;
   onOpenImportLink?: () => void;
   onOpenImportCsv?: () => void;
+  showHistoryArrows?: boolean;
+  showPartyButton?: boolean;
+  showOfflineControl?: boolean;
+  showRestoreSidebarButton?: boolean;
+  onRestoreSidebar?: () => void;
+  position?: 'above' | 'below';
+  searchAlign?: 'left' | 'center' | 'right';
+  compact?: boolean;
 }
 
 export const TopBar = memo(function TopBar({
@@ -77,6 +85,14 @@ export const TopBar = memo(function TopBar({
   onOpenAccount,
   onOpenImportLink,
   onOpenImportCsv,
+  showHistoryArrows = true,
+  showPartyButton = true,
+  showOfflineControl = true,
+  showRestoreSidebarButton = false,
+  onRestoreSidebar,
+  position = 'above',
+  searchAlign = 'center',
+  compact = false,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -111,8 +127,22 @@ export const TopBar = memo(function TopBar({
   const effectivelyOffline = offlineMode || !isOnline;
   const hasImports = Boolean(onOpenImportLink || onOpenImportCsv);
 
+  const isBelow = position === 'below';
+  const alignClass =
+    searchAlign === 'left'
+      ? 'justify-start'
+      : searchAlign === 'right'
+      ? 'justify-end'
+      : 'justify-center';
+
   return (
-    <header className="vesper-safe-top relative z-20 flex min-h-[58px] shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.04] bg-[#070709]/88 px-2.5 backdrop-blur-md sm:h-[64px] sm:gap-3 sm:px-4 md:min-h-[64px] lg:gap-4 lg:px-5">
+    <header
+      data-topbar-position={position}
+      data-topbar-align={searchAlign}
+      className={`${isBelow ? 'border-t border-white/[0.06]' : 'vesper-safe-top border-b border-white/[0.04]'} relative z-20 flex shrink-0 items-center justify-between gap-1.5 bg-[#070709]/88 px-2.5 backdrop-blur-md sm:gap-3 sm:px-4 lg:gap-4 lg:px-5 ${
+        compact ? 'min-h-[48px] sm:h-[50px] md:min-h-[50px]' : 'min-h-[58px] sm:h-[64px] md:min-h-[64px]'
+      }`}
+    >
       {/* Left: Mobile Menu + History Navigation */}
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {onOpenMobileMenu && (
@@ -136,11 +166,23 @@ export const TopBar = memo(function TopBar({
             <ChevronLeft className="h-[19px] w-[19px]" aria-hidden="true" />
           </button>
         )}
-        <div className="hidden shrink-0 items-center gap-0.5 sm:flex">
+        {showRestoreSidebarButton && onRestoreSidebar && (
           <button
             type="button"
-            onClick={onGoBack}
-            disabled={!canGoBack}
+            onClick={onRestoreSidebar}
+            aria-label="Show sidebar"
+            title="Show sidebar"
+            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] md:flex"
+          >
+            <Menu className="h-[17px] w-[17px]" aria-hidden="true" />
+          </button>
+        )}
+        {showHistoryArrows && (
+          <div className="hidden shrink-0 items-center gap-0.5 sm:flex">
+            <button
+              type="button"
+              onClick={onGoBack}
+              disabled={!canGoBack}
             aria-label="Go back"
             className="flex h-8 w-8 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:cursor-not-allowed disabled:opacity-25"
           >
@@ -156,10 +198,11 @@ export const TopBar = memo(function TopBar({
             <ChevronRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+        )}
       </div>
 
       {/* Center: Home Button (Desktop) + Sleek Pill Search Bar */}
-      <div className="flex min-w-0 flex-1 items-center justify-center gap-2 sm:px-2">
+      <div className={`flex min-w-0 flex-1 items-center ${alignClass} gap-2 sm:px-2`}>
         {onGoHome && (
           <button
             type="button"
@@ -238,7 +281,7 @@ export const TopBar = memo(function TopBar({
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
         <PWAInstallButton compact />
 
-        {onToggleOfflineMode && (
+        {onToggleOfflineMode && showOfflineControl && (
           <button
             type="button"
             onClick={onToggleOfflineMode}
@@ -262,7 +305,7 @@ export const TopBar = memo(function TopBar({
           </button>
         )}
 
-        {onToggleParty && (
+        {onToggleParty && showPartyButton && (
           <button
             type="button"
             onClick={onToggleParty}
@@ -350,7 +393,9 @@ export const TopBar = memo(function TopBar({
             <div
               role="menu"
               aria-label="Profile menu"
-              className="absolute top-11 right-0 z-50 w-60 rounded-xl border border-white/[0.1] bg-[#16161d] p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.68)]"
+              className={`absolute ${
+                isBelow ? 'bottom-11' : 'top-11'
+              } right-0 z-50 w-60 rounded-xl border border-white/[0.1] bg-[#16161d] p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.68)]`}
             >
               {/* Identity Header */}
               <div className="mb-1 border-b border-white/[0.07] px-3 py-2.5">

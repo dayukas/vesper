@@ -170,6 +170,7 @@ export function DetachedMiniPlayerWindow() {
         continuationLabel={syncState.continuationLabel}
         lyricsOffsetSec={syncState.lyricsOffsetSec}
         miniPlayerTheme={syncState.miniPlayerTheme}
+        miniPlayerStyle={syncState.miniPlayerStyle}
         onMiniPlayerThemeChange={handleThemeChange}
         onAdjustLyricsOffset={(deltaSec) =>
           void emitMiniPlayerAction({ type: 'adjust_lyrics_offset', deltaSec })

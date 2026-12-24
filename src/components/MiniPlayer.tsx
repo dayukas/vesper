@@ -87,14 +87,23 @@ function copyStylesToWindow(targetDoc: Document): void {
     }
   });
 
-  // Preserve custom fonts, theme & glass accent variables inside the OS PiP window
+  // Preserve custom fonts, theme & accent variables inside the OS PiP window
   targetDoc.documentElement.className = document.documentElement.className;
-  if (document.documentElement.dataset.theme) {
-    targetDoc.documentElement.dataset.theme = document.documentElement.dataset.theme;
-  }
-  if (document.documentElement.dataset.glassAccent) {
-    targetDoc.documentElement.dataset.glassAccent = document.documentElement.dataset.glassAccent;
-  }
+  [
+    'theme',
+    'glassAccent',
+    'accentOverride',
+    'fontPreset',
+    'cornerRadius',
+    'surfaceDepth',
+    'artworkStyle',
+    'density',
+    'reduceMotion',
+  ].forEach((key) => {
+    const val = document.documentElement.dataset[key];
+    if (val) targetDoc.documentElement.dataset[key] = val;
+    else delete targetDoc.documentElement.dataset[key];
+  });
   [
     '--vesper-glass-accent',
     '--vesper-glass-accent-soft',
@@ -106,6 +115,11 @@ function copyStylesToWindow(targetDoc: Document): void {
     '--vesper-accent-soft',
     '--vesper-accent-rgb',
     '--vesper-accent-deep-rgb',
+    '--vesper-radius-card',
+    '--vesper-radius-control',
+    '--vesper-radius-artwork',
+    '--vesper-font-display',
+    '--vesper-font-body',
   ].forEach((prop) => {
     const val = document.documentElement.style.getPropertyValue(prop);
     if (val) targetDoc.documentElement.style.setProperty(prop, val);
@@ -142,6 +156,14 @@ export interface MiniPlayerProps {
   continuationLabel?: string | null;
   lyricsOffsetSec?: number;
   miniPlayerTheme?: MiniPlayerThemeId;
+  miniPlayerStyle?: {
+    opacity: number;
+    blurPx: number;
+    lyricScale: number;
+    lyricAlign: 'left' | 'center';
+    showAmbientGlow: boolean;
+    showBorderGlow: boolean;
+  };
   onMiniPlayerThemeChange?: (theme: MiniPlayerThemeId) => void;
   onAdjustLyricsOffset?: (deltaSec: number) => void;
   onResetLyricsOffset?: () => void;
@@ -178,6 +200,7 @@ export function MiniPlayer({
   continuationLabel = null,
   lyricsOffsetSec = 0,
   miniPlayerTheme,
+  miniPlayerStyle,
   onMiniPlayerThemeChange,
   onAdjustLyricsOffset,
   onResetLyricsOffset,
@@ -416,38 +439,78 @@ export function MiniPlayer({
       touchControlsOpen ||
       themeMenuOpen);
 
+  const mpOpacity = Math.max(0.25, Math.min(1, (miniPlayerStyle?.opacity ?? 82) / 100));
+  const mpBlurPx = Math.max(0, Math.min(28, miniPlayerStyle?.blurPx ?? 14));
+  const mpLyricScale = Math.max(0.85, Math.min(1.3, (miniPlayerStyle?.lyricScale ?? 100) / 100));
+  const mpLyricAlign = miniPlayerStyle?.lyricAlign ?? 'center';
+  const mpShowAmbientGlow = miniPlayerStyle?.showAmbientGlow ?? true;
+  const mpShowBorderGlow = miniPlayerStyle?.showBorderGlow ?? true;
+
   const isSeeThrough = isGhostMode || activeMiniTheme !== 'obsidian';
-  const isPureClear = isGhostMode || activeMiniTheme === 'clear';
+  const isPureClear = isGhostMode || activeMiniTheme === 'clear' || activeMiniTheme === 'minimal';
   const shellSurfaceStyle: React.CSSProperties =
-    isPureClear
+    isGhostMode || activeMiniTheme === 'clear'
       ? {
           background: 'transparent',
           backdropFilter: 'none',
           WebkitBackdropFilter: 'none',
-          borderColor: !isGhostMode && chromeVisible ? 'rgba(255, 255, 255, 0.16)' : 'transparent',
+          borderColor:
+            !isGhostMode && chromeVisible && mpShowBorderGlow
+              ? 'rgba(255, 255, 255, 0.16)'
+              : 'transparent',
+          boxShadow: 'none',
+        }
+      : activeMiniTheme === 'minimal'
+      ? {
+          background: `linear-gradient(180deg, rgba(0, 0, 0, ${(mpOpacity * 0.18).toFixed(2)}) 0%, rgba(0, 0, 0, ${(mpOpacity * 0.56).toFixed(2)}) 100%)`,
+          backdropFilter: 'none',
+          WebkitBackdropFilter: 'none',
+          borderColor: 'transparent',
           boxShadow: 'none',
         }
       : activeMiniTheme === 'glass'
       ? {
-          background:
-            'linear-gradient(165deg, rgba(16, 22, 36, 0.34) 0%, rgba(10, 14, 24, 0.26) 55%, rgba(8, 11, 20, 0.38) 100%)',
-          backdropFilter: 'blur(12px) saturate(145%)',
-          WebkitBackdropFilter: 'blur(12px) saturate(145%)',
-          borderColor: 'rgba(255, 255, 255, 0.2)',
+          background: `linear-gradient(165deg, rgba(16, 22, 36, ${(mpOpacity * 0.42).toFixed(2)}) 0%, rgba(10, 14, 24, ${(mpOpacity * 0.34).toFixed(2)}) 55%, rgba(8, 11, 20, ${(mpOpacity * 0.48).toFixed(2)}) 100%)`,
+          backdropFilter: `blur(${mpBlurPx}px) saturate(145%)`,
+          WebkitBackdropFilter: `blur(${mpBlurPx}px) saturate(145%)`,
+          borderColor: mpShowBorderGlow ? 'rgba(255, 255, 255, 0.2)' : 'rgba(255, 255, 255, 0.06)',
           boxShadow:
             'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 26px 70px -16px rgba(0, 0, 0, 0.72)',
         }
+      : activeMiniTheme === 'frosted'
+      ? {
+          background: `linear-gradient(160deg, rgba(18, 20, 30, ${(mpOpacity * 0.76).toFixed(2)}) 0%, rgba(9, 10, 16, ${(mpOpacity * 0.84).toFixed(2)}) 100%)`,
+          backdropFilter: `blur(${Math.max(14, mpBlurPx)}px) saturate(165%)`,
+          WebkitBackdropFilter: `blur(${Math.max(14, mpBlurPx)}px) saturate(165%)`,
+          borderColor: mpShowBorderGlow ? 'rgba(255, 255, 255, 0.18)' : 'rgba(255, 255, 255, 0.06)',
+          boxShadow:
+            'inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 26px 70px -16px rgba(0, 0, 0, 0.78)',
+        }
+      : activeMiniTheme === 'tinted'
+      ? {
+          background: `linear-gradient(155deg, rgba(var(--vesper-accent-rgb, 240, 96, 120), ${(mpOpacity * 0.34).toFixed(2)}) 0%, rgba(10, 12, 20, ${(mpOpacity * 0.78).toFixed(2)}) 100%)`,
+          backdropFilter: `blur(${mpBlurPx}px) saturate(155%)`,
+          WebkitBackdropFilter: `blur(${mpBlurPx}px) saturate(155%)`,
+          borderColor: mpShowBorderGlow
+            ? 'rgba(var(--vesper-accent-rgb, 240, 96, 120), 0.42)'
+            : 'rgba(255, 255, 255, 0.08)',
+          boxShadow:
+            'inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 26px 70px -16px rgba(0, 0, 0, 0.78)',
+        }
       : activeMiniTheme === 'ambient'
       ? {
-          background: `radial-gradient(ellipse at 18% 8%, rgba(${ambientRgb}, 0.34) 0%, transparent 62%), radial-gradient(ellipse at 86% 92%, rgba(${ambientSecondaryRgb}, 0.30) 0%, transparent 64%), linear-gradient(165deg, rgba(10, 12, 20, 0.56) 0%, rgba(6, 8, 14, 0.62) 100%)`,
-          backdropFilter: 'blur(14px) saturate(155%)',
-          WebkitBackdropFilter: 'blur(14px) saturate(155%)',
-          borderColor: `rgba(${ambientRgb}, 0.38)`,
+          background: `radial-gradient(ellipse at 18% 8%, rgba(${ambientRgb}, ${(mpOpacity * 0.42).toFixed(2)}) 0%, transparent 62%), radial-gradient(ellipse at 86% 92%, rgba(${ambientSecondaryRgb}, ${(mpOpacity * 0.36).toFixed(2)}) 0%, transparent 64%), linear-gradient(165deg, rgba(10, 12, 20, ${(mpOpacity * 0.68).toFixed(2)}) 0%, rgba(6, 8, 14, ${(mpOpacity * 0.76).toFixed(2)}) 100%)`,
+          backdropFilter: `blur(${mpBlurPx}px) saturate(155%)`,
+          WebkitBackdropFilter: `blur(${mpBlurPx}px) saturate(155%)`,
+          borderColor: mpShowBorderGlow ? `rgba(${ambientRgb}, 0.38)` : 'rgba(255, 255, 255, 0.08)',
           boxShadow: `inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 26px 72px -16px rgba(0, 0, 0, 0.78), 0 0 32px -12px rgba(${ambientRgb}, 0.44)`,
         }
       : {
-          background: '#070709',
-          borderColor: 'rgba(255, 255, 255, 0.11)',
+          background: `rgba(7, 7, 9, ${miniPlayerStyle ? Math.max(0.55, mpOpacity).toFixed(2) : '1'})`,
+          backdropFilter: miniPlayerStyle && mpOpacity < 0.98 ? `blur(${mpBlurPx}px)` : undefined,
+          WebkitBackdropFilter:
+            miniPlayerStyle && mpOpacity < 0.98 ? `blur(${mpBlurPx}px)` : undefined,
+          borderColor: mpShowBorderGlow ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.05)',
           boxShadow: '0 28px 80px -14px rgba(0, 0, 0, 0.96)',
         };
 
@@ -617,18 +680,19 @@ export function MiniPlayer({
     ? `${formatDisplayTitle(currentTrack.title, currentTrack.artist)} · ${formatDisplayArtist(currentTrack.artist)}`
     : 'Vesper Mini Player';
 
-  const activeLyricClass =
-    scale === 'expanded'
-      ? 'text-[23px] leading-[1.28]'
-      : scale === 'compact'
-      ? 'text-[17px] leading-[1.28]'
-      : 'text-[20px] leading-[1.28]';
-  const inactiveLyricClass =
-    scale === 'expanded'
-      ? 'text-[19px] leading-[1.32]'
-      : scale === 'compact'
-      ? 'text-[14.5px] leading-[1.32]'
-      : 'text-[16.5px] leading-[1.32]';
+  const activeLyricBasePx = scale === 'expanded' ? 23 : scale === 'compact' ? 17 : 20;
+  const inactiveLyricBasePx = scale === 'expanded' ? 19 : scale === 'compact' ? 14.5 : 16.5;
+  const activeLyricClass = 'leading-[1.28]';
+  const inactiveLyricClass = 'leading-[1.32]';
+  const activeLyricFontStyle: React.CSSProperties = {
+    fontSize: `${Math.round(activeLyricBasePx * mpLyricScale * 10) / 10}px`,
+  };
+  const inactiveLyricFontStyle: React.CSSProperties = {
+    fontSize: `${Math.round(inactiveLyricBasePx * mpLyricScale * 10) / 10}px`,
+  };
+  const lyricAlignContainerClass =
+    mpLyricAlign === 'left' ? 'items-start text-left' : 'items-center text-center';
+  const lyricAlignTextClass = mpLyricAlign === 'left' ? 'text-left' : 'text-center';
 
   const hoverFocusProps = {
     onPointerEnter: (e: React.PointerEvent<HTMLElement>) => {
@@ -674,7 +738,7 @@ export function MiniPlayer({
       }`}
     >
       {/* Dual-tone cover ambient wash behind lyrics/queue (hidden in Crystal Clear & Ghost Mode) */}
-      {!isPureClear && (
+      {!isPureClear && mpShowAmbientGlow && (
         <div
           className={`pointer-events-none absolute inset-0 transition-opacity duration-700 ${
             activeMiniTheme === 'ambient' ? 'opacity-42' : 'opacity-24'
@@ -872,7 +936,7 @@ export function MiniPlayer({
         {isGhostMode ? (
           <div
             data-testid="mini-player-ghost-stage"
-            className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-5 py-4 text-center antialiased"
+            className={`flex h-full w-full flex-col justify-center gap-2.5 px-5 py-4 antialiased ${lyricAlignContainerClass}`}
           >
             {!currentTrack ? (
               <p
@@ -884,7 +948,7 @@ export function MiniPlayer({
             ) : safeLyrics.length === 0 ? (
               <div className="space-y-1">
                 <p
-                  style={lyricShadowStyle}
+                  style={{ ...lyricShadowStyle, ...activeLyricFontStyle }}
                   className={`${activeLyricClass} font-display font-bold tracking-[-0.02em] text-[#FCFCFC]`}
                 >
                   {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
@@ -927,10 +991,13 @@ export function MiniPlayer({
                   return (
                     <p
                       key={`${entry.timeSec}-${entry.index}`}
-                      style={lyricShadowStyle}
-                      className={`max-w-full font-display font-bold tracking-[-0.02em] transition-[color,opacity,transform] duration-200 ${
+                      style={{
+                        ...lyricShadowStyle,
+                        ...(isActive ? activeLyricFontStyle : inactiveLyricFontStyle),
+                      }}
+                      className={`max-w-full font-display font-bold tracking-[-0.02em] transition-[color,opacity,transform] duration-200 ${lyricAlignTextClass} ${
                         isActive
-                          ? `${activeLyricClass} scale-[1.03] text-[#FCFCFC]`
+                          ? `${activeLyricClass} scale-[1.03] text-[#FCFCFC] ${mpLyricAlign === 'left' ? 'origin-left' : 'origin-center'}`
                           : isPast
                           ? `${inactiveLyricClass} text-[#e8e8f4]/58`
                           : `${inactiveLyricClass} text-[#f4f4fc]/78`
@@ -1047,7 +1114,7 @@ export function MiniPlayer({
                 </button>
               </div>
             ) : (
-              <div className="flex flex-col items-center gap-3 py-6 text-center">
+              <div className={`flex flex-col gap-3 py-6 ${lyricAlignContainerClass}`}>
                 {onAdjustLyricsOffset && (
                   <div
                     className={`mb-1 flex items-center gap-1 rounded-full bg-white/[0.04] px-1.5 py-0.5 transition-opacity ${
@@ -1123,7 +1190,7 @@ export function MiniPlayer({
                   const clampedFillPct = Math.min(100, Math.max(0, fillPct));
 
                   return (
-                    <div key={`${line.timeSec}-${idx}`} className="flex w-full flex-col items-center">
+                    <div key={`${line.timeSec}-${idx}`} className={`flex w-full flex-col ${mpLyricAlign === 'left' ? 'items-start' : 'items-center'}`}>
                       <button
                         ref={isActive ? activeLineRef : null}
                         type="button"
@@ -1131,10 +1198,13 @@ export function MiniPlayer({
                           userScrolledUntilRef.current = 0;
                           onSeek(line.timeSec);
                         }}
-                        style={lyricShadowStyle}
-                        className={`max-w-full cursor-pointer rounded-md px-2 py-0.5 text-center font-display font-bold tracking-[-0.02em] transition-[color,opacity,transform] duration-200 ${
+                        style={{
+                          ...lyricShadowStyle,
+                          ...(isActive ? activeLyricFontStyle : inactiveLyricFontStyle),
+                        }}
+                        className={`max-w-full cursor-pointer rounded-md px-2 py-0.5 font-display font-bold tracking-[-0.02em] transition-[color,opacity,transform] duration-200 ${lyricAlignTextClass} ${
                           isActive
-                            ? `${activeLyricClass} scale-[1.02] text-[#FCFCFC]`
+                            ? `${activeLyricClass} scale-[1.02] text-[#FCFCFC] ${mpLyricAlign === 'left' ? 'origin-left' : 'origin-center'}`
                             : isPast
                             ? `${inactiveLyricClass} ${
                                 isSeeThrough

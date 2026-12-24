@@ -6,6 +6,7 @@ interface EqualizerPopoverProps {
   eq: EQSettings;
   onChange: (eq: EQSettings) => void;
   onClose: () => void;
+  openDirection?: 'up' | 'down';
 }
 
 const PRESET_LIST: Array<{
@@ -64,7 +65,7 @@ function buildEqCurvePaths(bassDb: number, midDb: number, trebleDb: number) {
   return { width, height, midY, line, area };
 }
 
-export function EqualizerPopover({ eq, onChange, onClose }: EqualizerPopoverProps) {
+export function EqualizerPopover({ eq, onChange, onClose, openDirection = 'up' }: EqualizerPopoverProps) {
   const isFlat = eq.bassDb === 0 && eq.midDb === 0 && eq.trebleDb === 0;
 
   const curve = useMemo(
@@ -112,7 +113,9 @@ export function EqualizerPopover({ eq, onChange, onClose }: EqualizerPopoverProp
       <div
         role="dialog"
         aria-label="Audio Equalizer"
-        className="vesper-glass-popover fixed inset-x-3 bottom-[calc(12px+env(safe-area-inset-bottom))] z-50 max-h-[82dvh] overflow-y-auto rounded-2xl border border-white/[0.09] bg-[#121217] p-4 shadow-[0_24px_60px_-18px_rgba(0,0,0,0.88)] md:absolute md:inset-x-auto md:right-0 md:bottom-11 md:z-40 md:max-h-none md:w-[340px] md:overflow-visible"
+        className={`vesper-glass-popover fixed inset-x-3 bottom-[calc(12px+env(safe-area-inset-bottom))] z-50 max-h-[82dvh] overflow-y-auto rounded-2xl border border-white/[0.09] bg-[#121217] p-4 shadow-[0_24px_60px_-18px_rgba(0,0,0,0.88)] md:absolute md:inset-x-auto md:right-0 ${
+          openDirection === 'down' ? 'md:top-11 md:bottom-auto' : 'md:bottom-11 md:top-auto'
+        } md:z-50 md:max-h-none md:w-[340px] md:overflow-visible`}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-2 pb-3">

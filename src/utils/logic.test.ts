@@ -216,6 +216,32 @@ import {
   normalizeThemeMode,
 } from './theme';
 import {
+  applyCustomizationToDocument,
+  createSavedPreset,
+  DEFAULT_CUSTOMIZATION,
+  deleteSavedPreset,
+  doesPresetMatchState,
+  duplicateSavedPreset,
+  exportCustomizationJson,
+  getLayoutAdaptationSuggestion,
+  getResolvedAccentHex,
+  importCustomizationJson,
+  moveHomeShelf,
+  normalizeCustomization,
+  normalizeSavedPresets,
+  renameSavedPreset,
+  reorderHomeShelf,
+  resetHomeShelves,
+  resolveEffectiveRightPanelSide,
+  toggleHomeShelf,
+  updateSavedPreset,
+} from './customization';
+import {
+  matchesSettingsQuery,
+  summarizeSettingsSearchCategories,
+  tokenizeSettingsQuery,
+} from './settingsSearch';
+import {
   buildAutoMixQueue,
   buildLabMix,
   buildProxiedStreamUrl,
@@ -8801,6 +8827,268 @@ test('getPublishAuthStatus requires an active verified user before publishing pl
     message: '',
   });
 });
+
+test('customization normalization clamps bounds and validates enums & hex accents', () => {
+  const normalized = normalizeCustomization({
+    accentMode: 'custom',
+    customAccentHex: '#38bdf8',
+    fontPreset: 'editorial',
+    fontScale: 240,
+    sidebarWidth: 90,
+    rightPanelWidth: 999,
+    playerBarPosition: 'top',
+    playerBarLayout: 'track-center',
+    playerBarProgressPlacement: 'edge',
+    homeShelfColumns: '5',
+    miniPlayer: {
+      opacity: 5,
+      blurPx: 80,
+      lyricScale: 400,
+      lyricAlign: 'left',
+      showAmbientGlow: false,
+    },
+  });
+
+  assert.equal(normalized.accentMode, 'custom');
+  assert.equal(normalized.customAccentHex, '#38BDF8');
+  assert.equal(normalized.fontPreset, 'editorial');
+  assert.equal(normalized.fontScale, 115);
+  assert.equal(normalized.sidebarWidth, 224);
+  assert.equal(normalized.rightPanelWidth, 440);
+  assert.equal(normalized.playerBarPosition, 'top');
+  assert.equal(normalized.playerBarLayout, 'track-center');
+  assert.equal(normalized.playerBarProgressPlacement, 'edge');
+  assert.equal(normalized.homeShelfColumns, '5');
+  assert.equal(normalized.miniPlayer.opacity, 30);
+  assert.equal(normalized.miniPlayer.blurPx, 28);
+  assert.equal(normalized.miniPlayer.lyricScale, 130);
+  assert.equal(normalized.miniPlayer.lyricAlign, 'left');
+  assert.equal(normalized.miniPlayer.showAmbientGlow, false);
+
+  const fallback = normalizeCustomization({ customAccentHex: 'not-a-color', fontPreset: 'bogus' });
+  assert.equal(fallback.customAccentHex, DEFAULT_CUSTOMIZATION.customAccentHex);
+  assert.equal(fallback.fontPreset, DEFAULT_CUSTOMIZATION.fontPreset);
+});
+
+test('home shelf helpers reorder, toggle, move, and reset shelves reliably', () => {
+  const initial = resetHomeShelves();
+  assert.equal(initial[0].id, 'spotlight');
+  assert.equal(initial.every((s) => s.visible), true);
+
+  const moved = moveHomeShelf(initial, 'artists', 'up');
+  assert.equal(moved[moved.length - 2].id, 'artists');
+
+  const reordered = reorderHomeShelf(initial, 'artists', 'recent');
+  assert.equal(reordered[1].id, 'artists');
+  assert.equal(reordered[2].id, 'recent');
+
+  const toggled = toggleHomeShelf(reordered, 'artists');
+  assert.equal(toggled[1].visible, false);
+
+  const restored = resetHomeShelves();
+  assert.equal(restored[0].id, 'spotlight');
+  assert.equal(restored.every((s) => s.visible), true);
+});
+
+test('applyCustomizationToDocument sets dataset attributes and cleanly reverts Glassy custom accents back to glassAccent', () => {
+  const props = new Map<string, string>();
+  const dataset: Record<string, string | undefined> = {};
+  const fakeDoc = {
+    documentElement: {
+      dataset,
+      style: {
+        setProperty(k: string, v: string) {
+          props.set(k, v);
+        },
+        removeProperty(k: string) {
+          props.delete(k);
+        },
+      },
+    },
+  } as unknown as Document;
+
+  // Apply glassy + custom accent
+  applyCustomizationToDocument(
+    {
+      ...DEFAULT_CUSTOMIZATION,
+      accentMode: 'custom',
+      customAccentHex: '#34D399',
+      homeShelfColumns: '4',
+      playerBarPosition: 'top',
+    },
+    'glassy',
+    'ice',
+    undefined,
+    fakeDoc
+  );
+
+  assert.equal(dataset.accentOverride, 'true');
+  assert.equal(dataset.homeColumns, '4');
+  assert.equal(dataset.playerBarPosition, 'top');
+  assert.equal(props.get('--vesper-accent'), '#34D399');
+  assert.equal(props.get('--vesper-glass-accent'), '#34D399');
+
+  // Switch accentMode back to 'theme' while staying on 'glassy' -> must restore ice glass palette and remove override!
+  applyCustomizationToDocument(
+    {
+      ...DEFAULT_CUSTOMIZATION,
+      accentMode: 'theme',
+      customAccentHex: '#34D399',
+    },
+    'glassy',
+    'ice',
+    undefined,
+    fakeDoc
+  );
+
+  assert.equal(dataset.accentOverride, undefined);
+  assert.equal(props.has('--vesper-accent'), false);
+  assert.equal(props.get('--vesper-glass-accent'), getGlassAccentOption('ice').accent);
+});
+
+test('saved user versions support create, match/dirty detection, update, rename, duplicate, delete, and 12-item cap', () => {
+  const baseState = {
+    theme: 'midnight' as const,
+    glassAccent: 'rose' as const,
+    miniPlayerTheme: 'frosted' as const,
+    customization: {
+      ...DEFAULT_CUSTOMIZATION,
+      playerBarPosition: 'top' as const,
+      homeShelfColumns: '4' as const,
+    },
+  };
+
+  const created = createSavedPreset('  Late Night Vinyl  ', baseState);
+  assert.equal(created.name, 'Late Night Vinyl');
+  assert.equal(created.theme, 'midnight');
+  assert.equal(created.miniPlayerTheme, 'frosted');
+  assert.equal(doesPresetMatchState(created, baseState), true);
+
+  // Changing theme or customization marks preset as modified
+  assert.equal(
+    doesPresetMatchState(created, {
+      ...baseState,
+      theme: 'black',
+    }),
+    false
+  );
+  assert.equal(
+    doesPresetMatchState(created, {
+      ...baseState,
+      customization: { ...baseState.customization, showSidebar: false },
+    }),
+    false
+  );
+
+  // Update overwrites snapshot cleanly
+  const updatedState = {
+    ...baseState,
+    theme: 'black' as const,
+    customization: { ...baseState.customization, showSidebar: false },
+  };
+  const updatedList = updateSavedPreset([created], created.id, updatedState);
+  assert.equal(updatedList[0].theme, 'black');
+  assert.equal(doesPresetMatchState(updatedList[0], updatedState), true);
+
+  // Rename
+  const renamedList = renameSavedPreset(updatedList, created.id, 'OLED Studio');
+  assert.equal(renamedList[0].name, 'OLED Studio');
+  assert.equal(renameSavedPreset(renamedList, created.id, '   ')[0].name, 'OLED Studio');
+
+  // Duplicate
+  const { presets: dupList, created: dup } = duplicateSavedPreset(renamedList, created.id);
+  assert.ok(dup);
+  assert.equal(dupList.length, 2);
+  assert.equal(dup.name, 'OLED Studio Copy');
+  assert.equal(dup.theme, 'black');
+
+  // Delete
+  const deletedList = deleteSavedPreset(dupList, created.id);
+  assert.equal(deletedList.length, 1);
+  assert.equal(deletedList[0].id, dup.id);
+
+  // Normalize enforces 12-preset limit
+  const oversized = Array.from({ length: 15 }, (_, idx) =>
+    createSavedPreset(`Version ${idx + 1}`, baseState)
+  );
+  assert.equal(normalizeSavedPresets(oversized).length, 12);
+});
+
+test('exportCustomizationJson and importCustomizationJson round-trip and reject invalid payloads', () => {
+  const json = exportCustomizationJson({
+    theme: 'sunset',
+    glassAccent: 'amber',
+    miniPlayerTheme: 'tinted',
+    customization: {
+      ...DEFAULT_CUSTOMIZATION,
+      playerBarPosition: 'floating',
+      sidebarSide: 'right',
+    },
+  });
+  const parsed = importCustomizationJson(json);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.theme, 'sunset');
+    assert.equal(parsed.glassAccent, 'amber');
+    assert.equal(parsed.miniPlayerTheme, 'tinted');
+    assert.equal(parsed.customization.playerBarPosition, 'floating');
+    assert.equal(parsed.customization.sidebarSide, 'right');
+  }
+
+  assert.equal(importCustomizationJson('').ok, false);
+  assert.equal(importCustomizationJson('{not json').ok, false);
+  assert.equal(importCustomizationJson('{"app":"other"}').ok, false);
+});
+
+test('layout helpers resolve accent hex, right panel side, and adaptation suggestions', () => {
+  assert.equal(
+    getResolvedAccentHex(
+      { ...DEFAULT_CUSTOMIZATION, accentMode: 'custom', customAccentHex: '#38BDF8' },
+      'obsidian',
+      'ice'
+    ),
+    '#38BDF8'
+  );
+  assert.equal(
+    getResolvedAccentHex(DEFAULT_CUSTOMIZATION, 'glassy', 'emerald'),
+    getGlassAccentOption('emerald').accent
+  );
+  assert.equal(resolveEffectiveRightPanelSide('left', 'opposite'), 'right');
+  assert.equal(resolveEffectiveRightPanelSide('right', 'opposite'), 'left');
+
+  const topSuggest = getLayoutAdaptationSuggestion({
+    ...DEFAULT_CUSTOMIZATION,
+    playerBarPosition: 'top',
+    playerBarLayout: 'standard',
+  });
+  assert.equal(topSuggest?.id, 'top-apple-style');
+});
+
+test('settingsSearch tokenizes, matches multi-word queries, and summarizes ordered categories', () => {
+  assert.deepEqual(tokenizeSettingsQuery('  Mini   Player  Theme '), ['mini', 'player', 'theme']);
+  assert.equal(
+    matchesSettingsQuery('top bar', 'Move the Player Bar to Top or Bottom'),
+    true
+  );
+  assert.equal(matchesSettingsQuery('top xyz', 'Move the Player Bar to Top'), false);
+
+  const summary = summarizeSettingsSearchCategories([
+    { id: 'c1', category: 'sources', visible: true },
+    { id: 'c2', category: 'appearance', visible: true },
+    { id: 'c3', category: 'appearance', visible: true },
+    { id: 'c4', category: 'playback', visible: false },
+    { id: 'c5', category: 'general', visible: true },
+  ]);
+  assert.deepEqual(
+    summary.map((s) => [s.id, s.count]),
+    [
+      ['general', 1],
+      ['appearance', 2],
+      ['sources', 1],
+    ]
+  );
+});
+
 
 
 

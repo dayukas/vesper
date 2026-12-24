@@ -34,6 +34,7 @@ interface PlaybackToolsPopoverProps {
   onBlockCurrentArtist?: (artistName?: string) => void;
   onMoreLikeThis?: () => void;
   onClose: () => void;
+  openDirection?: 'up' | 'down';
 }
 
 export function PlaybackToolsPopover({
@@ -59,6 +60,7 @@ export function PlaybackToolsPopover({
   onBlockCurrentArtist,
   onMoreLikeThis,
   onClose,
+  openDirection = 'up',
 }: PlaybackToolsPopoverProps) {
   const isLive = Boolean(currentTrack?.isLive);
   const canLoop = Boolean(currentTrack && !isLive && durationSec > 1);
@@ -103,7 +105,9 @@ export function PlaybackToolsPopover({
       <div
         role="dialog"
         aria-label="Playback tools"
-        className="vesper-glass-popover fixed inset-x-3 bottom-[calc(12px+env(safe-area-inset-bottom))] z-50 max-h-[82dvh] overflow-y-auto rounded-2xl border border-white/[0.09] bg-[#121217] p-4 shadow-[0_24px_60px_-18px_rgba(0,0,0,0.88)] md:absolute md:inset-x-auto md:right-0 md:bottom-11 md:z-40 md:max-h-none md:w-[340px] md:overflow-visible"
+        className={`vesper-glass-popover fixed inset-x-3 bottom-[calc(12px+env(safe-area-inset-bottom))] z-50 max-h-[82dvh] overflow-y-auto rounded-2xl border border-white/[0.09] bg-[#121217] p-4 shadow-[0_24px_60px_-18px_rgba(0,0,0,0.88)] md:absolute md:inset-x-auto md:right-0 ${
+          openDirection === 'down' ? 'md:top-11 md:bottom-auto' : 'md:bottom-11 md:top-auto'
+        } md:z-50 md:max-h-none md:w-[340px] md:overflow-visible`}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 pb-3">

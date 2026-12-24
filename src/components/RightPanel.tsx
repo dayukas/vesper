@@ -112,6 +112,9 @@ interface RightPanelProps {
   onResetLyricsOffset?: () => void;
   onToggleSmartShuffle: () => void;
   onOpenFullscreenLyrics?: () => void;
+  side?: 'left' | 'right';
+  preferredWidth?: number;
+  onWidthChange?: (width: number) => void;
 }
 
 export function RightPanel({
@@ -145,6 +148,9 @@ export function RightPanel({
   onResetLyricsOffset,
   onToggleSmartShuffle,
   onOpenFullscreenLyrics,
+  side = 'right',
+  preferredWidth,
+  onWidthChange,
 }: RightPanelProps) {
   const safeLyrics = useMemo(
     () => sanitizeLyricsForDuration(lyrics, currentTrack?.durationSec),
@@ -169,6 +175,18 @@ export function RightPanel({
   const [artistPhotoUrl, setArtistPhotoUrl] = useState<string | null>(null);
   const [layout, setLayout] = useState<RightPanelLayoutState>(loadPanelLayout);
   const [isResizing, setIsResizing] = useState(false);
+  const lastSyncedPreferredWidthRef = useRef<number | undefined>(preferredWidth);
+  const liveWidthRef = useRef<number>(layout.width);
+  liveWidthRef.current = layout.width;
+
+  useEffect(() => {
+    if (isResizing) return;
+    if (typeof preferredWidth !== 'number' || !Number.isFinite(preferredWidth)) return;
+    if (lastSyncedPreferredWidthRef.current === preferredWidth) return;
+    lastSyncedPreferredWidthRef.current = preferredWidth;
+    const clamped = Math.max(MIN_PANEL_WIDTH, Math.min(440, Math.round(preferredWidth)));
+    setLayout((prev) => (prev.width === clamped ? prev : { width: clamped }));
+  }, [preferredWidth, isResizing]);
 
   useEffect(() => {
     try {
@@ -186,7 +204,7 @@ export function RightPanel({
     setIsResizing(true);
 
     const onMove = (ev: PointerEvent) => {
-      const delta = startX - ev.clientX; // dragging left widens panel
+      const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX;
       const maxW = Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, window.innerWidth - 360));
       const nextWidth = Math.max(MIN_PANEL_WIDTH, Math.min(maxW, Math.round(startWidth + delta)));
       setLayout({ width: nextWidth });
@@ -197,6 +215,11 @@ export function RightPanel({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('blur', onUp);
+      if (onWidthChange) {
+        const synced = Math.max(MIN_PANEL_WIDTH, Math.min(440, Math.round(liveWidthRef.current)));
+        lastSyncedPreferredWidthRef.current = synced;
+        onWidthChange(synced);
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -355,7 +378,9 @@ export function RightPanel({
   return (
     <aside
       style={asideStyle}
-      className={`vesper-safe-top vesper-safe-bottom fixed inset-0 z-50 flex w-full shrink-0 flex-col border-l border-white/[0.07] bg-[#09090E] shadow-2xl md:relative md:inset-auto md:z-auto md:pt-0 md:pb-0 md:w-[var(--right-panel-w)] md:shadow-none ${
+      className={`vesper-safe-top vesper-safe-bottom fixed inset-0 z-50 flex w-full shrink-0 flex-col ${
+        side === 'left' ? 'border-r' : 'border-l'
+      } border-white/[0.07] bg-[#09090E] shadow-2xl md:relative md:inset-auto md:z-auto md:pt-0 md:pb-0 md:w-[var(--right-panel-w)] md:shadow-none ${
         isResizing ? 'select-none' : ''
       }`}
       aria-label={
@@ -382,16 +407,24 @@ export function RightPanel({
           if (e.key === 'ArrowLeft') {
             e.preventDefault();
             setLayout((prev) => ({
-              width: Math.min(MAX_PANEL_WIDTH, prev.width + 16),
+              width:
+                side === 'left'
+                  ? Math.max(MIN_PANEL_WIDTH, prev.width - 16)
+                  : Math.min(MAX_PANEL_WIDTH, prev.width + 16),
             }));
           } else if (e.key === 'ArrowRight') {
             e.preventDefault();
             setLayout((prev) => ({
-              width: Math.max(MIN_PANEL_WIDTH, prev.width - 16),
+              width:
+                side === 'left'
+                  ? Math.min(MAX_PANEL_WIDTH, prev.width + 16)
+                  : Math.max(MIN_PANEL_WIDTH, prev.width - 16),
             }));
           }
         }}
-        className="group absolute inset-y-0 -left-1 z-30 hidden w-2 cursor-col-resize items-center justify-center md:flex"
+        className={`group absolute inset-y-0 ${
+          side === 'left' ? '-right-1' : '-left-1'
+        } z-30 hidden w-2 cursor-col-resize items-center justify-center md:flex`}
       >
         <span
           className={`h-full w-[2px] transition-colors ${
