@@ -121,7 +121,7 @@ export function CommunityPublishModal({
     if (!selectedPlaylist) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError('Give your community playlist a title.');
+      setError('Give your Darbe playlist a title.');
       return;
     }
     if (filterSummary.tracks.length === 0) {
@@ -174,15 +174,30 @@ export function CommunityPublishModal({
       <div className="w-full max-w-[480px] overflow-hidden rounded-2xl border border-white/[0.1] bg-[#101015] shadow-[0_32px_90px_rgba(0,0,0,0.85)]">
         <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] px-5 py-4">
           <div className="min-w-0">
-            <h2
-              id="community-publish-title"
-              className="flex items-center gap-2 font-display text-[17px] font-bold tracking-[-0.02em] text-[#FCFCFC]"
-            >
-              <Globe className="h-4 w-4 text-[#F06078]" aria-hidden="true" />
-              <span>{existingDoc ? 'Update in Mini Community' : 'Publish to Mini Community'}</span>
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id="community-publish-title"
+                className="flex items-center gap-2 font-display text-[17px] font-bold tracking-[-0.02em] text-[#FCFCFC]"
+              >
+                <Globe className={`h-4 w-4 ${existingDoc ? 'text-[#70d69c]' : 'text-[#F06078]'}`} aria-hidden="true" />
+                <span>{existingDoc ? 'Update on Darbe' : 'Publish to Darbe'}</span>
+              </h2>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                  existingDoc
+                    ? 'border-[#70d69c]/30 bg-[#15211a] text-[#70d69c]'
+                    : 'border-white/[0.1] bg-white/[0.05] text-[#a4a4b4]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${existingDoc ? 'bg-[#70d69c]' : 'bg-[#7d7d8d]'}`}
+                  aria-hidden="true"
+                />
+                {existingDoc ? 'Live' : 'Draft'}
+              </span>
+            </div>
             <p className="mt-0.5 text-[12.5px] text-[#90909e]">
-              Share a public copy on Home so other Vesper listeners can play and save it.
+              Share a public copy on Darbe so other Vesper listeners can play and save it.
             </p>
           </div>
           <button
@@ -291,12 +306,17 @@ export function CommunityPublishModal({
               )}
 
               <div>
-                <label
-                  htmlFor="community-title-input"
-                  className="mb-1.5 block text-[12px] font-medium text-[#b4b4c2]"
-                >
-                  Public title
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="community-title-input"
+                    className="block text-[12px] font-medium text-[#b4b4c2]"
+                  >
+                    Public title
+                  </label>
+                  <span className="text-[11px] text-[#7a7a8a] tabular-nums">
+                    {name.length}/{COMMUNITY_LIMITS.nameMax}
+                  </span>
+                </div>
                 <input
                   id="community-title-input"
                   type="text"
@@ -309,12 +329,17 @@ export function CommunityPublishModal({
               </div>
 
               <div>
-                <label
-                  htmlFor="community-desc-input"
-                  className="mb-1.5 block text-[12px] font-medium text-[#b4b4c2]"
-                >
-                  Short description <span className="text-[#6e6e7c]">(optional)</span>
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="community-desc-input"
+                    className="block text-[12px] font-medium text-[#b4b4c2]"
+                  >
+                    Short description <span className="text-[#6e6e7c]">(optional)</span>
+                  </label>
+                  <span className="text-[11px] text-[#7a7a8a] tabular-nums">
+                    {description.length}/{COMMUNITY_LIMITS.descriptionMax}
+                  </span>
+                </div>
                 <textarea
                   id="community-desc-input"
                   rows={2}

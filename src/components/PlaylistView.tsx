@@ -375,7 +375,7 @@ export function PlaylistView({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-[#B8B8C0]">
               <span className="text-[#F06078]">
                 {isPublicCommunity
-                  ? 'Mini Community'
+                  ? 'Darbe'
                   : isEphemeralMix
                   ? 'Mix For You'
                   : isCollab
@@ -615,10 +615,44 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={() => onOpenCollaborate(playlist, orderedTracks)}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+                  aria-label={
+                    isCollab
+                      ? `Manage collaborators (${collabMembers.length} member${collabMembers.length === 1 ? '' : 's'})`
+                      : 'Invite collaborators to this playlist'
+                  }
+                  title={isCollab ? 'Manage collaborators & invite link' : 'Turn into a shared playlist'}
+                  className={`inline-flex h-9.5 items-center gap-2 rounded-full border px-4 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                    isCollab
+                      ? 'border-[#F06078]/35 bg-[#221218]/90 text-[#ffd6de] hover:border-[#F06078]/55 hover:bg-[#2c1620]'
+                      : 'border-white/[0.12] bg-white/[0.06] text-[#f2f2f7] hover:border-white/[0.22] hover:bg-white/[0.12]'
+                  }`}
                 >
-                  <Users className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  {isCollab && collabMembers.length > 0 ? (
+                    <span className="flex -space-x-1.5" aria-hidden="true">
+                      {collabMembers.slice(0, 3).map((m) => (
+                        <span
+                          key={m.uid}
+                          className="rounded-full ring-1 ring-[#221218]"
+                        >
+                          <UserAvatar
+                            photoUrl={m.photoUrl}
+                            displayName={m.displayName}
+                            sizeClass="h-4.5 w-4.5"
+                            textClass="text-[8.5px]"
+                            iconClass="h-2.5 w-2.5"
+                          />
+                        </span>
+                      ))}
+                    </span>
+                  ) : (
+                    <Users className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  )}
                   <span>{isCollab ? 'Collaborators' : 'Collaborate'}</span>
+                  {isCollab && collabMembers.length > 0 && (
+                    <span className="text-[11.5px] font-semibold text-[#F06078] tabular-nums">
+                      {collabMembers.length}
+                    </span>
+                  )}
                 </button>
               )}
 
@@ -626,16 +660,27 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={() => onOpenPublishCommunity(playlist, orderedTracks)}
-                  className={`inline-flex h-9.5 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                  aria-label={
                     isPublishedInCommunity
-                      ? 'bg-[#15211a] text-[#70d69c] hover:bg-[#1b2b22]'
-                      : 'bg-white/[0.07] text-[#FCFCFC] hover:bg-white/[0.14]'
+                      ? 'Edit published community playlist'
+                      : 'Publish playlist to Community'
+                  }
+                  title={
+                    isPublishedInCommunity
+                      ? 'Live in Community — click to edit or unpublish'
+                      : 'Share a public copy on Home Community'
+                  }
+                  className={`inline-flex h-9.5 items-center gap-2 rounded-full border px-4 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                    isPublishedInCommunity
+                      ? 'border-[#70d69c]/35 bg-[#13221a] text-[#8be3b2] hover:border-[#70d69c]/55 hover:bg-[#192e23]'
+                      : 'border-white/[0.12] bg-white/[0.06] text-[#f2f2f7] hover:border-white/[0.22] hover:bg-white/[0.12]'
                   }`}
                 >
-                  <Globe
-                    className={`h-3.5 w-3.5 ${isPublishedInCommunity ? 'text-[#70d69c]' : 'text-[#F06078]'}`}
-                    aria-hidden="true"
-                  />
+                  {isPublishedInCommunity ? (
+                    <span className="h-2 w-2 rounded-full bg-[#70d69c]" aria-hidden="true" />
+                  ) : (
+                    <Globe className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  )}
                   <span>{isPublishedInCommunity ? 'Published' : 'Publish'}</span>
                 </button>
               )}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, Ghost } from 'lucide-react';
 import type {
   AppSettings,
   CacheStats,
@@ -43,7 +44,11 @@ import { audioEngine } from './services/audioEngine';
 import { dualDeckEngine } from './services/dualDeckEngine';
 import { computeSmartShuffleOrder } from './utils/smartShuffle';
 import { formatCacheSize } from './utils/cacheSharding';
-import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from './utils/accentColor';
+import {
+  getAmbientRgbFromArtwork,
+  getCachedAmbientPalette,
+  sampleAmbientRgbFromImage,
+} from './utils/accentColor';
 import { pickNextAutoplayTrack } from './utils/autoplay';
 import { loadPlaybackSession, savePlaybackSession } from './utils/playbackSession';
 import { normalizeText } from './utils/formatters';
@@ -219,15 +224,18 @@ import {
   formatSyncTimestamp,
   loadCloseToTrayPreference,
   loadDiscordDisplayModePreference,
+  loadDiscordPauseBehaviorPreference,
   loadDiscordRpcPreference,
   parseDiscordDeepLink,
   sanitizeDiscordArtworkUrl,
   saveCloseToTrayPreference,
   saveDiscordDisplayModePreference,
+  saveDiscordPauseBehaviorPreference,
   saveDiscordRpcPreference,
   shouldPushDiscordPresenceUpdate,
   type DiscordDeepLink,
   type DiscordDisplayMode,
+  type DiscordPauseBehavior,
   type DiscordPresenceSnapshot,
 } from './utils/desktopShell';
 import {
@@ -239,10 +247,13 @@ import {
 } from './services/desktopShellService';
 import {
   closeDetachedMiniPlayerWindow,
+  focusMainDesktopWindow,
   openDetachedMiniPlayerWindow,
   pushMiniPlayerState,
   pushMiniPlayerTime,
+  setDetachedMiniPlayerClickThrough,
   subscribeToMiniPlayerActions,
+  subscribeToMiniPlayerClickThrough,
   subscribeToMiniPlayerClosed,
   subscribeToMiniPlayerReady,
 } from './services/desktopMiniPlayerService';
@@ -314,8 +325,12 @@ import {
   type CollabTrackDoc,
 } from './utils/collabPlaylist';
 import {
+  clearLocalAvatarDataUrl,
   formatUserHandle,
+  isValidLocalAvatarDataUrl,
+  loadLocalAvatarDataUrl,
   loadLocalProfileOverride,
+  saveLocalAvatarDataUrl,
   saveLocalProfileOverride,
 } from './utils/userProfile';
 import { ProfileEditModal } from './components/ProfileEditModal';
@@ -499,6 +514,7 @@ export default function App() {
   const [miniPlayerOpen, setMiniPlayerOpen] = useState(false);
   const [detachedMiniPlayerOpen, setDetachedMiniPlayerOpen] = useState(false);
   const [miniPlayerAlwaysOnTop, setMiniPlayerAlwaysOnTop] = useState(true);
+  const [miniPlayerClickThrough, setMiniPlayerClickThrough] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Playback state
@@ -692,11 +708,15 @@ export default function App() {
   const [discordDisplayMode, setDiscordDisplayMode] = useState<DiscordDisplayMode>(() =>
     isDesktopRuntime ? loadDiscordDisplayModePreference() : 'track'
   );
+  const [discordPauseBehavior, setDiscordPauseBehavior] = useState<DiscordPauseBehavior>(() =>
+    isDesktopRuntime ? loadDiscordPauseBehaviorPreference() : 'clear'
+  );
   const lastDiscordPresenceRef = useRef<DiscordPresenceSnapshot | null>(null);
   const pendingDiscordDeepLinkRef = useRef<DiscordDeepLink | null>(null);
 
   // Custom Profile & Collaborative Playlists state
   const googlePhotoUrlRef = useRef<string>('');
+  const [localAvatarDataUrl, setLocalAvatarDataUrl] = useState<string | null>(null);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [settingsSectionRequest, setSettingsSectionRequest] = useState<{
     section: SettingsSectionId;
@@ -838,6 +858,16 @@ export default function App() {
       if (!isDesktopRuntime) return;
       setDiscordDisplayMode(mode);
       saveDiscordDisplayModePreference(mode);
+      lastDiscordPresenceRef.current = null;
+    },
+    [isDesktopRuntime]
+  );
+
+  const handleChangeDiscordPauseBehavior = useCallback(
+    (behavior: DiscordPauseBehavior) => {
+      if (!isDesktopRuntime) return;
+      setDiscordPauseBehavior(behavior);
+      saveDiscordPauseBehaviorPreference(behavior);
       lastDiscordPresenceRef.current = null;
     },
     [isDesktopRuntime]
@@ -1118,10 +1148,12 @@ export default function App() {
         setCollabMembersById({});
         setCollabTracksById({});
         fetchedCollabTrackIdsRef.current.clear();
+        setLocalAvatarDataUrl(null);
         setAuthReady(true);
         return;
       }
       googlePhotoUrlRef.current = nextUser.photoUrl || '';
+      setLocalAvatarDataUrl(loadLocalAvatarDataUrl(nextUser.uid));
       const localOverride = loadLocalProfileOverride(nextUser.uid);
       const mergedInitial = localOverride
         ? {
@@ -1265,6 +1297,8 @@ export default function App() {
 
   // Quietly upgrade YouTube 16:9 video stills, missing covers & broken URLs to official square studio artwork
   const attemptedOfficialCoverIdsRef = useRef<Set<string>>(new Set());
+  const coverAttemptCountsRef = useRef<Map<string, number>>(new Map());
+  const coverRetryTimersRef = useRef<Set<number>>(new Set());
   const brokenCoverIdsRef = useRef<Set<string>>(new Set());
   const brokenCoverAttemptsRef = useRef<Map<string, { count: number; lastAt: number }>>(new Map());
   const lastHiddenAtRef = useRef<number>(0);
@@ -1328,6 +1362,10 @@ export default function App() {
     const handleRecoverCovers = () => {
       if (effectiveOfflineRef.current) return;
       brokenCoverAttemptsRef.current.clear();
+      coverAttemptCountsRef.current.clear();
+      attemptedOfficialCoverIdsRef.current.clear();
+      coverRetryTimersRef.current.forEach((id) => window.clearTimeout(id));
+      coverRetryTimersRef.current.clear();
       clearOfficialCoverNegativeCache();
       triggerGlobalCoverReload();
       setCoverHydrationNonce((n) => n + 1);
@@ -1395,7 +1433,7 @@ export default function App() {
         attemptedIds: attemptedOfficialCoverIdsRef.current,
         brokenIds: brokenCoverIdsRef.current,
         priorityTrackIds: priorityCoverTrackIdsRef.current,
-        batchSize: 12,
+        batchSize: 4,
       });
       if (targets.length === 0) return;
 
@@ -1417,11 +1455,22 @@ export default function App() {
         await Promise.all(
           targets.map(async (track) => {
             const wasBroken = Boolean(brokenFlags.get(track.id));
+            const prevCount = coverAttemptCountsRef.current.get(track.id) ?? 0;
+            coverAttemptCountsRef.current.set(track.id, prevCount + 1);
             const officialUrl = await fetchOfficialCoverForTrack(track, { force: wasBroken });
             attemptedOfficialCoverIdsRef.current.add(track.id);
             if (officialUrl && officialUrl !== track.artwork?.imageUrl) {
               updates.set(track.id, officialUrl);
               return;
+            }
+            if (!officialUrl && !wasBroken && prevCount < 1 && coverHydrationMountedRef.current) {
+              const retryId = window.setTimeout(() => {
+                coverRetryTimersRef.current.delete(retryId);
+                if (!coverHydrationMountedRef.current || effectiveOfflineRef.current) return;
+                attemptedOfficialCoverIdsRef.current.delete(track.id);
+                setCoverHydrationNonce((n) => n + 1);
+              }, 4500);
+              coverRetryTimersRef.current.add(retryId);
             }
             if (wasBroken) {
               const ytFallback = getTrackFallbackArtworkUrl(track);
@@ -1461,7 +1510,7 @@ export default function App() {
             if (coverHydrationMountedRef.current) {
               setCoverHydrationNonce((n) => n + 1);
             }
-          }, 80);
+          }, 220);
         }
       } finally {
         coverHydrationRunningRef.current = false;
@@ -1689,13 +1738,19 @@ export default function App() {
 
   // Compute dynamic subtle ambient glow from current track cover art
   useEffect(() => {
+    const imgUrl = currentTrack?.artwork?.imageUrl;
+    const cached = getCachedAmbientPalette(imgUrl);
+    if (cached && !cached.isMonochrome) {
+      setAmbientRgb(cached.primaryRgb);
+      return;
+    }
+
     const paletteRgb = getAmbientRgbFromArtwork(currentTrack?.artwork);
     setAmbientRgb(paletteRgb);
 
-    const imgUrl = currentTrack?.artwork?.imageUrl;
-    if (!imgUrl || !imgUrl.startsWith('https://')) return;
+    if (!imgUrl) return;
     const controller = new AbortController();
-    sampleAmbientRgbFromImage(imgUrl, controller.signal).then((sampled) => {
+    void sampleAmbientRgbFromImage(imgUrl, controller.signal).then((sampled) => {
       if (!controller.signal.aborted && sampled) {
         setAmbientRgb(sampled);
       }
@@ -3094,6 +3149,7 @@ export default function App() {
       partyMax,
       listenerName,
       displayMode: discordDisplayMode,
+      pauseBehavior: discordPauseBehavior,
       durationSec,
     });
     const nowMs = Date.now();
@@ -3122,6 +3178,7 @@ export default function App() {
       partyMax,
       listenerName,
       displayMode: discordDisplayMode,
+      clearOnPause: discordPauseBehavior === 'clear',
       positionSec,
       durationSec,
     });
@@ -3129,6 +3186,7 @@ export default function App() {
     isDesktopRuntime,
     discordRpcEnabled,
     discordDisplayMode,
+    discordPauseBehavior,
     isPlaying,
     currentTrack?.id,
     currentTrack?.title,
@@ -3160,6 +3218,9 @@ export default function App() {
       if (!active) return;
       if (action === 'toggle_play') handleTogglePlayRef.current();
       else if (action === 'next') handleNextRef.current();
+      else if (action === 'toggle_mini_click_through') {
+        setMiniPlayerClickThrough(false);
+      }
     }).then((unlisten) => {
       if (active) cleanup = unlisten;
       else unlisten();
@@ -6604,21 +6665,77 @@ export default function App() {
     });
   };
 
+  const handleSetMiniPlayerClickThrough = useCallback(
+    (enabled: boolean) => {
+      setMiniPlayerClickThrough(enabled);
+      if (enabled) {
+        setMiniPlayerAlwaysOnTop(true);
+        showToast('Click-through lyrics ON — unlock anytime from PlayerBar, tray, or Ctrl+Shift+L.');
+      } else {
+        showToast('Mini player unlocked.');
+      }
+      if (isDesktopRuntime && detachedMiniPlayerOpen) {
+        void setDetachedMiniPlayerClickThrough(enabled);
+      }
+    },
+    [detachedMiniPlayerOpen, isDesktopRuntime, showToast]
+  );
+
+  // Global in-app shortcut: Ctrl+Shift+L / Cmd+Shift+L toggles click-through lyrics overlay
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.key.toLowerCase() !== 'l') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (miniPlayerOpen || detachedMiniPlayerOpen) {
+        handleSetMiniPlayerClickThrough(!miniPlayerClickThrough);
+      } else {
+        setMiniPlayerOpen(true);
+        handleSetMiniPlayerClickThrough(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    detachedMiniPlayerOpen,
+    handleSetMiniPlayerClickThrough,
+    miniPlayerClickThrough,
+    miniPlayerOpen,
+  ]);
+
   const handleToggleMiniPlayer = useCallback(async () => {
     if (isDesktopRuntime) {
       if (detachedMiniPlayerOpen) {
+        setMiniPlayerClickThrough(false);
         setDetachedMiniPlayerOpen(false);
         await closeDetachedMiniPlayerWindow();
         return;
       }
+      setMiniPlayerClickThrough(false);
       const opened = await openDetachedMiniPlayerWindow();
       if (opened) {
         setMiniPlayerOpen(false);
         setDetachedMiniPlayerOpen(true);
+        void pushMiniPlayerState(miniPlayerStatePayloadRef.current);
+        window.setTimeout(() => {
+          void pushMiniPlayerState(miniPlayerStatePayloadRef.current);
+        }, 400);
+        window.setTimeout(() => {
+          void pushMiniPlayerState(miniPlayerStatePayloadRef.current);
+        }, 1100);
         return;
       }
     }
-    setMiniPlayerOpen((open) => !open);
+    setMiniPlayerOpen((open) => {
+      if (open) setMiniPlayerClickThrough(false);
+      return !open;
+    });
   }, [detachedMiniPlayerOpen, isDesktopRuntime]);
 
   const miniPlayerStatePayload = useMemo<DesktopMiniPlayerStatePayload>(
@@ -6636,6 +6753,7 @@ export default function App() {
       lyricsOffsetSec: activeLyricsOffsetSec,
       miniPlayerTheme: settings.miniPlayerTheme ?? DEFAULT_MINI_PLAYER_THEME,
       alwaysOnTop: miniPlayerAlwaysOnTop,
+      clickThrough: miniPlayerClickThrough,
     }),
     [
       currentTrack,
@@ -6650,6 +6768,7 @@ export default function App() {
       activeLyricsOffsetSec,
       settings.miniPlayerTheme,
       miniPlayerAlwaysOnTop,
+      miniPlayerClickThrough,
     ]
   );
 
@@ -6700,10 +6819,19 @@ export default function App() {
       case 'toggle_always_on_top':
         setMiniPlayerAlwaysOnTop((prev) => !prev);
         break;
+      case 'set_click_through':
+        setMiniPlayerClickThrough(action.enabled);
+        if (action.enabled) {
+          setMiniPlayerAlwaysOnTop(true);
+          showToast('Click-through lyrics ON — unlock anytime from PlayerBar, tray, or Ctrl+Shift+L.');
+        }
+        break;
       case 'close':
+        setMiniPlayerClickThrough(false);
         setDetachedMiniPlayerOpen(false);
         break;
       case 'focus_main':
+        void focusMainDesktopWindow();
         break;
     }
   };
@@ -6719,7 +6847,13 @@ export default function App() {
     }).then((fn) => (active ? cleanups.push(fn) : fn()));
     void subscribeToMiniPlayerClosed(() => {
       if (!active) return;
+      setMiniPlayerClickThrough(false);
       setDetachedMiniPlayerOpen(false);
+    }).then((fn) => (active ? cleanups.push(fn) : fn()));
+    void subscribeToMiniPlayerClickThrough((enabled) => {
+      if (!active) return;
+      setMiniPlayerClickThrough(enabled);
+      if (enabled) setMiniPlayerAlwaysOnTop(true);
     }).then((fn) => (active ? cleanups.push(fn) : fn()));
     void subscribeToMiniPlayerActions((action) => {
       if (!active) return;
@@ -6748,6 +6882,7 @@ export default function App() {
     activeLyricsOffsetSec,
     settings.miniPlayerTheme,
     miniPlayerAlwaysOnTop,
+    miniPlayerClickThrough,
   ]);
 
   // Push lightweight playback clock ticks for buttery synced lyrics in the detached native Mini Player
@@ -7751,6 +7886,7 @@ export default function App() {
       await signOutAccount();
       cloudCreatedAtCacheRef.current = null;
       cloudPullUidRef.current = null;
+      setLocalAvatarDataUrl(null);
       setLastCloudSyncedAt(null);
       showToast('Signed out — local library remains saved.');
     } catch {
@@ -7897,10 +8033,43 @@ export default function App() {
     return out;
   }, [collabPlaylists, user]);
 
+  // Device-local photo strictly for local UI rendering (never written to Firestore)
+  const displayUser = useMemo(
+    () =>
+      user
+        ? {
+            ...user,
+            photoUrl: localAvatarDataUrl || user.photoUrl,
+          }
+        : null,
+    [localAvatarDataUrl, user]
+  );
+
   const handleSaveUserProfile = useCallback(
-    async (updates: { displayName: string; username: string; photoUrl: string }) => {
+    async (updates: {
+      displayName: string;
+      username: string;
+      photoUrl: string;
+      localPhotoDataUrl?: string | null;
+    }) => {
       if (!user) return;
-      const saved = await saveUserProfile(user, updates);
+      const saved = await saveUserProfile(user, {
+        displayName: updates.displayName,
+        username: updates.username,
+        photoUrl: updates.photoUrl,
+      });
+      if ('localPhotoDataUrl' in updates) {
+        if (updates.localPhotoDataUrl && isValidLocalAvatarDataUrl(updates.localPhotoDataUrl)) {
+          const stored = saveLocalAvatarDataUrl(user.uid, updates.localPhotoDataUrl);
+          if (!stored) {
+            throw new Error('Could not save the local photo on this device (storage full).');
+          }
+          setLocalAvatarDataUrl(updates.localPhotoDataUrl);
+        } else {
+          clearLocalAvatarDataUrl(user.uid);
+          setLocalAvatarDataUrl(null);
+        }
+      }
       const nextUser = {
         ...user,
         displayName: saved.displayName,
@@ -8016,12 +8185,12 @@ export default function App() {
   const handleOpenPublishCommunity = useCallback(
     (playlistId?: string | null) => {
       if (!user) {
-        showToast('Sign in with Google to publish a playlist to Mini Community.');
+        showToast('Sign in with Google to publish a playlist to Darbe.');
         void handleSignInWithGoogle();
         return;
       }
       if (!isOnline || settings.offlineMode) {
-        showToast('Go online to publish a playlist to Mini Community.');
+        showToast('Go online to publish a playlist to Darbe.');
         return;
       }
       setCommunityModalState({
@@ -8133,10 +8302,10 @@ export default function App() {
       const skipped = res.skippedLocal + res.skippedUnplayable;
       showToast(
         params.existingPublicId
-          ? `Updated "${res.doc.name}" in Mini Community.`
+          ? `Updated "${res.doc.name}" on Darbe.`
           : skipped > 0
           ? `Published "${res.doc.name}" (${res.tracks.length} tracks · ${skipped} skipped).`
-          : `Published "${res.doc.name}" to Mini Community!`
+          : `Published "${res.doc.name}" to Darbe!`
       );
     },
     [showToast, user]
@@ -8149,7 +8318,7 @@ export default function App() {
       if (currentRoute.view === 'mix' && currentRoute.playlist.id === publicId) {
         navigate({ view: 'home' });
       }
-      showToast(`Removed "${playlistName}" from Mini Community.`);
+      showToast(`Removed "${playlistName}" from Darbe.`);
     },
     [currentRoute, navigate, showToast]
   );
@@ -8341,7 +8510,7 @@ export default function App() {
             offlineMode={settings.offlineMode}
             isOnline={isOnline}
             onToggleOfflineMode={handleToggleOfflineMode}
-            user={user}
+            user={displayUser}
             authBusy={authBusy}
             cloudSyncing={cloudSyncing}
             onSignIn={handleTopBarSignIn}
@@ -8350,14 +8519,6 @@ export default function App() {
             onOpenImportLink={handleSidebarOpenImportLink}
             onOpenImportCsv={handleSidebarOpenImportCsv}
             onSignOut={user ? () => void handleSignOutAccount() : undefined}
-            onShowNowPlaying={
-              !rightPanelOpen && currentTrack
-                ? () => {
-                    setRightPanelTab('now_playing');
-                    setRightPanelOpen(true);
-                  }
-                : undefined
-            }
           />
 
           <OfflineIndicator
@@ -8412,6 +8573,7 @@ export default function App() {
                 onPlayCommunityPlaylist={(doc) => void handlePlayCommunityPlaylist(doc)}
                 onOpenPublishCommunity={() => handleOpenPublishCommunity(null)}
                 onRefreshCommunity={() => void refreshCommunityPlaylists(true)}
+                currentUserUid={user?.uid ?? null}
               />
             )}
 
@@ -8807,7 +8969,7 @@ export default function App() {
                 blockedArtists={blockedArtists}
                 onUnblockArtist={handleUnblockArtist}
                 onClearBlockedArtists={handleClearBlockedArtists}
-                user={user}
+                user={displayUser}
                 authBusy={authBusy}
                 cloudSyncing={cloudSyncing}
                 lastCloudSyncedAt={lastCloudSyncedAt}
@@ -8827,6 +8989,8 @@ export default function App() {
                 onToggleDiscordRpc={handleToggleDiscordRpc}
                 discordDisplayMode={discordDisplayMode}
                 onChangeDiscordDisplayMode={handleChangeDiscordDisplayMode}
+                discordPauseBehavior={discordPauseBehavior}
+                onChangeDiscordPauseBehavior={handleChangeDiscordPauseBehavior}
                 onEditProfile={user ? () => setProfileEditOpen(true) : undefined}
                 requestedSection={settingsSectionRequest}
                 desktopUpdateState={desktopUpdateState}
@@ -8836,6 +9000,41 @@ export default function App() {
             )}
           </main>
         </div>
+
+        {!rightPanelOpen && (
+          <button
+            type="button"
+            onClick={() => {
+              setRightPanelTab('now_playing');
+              setRightPanelOpen(true);
+            }}
+            aria-label="Show Now Playing panel"
+            className="vesper-right-edge-toggle group relative hidden w-[40px] shrink-0 cursor-pointer items-center justify-center border-l border-white/[0.08] bg-[#0a0a0e] transition-colors duration-150 hover:bg-[#111116] focus-visible:bg-[#111116] focus-visible:outline-none md:flex"
+          >
+            <span
+              className="vesper-right-edge-handle flex h-[104px] w-[28px] flex-col items-center justify-center gap-2.5 rounded-xl border border-white/[0.14] bg-[#14141a] text-[#e4e4ec] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_10px_28px_-6px_rgba(0,0,0,0.65)] transition-all duration-150 ease-out group-hover:-translate-x-[1px] group-hover:text-white group-active:scale-[0.97] group-focus-visible:ring-2 group-focus-visible:ring-[#F06078]/65"
+            >
+              <span
+                aria-hidden="true"
+                className="vesper-right-edge-grip h-2.5 w-[2px] rounded-full bg-white/[0.22] transition-colors duration-150"
+              />
+              <ChevronLeft
+                className="h-[19px] w-[19px] shrink-0 stroke-[2.25] transition-transform duration-150 ease-out group-hover:-translate-x-[1.5px]"
+                aria-hidden="true"
+              />
+              <span
+                aria-hidden="true"
+                className="vesper-right-edge-grip h-2.5 w-[2px] rounded-full bg-white/[0.22] transition-colors duration-150"
+              />
+            </span>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-[calc(100%+10px)] top-1/2 z-30 -translate-y-1/2 translate-x-1 whitespace-nowrap rounded-lg border border-white/[0.14] bg-[#121218]/95 px-2.5 py-1.5 text-[12px] font-medium tracking-[0.01em] text-[#f4f4f8] opacity-0 shadow-[0_12px_28px_rgba(0,0,0,0.65)] backdrop-blur-md transition-all duration-150 ease-out group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100"
+            >
+              Now Playing
+            </span>
+          </button>
+        )}
 
         {rightPanelOpen && (
           <>
@@ -8909,7 +9108,9 @@ export default function App() {
         onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
         onShareTrack={handleOpenShareTrack}
         miniPlayerOpen={miniPlayerOpen || detachedMiniPlayerOpen}
+        miniPlayerClickThrough={miniPlayerClickThrough}
         onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
+        onUnlockMiniPlayerClickThrough={() => handleSetMiniPlayerClickThrough(false)}
         sleepMode={sleepMode}
         sleepRemainingSec={sleepRemainingSec}
         playbackRate={playbackRate}
@@ -9176,8 +9377,34 @@ export default function App() {
             onCornerChange={(nextCorner: MiniPlayerCorner) =>
               handleUpdateSettings({ youtubeMiniPlayerCorner: nextCorner })
             }
+            onOpenLyricsOverlay={() => {
+              if (!miniPlayerOpen && !detachedMiniPlayerOpen) {
+                void handleToggleMiniPlayer();
+              }
+            }}
           />
         )}
+
+      {/* Slim top-center unlock control when Click-Through Lyrics Ghost Mode is active */}
+      {miniPlayerClickThrough && (miniPlayerOpen || detachedMiniPlayerOpen) && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="click-through-unlock-bar"
+          className="fixed top-[68px] left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-white/[0.16] bg-[#0b0b12]/92 px-3.5 py-1.5 text-[12px] text-[#f2f2f8] shadow-[0_14px_38px_-10px_rgba(0,0,0,0.9)] backdrop-blur-xl"
+        >
+          <Ghost className="h-3.5 w-3.5 shrink-0 text-[#F06078]" aria-hidden="true" />
+          <span className="font-medium whitespace-nowrap">Click-through lyrics</span>
+          <span className="hidden text-[10.5px] text-[#8a8a9c] sm:inline">Ctrl+Shift+L</span>
+          <button
+            type="button"
+            onClick={() => handleSetMiniPlayerClickThrough(false)}
+            className="rounded-full bg-[#F06078] px-2.5 py-0.5 text-[11px] font-semibold text-[#070709] transition-colors hover:bg-[#ff7a90]"
+          >
+            Unlock
+          </button>
+        </div>
+      )}
 
       {/* Floating Resizable Mini Player (Lyrics & Queue + optional OS PiP) */}
       {miniPlayerOpen && (
@@ -9194,6 +9421,8 @@ export default function App() {
           continuationLabel={continuationState.label}
           lyricsOffsetSec={activeLyricsOffsetSec}
           miniPlayerTheme={settings.miniPlayerTheme}
+          clickThrough={miniPlayerClickThrough}
+          onToggleClickThrough={() => handleSetMiniPlayerClickThrough(!miniPlayerClickThrough)}
           onMiniPlayerThemeChange={(nextTheme) =>
             handleUpdateSettings({ miniPlayerTheme: nextTheme })
           }
@@ -9208,7 +9437,10 @@ export default function App() {
           onPlayFromQueue={(t) => playTrack(t)}
           onRemoveQueueItem={handleRemoveQueueItem}
           onClearQueue={handleClearQueue}
-          onClose={() => setMiniPlayerOpen(false)}
+          onClose={() => {
+            setMiniPlayerClickThrough(false);
+            setMiniPlayerOpen(false);
+          }}
         />
       )}
 
@@ -9507,6 +9739,7 @@ export default function App() {
         <ProfileEditModal
           user={user}
           googlePhotoUrl={googlePhotoUrlRef.current}
+          localPhotoDataUrl={localAvatarDataUrl}
           onSave={handleSaveUserProfile}
           onClose={() => setProfileEditOpen(false)}
         />

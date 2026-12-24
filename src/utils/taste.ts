@@ -341,6 +341,26 @@ export function getTasteMatchReason(track: Track, profile: TasteProfile): string
   if (genre && (profile.genreWeights.get(normalizeText(genre)) ?? 0) >= 1.8) {
     return genre;
   }
+  if (track.tags?.length && profile.tagWeights.size > 0) {
+    let bestTag = '';
+    let bestWeight = 0;
+    for (const rawTag of track.tags) {
+      const key = normalizeText(rawTag);
+      const w = key ? profile.tagWeights.get(key) ?? 0 : 0;
+      if (w >= 1.8 && w > bestWeight) {
+        bestWeight = w;
+        bestTag = rawTag.trim();
+      }
+    }
+    if (bestTag) {
+      return `${bestTag.charAt(0).toUpperCase()}${bestTag.slice(1)}`;
+    }
+  }
+  const primary = getPrimaryArtist(track.artist);
+  const artistWeight = primary ? profile.artistWeights.get(normalizeText(primary)) ?? 0 : 0;
+  if (artistWeight >= 4.0) {
+    return `More ${primary}`;
+  }
   return formatDisplayArtist(track.artist);
 }
 

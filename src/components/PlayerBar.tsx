@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
+  Ghost,
   HardDriveDownload,
   Heart,
   ListMusic,
@@ -65,7 +66,9 @@ interface PlayerBarProps {
   onOpenArtist?: (artistName: string) => void;
   onShareTrack?: (track: Track) => void;
   miniPlayerOpen?: boolean;
+  miniPlayerClickThrough?: boolean;
   onToggleMiniPlayer?: () => void;
+  onUnlockMiniPlayerClickThrough?: () => void;
   sleepMode?: SleepTimerMode;
   sleepRemainingSec?: number | null;
   playbackRate?: number;
@@ -118,7 +121,9 @@ export function PlayerBar({
   onOpenArtist,
   onShareTrack,
   miniPlayerOpen = false,
+  miniPlayerClickThrough = false,
   onToggleMiniPlayer,
+  onUnlockMiniPlayerClickThrough,
   sleepMode = 'off',
   sleepRemainingSec = null,
   playbackRate = 1,
@@ -563,17 +568,41 @@ export function PlayerBar({
           {onToggleMiniPlayer && (
             <button
               type="button"
-              onClick={onToggleMiniPlayer}
-              aria-label={miniPlayerOpen ? 'Close mini player' : 'Open mini player'}
+              onClick={() => {
+                if (miniPlayerClickThrough && onUnlockMiniPlayerClickThrough) {
+                  onUnlockMiniPlayerClickThrough();
+                  return;
+                }
+                onToggleMiniPlayer();
+              }}
+              aria-label={
+                miniPlayerClickThrough
+                  ? 'Unlock click-through lyrics overlay'
+                  : miniPlayerOpen
+                  ? 'Close mini player'
+                  : 'Open mini player'
+              }
               aria-pressed={miniPlayerOpen}
-              title={miniPlayerOpen ? 'Close mini player' : 'Open mini player (lyrics & queue)'}
+              title={
+                miniPlayerClickThrough
+                  ? 'Click-through lyrics active — click to unlock (Ctrl+Shift+L)'
+                  : miniPlayerOpen
+                  ? 'Close mini player'
+                  : 'Open mini player (lyrics & queue)'
+              }
               className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-                miniPlayerOpen
+                miniPlayerClickThrough
+                  ? 'bg-[#F06078]/18 text-[#F06078] hover:bg-[#F06078]/28'
+                  : miniPlayerOpen
                   ? 'text-[#F06078] hover:bg-white/[0.06]'
                   : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
               }`}
             >
-              <PictureInPicture2 className="h-[17px] w-[17px]" aria-hidden="true" />
+              {miniPlayerClickThrough ? (
+                <Ghost className="h-[17px] w-[17px]" aria-hidden="true" />
+              ) : (
+                <PictureInPicture2 className="h-[17px] w-[17px]" aria-hidden="true" />
+              )}
               {miniPlayerOpen && (
                 <span
                   aria-hidden="true"

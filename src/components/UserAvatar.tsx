@@ -11,7 +11,12 @@ import {
   Waves,
   Zap,
 } from 'lucide-react';
-import { getAvatarPreset, getInitials, type AvatarPreset } from '../utils/userProfile';
+import {
+  getAvatarPreset,
+  getInitials,
+  isValidLocalAvatarDataUrl,
+  type AvatarPreset,
+} from '../utils/userProfile';
 
 interface UserAvatarProps {
   photoUrl?: string | null;
@@ -82,7 +87,8 @@ export const UserAvatar = memo(function UserAvatar({
   }
 
   const trimmed = typeof photoUrl === 'string' ? photoUrl.trim() : '';
-  if (trimmed.startsWith('https://') && !failed) {
+  const isSafeImage = trimmed.startsWith('https://') || isValidLocalAvatarDataUrl(trimmed);
+  if (isSafeImage && !failed) {
     return (
       <img
         src={trimmed}

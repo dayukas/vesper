@@ -458,3 +458,186 @@ export function formatCommunityMetaLine(doc: Pick<PublicPlaylistDoc, 'ownerName'
   const count = Math.max(0, Math.round(doc.trackCount || 0));
   return `${creator} · ${count} ${count === 1 ? 'track' : 'tracks'}`;
 }
+
+export interface CommunityTasteSignal {
+  hasSignal: boolean;
+  topGenres: string[];
+  topTags: string[];
+  topArtists: string[];
+}
+
+export interface RankedCommunityPlaylist {
+  doc: PublicPlaylistDoc;
+  score: number;
+  reason: string;
+}
+
+/**
+ * Returns distinct non-empty genre labels present across community playlists, ordered by frequency.
+ */
+export function extractCommunityGenres(
+  items: PublicPlaylistDoc[],
+  max = 6
+): string[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const item of items) {
+    if (!item || !item.isPublic) continue;
+    const raw = (item.genre || '').trim();
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    const existing = counts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(key, { label: raw, count: 1 });
+    }
+  }
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, max)
+    .map((entry) => entry.label);
+}
+
+/**
+ * Formats a compact relative freshness label for community playlist cards.
+ */
+export function formatCommunityFreshness(
+  updatedAt: unknown,
+  createdAt?: unknown,
+  nowMs: number = Date.now()
+): string {
+  const ts = timestampToMs(updatedAt) || timestampToMs(createdAt);
+  if (ts <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 3600) return 'New';
+  const diffHours = Math.floor(diffSec / 3600);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) return '1d ago';
+  if (diffDays < 7) return `${diffDays}d ago`;
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffWeeks < 5) return `${diffWeeks}w ago`;
+  const diffMonths = Math.floor(diffDays / 30);
+  if (diffMonths < 12) return `${diffMonths}mo ago`;
+  return `${Math.floor(diffDays / 365)}y ago`;
+}
+
+/**
+ * Ranks public Mini Community playlists using taste overlap (genre, tags, artists in title/description),
+ * track completeness, artwork readiness, and freshness decay.
+ */
+export function rankCommunityPlaylistsForTaste(
+  items: PublicPlaylistDoc[],
+  taste: CommunityTasteSignal | null | undefined,
+  options?: {
+    sort?: 'for_you' | 'newest';
+    genreFilter?: string | null;
+    ownerUid?: string | null;
+    nowMs?: number;
+  }
+): RankedCommunityPlaylist[] {
+  const sortMode = options?.sort ?? 'for_you';
+  const nowMs = options?.nowMs ?? Date.now();
+  const normalizedFilter = (options?.genreFilter || '').trim().toLowerCase();
+  const ownerUid = options?.ownerUid || null;
+
+  const filtered = items.filter((item) => {
+    if (!item || item.isPublic !== true) return false;
+    if (normalizedFilter && (item.genre || '').trim().toLowerCase() !== normalizedFilter) {
+      return false;
+    }
+    return true;
+  });
+
+  if (sortMode === 'newest') {
+    return sortCommunityPlaylists(filtered).map((doc) => ({
+      doc,
+      score: timestampToMs(doc.updatedAt) || timestampToMs(doc.createdAt),
+      reason: ownerUid && doc.ownerId === ownerUid ? 'Your playlist' : '',
+    }));
+  }
+
+  const userGenres = (taste?.topGenres ?? []).map((g) => g.trim()).filter(Boolean);
+  const userTags = (taste?.topTags ?? []).map((t) => t.trim().toLowerCase()).filter((t) => t.length >= 3);
+  const userArtists = (taste?.topArtists ?? []).map((a) => a.trim()).filter((a) => a.length >= 2);
+
+  const ranked = filtered.map((doc) => {
+    let score = 0;
+    let reason = '';
+
+    const docGenreRaw = (doc.genre || '').trim();
+    const docGenreLower = docGenreRaw.toLowerCase();
+    const haystack = `${doc.name || ''} ${doc.description || ''} ${docGenreRaw}`.toLowerCase();
+
+    if (ownerUid && doc.ownerId === ownerUid) {
+      reason = 'Your playlist';
+      score += 4;
+    }
+
+    if (taste?.hasSignal) {
+      // Exact or partial genre match carries strongest discovery weight
+      for (let i = 0; i < userGenres.length; i++) {
+        const g = userGenres[i];
+        const gl = g.toLowerCase();
+        if (!docGenreLower) break;
+        const exact = docGenreLower === gl;
+        const partial = !exact && (docGenreLower.includes(gl) || gl.includes(docGenreLower));
+        if (exact || partial) {
+          score += (exact ? 36 : 24) - Math.min(10, i * 2);
+          if (!reason) reason = `Matches ${docGenreRaw}`;
+          break;
+        }
+      }
+
+      // Mentioned favorite artist in title or description
+      for (let i = 0; i < userArtists.length; i++) {
+        const artist = userArtists[i];
+        const al = artist.toLowerCase();
+        if (al && haystack.includes(al)) {
+          score += 22 - Math.min(8, i * 2);
+          if (!reason) reason = `Features ${artist}`;
+          break;
+        }
+      }
+
+      // Tag overlap
+      let tagHits = 0;
+      for (const tag of userTags) {
+        if (haystack.includes(tag)) {
+          tagHits += 1;
+          if (!reason) reason = `${tag.charAt(0).toUpperCase()}${tag.slice(1)} vibe`;
+        }
+      }
+      score += Math.min(18, tagHits * 6);
+    }
+
+    // Quality & completeness signals
+    const tracks = Math.max(0, Number(doc.trackCount) || 0);
+    if (tracks >= 8) score += 10;
+    else if (tracks >= 4) score += 6;
+    else if (tracks >= 1) score += 2;
+    if (doc.artworkImageUrl || doc.coverUrls.length >= 2) score += 6;
+    if ((doc.description || '').trim().length >= 12) score += 4;
+
+    // Gentle freshness decay so active community drops bubble up
+    const ts = timestampToMs(doc.updatedAt) || timestampToMs(doc.createdAt);
+    if (ts > 0) {
+      const ageDays = Math.max(0, (nowMs - ts) / 86_400_000);
+      score += Math.max(0, 14 - ageDays * 0.45);
+    }
+
+    return { doc, score, reason };
+  });
+
+  ranked.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const tsDiff =
+      (timestampToMs(b.doc.updatedAt) || timestampToMs(b.doc.createdAt)) -
+      (timestampToMs(a.doc.updatedAt) || timestampToMs(a.doc.createdAt));
+    if (tsDiff !== 0) return tsDiff;
+    return a.doc.name.localeCompare(b.doc.name);
+  });
+
+  return ranked;
+}
+

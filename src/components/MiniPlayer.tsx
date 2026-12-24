@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   AlignLeft,
   ExternalLink,
+  Ghost,
   GripHorizontal,
   ListMusic,
   Palette,
@@ -28,7 +29,11 @@ import {
 } from '../utils/lyrics';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { formatLyricsOffset } from '../utils/playbackTools';
-import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
+import {
+  getAmbientRgbFromArtwork,
+  getCachedAmbientPalette,
+  sampleAmbientPaletteFromImage,
+} from '../utils/accentColor';
 import {
   DEFAULT_MINI_PLAYER_THEME,
   MINI_PLAYER_THEME_OPTIONS,
@@ -37,7 +42,9 @@ import {
 import {
   clampMiniPlayerRect,
   computeResizedMiniPlayerRect,
+  getGhostLyricWindow,
   getMiniPlayerLyricScale,
+  GHOST_LYRIC_TEXT_SHADOW,
   loadMiniPlayerState,
   saveMiniPlayerState,
   type MiniPlayerResizeEdge,
@@ -151,6 +158,8 @@ export interface MiniPlayerProps {
   nativeWindow?: boolean;
   alwaysOnTop?: boolean;
   onToggleAlwaysOnTop?: () => void;
+  clickThrough?: boolean;
+  onToggleClickThrough?: () => void;
   onNativeStartDrag?: () => void;
   onNativeStartResize?: (edge: MiniPlayerResizeEdge) => void;
   onNativeFocusMain?: () => void;
@@ -185,6 +194,8 @@ export function MiniPlayer({
   nativeWindow = false,
   alwaysOnTop = true,
   onToggleAlwaysOnTop,
+  clickThrough = false,
+  onToggleClickThrough,
   onNativeStartDrag,
   onNativeStartResize,
   onNativeFocusMain,
@@ -195,7 +206,9 @@ export function MiniPlayer({
   const [isInteracting, setIsInteracting] = useState(false);
   const [pipWindow, setPipWindow] = useState<Window | null>(null);
   const [ambientRgb, setAmbientRgb] = useState('158, 18, 44');
+  const [ambientSecondaryRgb, setAmbientSecondaryRgb] = useState('92, 18, 46');
   const [pipSupported, setPipSupported] = useState(false);
+  const [pipNotice, setPipNotice] = useState<string | null>(null);
   const [isHovered, setIsHovered] = useState(false);
   const [isFocusWithin, setIsFocusWithin] = useState(false);
   const [touchControlsOpen, setTouchControlsOpen] = useState(false);
@@ -315,19 +328,29 @@ export function MiniPlayer({
     };
   }, []);
 
-  // Sample subtle accent tint from active artwork
+  // Sample cached dual-tone cover palette for zero-flash, rich ambient glow matching Fullscreen Lyrics
   useEffect(() => {
     if (!currentTrack) {
       setAmbientRgb('158, 18, 44');
+      setAmbientSecondaryRgb('92, 18, 46');
+      return;
+    }
+    const imageUrl = currentTrack.artwork?.imageUrl;
+    const cached = getCachedAmbientPalette(imageUrl);
+    if (cached && !cached.isMonochrome) {
+      setAmbientRgb(cached.primaryRgb);
+      setAmbientSecondaryRgb(cached.secondaryRgb);
       return;
     }
     const fallback = getAmbientRgbFromArtwork(currentTrack.artwork);
     setAmbientRgb(isMutedRgb(fallback) ? '148, 22, 48' : fallback);
-    if (!currentTrack.artwork?.imageUrl) return;
+    setAmbientSecondaryRgb('88, 20, 48');
+    if (!imageUrl) return;
     const controller = new AbortController();
-    void sampleAmbientRgbFromImage(currentTrack.artwork.imageUrl, controller.signal).then((rgb) => {
-      if (!controller.signal.aborted && rgb && !isMutedRgb(rgb)) {
-        setAmbientRgb(rgb);
+    void sampleAmbientPaletteFromImage(imageUrl, controller.signal).then((pal) => {
+      if (!controller.signal.aborted && pal && !pal.isMonochrome) {
+        setAmbientRgb(pal.primaryRgb);
+        setAmbientSecondaryRgb(pal.secondaryRgb);
       }
     });
     return () => controller.abort();
@@ -369,44 +392,58 @@ export function MiniPlayer({
     userScrolledUntilRef.current = 0;
   }, [currentTrack?.id, state.tab]);
 
+  const isGhostMode = Boolean(clickThrough);
+  const ghostLines = useMemo(
+    () => (isGhostMode ? getGhostLyricWindow(safeLyrics, activeLyricIdx, 2) : []),
+    [isGhostMode, safeLyrics, activeLyricIdx]
+  );
+
+  // When entering click-through Ghost Mode, ensure Lyrics view is selected cleanly
+  useEffect(() => {
+    if (isGhostMode && state.tab !== 'lyrics') {
+      setState((prev) => ({ ...prev, tab: 'lyrics' }));
+    }
+  }, [isGhostMode, state.tab]);
+
   const isLyricsOnlyCapable =
     state.tab === 'lyrics' && Boolean(currentTrack) && safeLyrics.length > 0;
   const chromeVisible =
-    !isLyricsOnlyCapable ||
-    isHovered ||
-    isInteracting ||
-    isFocusWithin ||
-    touchControlsOpen ||
-    themeMenuOpen;
+    !isGhostMode &&
+    (!isLyricsOnlyCapable ||
+      isHovered ||
+      isInteracting ||
+      isFocusWithin ||
+      touchControlsOpen ||
+      themeMenuOpen);
 
-  const isSeeThrough = activeMiniTheme !== 'obsidian';
-  const isPureClear = activeMiniTheme === 'clear';
+  const isSeeThrough = isGhostMode || activeMiniTheme !== 'obsidian';
+  const isPureClear = isGhostMode || activeMiniTheme === 'clear';
   const shellSurfaceStyle: React.CSSProperties =
     isPureClear
       ? {
           background: 'transparent',
           backdropFilter: 'none',
           WebkitBackdropFilter: 'none',
-          borderColor: chromeVisible ? 'rgba(255, 255, 255, 0.16)' : 'transparent',
+          borderColor: !isGhostMode && chromeVisible ? 'rgba(255, 255, 255, 0.16)' : 'transparent',
           boxShadow: 'none',
         }
       : activeMiniTheme === 'glass'
       ? {
           background:
-            'linear-gradient(165deg, rgba(16, 22, 36, 0.32) 0%, rgba(10, 14, 24, 0.24) 55%, rgba(8, 11, 20, 0.36) 100%)',
-          backdropFilter: 'blur(10px) saturate(140%)',
-          WebkitBackdropFilter: 'blur(10px) saturate(140%)',
+            'linear-gradient(165deg, rgba(16, 22, 36, 0.34) 0%, rgba(10, 14, 24, 0.26) 55%, rgba(8, 11, 20, 0.38) 100%)',
+          backdropFilter: 'blur(12px) saturate(145%)',
+          WebkitBackdropFilter: 'blur(12px) saturate(145%)',
           borderColor: 'rgba(255, 255, 255, 0.2)',
           boxShadow:
             'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 26px 70px -16px rgba(0, 0, 0, 0.72)',
         }
       : activeMiniTheme === 'ambient'
       ? {
-          background: `linear-gradient(165deg, rgba(${ambientRgb}, 0.24) 0%, rgba(10, 12, 20, 0.34) 58%, rgba(6, 8, 14, 0.42) 100%)`,
-          backdropFilter: 'blur(12px) saturate(150%)',
-          WebkitBackdropFilter: 'blur(12px) saturate(150%)',
-          borderColor: `rgba(${ambientRgb}, 0.35)`,
-          boxShadow: `inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 26px 72px -16px rgba(0, 0, 0, 0.76), 0 0 28px -12px rgba(${ambientRgb}, 0.42)`,
+          background: `radial-gradient(ellipse at 18% 8%, rgba(${ambientRgb}, 0.34) 0%, transparent 62%), radial-gradient(ellipse at 86% 92%, rgba(${ambientSecondaryRgb}, 0.30) 0%, transparent 64%), linear-gradient(165deg, rgba(10, 12, 20, 0.56) 0%, rgba(6, 8, 14, 0.62) 100%)`,
+          backdropFilter: 'blur(14px) saturate(155%)',
+          WebkitBackdropFilter: 'blur(14px) saturate(155%)',
+          borderColor: `rgba(${ambientRgb}, 0.38)`,
+          boxShadow: `inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 26px 72px -16px rgba(0, 0, 0, 0.78), 0 0 32px -12px rgba(${ambientRgb}, 0.44)`,
         }
       : {
           background: '#070709',
@@ -414,13 +451,12 @@ export function MiniPlayer({
           boxShadow: '0 28px 80px -14px rgba(0, 0, 0, 0.96)',
         };
 
-  const lyricShadowStyle: React.CSSProperties | undefined = isPureClear
-    ? {
-        textShadow:
-          '0 1px 6px rgba(0, 0, 0, 0.96), 0 0 14px rgba(0, 0, 0, 0.78)',
-      }
+  const lyricShadowStyle: React.CSSProperties | undefined = isGhostMode
+    ? { textShadow: GHOST_LYRIC_TEXT_SHADOW }
+    : isPureClear
+    ? { textShadow: GHOST_LYRIC_TEXT_SHADOW }
     : isSeeThrough
-    ? { textShadow: '0 1px 8px rgba(0, 0, 0, 0.88), 0 0 4px rgba(0, 0, 0, 0.78)' }
+    ? { textShadow: '0 1px 8px rgba(0, 0, 0, 0.92), 0 0 4px rgba(0, 0, 0, 0.82)' }
     : undefined;
 
   const currentIdx = currentTrack ? queueTracks.findIndex((t) => t.id === currentTrack.id) : -1;
@@ -563,8 +599,10 @@ export function MiniPlayer({
       });
       setPipWindow(win);
     } catch {
-      // Blocked by iframe permissions or browser policy — stay cleanly in floating in-app mode
+      // Blocked by iframe permissions or browser policy — stay cleanly in floating in-app mode with feedback
       setPipSupported(false);
+      setPipNotice('Pop-out window is blocked here — staying docked in Vesper.');
+      window.setTimeout(() => setPipNotice(null), 3200);
     }
   }, [currentTrack, pipWindow]);
 
@@ -622,7 +660,7 @@ export function MiniPlayer({
 
   const playerBody = (
     <div
-      {...(pipWindow || nativeWindow ? hoverFocusProps : {})}
+      {...(pipWindow ? hoverFocusProps : {})}
       onClick={(e) => {
         if (!isLyricsOnlyCapable) return;
         const nativeEvt = e.nativeEvent as PointerEvent;
@@ -635,17 +673,27 @@ export function MiniPlayer({
         isInteracting ? 'select-none' : ''
       }`}
     >
-      {/* Subtle ambient glow behind lyrics/queue (hidden in 100% Crystal Clear mode) */}
+      {/* Dual-tone cover ambient wash behind lyrics/queue (hidden in Crystal Clear & Ghost Mode) */}
       {!isPureClear && (
         <div
-          className={`pointer-events-none absolute inset-x-0 top-0 h-44 transition-opacity duration-700 ${
-            activeMiniTheme === 'ambient' ? 'opacity-35' : 'opacity-20'
+          className={`pointer-events-none absolute inset-0 transition-opacity duration-700 ${
+            activeMiniTheme === 'ambient' ? 'opacity-42' : 'opacity-24'
           }`}
           style={{
-            background: `radial-gradient(ellipse at 50% 0%, rgb(${ambientRgb}) 0%, transparent 72%)`,
+            background: `radial-gradient(ellipse at 50% 0%, rgb(${ambientRgb}) 0%, transparent 66%), radial-gradient(ellipse at 85% 95%, rgb(${ambientSecondaryRgb}) 0%, transparent 62%)`,
           }}
           aria-hidden="true"
         />
+      )}
+
+      {pipNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute top-11 left-3 right-3 z-40 rounded-lg border border-white/[0.12] bg-[#14141d]/92 px-2.5 py-1.5 text-center text-[11px] font-medium text-[#e6e6f0] shadow-lg backdrop-blur-md"
+        >
+          {pipNotice}
+        </div>
       )}
 
       {/* Minimal Header Chrome (6-dot drag grip · Title · Theme · Pop-out · Close) */}
@@ -689,6 +737,22 @@ export function MiniPlayer({
         </p>
 
         <div data-mini-theme-picker="true" className="relative flex shrink-0 items-center gap-0.5">
+          {onToggleClickThrough && !pipWindow && (
+            <button
+              type="button"
+              onClick={() => {
+                setTab('lyrics');
+                setThemeMenuOpen(false);
+                onToggleClickThrough();
+              }}
+              aria-pressed={isGhostMode}
+              aria-label="Enable click-through lyrics overlay"
+              title="Click-through lyrics overlay for games (Ctrl+Shift+L)"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[#c2c2d0] transition-colors hover:bg-white/[0.14] hover:text-[#F06078]"
+            >
+              <Ghost className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setThemeMenuOpen((o) => !o)}
@@ -803,9 +867,118 @@ export function MiniPlayer({
         </div>
       </div>
 
-      {/* Main Content Stage: Synced Lyrics or Queue */}
+      {/* Main Content Stage: Ghost Click-Through Lyrics, Synced Lyrics, or Queue */}
       <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
-        {state.tab === 'lyrics' ? (
+        {isGhostMode ? (
+          <div
+            data-testid="mini-player-ghost-stage"
+            className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-5 py-4 text-center antialiased"
+          >
+            {!currentTrack ? (
+              <p
+                style={lyricShadowStyle}
+                className="font-display text-[15px] font-semibold text-[#f4f4fa]/90"
+              >
+                Vesper Lyrics
+              </p>
+            ) : safeLyrics.length === 0 ? (
+              <div className="space-y-1">
+                <p
+                  style={lyricShadowStyle}
+                  className={`${activeLyricClass} font-display font-bold tracking-[-0.02em] text-[#FCFCFC]`}
+                >
+                  {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
+                </p>
+                <p
+                  style={lyricShadowStyle}
+                  className="text-[13px] font-medium text-[#f0f0f8]/80"
+                >
+                  {formatDisplayArtist(currentTrack.artist)}
+                </p>
+              </div>
+            ) : (
+              <>
+                {gapInfo?.kind === 'intro' && (
+                  <div className="mb-0.5 inline-flex items-center gap-1.5" aria-hidden="true">
+                    {[0, 1, 2].map((dotIdx) => {
+                      const fill = Math.min(1, Math.max(0, (gapInfo.progress - dotIdx / 3) * 3));
+                      return (
+                        <span
+                          key={dotIdx}
+                          className="block h-1.5 w-1.5 rounded-full transition-all duration-150"
+                          style={{
+                            backgroundColor: isPlaying && fill > 0.1 ? '#FCFCFC' : 'rgba(255,255,255,0.42)',
+                            boxShadow: '0 0 6px rgba(0,0,0,0.9)',
+                            opacity: 0.45 + fill * 0.55,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+                {ghostLines.map((entry) => {
+                  const isActive = entry.role === 'active';
+                  const isPast = entry.role === 'past';
+                  const showKaraokeSweep = Boolean(isActive && isPlaying && activeLyricProgress);
+                  const fillPct =
+                    showKaraokeSweep && activeLyricProgress
+                      ? Math.min(100, Math.max(0, Math.round(activeLyricProgress.progress * 1000) / 10))
+                      : 100;
+                  return (
+                    <p
+                      key={`${entry.timeSec}-${entry.index}`}
+                      style={lyricShadowStyle}
+                      className={`max-w-full font-display font-bold tracking-[-0.02em] transition-[color,opacity,transform] duration-200 ${
+                        isActive
+                          ? `${activeLyricClass} scale-[1.03] text-[#FCFCFC]`
+                          : isPast
+                          ? `${inactiveLyricClass} text-[#e8e8f4]/58`
+                          : `${inactiveLyricClass} text-[#f4f4fc]/78`
+                      }`}
+                    >
+                      {showKaraokeSweep ? (
+                        <span className="relative inline-block max-w-full align-top">
+                          <span className="block text-white/62">{entry.text}</span>
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 block text-[#FCFCFC]"
+                            style={{
+                              clipPath: `inset(0 ${100 - fillPct}% 0 0)`,
+                              WebkitClipPath: `inset(0 ${100 - fillPct}% 0 0)`,
+                              textShadow: GHOST_LYRIC_TEXT_SHADOW,
+                            }}
+                          >
+                            {entry.text}
+                          </span>
+                        </span>
+                      ) : (
+                        entry.text
+                      )}
+                    </p>
+                  );
+                })}
+                {gapInfo?.kind === 'interlude' && (
+                  <div className="mt-0.5 inline-flex items-center gap-1.5" aria-hidden="true">
+                    {[0, 1, 2].map((dotIdx) => {
+                      const fill = Math.min(1, Math.max(0, (gapInfo.progress - dotIdx / 3) * 3));
+                      return (
+                        <span
+                          key={dotIdx}
+                          className="block h-1.5 w-1.5 rounded-full transition-all duration-150"
+                          style={{
+                            backgroundColor: isPlaying && fill > 0.1 ? '#FCFCFC' : 'rgba(255,255,255,0.42)',
+                            boxShadow: '0 0 6px rgba(0,0,0,0.9)',
+                            opacity: 0.45 + fill * 0.55,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : state.tab === 'lyrics' ? (
           <div
             ref={lyricsScrollRef}
             onWheel={() => {
@@ -984,7 +1157,7 @@ export function MiniPlayer({
                               style={{
                                 clipPath: `inset(0 ${100 - clampedFillPct}% 0 0)`,
                                 WebkitClipPath: `inset(0 ${100 - clampedFillPct}% 0 0)`,
-                                textShadow: 'none',
+                                textShadow: isSeeThrough ? GHOST_LYRIC_TEXT_SHADOW : 'none',
                               }}
                             >
                               {line.text}
@@ -1422,9 +1595,17 @@ export function MiniPlayer({
       <div
         role="region"
         aria-label="Vesper Mini Player"
-        data-mini-theme={activeMiniTheme}
+        data-mini-theme={isGhostMode ? 'ghost' : activeMiniTheme}
+        data-click-through={isGhostMode ? 'true' : 'false'}
+        {...hoverFocusProps}
         style={
-          activeMiniTheme === 'obsidian'
+          isGhostMode
+            ? {
+                background: 'transparent',
+                borderColor: 'transparent',
+                boxShadow: 'none',
+              }
+            : activeMiniTheme === 'obsidian'
             ? {
                 background: '#070709',
                 borderColor: 'rgba(255, 255, 255, 0.12)',
@@ -1435,10 +1616,12 @@ export function MiniPlayer({
                 boxShadow: 'none',
               }
         }
-        className="relative h-full w-full overflow-hidden rounded-2xl border transition-[background,border-color] duration-200"
+        className={`relative h-full w-full overflow-hidden rounded-2xl border transition-[background,border-color] duration-200 ${
+          isGhostMode ? 'pointer-events-none select-none' : ''
+        }`}
       >
         {playerBody}
-        {resizeHandles}
+        {!isGhostMode && resizeHandles}
       </div>
     );
   }
@@ -1448,7 +1631,8 @@ export function MiniPlayer({
       role="dialog"
       aria-label="Vesper Mini Player"
       aria-modal="false"
-      data-mini-theme={activeMiniTheme}
+      data-mini-theme={isGhostMode ? 'ghost' : activeMiniTheme}
+      data-click-through={isGhostMode ? 'true' : 'false'}
       {...hoverFocusProps}
       style={{
         left: `${state.x}px`,
@@ -1460,10 +1644,12 @@ export function MiniPlayer({
         willChange: isInteracting ? 'left, top, width, height' : 'auto',
         ...shellSurfaceStyle,
       }}
-      className="fixed z-50 overflow-hidden rounded-2xl border transition-[background,border-color,box-shadow] duration-200"
+      className={`fixed z-50 overflow-hidden rounded-2xl border transition-[background,border-color,box-shadow] duration-200 ${
+        isGhostMode ? 'pointer-events-none select-none' : ''
+      }`}
     >
       {playerBody}
-      {resizeHandles}
+      {!isGhostMode && resizeHandles}
     </div>
   );
 }

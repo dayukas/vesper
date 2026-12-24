@@ -1,4 +1,4 @@
-export type DesktopTrayAction = 'show' | 'toggle_play' | 'next';
+export type DesktopTrayAction = 'show' | 'toggle_play' | 'next' | 'toggle_mini_click_through';
 
 export const CLOSE_TO_TRAY_STORAGE_KEY = 'vesper_desktop_close_to_tray_v1';
 export const DEFAULT_CLOSE_TO_TRAY = true;
@@ -43,11 +43,20 @@ export function saveCloseToTrayPreference(
 }
 
 export function isValidTrayAction(value: unknown): value is DesktopTrayAction {
-  return value === 'show' || value === 'toggle_play' || value === 'next';
+  return (
+    value === 'show' ||
+    value === 'toggle_play' ||
+    value === 'next' ||
+    value === 'toggle_mini_click_through'
+  );
 }
 
 export function getTrayPlayPauseLabel(isPlaying: boolean): 'Pause' | 'Play' {
   return isPlaying ? 'Pause' : 'Play';
+}
+
+export function getTrayMiniClickThroughLabel(locked: boolean): string {
+  return locked ? 'Unlock Lyrics (Click-Through)' : 'Lock Lyrics (Click-Through)';
 }
 
 export function formatTrayTooltip(info: {
@@ -112,6 +121,44 @@ export function saveDiscordDisplayModePreference(
     store.setItem(
       DISCORD_DISPLAY_MODE_STORAGE_KEY,
       isValidDiscordDisplayMode(mode) ? mode : DEFAULT_DISCORD_DISPLAY_MODE
+    );
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+}
+
+export type DiscordPauseBehavior = 'clear' | 'show_paused';
+
+export const DISCORD_PAUSE_BEHAVIOR_STORAGE_KEY = 'vesper_desktop_discord_pause_behavior_v1';
+export const DEFAULT_DISCORD_PAUSE_BEHAVIOR: DiscordPauseBehavior = 'clear';
+
+export function isValidDiscordPauseBehavior(value: unknown): value is DiscordPauseBehavior {
+  return value === 'clear' || value === 'show_paused';
+}
+
+export function loadDiscordPauseBehaviorPreference(
+  storage?: StorageLike | null
+): DiscordPauseBehavior {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store) return DEFAULT_DISCORD_PAUSE_BEHAVIOR;
+  try {
+    const raw = store.getItem(DISCORD_PAUSE_BEHAVIOR_STORAGE_KEY);
+    return isValidDiscordPauseBehavior(raw) ? raw : DEFAULT_DISCORD_PAUSE_BEHAVIOR;
+  } catch {
+    return DEFAULT_DISCORD_PAUSE_BEHAVIOR;
+  }
+}
+
+export function saveDiscordPauseBehaviorPreference(
+  behavior: DiscordPauseBehavior,
+  storage?: StorageLike | null
+): void {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store) return;
+  try {
+    store.setItem(
+      DISCORD_PAUSE_BEHAVIOR_STORAGE_KEY,
+      isValidDiscordPauseBehavior(behavior) ? behavior : DEFAULT_DISCORD_PAUSE_BEHAVIOR
     );
   } catch {
     // Ignore storage quota / privacy errors
@@ -223,6 +270,7 @@ export function buildDiscordPresenceKey(info: {
   partyMax?: number | null;
   listenerName?: string | null;
   displayMode?: DiscordDisplayMode | null;
+  pauseBehavior?: DiscordPauseBehavior | null;
   durationSec?: number | null;
 }): string {
   return JSON.stringify([
@@ -240,6 +288,7 @@ export function buildDiscordPresenceKey(info: {
     Number.isFinite(info.partyMax) ? Number(info.partyMax) : 0,
     info.listenerName || '',
     info.displayMode || DEFAULT_DISCORD_DISPLAY_MODE,
+    info.pauseBehavior || DEFAULT_DISCORD_PAUSE_BEHAVIOR,
     Math.round(Number.isFinite(info.durationSec) ? Number(info.durationSec) : 0),
   ]);
 }

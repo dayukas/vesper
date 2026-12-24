@@ -17,6 +17,7 @@ export const MINI_PLAYER_EVENTS = {
   time: 'vesper://miniplayer-time',
   action: 'vesper://miniplayer-action',
   closed: 'vesper://miniplayer-closed',
+  clickThrough: 'vesper://miniplayer-click-through',
 } as const;
 
 export interface DesktopMiniPlayerStatePayload {
@@ -33,6 +34,7 @@ export interface DesktopMiniPlayerStatePayload {
   lyricsOffsetSec: number;
   miniPlayerTheme: MiniPlayerThemeId;
   alwaysOnTop: boolean;
+  clickThrough?: boolean;
 }
 
 export interface DesktopMiniPlayerTimePayload {
@@ -55,6 +57,7 @@ export type DesktopMiniPlayerAction =
   | { type: 'reset_lyrics_offset' }
   | { type: 'set_theme'; theme: MiniPlayerThemeId }
   | { type: 'toggle_always_on_top' }
+  | { type: 'set_click_through'; enabled: boolean }
   | { type: 'focus_main' }
   | { type: 'close' };
 
@@ -167,6 +170,8 @@ export function isValidMiniPlayerAction(raw: unknown): raw is DesktopMiniPlayerA
       );
     case 'set_theme':
       return isValidThemeId(candidate.theme);
+    case 'set_click_through':
+      return typeof candidate.enabled === 'boolean';
     default:
       return false;
   }

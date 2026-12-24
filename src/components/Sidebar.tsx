@@ -375,24 +375,24 @@ export const Sidebar = memo(function Sidebar({
       <div className={`flex min-h-0 flex-1 flex-col ${collapsed ? 'px-2' : 'px-2.5'}`}>
         {/* Library Header */}
         {collapsed ? (
-          <div className="mb-2 flex shrink-0 flex-col items-center gap-1.5">
+          <div className="mb-2.5 flex shrink-0 flex-col items-center gap-2">
             <button
               type="button"
               onClick={toggleCollapsed}
               title="Expand Your Library"
               aria-label="Expand Your Library"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9A9AA6] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#c2c2ce] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
             >
-              <PanelLeftOpen className="h-[18px] w-[18px]" aria-hidden="true" />
+              <PanelLeftOpen className="h-[22px] w-[22px]" strokeWidth={1.9} aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={onOpenCreatePlaylist}
               title="Create playlist"
               aria-label="Create new playlist"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
             >
-              <Plus className="h-[18px] w-[18px]" aria-hidden="true" />
+              <Plus className="h-[19px] w-[19px]" aria-hidden="true" />
             </button>
             {onOpenJoinCollab && (
               <button
@@ -400,7 +400,7 @@ export const Sidebar = memo(function Sidebar({
                 onClick={onOpenJoinCollab}
                 title="Join shared playlist"
                 aria-label="Join shared playlist"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
               >
                 <UserPlus className="h-[17px] w-[17px]" aria-hidden="true" />
               </button>
@@ -408,19 +408,20 @@ export const Sidebar = memo(function Sidebar({
           </div>
         ) : (
           <div className="shrink-0 space-y-2.5 pb-2.5">
-            <div className="flex items-center justify-between pl-1 pr-0.5">
+            <div className="flex items-center justify-between pl-0.5 pr-0.5">
               <button
                 type="button"
                 onClick={toggleCollapsed}
-                title="Collapse Your Library"
-                aria-label="Collapse Your Library"
-                className="group flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-white/[0.04]"
+                title="Hide Your Library"
+                aria-label="Hide Your Library"
+                className="group flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06]"
               >
                 <PanelLeftClose
-                  className="h-[17px] w-[17px] shrink-0 text-[#888894] transition-colors group-hover:text-[#FCFCFC]"
+                  className="h-[21px] w-[21px] shrink-0 text-[#b4b4c2] transition-colors group-hover:text-[#FCFCFC]"
+                  strokeWidth={1.9}
                   aria-hidden="true"
                 />
-                <h2 className="truncate font-display text-[14px] font-semibold tracking-tight text-[#D4D4DC] transition-colors group-hover:text-[#FCFCFC]">
+                <h2 className="truncate font-display text-[14.5px] font-semibold tracking-tight text-[#e2e2ea] transition-colors group-hover:text-[#FCFCFC]">
                   Your Library
                 </h2>
               </button>

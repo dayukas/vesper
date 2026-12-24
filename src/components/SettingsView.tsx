@@ -40,7 +40,10 @@ import { AUDIO_OUTPUT_DEVICES } from '../services/musicService';
 import { formatCacheSize } from '../utils/cacheSharding';
 import type { CloudUserInfo } from '../utils/cloudSync';
 import { formatBytes, OFFLINE_PROVIDER_OPTIONS } from '../utils/offline';
-import type { DiscordDisplayMode } from '../utils/desktopShell';
+import type {
+  DiscordDisplayMode,
+  DiscordPauseBehavior,
+} from '../utils/desktopShell';
 import type { DesktopUpdateState } from '../utils/desktopUpdater';
 import type { BlockedTrackEntry, ShuffleMode, StartScreen } from '../utils/playbackTools';
 import { formatUserHandle } from '../utils/userProfile';
@@ -98,6 +101,8 @@ interface SettingsViewProps {
   onToggleDiscordRpc?: (enabled: boolean) => void;
   discordDisplayMode?: DiscordDisplayMode;
   onChangeDiscordDisplayMode?: (mode: DiscordDisplayMode) => void;
+  discordPauseBehavior?: DiscordPauseBehavior;
+  onChangeDiscordPauseBehavior?: (behavior: DiscordPauseBehavior) => void;
   onEditProfile?: () => void;
   desktopUpdateState?: DesktopUpdateState;
   onCheckForDesktopUpdates?: () => void;
@@ -350,6 +355,8 @@ export function SettingsView({
   onToggleDiscordRpc,
   discordDisplayMode = 'track',
   onChangeDiscordDisplayMode,
+  discordPauseBehavior = 'clear',
+  onChangeDiscordPauseBehavior,
   onEditProfile,
   desktopUpdateState,
   onCheckForDesktopUpdates,
@@ -532,12 +539,12 @@ export function SettingsView({
   );
   const showAppearanceCard = showCard(
     'general',
-    'appearance theme obsidian glassy frosted liquid glass accent color mini player transparent crystal clear glow matte'
+    'appearance theme obsidian pure black oled amoled 100% true black glassy frosted liquid glass accent color mini player transparent crystal clear glow matte'
   );
   const showDesktopTrayCard =
     isDesktopRuntime &&
     (Boolean(onToggleCloseToTray) || Boolean(onToggleDiscordRpc)) &&
-    showCard('general', 'desktop close system tray background windows quit discord rich presence activity status profile listening');
+    showCard('general', 'desktop close system tray background windows quit discord rich presence activity status profile listening paused timer logo');
   const showDesktopUpdatesCard =
     isDesktopRuntime &&
     Boolean(desktopUpdateState) &&
@@ -888,12 +895,12 @@ export function SettingsView({
             <SectionCard
               headingId="settings-appearance-heading"
               title="Appearance & Theme"
-              description="Switch between Obsidian matte dark and frosted Glassy surfaces with custom accents."
+              description="Switch between Obsidian matte dark, 100% Pure Black OLED, and frosted Glassy surfaces."
               icon={Palette}
             >
               {/* Theme Mode Cards */}
               <div className="py-4">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <button
                     type="button"
                     aria-pressed={activeTheme === 'obsidian'}
@@ -926,10 +933,53 @@ export function SettingsView({
                           Obsidian
                         </p>
                         <p className="text-[12px] text-[#9696a4]">
-                          Deep matte black · Crimson rose
+                          Matte dark · Default
                         </p>
                       </div>
                       {activeTheme === 'obsidian' && (
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC]">
+                          <Check className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
+                        </span>
+                      )}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={activeTheme === 'black'}
+                    onClick={() => onUpdateSettings({ theme: 'black' })}
+                    className={`flex cursor-pointer flex-col gap-3 rounded-xl border p-3 text-left transition-colors ${
+                      activeTheme === 'black'
+                        ? 'border-[#F06078] bg-white/[0.05]'
+                        : 'border-white/[0.09] bg-black hover:border-white/[0.22]'
+                    }`}
+                  >
+                    <div className="relative h-20 w-full overflow-hidden rounded-lg border border-white/[0.14] bg-[#000000] p-2.5">
+                      <div className="flex h-full gap-2">
+                        <div className="w-8 rounded border border-white/[0.12] bg-[#000000]" />
+                        <div className="flex flex-1 flex-col justify-between">
+                          <div className="flex items-center gap-1.5">
+                            <span className="h-2 w-10 rounded-full bg-white/[0.34]" />
+                            <span className="h-2 w-2 rounded-full bg-[#D01840]" />
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <span className="h-7 rounded border border-white/[0.12] bg-[#000000]" />
+                            <span className="h-7 rounded border border-white/[0.12] bg-[#000000]" />
+                            <span className="h-7 rounded border border-white/[0.12] bg-[#000000]" />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-display text-[13.5px] font-semibold text-[#FCFCFC]">
+                          Pure Black
+                        </p>
+                        <p className="text-[12px] text-[#9696a4]">
+                          100% true black · OLED
+                        </p>
+                      </div>
+                      {activeTheme === 'black' && (
                         <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#D01840] text-[#FCFCFC]">
                           <Check className="h-3 w-3 stroke-[2.75]" aria-hidden="true" />
                         </span>
@@ -1184,6 +1234,36 @@ export function SettingsView({
                           onClick={() => onChangeDiscordDisplayMode(opt.value)}
                           className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
                             discordDisplayMode === opt.value
+                              ? 'bg-[#D01840] text-[#FCFCFC]'
+                              : 'text-[#9696a4] hover:text-[#FCFCFC]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  }
+                />
+              )}
+              {onToggleDiscordRpc && discordRpcEnabled && onChangeDiscordPauseBehavior && (
+                <SettingRow
+                  title="When paused"
+                  description="Clear status matches Spotify and stops Discord from counting upward while paused. Upload Vesper's icon in Discord Developer Portal to show the logo next to Listening to Vesper."
+                  control={
+                    <div className="inline-flex rounded-lg bg-white/[0.05] p-0.5" role="group" aria-label="Discord pause behavior">
+                      {(
+                        [
+                          { value: 'clear', label: 'Clear status' },
+                          { value: 'show_paused', label: 'Show paused' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={discordPauseBehavior === opt.value}
+                          onClick={() => onChangeDiscordPauseBehavior(opt.value)}
+                          className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                            discordPauseBehavior === opt.value
                               ? 'bg-[#D01840] text-[#FCFCFC]'
                               : 'text-[#9696a4] hover:text-[#FCFCFC]'
                           }`}

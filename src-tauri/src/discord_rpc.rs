@@ -30,6 +30,7 @@ struct PresencePayload {
     party_max: Option<u32>,
     listener_name: Option<String>,
     display_mode: Option<String>,
+    clear_on_pause: bool,
     position_sec: Option<f64>,
     duration_sec: Option<f64>,
 }
@@ -50,6 +51,7 @@ impl Default for PresencePayload {
             party_max: None,
             listener_name: None,
             display_mode: None,
+            clear_on_pause: true,
             position_sec: None,
             duration_sec: None,
         }
@@ -59,6 +61,8 @@ impl Default for PresencePayload {
 #[derive(Clone, PartialEq, Eq)]
 struct PresenceFingerprint {
     is_playing: bool,
+    cleared: bool,
+    clear_on_pause: bool,
     track_title: Option<String>,
     track_artist: Option<String>,
     track_album: Option<String>,
@@ -75,7 +79,7 @@ struct PresenceFingerprint {
     // Anchor epoch second when playing so seek jumps (>= 3s) invalidate the fingerprint
     // while natural playback progression does not spam Discord IPC.
     started_at_sec: Option<i64>,
-    // Track position while paused so seeking while paused updates the ?t= Listen Along link.
+    // Track exact position while paused so frozen paused text and ?t= Listen Along link stay accurate.
     paused_pos_sec: Option<i64>,
 }
 
@@ -251,6 +255,17 @@ fn compute_paused_pos_sec(payload: &PresencePayload) -> i64 {
     }
 }
 
+fn format_mm_ss(total_sec: i64) -> String {
+    let safe = total_sec.max(0);
+    let mins = safe / 60;
+    let secs = safe % 60;
+    format!("{}:{:02}", mins, secs)
+}
+
+fn should_clear_activity(payload: &PresencePayload) -> bool {
+    !payload.is_playing && payload.clear_on_pause && payload.track_title.is_some()
+}
+
 fn build_buttons(
     payload: &PresencePayload,
     has_track: bool,
@@ -358,6 +373,8 @@ fn build_fingerprint(payload: &PresencePayload, timestamps: Option<(i64, Option<
         .unwrap_or(0);
     PresenceFingerprint {
         is_playing: payload.is_playing,
+        cleared: should_clear_activity(payload),
+        clear_on_pause: payload.clear_on_pause,
         track_title: clean_text(payload.track_title.as_deref()),
         track_artist: clean_text(payload.track_artist.as_deref()),
         track_album: clean_text(payload.track_album.as_deref()),
@@ -384,7 +401,12 @@ fn is_duplicate_update(prev: Option<&PresenceFingerprint>, next: &PresenceFinger
     let Some(p) = prev else {
         return false;
     };
+    if p.cleared && next.cleared {
+        return true;
+    }
     if p.is_playing != next.is_playing
+        || p.cleared != next.cleared
+        || p.clear_on_pause != next.clear_on_pause
         || p.track_title != next.track_title
         || p.track_artist != next.track_artist
         || p.track_album != next.track_album
@@ -461,27 +483,19 @@ fn build_activity_json(
             .as_deref()
             .filter(|al| is_meaningful_album(al, &track_title));
 
-        let state_text = match (payload.is_playing, artist.as_deref(), meaningful_album) {
-            (false, Some(a), Some(al))
-                if a.chars().count() + al.chars().count() + 12 <= MAX_DISCORD_TEXT_CHARS =>
-            {
-                let paused = format!("{} · {} (Paused)", a.trim_end(), al.trim_end());
-                clean_text(Some(&paused)).unwrap_or_else(|| "Paused".to_string())
+        // Keep state focused on the artist (and exact frozen timestamp when paused) so Discord
+        // does not print the album name twice underneath itself (state + large_text).
+        let paused_stamp = format_mm_ss(compute_paused_pos_sec(payload));
+        let state_text = match (payload.is_playing, artist.as_deref()) {
+            (false, Some(a)) => {
+                let paused = format!("{} · Paused at {}", a.trim_end(), paused_stamp);
+                clean_text(Some(&paused)).unwrap_or_else(|| format!("Paused at {}", paused_stamp))
             }
-            (false, Some(a), Some(_)) | (false, Some(a), None) => {
-                let paused = format!("{} (Paused)", a.trim_end());
-                clean_text(Some(&paused)).unwrap_or_else(|| "Paused".to_string())
-            }
-            (false, None, _) => "Paused".to_string(),
-            (true, Some(a), Some(al))
-                if a.chars().count() + al.chars().count() + 3 <= MAX_DISCORD_TEXT_CHARS =>
-            {
-                clean_text(Some(&format!("{} · {}", a.trim_end(), al.trim_end())))
-                    .unwrap_or_else(|| a.to_string())
-            }
-            (true, Some(a), _) => a.to_string(),
-            (true, None, Some(al)) => al.to_string(),
-            (true, None, None) => "Listening on Vesper".to_string(),
+            (false, None) => format!("Paused at {}", paused_stamp),
+            (true, Some(a)) => a.to_string(),
+            (true, None) => meaningful_album
+                .map(|al| al.to_string())
+                .unwrap_or_else(|| "Listening on Vesper".to_string()),
         };
         activity.insert("state".to_string(), serde_json::json!(state_text));
         if let Some(ref url) = safe_artist_url {
@@ -507,11 +521,11 @@ fn build_activity_json(
                 clean_text(Some(&combined)).unwrap_or_else(|| "Vesper".to_string())
             }
             (false, Some(listener)) => {
-                let combined = format!("Paused · {}", listener.trim());
-                clean_text(Some(&combined)).unwrap_or_else(|| "Paused".to_string())
+                let combined = format!("Paused · {} · {}", paused_stamp, listener.trim());
+                clean_text(Some(&combined)).unwrap_or_else(|| format!("Paused · {}", paused_stamp))
             }
             (true, None) => "Vesper".to_string(),
-            (false, None) => "Paused".to_string(),
+            (false, None) => format!("Paused · {}", paused_stamp),
         };
 
         let mut assets_map = serde_json::Map::new();
@@ -631,7 +645,14 @@ fn try_connect_and_publish(
         return;
     }
 
-    if !force && !was_disconnected {
+    // Bypass rate limiting whenever playback flips between playing and paused (or clears)
+    // so Discord reflects pauses instantly with zero lagging timer mismatch.
+    let play_state_flipped = last_sent
+        .as_ref()
+        .map(|prev| prev.is_playing != fingerprint.is_playing || prev.cleared != fingerprint.cleared)
+        .unwrap_or(true);
+
+    if !force && !was_disconnected && !play_state_flipped {
         if let Some(prev_instant) = *last_sent_at {
             if prev_instant.elapsed() < MIN_UPDATE_INTERVAL {
                 thread::sleep(MIN_UPDATE_INTERVAL.saturating_sub(prev_instant.elapsed()));
@@ -640,6 +661,19 @@ fn try_connect_and_publish(
     }
 
     if let Some(client) = client_slot.as_mut() {
+        if fingerprint.cleared {
+            // Match Spotify behavior: clear presence on pause so Discord never renders a ticking
+            // elapsed timer derived from activity.created_at when timestamps are omitted.
+            if client.clear_activity().is_ok() {
+                *last_sent = Some(fingerprint);
+                *last_sent_at = Some(std::time::Instant::now());
+            } else {
+                let _ = client.close();
+                *client_slot = None;
+                *last_sent = None;
+            }
+            return;
+        }
         *nonce = nonce.wrapping_add(1);
         if send_activity(client, latest_payload, timestamps, *nonce) {
             *last_sent = Some(fingerprint);
@@ -669,55 +703,96 @@ fn run_worker(rx: mpsc::Receiver<RpcCommand>) {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
 
+        let mut should_publish = false;
+        let mut force_publish = false;
+        let mut shutdown = false;
+
+        let apply_cmd = |cmd: RpcCommand,
+                         enabled: &mut bool,
+                         latest_payload: &mut PresencePayload,
+                         last_sent: &mut Option<PresenceFingerprint>,
+                         client: &mut Option<DiscordIpcClient>,
+                         should_publish: &mut bool,
+                         force_publish: &mut bool,
+                         shutdown: &mut bool| match cmd {
+            RpcCommand::SetEnabled(next_enabled) => {
+                if next_enabled != *enabled {
+                    *enabled = next_enabled;
+                    if *enabled {
+                        *should_publish = true;
+                        *force_publish = true;
+                    } else {
+                        *last_sent = None;
+                        *should_publish = false;
+                        disconnect_client(client);
+                    }
+                }
+            }
+            RpcCommand::UpdatePresence(payload) => {
+                *latest_payload = payload;
+                if *enabled {
+                    *should_publish = true;
+                }
+            }
+            RpcCommand::Shutdown => {
+                *shutdown = true;
+            }
+        };
+
         match event {
-            Ok(RpcCommand::SetEnabled(next_enabled)) => {
-                if next_enabled == enabled {
-                    continue;
-                }
-                enabled = next_enabled;
-                if enabled {
-                    try_connect_and_publish(
-                        &mut client,
-                        &latest_payload,
-                        &mut last_sent,
-                        &mut last_sent_at,
-                        &mut nonce,
-                        true,
-                    );
-                } else {
-                    last_sent = None;
-                    disconnect_client(&mut client);
-                }
-            }
-            Ok(RpcCommand::UpdatePresence(payload)) => {
-                latest_payload = payload;
-                if enabled {
-                    try_connect_and_publish(
-                        &mut client,
-                        &latest_payload,
-                        &mut last_sent,
-                        &mut last_sent_at,
-                        &mut nonce,
-                        false,
-                    );
+            Ok(cmd) => {
+                apply_cmd(
+                    cmd,
+                    &mut enabled,
+                    &mut latest_payload,
+                    &mut last_sent,
+                    &mut client,
+                    &mut should_publish,
+                    &mut force_publish,
+                    &mut shutdown,
+                );
+                // Coalesce bursty queued commands so the newest play/pause/seek state always wins.
+                while !shutdown {
+                    match rx.try_recv() {
+                        Ok(next_cmd) => apply_cmd(
+                            next_cmd,
+                            &mut enabled,
+                            &mut latest_payload,
+                            &mut last_sent,
+                            &mut client,
+                            &mut should_publish,
+                            &mut force_publish,
+                            &mut shutdown,
+                        ),
+                        Err(_) => break,
+                    }
                 }
             }
-            Ok(RpcCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
-                disconnect_client(&mut client);
-                break;
+            Err(RecvTimeoutError::Disconnected) => {
+                shutdown = true;
             }
             Err(RecvTimeoutError::Timeout) => {
                 if enabled && client.is_none() {
-                    try_connect_and_publish(
-                        &mut client,
-                        &latest_payload,
-                        &mut last_sent,
-                        &mut last_sent_at,
-                        &mut nonce,
-                        true,
-                    );
+                    should_publish = true;
+                    force_publish = true;
                 }
             }
+        }
+
+        if shutdown {
+            disconnect_client(&mut client);
+            break;
+        }
+
+        if should_publish && enabled {
+            try_connect_and_publish(
+                &mut client,
+                &latest_payload,
+                &mut last_sent,
+                &mut last_sent_at,
+                &mut nonce,
+                force_publish,
+            );
         }
     }
 }
@@ -743,6 +818,7 @@ pub fn update_discord_rpc_presence(
     party_max: Option<u32>,
     listener_name: Option<String>,
     display_mode: Option<String>,
+    clear_on_pause: Option<bool>,
     position_sec: Option<f64>,
     duration_sec: Option<f64>,
     state: State<'_, DiscordRpcState>,
@@ -761,6 +837,7 @@ pub fn update_discord_rpc_presence(
         party_max,
         listener_name,
         display_mode,
+        clear_on_pause: clear_on_pause.unwrap_or(true),
         position_sec,
         duration_sec,
     });

@@ -42,7 +42,7 @@ export const PLAYLIST_LOGO_MARKS: readonly string[] = [
   '▲',
   '∞',
   '◆',
-  '⚡',
+  '✦',
 ] as const;
 
 export const VALID_ARTWORK_MOTIFS = new Set<ArtworkVariant['motif']>([

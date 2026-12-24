@@ -36,6 +36,7 @@ import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/fo
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import {
   getAmbientRgbFromArtwork,
+  getCachedAmbientPalette,
   sampleAmbientPaletteFromImage,
   type AmbientCoverPalette,
 } from '../utils/accentColor';
@@ -269,6 +270,13 @@ export function FullscreenLyricsModal({
 
   // Extract dual-tone dominant + secondary colors from cover art, harmonized into Vesper's dark obsidian style
   useEffect(() => {
+    const imgUrl = currentTrack.artwork?.imageUrl;
+    const cached = getCachedAmbientPalette(imgUrl);
+    if (cached) {
+      setCoverPalette(cached.isMonochrome ? null : cached);
+      return;
+    }
+
     const fallback = getAmbientRgbFromArtwork(currentTrack.artwork);
     setCoverPalette(
       isMutedRgb(fallback)
@@ -280,15 +288,13 @@ export function FullscreenLyricsModal({
             isMonochrome: false,
           }
     );
-    if (!currentTrack.artwork?.imageUrl) return;
+    if (!imgUrl) return;
     const controller = new AbortController();
-    void sampleAmbientPaletteFromImage(currentTrack.artwork.imageUrl, controller.signal).then(
-      (palette) => {
-        if (!controller.signal.aborted && palette) {
-          setCoverPalette(palette.isMonochrome ? null : palette);
-        }
+    void sampleAmbientPaletteFromImage(imgUrl, controller.signal).then((palette) => {
+      if (!controller.signal.aborted && palette) {
+        setCoverPalette(palette.isMonochrome ? null : palette);
       }
-    );
+    });
     return () => controller.abort();
   }, [currentTrack.id, currentTrack.artwork]);
 
@@ -439,13 +445,13 @@ export function FullscreenLyricsModal({
         {currentTrack.artwork.imageUrl ? (
           <div
             className={`h-full w-full transition-opacity duration-1000 ${
-              isPlaying ? 'opacity-62' : 'opacity-42'
+              isPlaying ? 'opacity-72' : 'opacity-58'
             }`}
             style={{
               WebkitMaskImage:
-                'radial-gradient(ellipse 92% 94% at 30% 48%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.56) 50%, rgba(0, 0, 0, 0.14) 88%)',
+                'radial-gradient(ellipse 105% 108% at 38% 46%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.68) 54%, rgba(0, 0, 0, 0.24) 94%)',
               maskImage:
-                'radial-gradient(ellipse 92% 94% at 30% 48%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.56) 50%, rgba(0, 0, 0, 0.14) 88%)',
+                'radial-gradient(ellipse 105% 108% at 38% 46%, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.68) 54%, rgba(0, 0, 0, 0.24) 94%)',
             }}
           >
             <ResilientCoverImg
@@ -454,12 +460,12 @@ export function FullscreenLyricsModal({
               decorative
               priority
               targetPx={180}
-              className="h-full w-full scale-[1.38] object-cover object-center blur-[92px] saturate-[1.3] brightness-[0.82] transform-gpu transition-[filter,opacity] duration-1000"
+              className="h-full w-full scale-[1.42] object-cover object-center blur-[98px] saturate-[1.52] brightness-[0.86] transform-gpu transition-[filter,opacity] duration-1000"
               fallback={
                 <div
-                  className="h-full w-full opacity-90 blur-[88px] transform-gpu transition-[background] duration-1000"
+                  className="h-full w-full opacity-92 blur-[88px] transform-gpu transition-[background] duration-1000"
                   style={{
-                    background: `radial-gradient(circle at 26% 48%, rgba(${primaryWashRgb}, 0.72), rgba(${secondaryWashRgb}, 0.42) 48%, #070709 86%)`,
+                    background: `radial-gradient(circle at 24% 46%, rgba(${primaryWashRgb}, 0.8), rgba(${secondaryWashRgb}, 0.52) 52%, #070709 88%)`,
                   }}
                 />
               }
@@ -467,28 +473,30 @@ export function FullscreenLyricsModal({
           </div>
         ) : (
           <div
-            className="h-full w-full opacity-75 blur-[88px] transform-gpu transition-[background] duration-1000"
+            className="h-full w-full opacity-82 blur-[88px] transform-gpu transition-[background] duration-1000"
             style={{
-              background: `radial-gradient(circle at 26% 48%, rgba(${primaryWashRgb}, 0.65), rgba(${secondaryWashRgb}, 0.36) 48%, #070709 86%)`,
+              background: `radial-gradient(circle at 24% 46%, rgba(${primaryWashRgb}, 0.72), rgba(${secondaryWashRgb}, 0.44) 50%, #070709 88%)`,
             }}
           />
         )}
 
-        {/* Dual-tone cover gradient anchored over Vesper obsidian (#070709) for effortless lyrics contrast */}
+        {/* Balanced dual-tone atmospheric mesh over Vesper obsidian (#070709) — preserves genuine cover hue & sharp lyric legibility */}
         <div
           className="absolute inset-0 transition-[background,opacity] duration-1000"
           style={{
             background: coverPalette
               ? `
-                radial-gradient(108% 92% at 20% 52%, rgba(${primaryWashRgb}, ${isPlaying ? 0.42 : 0.26}) 0%, rgba(${primaryWashRgb}, ${isPlaying ? 0.15 : 0.08}) 42%, transparent 74%),
-                radial-gradient(96% 88% at 84% 22%, rgba(${secondaryWashRgb}, ${isPlaying ? 0.32 : 0.18}) 0%, rgba(${secondaryWashRgb}, 0.08) 48%, transparent 78%),
-                radial-gradient(75% 60% at 52% 96%, rgba(${primaryWashRgb}, ${isPlaying ? 0.16 : 0.08}) 0%, transparent 72%),
-                linear-gradient(135deg, rgba(7, 7, 9, 0.14) 0%, rgba(7, 7, 9, 0.48) 54%, rgba(7, 7, 9, 0.88) 100%)
+                radial-gradient(96% 88% at 16% 42%, rgba(${primaryWashRgb}, ${isPlaying ? 0.5 : 0.36}) 0%, rgba(${primaryWashRgb}, ${isPlaying ? 0.22 : 0.14}) 40%, transparent 74%),
+                radial-gradient(92% 86% at 86% 18%, rgba(${secondaryWashRgb}, ${isPlaying ? 0.44 : 0.32}) 0%, rgba(${secondaryWashRgb}, ${isPlaying ? 0.16 : 0.1}) 46%, transparent 78%),
+                radial-gradient(74% 64% at 58% 92%, rgba(${glowWashRgb}, ${isPlaying ? 0.22 : 0.14}) 0%, transparent 72%),
+                radial-gradient(58% 48% at 24% 88%, rgba(${secondaryWashRgb}, ${isPlaying ? 0.18 : 0.1}) 0%, transparent 70%),
+                linear-gradient(180deg, rgba(7, 7, 9, 0.22) 0%, rgba(7, 7, 9, 0.38) 48%, rgba(7, 7, 9, 0.82) 100%),
+                linear-gradient(90deg, rgba(7, 7, 9, 0.12) 0%, rgba(7, 7, 9, 0.36) 56%, rgba(7, 7, 9, 0.58) 100%)
               `
               : `
-                radial-gradient(110% 95% at 18% 48%, rgba(var(--vesper-accent-deep-rgb), ${isPlaying ? 0.32 : 0.18}) 0%, rgba(var(--vesper-accent-rgb), ${isPlaying ? 0.12 : 0.06}) 44%, transparent 76%),
-                radial-gradient(95% 85% at 88% 18%, rgba(var(--vesper-accent-rgb), ${isPlaying ? 0.15 : 0.08}) 0%, transparent 74%),
-                linear-gradient(132deg, rgba(7, 7, 9, 0.18) 0%, rgba(7, 7, 9, 0.56) 54%, rgba(7, 7, 9, 0.92) 100%)
+                radial-gradient(108% 92% at 18% 46%, rgba(var(--vesper-accent-deep-rgb), ${isPlaying ? 0.36 : 0.24}) 0%, rgba(var(--vesper-accent-rgb), ${isPlaying ? 0.15 : 0.09}) 44%, transparent 76%),
+                radial-gradient(92% 82% at 88% 18%, rgba(var(--vesper-accent-rgb), ${isPlaying ? 0.2 : 0.12}) 0%, transparent 74%),
+                linear-gradient(132deg, rgba(7, 7, 9, 0.16) 0%, rgba(7, 7, 9, 0.48) 54%, rgba(7, 7, 9, 0.88) 100%)
               `,
           }}
         />
@@ -672,7 +680,7 @@ export function FullscreenLyricsModal({
             }}
             className="overflow-hidden rounded-2xl transition-shadow duration-700"
             style={{
-              boxShadow: `0 28px 88px -16px rgba(${glowWashRgb}, ${isPlaying ? 0.54 : 0.3}), 0 20px 44px -12px rgba(0, 0, 0, 0.8)`,
+              boxShadow: `0 30px 92px -16px rgba(${glowWashRgb}, ${isPlaying ? 0.62 : 0.42}), 0 20px 44px -12px rgba(0, 0, 0, 0.82)`,
             }}
           >
             <Artwork

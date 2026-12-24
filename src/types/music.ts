@@ -100,7 +100,7 @@ export type OfflineQualityPreference = 'best' | 'standard';
 
 export type OfflineSourceSelectionMode = 'auto' | 'manual';
 
-export type ThemeMode = 'obsidian' | 'glassy';
+export type ThemeMode = 'obsidian' | 'black' | 'glassy';
 
 export type GlassAccentId = 'ice' | 'rose' | 'violet' | 'emerald' | 'amber';
 

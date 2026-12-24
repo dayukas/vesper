@@ -5,16 +5,23 @@ import {
   extractSpotifyEmbedEntity,
 } from './spotifyEmbed';
 import {
+  matchArtistPortraitCandidate,
+  matchOfficialCoverCandidate,
+} from './officialArtwork';
+import {
   buildPublicPlaylistId,
   buildPublicPlaylistPayload,
   buildPublicPlaylistTrackPayload,
   COMMUNITY_LIMITS,
   extractCommunityCoverUrls,
+  extractCommunityGenres,
   filterPublishableTracks,
+  formatCommunityFreshness,
   formatCommunityMetaLine,
   isCommunityPlaylistOwner,
   publicPlaylistDocToPlaylist,
   publicPlaylistTrackDocToTrack,
+  rankCommunityPlaylistsForTaste,
   sanitizeHttpsUrlForCommunity,
   sortCommunityPlaylists,
 } from './communityPlaylist';
@@ -92,30 +99,39 @@ import {
   computeDiscordDeepLinkSeekSec,
   DEFAULT_CLOSE_TO_TRAY,
   DEFAULT_DISCORD_DISPLAY_MODE,
+  DEFAULT_DISCORD_PAUSE_BEHAVIOR,
   DEFAULT_DISCORD_RPC_ENABLED,
   formatSyncTimestamp,
   formatTrayTooltip,
+  getTrayMiniClickThroughLabel,
   getTrayPlayPauseLabel,
+  isValidDiscordPauseBehavior,
   isValidTrayAction,
   loadCloseToTrayPreference,
   loadDiscordDisplayModePreference,
+  loadDiscordPauseBehaviorPreference,
   loadDiscordRpcPreference,
   parseDiscordDeepLink,
   sanitizeDiscordArtworkUrl,
   sanitizeDiscordButtonUrl,
   saveCloseToTrayPreference,
   saveDiscordDisplayModePreference,
+  saveDiscordPauseBehaviorPreference,
   saveDiscordRpcPreference,
   shouldPushDiscordPresenceUpdate,
 } from './desktopShell';
 import {
   AVATAR_PRESETS,
+  clearLocalAvatarDataUrl,
   clearLocalProfileOverride,
   formatUserHandle,
   getAvatarPreset,
+  isValidLocalAvatarDataUrl,
+  loadLocalAvatarDataUrl,
   loadLocalProfileOverride,
   normalizeUsername,
   sanitizeAvatarChoice,
+  saveLocalAvatarDataUrl,
   saveLocalProfileOverride,
   toAvatarPresetUrl,
   validateDisplayName,
@@ -177,7 +193,9 @@ import {
   clampMiniPlayerRect,
   computeResizedMiniPlayerRect,
   getDefaultMiniPlayerState,
+  getGhostLyricWindow,
   getMiniPlayerLyricScale,
+  GHOST_LYRIC_TEXT_SHADOW,
   MAX_MINI_HEIGHT,
   MAX_MINI_WIDTH,
   MIN_MINI_HEIGHT,
@@ -5186,6 +5204,7 @@ test('theme helpers normalize modes and accents, look up palettes, and apply/rem
   assert.equal(DEFAULT_GLASS_ACCENT, 'ice');
 
   assert.equal(normalizeThemeMode('glassy'), 'glassy');
+  assert.equal(normalizeThemeMode('black'), 'black');
   assert.equal(normalizeThemeMode('obsidian'), 'obsidian');
   assert.equal(normalizeThemeMode('neon'), 'obsidian');
   assert.equal(normalizeThemeMode(undefined), 'obsidian');
@@ -5219,6 +5238,11 @@ test('theme helpers normalize modes and accents, look up palettes, and apply/rem
   assert.equal(props.get('--vesper-glass-accent-deep'), '#6D3CE0');
   assert.equal(props.get('--vesper-glass-rgb'), '177, 140, 255');
   assert.equal(props.get('--vesper-glass-secondary-rgb'), '96, 165, 250');
+
+  // Switching to Pure Black sets dataset=black and removes Glassy custom properties
+  applyThemeToDocument('black', 'violet', fakeDoc);
+  assert.equal(dataset.theme, 'black');
+  assert.equal(props.size, 0);
 
   // Switching back to Obsidian clears all Glassy CSS custom properties cleanly
   applyThemeToDocument('obsidian', 'emerald', fakeDoc);
@@ -8429,6 +8453,334 @@ test('recheck fixes: word-boundary variant rejection and replaced offline track 
   assert.equal(merged.offlineSizeBytes, 6_200_000);
   assert.equal(isSavedTrackDurationMismatch(merged).mismatch, false);
 });
+
+test('officialArtwork matching handles Cyrillic titles, multi-artist tracks, case-insensitive portraits, and rejects placeholders', () => {
+  // Multi-artist track matching ("Ricky Rich, ARAM Mafia" -> "Habibi")
+  const coverMulti = matchOfficialCoverCandidate(
+    [
+      {
+        title: 'Habibi',
+        artist: 'Ricky Rich',
+        imageUrl: 'https://is1-ssl.mzstatic.com/image/thumb/habibi/600x600bb.jpg',
+      },
+      {
+        title: 'Other Song',
+        artist: 'Ricky Rich',
+        imageUrl: 'https://is1-ssl.mzstatic.com/image/thumb/other/600x600bb.jpg',
+      },
+    ],
+    'Habibi',
+    'Ricky Rich, ARAM Mafia'
+  );
+  assert.equal(coverMulti, 'https://is1-ssl.mzstatic.com/image/thumb/habibi/600x600bb.jpg');
+
+  // Cyrillic Unicode title matching
+  const coverCyrillic = matchOfficialCoverCandidate(
+    [
+      {
+        title: 'Любовь в ресторане',
+        artist: 'Isko',
+        imageUrl: 'https://is1-ssl.mzstatic.com/image/thumb/isko/600x600bb.jpg',
+      },
+    ],
+    'Любовь в ресторане',
+    'Isko'
+  );
+  assert.equal(coverCyrillic, 'https://is1-ssl.mzstatic.com/image/thumb/isko/600x600bb.jpg');
+
+  // Rejects empty Deezer placeholder paths and http:// links
+  const coverPlaceholder = matchOfficialCoverCandidate(
+    [
+      {
+        title: 'BADDIES IN BELGICA',
+        artist: 'Issah',
+        imageUrl: 'https://e-cdns-images.dzcdn.net/images/cover//500x500-000000-80-0-0.jpg',
+      },
+      {
+        title: 'BADDIES IN BELGICA',
+        artist: 'Issah',
+        imageUrl: 'http://insecure.example.com/cover.jpg',
+      },
+    ],
+    'BADDIES IN BELGICA',
+    'Issah'
+  );
+  assert.equal(coverPlaceholder, null);
+
+  // Artist portrait matching: case-insensitive exact match + optional leading "The " + avoids homonym leaks
+  const issahPortrait = matchArtistPortraitCandidate(
+    [
+      {
+        name: 'ISSAH',
+        pictureUrl: 'https://e-cdns-images.dzcdn.net/images/artist/33d1947/500x500.jpg',
+      },
+    ],
+    'Issah'
+  );
+  assert.equal(issahPortrait, 'https://e-cdns-images.dzcdn.net/images/artist/33d1947/500x500.jpg');
+
+  const leadingThePortrait = matchArtistPortraitCandidate(
+    [
+      {
+        name: 'The Weeknd',
+        pictureUrl: 'https://e-cdns-images.dzcdn.net/images/artist/weeknd/500x500.jpg',
+      },
+    ],
+    'Weeknd'
+  );
+  assert.equal(leadingThePortrait, 'https://e-cdns-images.dzcdn.net/images/artist/weeknd/500x500.jpg');
+
+  const noHomonymLeak = matchArtistPortraitCandidate(
+    [
+      {
+        name: 'Isko Official Remix Band',
+        pictureUrl: 'https://e-cdns-images.dzcdn.net/images/artist/wrong/500x500.jpg',
+      },
+      {
+        name: 'Isko',
+        pictureUrl: 'https://e-cdns-images.dzcdn.net/images/artist//500x500.jpg',
+      },
+    ],
+    'Isko'
+  );
+  assert.equal(noHomonymLeak, null);
+});
+
+test('local avatar helpers persist validated device-only photos while cloud sanitization stays strict', () => {
+  const validWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  const validPng = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.equal(isValidLocalAvatarDataUrl(validWebp), true);
+  assert.equal(isValidLocalAvatarDataUrl(validPng), true);
+  assert.equal(isValidLocalAvatarDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(isValidLocalAvatarDataUrl('javascript:alert(1)'), false);
+  assert.equal(isValidLocalAvatarDataUrl(`data:image/png;base64,${'A'.repeat(185_000)}`), false);
+
+  // Cloud validator MUST continue rejecting data: and blob: URLs
+  assert.equal(sanitizeAvatarChoice(validWebp), '');
+  assert.equal(sanitizeAvatarChoice('blob:https://example.com/123'), '');
+
+  const map = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+  };
+
+  assert.equal(saveLocalAvatarDataUrl('uid_alice', validWebp, store), true);
+  assert.equal(loadLocalAvatarDataUrl('uid_alice', store), validWebp);
+  assert.equal(loadLocalAvatarDataUrl('uid_bob', store), null);
+  assert.equal(saveLocalAvatarDataUrl('uid_alice', 'data:image/svg+xml;base64,abc', store), false);
+  clearLocalAvatarDataUrl('uid_alice', store);
+  assert.equal(loadLocalAvatarDataUrl('uid_alice', store), null);
+});
+
+test('Mini Community helpers extract genres, format freshness, and rank by listener taste', () => {
+  const nowMs = Date.UTC(2026, 11, 24, 12, 0, 0);
+  const docs = [
+    {
+      publicId: 'pub_pop',
+      sourcePlaylistId: 'p1',
+      ownerId: 'u1',
+      ownerName: 'Lina',
+      ownerUsername: 'lina',
+      ownerPhotoUrl: '',
+      name: 'Fresh Pop Hits',
+      description: 'Upbeat radio tracks for the weekend.',
+      genre: 'Pop',
+      artworkImageUrl: '',
+      coverUrls: ['https://cdn.example.com/a.jpg', 'https://cdn.example.com/b.jpg'],
+      artworkPalette: ['#101015', '#202030', '#D01840'] as [string, string, string],
+      artworkMotif: 'waves',
+      artworkMonogram: 'FP',
+      trackCount: 10,
+      isPublic: true,
+      updatedAt: nowMs - 2 * 3_600_000,
+    },
+    {
+      publicId: 'pub_rnb',
+      sourcePlaylistId: 'p2',
+      ownerId: 'u2',
+      ownerName: 'Youssef',
+      ownerUsername: 'youssef',
+      ownerPhotoUrl: '',
+      name: 'Midnight Najm Mix',
+      description: 'Smooth late night R&B grooves.',
+      genre: 'R&B',
+      artworkImageUrl: 'https://cdn.example.com/rnb.jpg',
+      coverUrls: ['https://cdn.example.com/rnb.jpg'],
+      artworkPalette: ['#101015', '#202030', '#D01840'] as [string, string, string],
+      artworkMotif: 'waves',
+      artworkMonogram: 'MN',
+      trackCount: 12,
+      isPublic: true,
+      updatedAt: nowMs - 3 * 86_400_000,
+    },
+    {
+      publicId: 'pub_mine',
+      sourcePlaylistId: 'p3',
+      ownerId: 'me',
+      ownerName: 'Me',
+      ownerUsername: 'me',
+      ownerPhotoUrl: '',
+      name: 'Road Trip',
+      description: '',
+      genre: 'Rock',
+      artworkImageUrl: '',
+      coverUrls: [],
+      artworkPalette: ['#101015', '#202030', '#D01840'] as [string, string, string],
+      artworkMotif: 'waves',
+      artworkMonogram: 'RT',
+      trackCount: 5,
+      isPublic: true,
+      updatedAt: nowMs - 10 * 86_400_000,
+    },
+  ];
+
+  assert.deepEqual(extractCommunityGenres(docs), ['Pop', 'R&B', 'Rock']);
+  assert.equal(formatCommunityFreshness(nowMs - 600_000, undefined, nowMs), 'New');
+  assert.equal(formatCommunityFreshness(nowMs - 5 * 3_600_000, undefined, nowMs), '5h ago');
+  assert.equal(formatCommunityFreshness(nowMs - 3 * 86_400_000, undefined, nowMs), '3d ago');
+
+  const rankedForYou = rankCommunityPlaylistsForTaste(
+    docs,
+    { hasSignal: true, topGenres: ['R&B'], topTags: ['midnight'], topArtists: ['Najm'] },
+    { sort: 'for_you', ownerUid: 'me', nowMs }
+  );
+  assert.equal(rankedForYou[0].doc.publicId, 'pub_rnb');
+  assert.equal(rankedForYou[0].reason, 'Matches R&B');
+  assert.equal(rankedForYou.find((r) => r.doc.publicId === 'pub_mine')?.reason, 'Your playlist');
+
+  const rankedNewest = rankCommunityPlaylistsForTaste(docs, null, { sort: 'newest', nowMs });
+  assert.equal(rankedNewest[0].doc.publicId, 'pub_pop');
+
+  const filteredRnb = rankCommunityPlaylistsForTaste(docs, null, { genreFilter: 'r&b', nowMs });
+  assert.equal(filteredRnb.length, 1);
+  assert.equal(filteredRnb[0].doc.publicId, 'pub_rnb');
+});
+
+test('DiscordPauseBehavior defaults to clear-on-pause, persists cleanly, and invalidates presence key', () => {
+  assert.equal(DEFAULT_DISCORD_PAUSE_BEHAVIOR, 'clear');
+  assert.equal(isValidDiscordPauseBehavior('clear'), true);
+  assert.equal(isValidDiscordPauseBehavior('show_paused'), true);
+  assert.equal(isValidDiscordPauseBehavior('invalid'), false);
+
+  const map = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+
+  assert.equal(loadDiscordPauseBehaviorPreference(store), 'clear');
+  saveDiscordPauseBehaviorPreference('show_paused', store);
+  assert.equal(loadDiscordPauseBehaviorPreference(store), 'show_paused');
+
+  const clearKey = buildDiscordPresenceKey({
+    isPlaying: false,
+    trackId: 't1',
+    trackTitle: 'Song',
+    pauseBehavior: 'clear',
+  });
+  const pausedCardKey = buildDiscordPresenceKey({
+    isPlaying: false,
+    trackId: 't1',
+    trackTitle: 'Song',
+    pauseBehavior: 'show_paused',
+  });
+  assert.notEqual(clearKey, pausedCardKey);
+});
+
+test('getTasteMatchReason surfaces tag and artist affinity after genre match', () => {
+  const mkTrack = (id: string, artist: string, genre: string, tags: string[] = []) => ({
+    id,
+    title: `Track ${id}`,
+    artist,
+    album: '',
+    durationSec: 180,
+    source: 'audius' as const,
+    playable: true,
+    formatLabel: 'FLAC',
+    genre,
+    tags,
+    plays: 100,
+    addedAt: '2026-01-01',
+    artwork: {
+      palette: ['#101015', '#202030', '#D01840'] as [string, string, string],
+      motif: 'waves' as const,
+      monogram: 'TR',
+    },
+  });
+
+  const t1 = mkTrack('1', 'Najm', 'Music', ['maghreb']);
+  const t2 = mkTrack('2', 'Najm', 'Music', ['maghreb']);
+  const profile = buildTasteProfile([t1, t2], new Set(['1', '2']), ['1', '2'], ['Najm']);
+
+  // Matching tag explains reason when genre is generic
+  assert.equal(getTasteMatchReason(mkTrack('3', 'Other Artist', 'Music', ['maghreb']), profile), 'Maghreb');
+  // Strong followed/liked artist affinity explains reason when neither genre nor tag matches
+  assert.equal(getTasteMatchReason(mkTrack('4', 'Najm', 'Music', []), profile), 'More Najm');
+});
+
+test('Ghost click-through lyrics overlay windowing, IPC validation, and tray label helpers', () => {
+  const lines = [
+    { timeSec: 5, text: 'Line one' },
+    { timeSec: 10, text: 'Line two' },
+    { timeSec: 15, text: 'Line three' },
+    { timeSec: 20, text: 'Line four' },
+    { timeSec: 25, text: 'Line five' },
+  ];
+
+  // Empty track
+  assert.deepEqual(getGhostLyricWindow([], 0), []);
+
+  // Intro before first cue shows upcoming lines only
+  const intro = getGhostLyricWindow(lines, -1, 2);
+  assert.equal(intro.length, 2);
+  assert.equal(intro[0].role, 'next');
+  assert.equal(intro[0].text, 'Line one');
+
+  // Middle active line includes 1 past, active, and 2 upcoming
+  const mid = getGhostLyricWindow(lines, 2, 2);
+  assert.deepEqual(
+    mid.map((e) => [e.role, e.text]),
+    [
+      ['past', 'Line two'],
+      ['active', 'Line three'],
+      ['next', 'Line four'],
+      ['next', 'Line five'],
+    ]
+  );
+
+  // Last line includes past + active with no out-of-bounds entries
+  const tail = getGhostLyricWindow(lines, 4, 2);
+  assert.deepEqual(
+    tail.map((e) => [e.role, e.text]),
+    [
+      ['past', 'Line four'],
+      ['active', 'Line five'],
+    ]
+  );
+
+  // High-contrast shadow present for game overlay readability
+  assert.ok(GHOST_LYRIC_TEXT_SHADOW.includes('rgba(0, 0, 0'));
+
+  // IPC action validation rejects malformed non-boolean click-through payloads
+  assert.equal(isValidMiniPlayerAction({ type: 'set_click_through', enabled: true }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_click_through', enabled: false }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_click_through', enabled: 'yes' }), false);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_click_through' }), false);
+
+  // Tray action & label helpers
+  assert.equal(isValidTrayAction('toggle_mini_click_through'), true);
+  assert.match(getTrayMiniClickThroughLabel(true), /Unlock/i);
+  assert.match(getTrayMiniClickThroughLabel(false), /Lock/i);
+});
+
 
 
 

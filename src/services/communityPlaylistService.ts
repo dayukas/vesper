@@ -140,7 +140,7 @@ export async function publishPublicPlaylist(params: {
 
   const filtered = filterPublishableTracks(params.tracks);
   if (filtered.tracks.length === 0) {
-    throw new Error('Add at least one playable online song before publishing to Mini Community.');
+    throw new Error('Add at least one playable online song before publishing to Darbe.');
   }
 
   const publicId = params.existingPublicId || buildPublicPlaylistId(user.uid, playlist.id);

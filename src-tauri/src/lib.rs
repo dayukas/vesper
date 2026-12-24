@@ -27,6 +27,8 @@ const MINI_PLAYER_LABEL: &str = "miniplayer";
 #[cfg(desktop)]
 const MINI_PLAYER_CLOSED_EVENT: &str = "vesper://miniplayer-closed";
 #[cfg(desktop)]
+const MINI_PLAYER_CLICK_THROUGH_EVENT: &str = "vesper://miniplayer-click-through";
+#[cfg(desktop)]
 const WINDOW_STATE_FILE: &str = "window-state.json";
 
 #[cfg(desktop)]
@@ -66,8 +68,14 @@ struct MainWindowBoundsState {
 struct CloseToTrayState(AtomicBool);
 
 #[cfg(desktop)]
+struct MiniPlayerOverlayState {
+    click_through: AtomicBool,
+}
+
+#[cfg(desktop)]
 struct TrayControlsState {
     play_pause_item: Mutex<Option<MenuItem<Wry>>>,
+    mini_click_through_item: Mutex<Option<MenuItem<Wry>>>,
     tray_icon: Mutex<Option<TrayIcon<Wry>>>,
 }
 
@@ -312,12 +320,14 @@ async fn open_mini_player_window(
     y: Option<f64>,
 ) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window(MINI_PLAYER_LABEL) {
+        apply_mini_player_click_through(&app, false);
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_always_on_top(true);
         let _ = existing.set_focus();
         return Ok(());
     }
+    apply_mini_player_click_through(&app, false);
 
     let safe_w = width
         .filter(|v| v.is_finite())
@@ -360,8 +370,44 @@ async fn open_mini_player_window(
 }
 
 #[cfg(desktop)]
+fn sync_mini_player_click_through_tray_label(app: &AppHandle, locked: bool) {
+    let label = if locked {
+        "Unlock Lyrics (Click-Through)"
+    } else {
+        "Lock Lyrics (Click-Through)"
+    };
+    let controls = app.state::<TrayControlsState>();
+    if let Ok(guard) = controls.mini_click_through_item.lock() {
+        if let Some(item) = guard.as_ref() {
+            let _ = item.set_text(label);
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn apply_mini_player_click_through(app: &AppHandle, enabled: bool) {
+    let overlay_state = app.state::<MiniPlayerOverlayState>();
+    let prev = overlay_state.click_through.swap(enabled, Ordering::Relaxed);
+    sync_mini_player_click_through_tray_label(app, enabled);
+
+    if let Some(window) = app.get_webview_window(MINI_PLAYER_LABEL) {
+        // Only toggle WS_EX_TRANSPARENT when the boolean actually changes to avoid DWM flicker
+        if prev != enabled {
+            let _ = window.set_ignore_cursor_events(enabled);
+        }
+        if enabled {
+            let _ = window.set_always_on_top(true);
+        }
+    }
+
+    let _ = app.emit_to("main", MINI_PLAYER_CLICK_THROUGH_EVENT, enabled);
+    let _ = app.emit_to(MINI_PLAYER_LABEL, MINI_PLAYER_CLICK_THROUGH_EVENT, enabled);
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 fn close_mini_player_window(app: AppHandle) {
+    apply_mini_player_click_through(&app, false);
     if let Some(window) = app.get_webview_window(MINI_PLAYER_LABEL) {
         let _ = window.close();
     }
@@ -379,6 +425,12 @@ fn set_mini_player_always_on_top(app: AppHandle, enabled: bool) {
     if let Some(window) = app.get_webview_window(MINI_PLAYER_LABEL) {
         let _ = window.set_always_on_top(enabled);
     }
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_mini_player_click_through(app: AppHandle, enabled: bool) {
+    apply_mini_player_click_through(&app, enabled);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -406,8 +458,12 @@ pub fn run() {
             bounds: Mutex::new(SavedWindowBounds::default()),
         })
         .manage(CloseToTrayState(AtomicBool::new(true)))
+        .manage(MiniPlayerOverlayState {
+            click_through: AtomicBool::new(false),
+        })
         .manage(TrayControlsState {
             play_pause_item: Mutex::new(None),
+            mini_click_through_item: Mutex::new(None),
             tray_icon: Mutex::new(None),
         })
         .manage(desktop_auth::DesktopAuthState::default())
@@ -419,6 +475,7 @@ pub fn run() {
             close_mini_player_window,
             focus_main_window,
             set_mini_player_always_on_top,
+            set_mini_player_click_through,
             desktop_auth::start_desktop_google_auth,
             desktop_auth::reopen_desktop_google_auth,
             desktop_auth::cancel_desktop_google_auth,
@@ -434,6 +491,14 @@ pub fn run() {
             let play_pause_item =
                 MenuItem::with_id(app, "toggle_play", "Play", true, None::<&str>)?;
             let next_item = MenuItem::with_id(app, "next", "Next", true, None::<&str>)?;
+            let sep_overlay = PredefinedMenuItem::separator(app)?;
+            let mini_click_through_item = MenuItem::with_id(
+                app,
+                "toggle_mini_click_through",
+                "Lock Lyrics (Click-Through)",
+                true,
+                None::<&str>,
+            )?;
             let sep_bottom = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
@@ -444,6 +509,8 @@ pub fn run() {
                     &sep_top,
                     &play_pause_item,
                     &next_item,
+                    &sep_overlay,
+                    &mini_click_through_item,
                     &sep_bottom,
                     &quit_item,
                 ],
@@ -463,6 +530,18 @@ pub fn run() {
                     }
                     "next" => {
                         let _ = app.emit(TRAY_ACTION_EVENT, "next");
+                    }
+                    "toggle_mini_click_through" => {
+                        let currently_locked = app
+                            .state::<MiniPlayerOverlayState>()
+                            .click_through
+                            .load(Ordering::Relaxed);
+                        if app.get_webview_window(MINI_PLAYER_LABEL).is_some() {
+                            apply_mini_player_click_through(app, !currently_locked);
+                        } else {
+                            apply_mini_player_click_through(app, false);
+                            let _ = app.emit(TRAY_ACTION_EVENT, "toggle_mini_click_through");
+                        }
                     }
                     "quit" => {
                         app.state::<discord_rpc::DiscordRpcState>().shutdown();
@@ -489,6 +568,9 @@ pub fn run() {
             let controls = app.state::<TrayControlsState>();
             if let Ok(mut guard) = controls.play_pause_item.lock() {
                 *guard = Some(play_pause_item);
+            }
+            if let Ok(mut guard) = controls.mini_click_through_item.lock() {
+                *guard = Some(mini_click_through_item);
             }
             if let Ok(mut guard) = controls.tray_icon.lock() {
                 *guard = Some(tray);
@@ -542,9 +624,13 @@ pub fn run() {
                 }
             } else if label == MINI_PLAYER_LABEL {
                 if let WindowEvent::Destroyed = event {
-                    let _ = window
-                        .app_handle()
-                        .emit_to("main", MINI_PLAYER_CLOSED_EVENT, ());
+                    let app = window.app_handle();
+                    app.state::<MiniPlayerOverlayState>()
+                        .click_through
+                        .store(false, Ordering::Relaxed);
+                    sync_mini_player_click_through_tray_label(app, false);
+                    let _ = app.emit_to("main", MINI_PLAYER_CLICK_THROUGH_EVENT, false);
+                    let _ = app.emit_to("main", MINI_PLAYER_CLOSED_EVENT, ());
                 }
             }
         });

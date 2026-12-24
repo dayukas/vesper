@@ -305,3 +305,136 @@ export function clearLocalProfileOverride(storage?: StorageLike | null): void {
     // Ignore storage errors
   }
 }
+
+export const LOCAL_AVATAR_STORAGE_PREFIX = 'vesper_local_avatar_v1_';
+export const MAX_LOCAL_AVATAR_DATA_URL_LEN = 180_000;
+export const ALLOWED_LOCAL_AVATAR_MIME_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+export function getLocalAvatarStorageKey(uid: string): string {
+  const safeUid = String(uid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  return `${LOCAL_AVATAR_STORAGE_PREFIX}${safeUid}`;
+}
+
+/**
+ * Validates a resized device-local profile photo data URL strictly for local UI rendering
+ * and localStorage. Never sent to Firestore (firestore.rules rejects data:/blob: URLs).
+ */
+export function isValidLocalAvatarDataUrl(raw?: string | null): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_LOCAL_AVATAR_DATA_URL_LEN) return false;
+  return ALLOWED_LOCAL_AVATAR_MIME_RE.test(trimmed);
+}
+
+export function loadLocalAvatarDataUrl(
+  uid: string,
+  storage?: StorageLike | null
+): string | null {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store || !uid) return null;
+  try {
+    const raw = store.getItem(getLocalAvatarStorageKey(uid));
+    if (!raw || !isValidLocalAvatarDataUrl(raw)) return null;
+    return raw.trim();
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalAvatarDataUrl(
+  uid: string,
+  dataUrl: string,
+  storage?: StorageLike | null
+): boolean {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store || !uid || !isValidLocalAvatarDataUrl(dataUrl)) return false;
+  try {
+    store.setItem(getLocalAvatarStorageKey(uid), dataUrl.trim());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearLocalAvatarDataUrl(
+  uid: string,
+  storage?: StorageLike | null
+): void {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store || !uid) return;
+  try {
+    store.removeItem?.(getLocalAvatarStorageKey(uid));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Center-crops and resizes a local image file to a compact square data URL suitable for
+ * crisp 256×256 avatar display without exceeding localStorage limits.
+ */
+export async function resizeImageFileToDataUrl(
+  file: File,
+  options?: { size?: number; quality?: number }
+): Promise<string> {
+  if (!file || !file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid PNG, JPG, or WebP image file.');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Image is too large (max 15 MB).');
+  }
+  const size = Math.max(64, Math.min(512, Math.round(options?.size ?? 256)));
+  const initialQuality = Math.max(0.45, Math.min(0.95, options?.quality ?? 0.86));
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read that image file.'));
+      el.src = objectUrl;
+    });
+
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    if (!natW || !natH) {
+      throw new Error('Image dimensions could not be read.');
+    }
+
+    const side = Math.min(natW, natH);
+    const sx = Math.max(0, Math.floor((natW - side) / 2));
+    const sy = Math.max(0, Math.floor((natH - side) / 2));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Image compression is unavailable in this browser.');
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#101015';
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+
+    const mimeCandidates: Array<{ mime: string; quality: number }> = [
+      { mime: 'image/webp', quality: initialQuality },
+      { mime: 'image/jpeg', quality: initialQuality },
+      { mime: 'image/webp', quality: 0.72 },
+      { mime: 'image/jpeg', quality: 0.72 },
+      { mime: 'image/jpeg', quality: 0.56 },
+    ];
+
+    for (const candidate of mimeCandidates) {
+      const encoded = canvas.toDataURL(candidate.mime, candidate.quality);
+      if (isValidLocalAvatarDataUrl(encoded)) {
+        return encoded;
+      }
+    }
+    throw new Error('Compressed image exceeded local storage limit. Try a simpler image.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+

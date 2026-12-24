@@ -843,11 +843,26 @@ export function PlaylistBuilderModal({
     );
   };
 
+  const activePresetLabel = useMemo(() => {
+    const match = PLAYLIST_COVER_PRESETS.find(
+      (p) =>
+        p.palette[0] === palette[0] &&
+        p.palette[1] === palette[1] &&
+        p.palette[2] === palette[2]
+    );
+    return match?.label ?? 'Custom';
+  }, [palette]);
+
   const renderCoverStudio = () => (
-    <div className="space-y-4">
-      {/* Live Cover Preview */}
-      <div className="flex items-center gap-4">
-        <div className="relative h-[112px] w-[112px] shrink-0 overflow-hidden rounded-xl bg-[#0e0e14] ring-1 ring-white/[0.12] shadow-[0_14px_34px_-12px_rgba(0,0,0,0.85)] sm:h-[124px] sm:w-[124px]">
+    <div className="space-y-3.5">
+      {/* Live Cover Preview + Real-Time Identity */}
+      <div className="flex items-center gap-3.5">
+        <div
+          className="relative h-[92px] w-[92px] shrink-0 overflow-hidden rounded-2xl bg-[#0e0e14] ring-1 ring-white/[0.14] transition-shadow duration-300 sm:h-[104px] sm:w-[104px]"
+          style={{
+            boxShadow: `0 16px 38px -12px ${palette[1]}99, 0 8px 20px -8px rgba(0,0,0,0.85)`,
+          }}
+        >
           {previewCollageUrls.length >= 2 ? (
             <div className="grid h-full w-full grid-cols-2 grid-rows-2">
               {[0, 1, 2, 3].map((slot) => (
@@ -889,88 +904,121 @@ export function PlaylistBuilderModal({
               }}
               aria-label="Remove custom cover image"
               title="Remove image"
-              className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-[#FCFCFC] backdrop-blur-sm transition-colors hover:bg-[#D01840]"
+              className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-[#FCFCFC] backdrop-blur-sm transition-colors hover:bg-[#D01840]"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
 
-        <div className="min-w-0 flex-1 space-y-2">
-          <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#9A9AA8]">
-            Cover &amp; Logo
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="truncate font-display text-[17px] leading-tight font-bold tracking-tight text-[#FCFCFC]">
+            {name.trim() || initialPlaylist?.name || 'Untitled playlist'}
           </p>
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Cover mode">
-            {(
-              [
-                { id: 'style', label: 'Style', Icon: Palette },
-                { id: 'upload', label: 'Upload', Icon: ImagePlus },
-                { id: 'link', label: 'Link', Icon: Link2 },
-                { id: 'collage', label: 'Collage', Icon: LayoutGrid },
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const active = coverTab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => handleSelectCoverTab(id)}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-white/[0.12] text-[#FCFCFC]'
-                      : 'text-[#8E8E9E] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-[11.5px] leading-snug text-[#7C7C8C]">
-            {coverTab === 'style'
-              ? 'Custom colors, pattern, and initials or symbol.'
+          <p className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-[#9A9AA8] tabular-nums">
+            <span>
+              {draftStats.count} {draftStats.count === 1 ? 'track' : 'tracks'}
+            </span>
+            {draftStats.count > 0 && (
+              <>
+                <span aria-hidden="true" className="text-[#565664]">·</span>
+                <span>{formatTotalDuration(selectedTracks)}</span>
+              </>
+            )}
+            <span aria-hidden="true" className="text-[#565664]">·</span>
+            <span>
+              {coverTab === 'style'
+                ? activePresetLabel
+                : coverTab === 'upload'
+                ? 'Photo'
+                : coverTab === 'link'
+                ? 'Link'
+                : 'Auto collage'}
+            </span>
+          </p>
+          <p className="line-clamp-2 text-[11.5px] leading-snug text-[#767686]">
+            {description.trim()
+              ? description.trim()
+              : coverTab === 'style'
+              ? 'Custom palette, motif & emblem.'
               : coverTab === 'upload'
-              ? 'Choose a photo from your device.'
+              ? 'Upload JPG, PNG, or WebP from this device.'
               : coverTab === 'link'
               ? 'Paste any public HTTPS image URL.'
-              : 'Builds a 2×2 cover automatically once 2+ songs have art.'}
+              : 'Builds a 2×2 grid once 2+ songs have art.'}
           </p>
         </div>
       </div>
 
-      {/* Mode-specific Cover Controls */}
+      {/* Single-Row Cover Mode Segmented Control */}
+      <div
+        className="grid grid-cols-4 gap-1 rounded-xl bg-white/[0.045] p-1"
+        role="tablist"
+        aria-label="Cover mode"
+      >
+        {(
+          [
+            { id: 'style', label: 'Style', Icon: Palette },
+            { id: 'upload', label: 'Upload', Icon: ImagePlus },
+            { id: 'link', label: 'Link', Icon: Link2 },
+            { id: 'collage', label: 'Collage', Icon: LayoutGrid },
+          ] as const
+        ).map(({ id, label, Icon }) => {
+          const active = coverTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => handleSelectCoverTab(id)}
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[11.5px] font-semibold transition-all duration-150 whitespace-nowrap ${
+                active
+                  ? 'bg-white/[0.13] text-[#FCFCFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_2px_8px_rgba(0,0,0,0.35)]'
+                  : 'text-[#8E8E9E] hover:bg-white/[0.05] hover:text-[#E4E4EC]'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Flat, Unboxed Mode-Specific Cover Controls */}
       {coverTab === 'style' && (
-        <div className="space-y-3 rounded-xl bg-white/[0.025] p-3 ring-1 ring-white/[0.06]">
-          <div className="grid grid-cols-8 gap-1.5">
-            {PLAYLIST_COVER_PRESETS.map((preset) => {
-              const selected =
-                palette[0] === preset.palette[0] &&
-                palette[1] === preset.palette[1] &&
-                palette[2] === preset.palette[2];
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  title={preset.label}
-                  aria-label={`${preset.label} color theme`}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    setPalette(preset.palette);
-                    setCoverImageUrl(undefined);
-                    setUseAutoCollage(false);
-                  }}
-                  className={`mx-auto h-6.5 w-6.5 rounded-full transition-transform hover:scale-110 ${
-                    selected ? 'ring-2 ring-[#FCFCFC] ring-offset-2 ring-offset-[#0E0E14]' : 'ring-1 ring-white/[0.18]'
-                  }`}
-                  style={{
-                    background: `linear-gradient(135deg, ${preset.palette[1]} 0%, ${preset.palette[2]} 100%)`,
-                  }}
-                />
-              );
-            })}
+        <div className="space-y-2.5 pt-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-1 items-center justify-between gap-1.5">
+              {PLAYLIST_COVER_PRESETS.map((preset) => {
+                const selected =
+                  palette[0] === preset.palette[0] &&
+                  palette[1] === preset.palette[1] &&
+                  palette[2] === preset.palette[2];
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.label}
+                    aria-label={`${preset.label} color theme`}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setPalette(preset.palette);
+                      setCoverImageUrl(undefined);
+                      setUseAutoCollage(false);
+                    }}
+                    className={`h-6.5 w-6.5 shrink-0 rounded-full transition-transform duration-150 hover:scale-110 ${
+                      selected
+                        ? 'ring-2 ring-[#FCFCFC] ring-offset-2 ring-offset-[#0C0C11]'
+                        : 'ring-1 ring-white/[0.16] hover:ring-white/[0.4]'
+                    }`}
+                    style={{
+                      background: `linear-gradient(135deg, ${preset.palette[1]} 0%, ${preset.palette[2]} 100%)`,
+                    }}
+                  />
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-3 gap-1.5">
@@ -984,10 +1032,10 @@ export function PlaylistBuilderModal({
                   setCoverImageUrl(undefined);
                   setUseAutoCollage(false);
                 }}
-                className={`h-7.5 rounded-md px-2 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                className={`h-7 rounded-lg px-2 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
                   motif === opt.id
-                    ? 'bg-[#D01840]/25 text-[#F06078]'
-                    : 'bg-white/[0.04] text-[#9A9AA8] hover:bg-white/[0.08] hover:text-[#FCFCFC]'
+                    ? 'bg-white/[0.14] text-[#FCFCFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]'
+                    : 'bg-white/[0.035] text-[#9A9AA8] hover:bg-white/[0.08] hover:text-[#FCFCFC]'
                 }`}
               >
                 {opt.label}
@@ -995,9 +1043,9 @@ export function PlaylistBuilderModal({
             ))}
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex items-center gap-2">
-              <label htmlFor="pl-monogram-input" className="text-[11.5px] font-medium text-[#9A9AA8] shrink-0">
+              <label htmlFor="pl-monogram-input" className="shrink-0 text-[11.5px] font-medium text-[#9A9AA8]">
                 Initials / mark
               </label>
               <input
@@ -1011,7 +1059,7 @@ export function PlaylistBuilderModal({
                   setUseAutoCollage(false);
                 }}
                 placeholder={deriveAutoMonogram(name || initialPlaylist?.name || 'VP')}
-                className="h-8 w-20 rounded-md bg-[#16161e] px-2 text-center font-display text-[13px] font-bold text-[#FCFCFC] placeholder-[#6c6c7c] ring-1 ring-white/[0.08] focus:ring-[#F06078]/60 focus:outline-none"
+                className="h-7 w-16 rounded-lg border border-white/[0.09] bg-white/[0.045] px-2 text-center font-display text-[12px] font-bold text-[#FCFCFC] placeholder-[#6c6c7c] transition-colors focus:border-white/30 focus:outline-none"
               />
               {customMonogram && (
                 <button
@@ -1034,10 +1082,10 @@ export function PlaylistBuilderModal({
                     setUseAutoCollage(false);
                   }}
                   aria-label={`Use ${mark} emblem`}
-                  className={`flex h-7.5 w-full items-center justify-center rounded-md text-[13px] transition-colors ${
+                  className={`flex h-7 w-full items-center justify-center rounded-lg text-[12.5px] transition-colors ${
                     customMonogram === mark
-                      ? 'bg-[#D01840]/30 text-[#FCFCFC]'
-                      : 'bg-white/[0.04] text-[#B8B8C4] hover:bg-white/[0.1] hover:text-[#FCFCFC]'
+                      ? 'bg-white/[0.16] text-[#FCFCFC]'
+                      : 'bg-white/[0.035] text-[#B8B8C4] hover:bg-white/[0.09] hover:text-[#FCFCFC]'
                   }`}
                 >
                   {mark}
@@ -1049,7 +1097,7 @@ export function PlaylistBuilderModal({
       )}
 
       {coverTab === 'upload' && (
-        <div className="space-y-2 rounded-xl bg-white/[0.025] p-3 ring-1 ring-white/[0.06]">
+        <div className="space-y-2 pt-0.5">
           <input
             ref={fileInputRef}
             type="file"
@@ -1064,7 +1112,7 @@ export function PlaylistBuilderModal({
             type="button"
             disabled={uploadingCover}
             onClick={() => fileInputRef.current?.click()}
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-white/[0.08] text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-50"
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.18] bg-white/[0.035] text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:border-white/[0.32] hover:bg-white/[0.08] disabled:opacity-50"
           >
             {uploadingCover ? (
               <>
@@ -1089,7 +1137,7 @@ export function PlaylistBuilderModal({
       )}
 
       {coverTab === 'link' && (
-        <div className="space-y-2 rounded-xl bg-white/[0.025] p-3 ring-1 ring-white/[0.06]">
+        <div className="space-y-1.5 pt-0.5">
           <div className="flex items-center gap-2">
             <input
               type="url"
@@ -1106,12 +1154,12 @@ export function PlaylistBuilderModal({
               }}
               placeholder="https://example.com/cover.jpg"
               aria-label="Cover image URL"
-              className="h-9 min-w-0 flex-1 rounded-lg bg-[#16161e] px-3 text-[16px] text-[#FCFCFC] placeholder-[#6c6c7c] ring-1 ring-white/[0.08] focus:ring-[#F06078]/60 focus:outline-none sm:text-[12.5px]"
+              className="h-9 min-w-0 flex-1 rounded-xl border border-white/[0.09] bg-white/[0.045] px-3 text-[16px] text-[#FCFCFC] placeholder-[#6c6c7c] focus:border-white/30 focus:outline-none sm:text-[12.5px]"
             />
             <button
               type="button"
               onClick={handleApplyCoverUrl}
-              className="h-9 shrink-0 rounded-lg bg-white/[0.1] px-3 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#D01840]"
+              className="h-9 shrink-0 rounded-xl bg-white/[0.12] px-3.5 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#D01840]"
             >
               Apply
             </button>
@@ -1131,7 +1179,7 @@ export function PlaylistBuilderModal({
   );
 
   const renderDetailsFields = () => (
-    <div className="space-y-3">
+    <div className="space-y-3 border-t border-white/[0.07] pt-3.5">
       <div>
         <div className="mb-1 flex items-center justify-between">
           <label htmlFor="pl-builder-name" className="text-[12px] font-medium text-[#C8C8D4]">
@@ -1150,7 +1198,7 @@ export function PlaylistBuilderModal({
             if (formError) setFormError(null);
           }}
           placeholder="e.g., Late Night Drive"
-          className="h-10 w-full rounded-lg bg-[#15151d] px-3.5 text-[16px] font-medium text-[#FCFCFC] placeholder-[#6d6d7d] ring-1 ring-white/[0.09] transition-colors focus:ring-[#F06078]/70 focus:outline-none sm:text-[13.5px]"
+          className="h-9.5 w-full rounded-xl border border-white/[0.1] bg-white/[0.045] px-3.5 text-[16px] font-medium text-[#FCFCFC] placeholder-[#6d6d7d] transition-colors focus:border-white/[0.28] focus:bg-white/[0.065] focus:ring-2 focus:ring-[#F06078]/25 focus:outline-none sm:text-[13.5px]"
         />
       </div>
 
@@ -1168,7 +1216,7 @@ export function PlaylistBuilderModal({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder="Mood, occasion, or vibe..."
-          className="w-full resize-none rounded-lg bg-[#15151d] px-3.5 py-2.5 text-[16px] text-[#FCFCFC] placeholder-[#6d6d7d] ring-1 ring-white/[0.09] transition-colors focus:ring-[#F06078]/70 focus:outline-none sm:text-[13px]"
+          className="w-full resize-none rounded-xl border border-white/[0.1] bg-white/[0.045] px-3.5 py-2 text-[16px] text-[#FCFCFC] placeholder-[#6d6d7d] transition-colors focus:border-white/[0.28] focus:bg-white/[0.065] focus:ring-2 focus:ring-[#F06078]/25 focus:outline-none sm:text-[13px]"
         />
       </div>
 
@@ -1308,7 +1356,7 @@ export function PlaylistBuilderModal({
                   ? 'Filter your playlists or songs inside…'
                   : 'Filter your library…'
               }
-              className="h-9.5 w-full rounded-lg bg-[#15151d] pr-9 pl-9 text-[16px] text-[#FCFCFC] placeholder-[#6d6d7d] ring-1 ring-white/[0.08] focus:ring-[#F06078]/60 focus:outline-none sm:text-[13px]"
+              className="h-10 w-full rounded-xl border border-white/[0.09] bg-white/[0.045] pr-9 pl-9 text-[16px] text-[#FCFCFC] placeholder-[#6d6d7d] transition-colors focus:border-white/[0.26] focus:bg-white/[0.065] focus:ring-2 focus:ring-[#F06078]/20 focus:outline-none sm:text-[13px]"
             />
             {query && (
               <button
@@ -1583,11 +1631,11 @@ export function PlaylistBuilderModal({
     ? `Add songs to ${initialPlaylist?.name ?? 'playlist'}`
     : 'Create playlist';
 
-  const modalMaxWidth = isCreateMode ? 'max-w-[940px]' : isAddMode ? 'max-w-[640px]' : 'max-w-[490px]';
+  const modalMaxWidth = isCreateMode ? 'max-w-[1000px]' : isAddMode ? 'max-w-[640px]' : 'max-w-[490px]';
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-[90] flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-[90] flex items-end justify-center bg-black/78 backdrop-blur-sm sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="pl-builder-title"
@@ -1596,20 +1644,20 @@ export function PlaylistBuilderModal({
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-[#0B0B10] shadow-[0_28px_90px_rgba(0,0,0,0.88)] ring-1 ring-white/[0.1] sm:max-h-[88dvh] sm:rounded-2xl ${modalMaxWidth}`}
+        className={`vesper-playlist-builder flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-white/[0.1] bg-[#0C0C11] shadow-[0_32px_96px_rgba(0,0,0,0.9)] sm:max-h-[90dvh] sm:rounded-2xl ${modalMaxWidth}`}
       >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] px-5 py-3.5 sm:px-6">
           <div className="min-w-0">
             <h2
               id="pl-builder-title"
-              className="truncate font-display text-[17px] font-bold tracking-tight text-[#FCFCFC]"
+              className="truncate font-display text-[18px] font-bold tracking-tight text-[#FCFCFC]"
             >
               {modalTitle}
             </h2>
             {isCreateMode && (
               <p className="mt-0.5 text-[12px] text-[#848494]">
-                Pick a cover, add songs online, or pull tracks from your other playlists.
+                Design your cover and pick songs from your playlists, library, or online.
               </p>
             )}
           </div>
@@ -1625,8 +1673,16 @@ export function PlaylistBuilderModal({
 
         {/* Body */}
         {isCreateMode ? (
-          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[340px_1fr] md:overflow-hidden">
-            <div className="space-y-4 border-b border-white/[0.07] p-4 sm:p-5 md:overflow-y-auto md:border-r md:border-b-0">
+          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[380px_1fr] md:overflow-hidden">
+            <div
+              className="vesper-thin-scroll space-y-4 border-b border-white/[0.07] p-4 transition-[background] duration-500 sm:p-5 md:overflow-y-auto md:border-r md:border-b-0"
+              style={{
+                background:
+                  !coverImageUrl && !useAutoCollage
+                    ? `radial-gradient(125% 68% at 24% 8%, ${palette[1]}38 0%, ${palette[2]}12 46%, transparent 80%)`
+                    : undefined,
+              }}
+            >
               {renderCoverStudio()}
               {renderDetailsFields()}
             </div>
@@ -1635,7 +1691,15 @@ export function PlaylistBuilderModal({
             </div>
           </div>
         ) : isEditMode ? (
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+          <div
+            className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 transition-[background] duration-500"
+            style={{
+              background:
+                !coverImageUrl && !useAutoCollage
+                  ? `radial-gradient(125% 68% at 24% 8%, ${palette[1]}38 0%, ${palette[2]}12 46%, transparent 80%)`
+                  : undefined,
+            }}
+          >
             {renderCoverStudio()}
             {renderDetailsFields()}
           </div>

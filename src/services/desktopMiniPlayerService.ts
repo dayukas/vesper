@@ -81,6 +81,32 @@ export async function setDetachedMiniPlayerAlwaysOnTop(enabled: boolean): Promis
   }
 }
 
+export async function setDetachedMiniPlayerClickThrough(enabled: boolean): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_mini_player_click_through', { enabled });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function subscribeToMiniPlayerClickThrough(
+  onChange: (enabled: boolean) => void
+): Promise<() => void> {
+  if (!isTauriDesktopRuntime()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen<unknown>(MINI_PLAYER_EVENTS.clickThrough, (event) => {
+      if (typeof event.payload === 'boolean') {
+        onChange(event.payload);
+      }
+    });
+  } catch {
+    return () => {};
+  }
+}
+
 export async function startNativeMiniPlayerDrag(): Promise<void> {
   if (!isTauriDesktopRuntime()) return;
   try {

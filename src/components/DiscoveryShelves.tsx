@@ -3,8 +3,12 @@ import { ChevronLeft, ChevronRight, Globe, Loader2, Pause, Play, Plus, RefreshCw
 import type { CuratedMixCard, MoreLikeArtistShelf } from '../utils/discoveryEngine';
 import type { Track } from '../types/music';
 import {
+  extractCommunityGenres,
   formatCommunityCreatorLabel,
+  formatCommunityFreshness,
   publicPlaylistDocToPlaylist,
+  rankCommunityPlaylistsForTaste,
+  type CommunityTasteSignal,
   type PublicPlaylistDoc,
 } from '../utils/communityPlaylist';
 import { Artwork } from './Artwork';
@@ -1364,6 +1368,8 @@ export interface MiniCommunityShelfProps {
   activeCollectionKey?: string | null;
   isPlaying: boolean;
   loadingPublicId?: string | null;
+  tasteProfile?: CommunityTasteSignal | null;
+  currentUserUid?: string | null;
   onOpenPlaylist: (doc: PublicPlaylistDoc) => void;
   onPlayPlaylist: (doc: PublicPlaylistDoc) => void;
   onOpenPublish: () => void;
@@ -1378,20 +1384,36 @@ export function MiniCommunityShelf({
   activeCollectionKey = null,
   isPlaying,
   loadingPublicId = null,
+  tasteProfile = null,
+  currentUserUid = null,
   onOpenPlaylist,
   onPlayPlaylist,
   onOpenPublish,
   onRefresh,
 }: MiniCommunityShelfProps) {
   const [expanded, setExpanded] = useState(false);
+  const [sortMode, setSortMode] = useState<'for_you' | 'newest'>('for_you');
+  const [genreFilter, setGenreFilter] = useState<string | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
+
+  const availableGenres = items.length >= 2 ? extractCommunityGenres(items, 5) : [];
+  const activeGenre =
+    genreFilter && availableGenres.some((g) => g.toLowerCase() === genreFilter.toLowerCase())
+      ? genreFilter
+      : null;
+
+  const rankedItems = rankCommunityPlaylistsForTaste(items, tasteProfile, {
+    sort: sortMode,
+    genreFilter: activeGenre,
+    ownerUid: currentUserUid,
+  });
 
   return (
     <section aria-labelledby={id}>
       <ShelfHeader
         id={id}
         eyebrow="Shared by listeners"
-        title="Mini Community"
+        title="Darbe"
         expanded={expanded}
         showControls={items.length > 0}
         onToggleExpand={() => setExpanded((e) => !e)}
@@ -1404,7 +1426,7 @@ export function MiniCommunityShelf({
                 type="button"
                 onClick={onRefresh}
                 disabled={loading}
-                aria-label="Refresh Mini Community"
+                aria-label="Refresh Darbe"
                 title="Refresh"
                 className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a98] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:opacity-45"
               >
@@ -1428,6 +1450,77 @@ export function MiniCommunityShelf({
         }
       />
 
+      {items.length >= 2 && (
+        <div className="no-scrollbar mb-3 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div
+            className="inline-flex shrink-0 rounded-lg border border-white/[0.07] bg-white/[0.025] p-0.5"
+            role="group"
+            aria-label="Sort Darbe playlists"
+          >
+            <button
+              type="button"
+              aria-pressed={sortMode === 'for_you'}
+              onClick={() => setSortMode('for_you')}
+              className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                sortMode === 'for_you'
+                  ? 'bg-[#D01840] text-[#FCFCFC]'
+                  : 'text-[#9696a4] hover:text-[#FCFCFC]'
+              }`}
+            >
+              For You
+            </button>
+            <button
+              type="button"
+              aria-pressed={sortMode === 'newest'}
+              onClick={() => setSortMode('newest')}
+              className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                sortMode === 'newest'
+                  ? 'bg-[#D01840] text-[#FCFCFC]'
+                  : 'text-[#9696a4] hover:text-[#FCFCFC]'
+              }`}
+            >
+              Newest
+            </button>
+          </div>
+
+          {availableGenres.length > 0 && (
+            <>
+              <span className="mx-1 h-4 w-px shrink-0 bg-white/[0.1]" aria-hidden="true" />
+              <button
+                type="button"
+                aria-pressed={activeGenre === null}
+                onClick={() => setGenreFilter(null)}
+                className={`shrink-0 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                  activeGenre === null
+                    ? 'bg-white/[0.13] text-[#FCFCFC]'
+                    : 'text-[#8e8e9d] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                }`}
+              >
+                All
+              </button>
+              {availableGenres.map((genre) => {
+                const selected = activeGenre?.toLowerCase() === genre.toLowerCase();
+                return (
+                  <button
+                    key={genre}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setGenreFilter(selected ? null : genre)}
+                    className={`shrink-0 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                      selected
+                        ? 'bg-white/[0.13] text-[#FCFCFC]'
+                        : 'text-[#8e8e9d] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {genre}
+                  </button>
+                );
+              })}
+            </>
+          )}
+        </div>
+      )}
+
       {loading && items.length === 0 ? (
         <div className="no-scrollbar flex gap-3 overflow-hidden pb-1">
           {[0, 1, 2, 3, 4].map((slot) => (
@@ -1439,7 +1532,7 @@ export function MiniCommunityShelf({
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div className="flex flex-col items-start justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.025] px-5 py-4 sm:flex-row sm:items-center">
+        <div className="flex flex-col items-start justify-between gap-4 rounded-xl border border-white/[0.08] bg-white/[0.025] px-5 py-4 sm:flex-row sm:items-center">
           <div className="flex min-w-0 items-center gap-3.5">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#241219] text-[#F06078]">
               <Globe className="h-5 w-5" aria-hidden="true" />
@@ -1447,13 +1540,13 @@ export function MiniCommunityShelf({
             <div className="min-w-0">
               <p className="font-display text-[14px] font-bold text-[#FCFCFC]">
                 {effectiveOffline
-                  ? 'Mini Community is paused offline'
+                  ? 'Darbe is paused offline'
                   : 'Be the first to share a playlist'}
               </p>
               <p className="mt-0.5 text-[12.5px] text-[#8d8d9b]">
                 {effectiveOffline
-                  ? 'Reconnect to discover public playlists from other Vesper listeners.'
-                  : 'Publish one of your playlists here so anyone on Vesper can listen and save it.'}
+                  ? 'Reconnect to discover public playlists on Darbe.'
+                  : 'Publish one of your playlists to Darbe so anyone on Vesper can listen and save it.'}
               </p>
             </div>
           </div>
@@ -1468,6 +1561,17 @@ export function MiniCommunityShelf({
             </button>
           )}
         </div>
+      ) : rankedItems.length === 0 ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3 text-[12.5px] text-[#9a9aa8]">
+          <span>No playlists found for {activeGenre}.</span>
+          <button
+            type="button"
+            onClick={() => setGenreFilter(null)}
+            className="font-medium text-[#F06078] hover:text-[#FCFCFC]"
+          >
+            Show all
+          </button>
+        </div>
       ) : (
         <div
           ref={railRef}
@@ -1477,7 +1581,7 @@ export function MiniCommunityShelf({
               : 'no-scrollbar vesper-rail-fade -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pr-6'
           }
         >
-          {items.map((item, idx) => {
+          {rankedItems.map(({ doc: item, reason }, idx) => {
             const active = isCollectionActivelyPlaying({
               collectionKind: 'mix',
               collectionId: item.publicId,
@@ -1487,8 +1591,10 @@ export function MiniCommunityShelf({
             const loadingCard = loadingPublicId === item.publicId;
             const previewPlaylist = publicPlaylistDocToPlaylist(item);
             const creatorLabel = formatCommunityCreatorLabel(item);
+            const freshness = formatCommunityFreshness(item.updatedAt, item.createdAt);
             const hasCollage = !item.artworkImageUrl && item.coverUrls.length >= 2;
             const singleCover = item.artworkImageUrl || item.coverUrls[0] || '';
+            const secondaryLine = reason || (item.genre && item.genre !== 'Mix' ? item.genre : '') || freshness;
 
             const fallbackArtwork = (
               <Artwork
@@ -1506,7 +1612,7 @@ export function MiniCommunityShelf({
                   expanded ? 'w-full' : 'w-[144px] shrink-0 sm:w-[160px]'
                 }`}
               >
-                <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
+                <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-white/[0.06] bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
                   <button
                     type="button"
                     onClick={() => onOpenPlaylist(item)}
@@ -1575,6 +1681,18 @@ export function MiniCommunityShelf({
                     {creatorLabel} · {item.trackCount} {item.trackCount === 1 ? 'track' : 'tracks'}
                   </span>
                 </div>
+                {secondaryLine && (
+                  <p
+                    className={`mt-0.5 truncate text-[11px] ${
+                      reason === 'Your playlist' || reason.startsWith('Matches ')
+                        ? 'text-[#F06078]/90'
+                        : 'text-[#737382]'
+                    }`}
+                  >
+                    {secondaryLine}
+                    {reason && freshness && reason !== freshness ? ` · ${freshness}` : ''}
+                  </p>
+                )}
               </div>
             );
           })}

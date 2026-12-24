@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MiniPlayer } from './MiniPlayer';
 import {
   closeDetachedMiniPlayerWindow,
@@ -6,8 +6,10 @@ import {
   emitMiniPlayerReady,
   focusMainDesktopWindow,
   setDetachedMiniPlayerAlwaysOnTop,
+  setDetachedMiniPlayerClickThrough,
   startNativeMiniPlayerDrag,
   startNativeMiniPlayerResize,
+  subscribeToMiniPlayerClickThrough,
   subscribeToMiniPlayerState,
   subscribeToMiniPlayerTime,
 } from '../services/desktopMiniPlayerService';
@@ -29,10 +31,12 @@ const INITIAL_STATE: DesktopMiniPlayerStatePayload = {
   lyricsOffsetSec: 0,
   miniPlayerTheme: DEFAULT_MINI_PLAYER_THEME,
   alwaysOnTop: true,
+  clickThrough: false,
 };
 
 export function DetachedMiniPlayerWindow() {
   const [syncState, setSyncState] = useState<DesktopMiniPlayerStatePayload>(INITIAL_STATE);
+  const hasStateRef = useRef(false);
 
   useEffect(() => {
     document.title = syncState.currentTrack
@@ -44,10 +48,30 @@ export function DetachedMiniPlayerWindow() {
     let cancelled = false;
     let unlistenState: (() => void) | null = null;
     let unlistenTime: (() => void) | null = null;
+    let unlistenClickThrough: (() => void) | null = null;
+    let retryTimer: number | null = null;
+    let attempts = 0;
+
+    const scheduleReadyRetry = () => {
+      if (cancelled || hasStateRef.current || attempts >= 6) return;
+      retryTimer = window.setTimeout(() => {
+        if (cancelled || hasStateRef.current) return;
+        attempts += 1;
+        void emitMiniPlayerReady();
+        scheduleReadyRetry();
+      }, 450);
+    };
 
     void (async () => {
       unlistenState = await subscribeToMiniPlayerState((next) => {
-        if (!cancelled) setSyncState(next);
+        if (!cancelled) {
+          hasStateRef.current = true;
+          if (retryTimer !== null) {
+            window.clearTimeout(retryTimer);
+            retryTimer = null;
+          }
+          setSyncState(next);
+        }
       });
       unlistenTime = await subscribeToMiniPlayerTime((tick) => {
         if (!cancelled) {
@@ -59,15 +83,27 @@ export function DetachedMiniPlayerWindow() {
           }));
         }
       });
+      unlistenClickThrough = await subscribeToMiniPlayerClickThrough((enabled) => {
+        if (!cancelled) {
+          setSyncState((prev) => ({
+            ...prev,
+            clickThrough: enabled,
+            alwaysOnTop: enabled ? true : prev.alwaysOnTop,
+          }));
+        }
+      });
       if (!cancelled) {
         await emitMiniPlayerReady();
+        scheduleReadyRetry();
       }
     })();
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       unlistenState?.();
       unlistenTime?.();
+      unlistenClickThrough?.();
     };
   }, []);
 
@@ -89,6 +125,15 @@ export function DetachedMiniPlayerWindow() {
     });
   }, []);
 
+  const handleToggleClickThrough = useCallback(() => {
+    setSyncState((prev) => {
+      const next = !prev.clickThrough;
+      void setDetachedMiniPlayerClickThrough(next);
+      void emitMiniPlayerAction({ type: 'set_click_through', enabled: next });
+      return { ...prev, clickThrough: next, alwaysOnTop: next ? true : prev.alwaysOnTop };
+    });
+  }, []);
+
   const handleThemeChange = useCallback((theme: MiniPlayerThemeId) => {
     setSyncState((prev) => ({ ...prev, miniPlayerTheme: theme }));
     void emitMiniPlayerAction({ type: 'set_theme', theme });
@@ -99,11 +144,17 @@ export function DetachedMiniPlayerWindow() {
   }, []);
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-transparent">
+    <div
+      className={`h-screen w-screen overflow-hidden bg-transparent ${
+        syncState.clickThrough ? 'pointer-events-none' : ''
+      }`}
+    >
       <MiniPlayer
         nativeWindow
         alwaysOnTop={syncState.alwaysOnTop}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+        clickThrough={Boolean(syncState.clickThrough)}
+        onToggleClickThrough={handleToggleClickThrough}
         onNativeStartDrag={() => void startNativeMiniPlayerDrag()}
         onNativeStartResize={(edge) => void startNativeMiniPlayerResize(edge)}
         onNativeFocusMain={handleFocusMain}

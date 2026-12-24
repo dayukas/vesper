@@ -134,7 +134,24 @@ export function CollabManageModal({
           {/* Invite Link Section */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-medium text-[#D4D4DC]">Invite link</span>
+              <div className="flex items-center gap-2">
+                <span className="text-[12.5px] font-medium text-[#D4D4DC]">Invite link</span>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                    collab.invitesEnabled
+                      ? 'border-[#70d69c]/30 bg-[#15211a] text-[#70d69c]'
+                      : 'border-white/[0.1] bg-white/[0.05] text-[#9a9aaa]'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      collab.invitesEnabled ? 'bg-[#70d69c]' : 'bg-[#767686]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  {collab.invitesEnabled ? 'Active' : 'Paused'}
+                </span>
+              </div>
               {isOwner && (
                 <button
                   type="button"
@@ -185,8 +202,8 @@ export function CollabManageModal({
                     <Copy className="h-3 w-3 text-[#9696a4]" aria-hidden="true" />
                   )}
                 </button>
-                <span>
-                  {collab.invitesEnabled ? '7-day expiry' : 'Paused'}
+                <span className="text-[11.5px] text-[#888894]">
+                  {collab.invitesEnabled ? 'Expires in 7 days' : 'New joins paused'}
                 </span>
               </div>
               {isOwner && (
@@ -250,7 +267,7 @@ export function CollabManageModal({
           </div>
 
           {error && (
-            <p className="rounded-lg bg-[#F85038]/12 px-3 py-2 text-[12.5px] text-[#F88068]">
+            <p role="alert" className="rounded-lg border border-[#F85038]/25 bg-[#F85038]/12 px-3 py-2 text-[12.5px] text-[#ffb0a4]">
               {error}
             </p>
           )}

@@ -70,32 +70,61 @@ export function getAmbientRgbFromArtwork(artwork?: ArtworkVariant | null): strin
   return DEFAULT_AMBIENT_RGB;
 }
 
+const AMBIENT_PALETTE_CACHE_MAX = 80;
+const ambientPaletteCache = new Map<string, AmbientCoverPalette>();
+
+function setCachedPalette(url: string, palette: AmbientCoverPalette): void {
+  if (ambientPaletteCache.has(url)) {
+    ambientPaletteCache.delete(url);
+  } else if (ambientPaletteCache.size >= AMBIENT_PALETTE_CACHE_MAX) {
+    const oldestKey = ambientPaletteCache.keys().next().value;
+    if (oldestKey !== undefined) ambientPaletteCache.delete(oldestKey);
+  }
+  ambientPaletteCache.set(url, palette);
+}
+
 /**
- * Attempts to sample an average vibrant color from an HTTPS or local image URL.
- * Uses Vesper's same-origin proxy for external URLs so canvas pixel extraction never hits CORS tainting.
+ * Returns an already-sampled cover palette immediately for zero-flash track switching.
  */
-export async function sampleAmbientRgbFromImage(
-  imageUrl?: string,
+export function getCachedAmbientPalette(imageUrl?: string): AmbientCoverPalette | null {
+  if (!imageUrl) return null;
+  return ambientPaletteCache.get(imageUrl) ?? null;
+}
+
+/**
+ * Loads an image safely into an offscreen canvas-readable HTMLImageElement,
+ * trying Vesper's same-origin proxy first and falling back to direct CORS load
+ * for desktop/static builds where the proxy endpoint may be unreachable.
+ */
+function loadReadableCoverImage(
+  imageUrl: string,
   signal?: AbortSignal
-): Promise<string | null> {
-  if (!imageUrl || typeof document === 'undefined' || typeof Image === 'undefined') {
-    return null;
-  }
-  const isRemoteHttps = imageUrl.startsWith('https://');
-  const isLocalSafe = imageUrl.startsWith('/api/artwork/proxy?') || imageUrl.startsWith('blob:') || imageUrl.startsWith('data:');
+): Promise<HTMLImageElement | null> {
+  const isRemoteHttps = /^https:\/\//i.test(imageUrl);
+  const isLocalSafe =
+    imageUrl.startsWith('/api/artwork/proxy?') ||
+    imageUrl.startsWith('blob:') ||
+    imageUrl.startsWith('data:');
   if (!isRemoteHttps && !isLocalSafe) {
-    return null;
+    return Promise.resolve(null);
   }
-  const resolvedSrc = isRemoteHttps ? buildArtworkProxyUrl(imageUrl) : imageUrl;
+
+  const candidates: Array<{ src: string; crossOrigin?: 'anonymous' | 'use-credentials' }> =
+    isRemoteHttps
+      ? [
+          { src: buildArtworkProxyUrl(imageUrl) },
+          { src: imageUrl, crossOrigin: 'anonymous' },
+        ]
+      : [{ src: imageUrl }];
 
   return new Promise((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
+    let settled = false;
+    let index = 0;
 
-    const finish = (val: string | null) => {
-      img.onload = null;
-      img.onerror = null;
-      resolve(val);
+    const finish = (img: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(img);
     };
 
     if (signal) {
@@ -106,54 +135,98 @@ export async function sampleAmbientRgbFromImage(
       signal.addEventListener('abort', () => finish(null), { once: true });
     }
 
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        const size = 18;
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) {
-          finish(null);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, size, size);
-        const { data } = ctx.getImageData(0, 0, size, size);
-        let sumR = 0;
-        let sumG = 0;
-        let sumB = 0;
-        let weightTotal = 0;
-
-        for (let i = 0; i < data.length; i += 4) {
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const a = data[i + 3];
-          if (a < 180) continue;
-          const max = Math.max(r, g, b);
-          const min = Math.min(r, g, b);
-          const sat = max > 0 ? (max - min) / max : 0;
-          if (max < 35 || min > 230) continue;
-          const w = 0.25 + sat * 2.5;
-          sumR += r * w;
-          sumG += g * w;
-          sumB += b * w;
-          weightTotal += w;
-        }
-
-        if (weightTotal <= 0) {
-          finish(null);
-          return;
-        }
-        finish(clampAmbientRgb(sumR / weightTotal, sumG / weightTotal, sumB / weightTotal));
-      } catch {
+    const tryNext = () => {
+      if (settled) return;
+      if (index >= candidates.length) {
         finish(null);
+        return;
       }
+      const attempt = candidates[index++];
+      if (!attempt.src) {
+        tryNext();
+        return;
+      }
+      const img = new Image();
+      img.decoding = 'async';
+      if (attempt.crossOrigin) {
+        img.crossOrigin = attempt.crossOrigin;
+      }
+      img.onload = () => {
+        img.onload = null;
+        img.onerror = null;
+        if (settled) return;
+        finish(img);
+      };
+      img.onerror = () => {
+        img.onload = null;
+        img.onerror = null;
+        tryNext();
+      };
+      img.src = attempt.src;
     };
 
-    img.onerror = () => finish(null);
-    img.src = resolvedSrc;
+    tryNext();
   });
+}
+
+function readCoverPixels(img: HTMLImageElement, size = 32): Uint8ClampedArray | null {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, size, size);
+    return ctx.getImageData(0, 0, size, size).data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Attempts to sample an average vibrant color from an HTTPS or local image URL.
+ * Uses Vesper's same-origin proxy first with automatic direct CORS fallback.
+ */
+export async function sampleAmbientRgbFromImage(
+  imageUrl?: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (!imageUrl || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return null;
+  }
+  const palette = await sampleAmbientPaletteFromImage(imageUrl, signal);
+  if (palette && !palette.isMonochrome) {
+    return palette.primaryRgb;
+  }
+  const img = await loadReadableCoverImage(imageUrl, signal);
+  if (!img) return null;
+  const data = readCoverPixels(img, 20);
+  if (!data) return null;
+
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let weightTotal = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const a = data[i + 3];
+    if (a < 180) continue;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const sat = max > 0 ? (max - min) / max : 0;
+    if (max < 35 || min > 230) continue;
+    const w = 0.25 + sat * 2.5;
+    sumR += r * w;
+    sumG += g * w;
+    sumB += b * w;
+    weightTotal += w;
+  }
+
+  if (weightTotal <= 0) return null;
+  return clampAmbientRgb(sumR / weightTotal, sumG / weightTotal, sumB / weightTotal);
 }
 
 export interface AmbientCoverPalette {
@@ -185,7 +258,7 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
 }
 
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
-  const hn = ((h % 360) + 360) % 360 / 360;
+  const hn = (((h % 360) + 360) % 360) / 360;
   if (s === 0) {
     const v = Math.round(l * 255);
     return [v, v, v];
@@ -210,21 +283,21 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 
 /**
  * Shapes an extracted cover color into Vesper's dark, velvety obsidian aesthetic:
- * preserves the cover's genuine hue while preventing garish neon or muddy white washes.
+ * preserves the cover's genuine hue while preventing garish neon or muddy brown washes.
  */
 export function harmonizeCoverTone(
   r: number,
   g: number,
   b: number,
-  targetLightness: { min: number; max: number } = { min: 0.34, max: 0.5 },
-  satLimits: { min: number; max: number } = { min: 0.24, max: 0.68 }
+  targetLightness: { min: number; max: number } = { min: 0.36, max: 0.54 },
+  satLimits: { min: number; max: number } = { min: 0.26, max: 0.74 }
 ): string {
   const [h, s, l] = rgbToHsl(
     Math.max(0, Math.min(255, r)),
     Math.max(0, Math.min(255, g)),
     Math.max(0, Math.min(255, b))
   );
-  const clampedS = Math.max(satLimits.min, Math.min(satLimits.max, s * 1.12));
+  const clampedS = Math.max(satLimits.min, Math.min(satLimits.max, s * 1.18));
   const clampedL = Math.max(targetLightness.min, Math.min(targetLightness.max, l));
   const [outR, outG, outB] = hslToRgb(h, clampedS, clampedL);
   return `${outR}, ${outG}, ${outB}`;
@@ -232,13 +305,13 @@ export function harmonizeCoverTone(
 
 /**
  * Extracts a rich primary + secondary + glow palette from raw RGBA image pixels.
- * Uses 12 hue buckets weighted by saturation & mid-tone luminance so earthy terracotta,
- * muted sage, dusty blues, and vivid pop covers all retain their true character.
+ * Uses 18 hue buckets (20° resolution) weighted by saturation & mid-tone luminance so
+ * warm amber, copper, violet, dusty teal, muted sage, and vivid covers keep their exact hues.
  */
 export function extractAmbientPaletteFromPixels(
   data: Uint8ClampedArray | number[]
 ): AmbientCoverPalette | null {
-  const BUCKETS = 12;
+  const BUCKETS = 18;
   const bucketWeight = new Float64Array(BUCKETS);
   const bucketR = new Float64Array(BUCKETS);
   const bucketG = new Float64Array(BUCKETS);
@@ -255,14 +328,14 @@ export function extractAmbientPaletteFromPixels(
     totalValid += 1;
 
     const [h, s, l] = rgbToHsl(r, g, b);
-    if (l < 0.08 || l > 0.92) continue;
+    if (l < 0.06 || l > 0.92) continue;
     // Accept muted earthy hues down to s >= 0.11 (e.g. terracotta, olive, dusty slate)
     if (s < 0.11) continue;
 
     chromaticSamples += 1;
-    const midtoneBias = Math.max(0.2, 1 - Math.abs(l - 0.48) * 1.5);
-    const weight = (0.3 + s * 2.6) * midtoneBias;
-    const idx = Math.floor(((h % 360) + 360) % 360 / (360 / BUCKETS)) % BUCKETS;
+    const midtoneBias = Math.max(0.24, 1 - Math.abs(l - 0.5) * 1.45);
+    const weight = (0.28 + Math.pow(s, 1.15) * 3.1) * midtoneBias;
+    const idx = Math.floor((((h % 360) + 360) % 360) / (360 / BUCKETS)) % BUCKETS;
     bucketWeight[idx] += weight;
     bucketR[idx] += r * weight;
     bucketG[idx] += g * weight;
@@ -272,7 +345,7 @@ export function extractAmbientPaletteFromPixels(
   if (totalValid === 0) return null;
 
   // Treat cover as monochrome only when almost no chromatic pixels exist
-  if (chromaticSamples === 0 || chromaticSamples / totalValid < 0.05) {
+  if (chromaticSamples === 0 || chromaticSamples / totalValid < 0.03) {
     return {
       primaryRgb: DEFAULT_AMBIENT_RGB,
       secondaryRgb: '122, 22, 48',
@@ -296,33 +369,37 @@ export function extractAmbientPaletteFromPixels(
   const pB = bucketB[bestIdx] / bestWeight;
   const [pH, pS, pL] = rgbToHsl(pR, pG, pB);
 
-  const primaryRgb = harmonizeCoverTone(pR, pG, pB, { min: 0.36, max: 0.52 }, { min: 0.26, max: 0.7 });
-  const glowRgb = harmonizeCoverTone(pR, pG, pB, { min: 0.46, max: 0.62 }, { min: 0.32, max: 0.76 });
+  const primaryRgb = harmonizeCoverTone(pR, pG, pB, { min: 0.4, max: 0.56 }, { min: 0.3, max: 0.78 });
+  const glowRgb = harmonizeCoverTone(pR, pG, pB, { min: 0.5, max: 0.66 }, { min: 0.36, max: 0.84 });
 
-  // Look for a strong secondary hue bucket at least 2 sectors (60°) away
+  // Look for a distinct secondary hue bucket at least 2 sectors (40°) away
   let secondIdx = -1;
   let secondWeight = 0;
   for (let i = 0; i < BUCKETS; i++) {
     const dist = Math.min(Math.abs(i - bestIdx), BUCKETS - Math.abs(i - bestIdx));
     if (dist < 2) continue;
-    if (bucketWeight[i] > secondWeight) {
-      secondWeight = bucketWeight[i];
+    // Give slightly more credit to complementary/contrasting hues (e.g. violet next to amber)
+    const contrastBoost = 1 + Math.min(dist, 6) * 0.08;
+    const score = bucketWeight[i] * contrastBoost;
+    if (score > secondWeight) {
+      secondWeight = score;
       secondIdx = i;
     }
   }
 
   let secondaryRgb: string;
-  if (secondIdx >= 0 && secondWeight >= bestWeight * 0.14) {
-    const sR = bucketR[secondIdx] / secondWeight;
-    const sG = bucketG[secondIdx] / secondWeight;
-    const sB = bucketB[secondIdx] / secondWeight;
-    secondaryRgb = harmonizeCoverTone(sR, sG, sB, { min: 0.28, max: 0.44 }, { min: 0.2, max: 0.58 });
+  if (secondIdx >= 0 && bucketWeight[secondIdx] >= bestWeight * 0.08) {
+    const sW = bucketWeight[secondIdx];
+    const sR = bucketR[secondIdx] / sW;
+    const sG = bucketG[secondIdx] / sW;
+    const sB = bucketB[secondIdx] / sW;
+    secondaryRgb = harmonizeCoverTone(sR, sG, sB, { min: 0.34, max: 0.52 }, { min: 0.28, max: 0.72 });
   } else {
     // Analogous darker depth shift when artwork uses one dominant color family
     const [aR, aG, aB] = hslToRgb(
-      pH + 34,
-      Math.max(0.22, Math.min(0.56, pS * 0.9)),
-      Math.max(0.24, Math.min(0.38, pL * 0.78))
+      pH + 38,
+      Math.max(0.28, Math.min(0.64, pS * 0.95)),
+      Math.max(0.3, Math.min(0.46, pL * 0.88))
     );
     secondaryRgb = `${aR}, ${aG}, ${aB}`;
   }
@@ -336,7 +413,8 @@ export function extractAmbientPaletteFromPixels(
 }
 
 /**
- * Samples a dual-tone cover palette from an HTTPS or local artwork URL via Vesper's same-origin proxy.
+ * Samples a dual-tone cover palette from an HTTPS or local artwork URL via Vesper's same-origin
+ * proxy with automatic direct CORS fallback and LRU caching for instant replay.
  */
 export async function sampleAmbientPaletteFromImage(
   imageUrl?: string,
@@ -345,54 +423,16 @@ export async function sampleAmbientPaletteFromImage(
   if (!imageUrl || typeof document === 'undefined' || typeof Image === 'undefined') {
     return null;
   }
-  const isRemoteHttps = imageUrl.startsWith('https://');
-  const isLocalSafe =
-    imageUrl.startsWith('/api/artwork/proxy?') ||
-    imageUrl.startsWith('blob:') ||
-    imageUrl.startsWith('data:');
-  if (!isRemoteHttps && !isLocalSafe) {
-    return null;
+  const cached = ambientPaletteCache.get(imageUrl);
+  if (cached) return cached;
+
+  const img = await loadReadableCoverImage(imageUrl, signal);
+  if (!img || signal?.aborted) return null;
+  const data = readCoverPixels(img, 36);
+  if (!data) return null;
+  const palette = extractAmbientPaletteFromPixels(data);
+  if (palette) {
+    setCachedPalette(imageUrl, palette);
   }
-  const resolvedSrc = isRemoteHttps ? buildArtworkProxyUrl(imageUrl) : imageUrl;
-
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
-
-    const finish = (val: AmbientCoverPalette | null) => {
-      img.onload = null;
-      img.onerror = null;
-      resolve(val);
-    };
-
-    if (signal) {
-      if (signal.aborted) {
-        finish(null);
-        return;
-      }
-      signal.addEventListener('abort', () => finish(null), { once: true });
-    }
-
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        const size = 32;
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) {
-          finish(null);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, size, size);
-        const { data } = ctx.getImageData(0, 0, size, size);
-        finish(extractAmbientPaletteFromPixels(data));
-      } catch {
-        finish(null);
-      }
-    };
-
-    img.onerror = () => finish(null);
-    img.src = resolvedSrc;
-  });
+  return palette;
 }

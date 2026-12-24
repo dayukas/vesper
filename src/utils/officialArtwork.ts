@@ -7,6 +7,7 @@ import {
 } from './apiBase';
 import { isAudioDbArtistMatch } from './artistMatch';
 import { formatDisplayArtist, formatDisplayTitle, normalizeText } from './formatters';
+import { isTauriDesktopRuntime } from './desktopUpdater';
 
 const OFFICIAL_HOST_RE =
   /(?:dzcdn\.net|deezer\.com|mzstatic\.com|coverartarchive\.org|scdn\.co|spotifycdn\.com|theaudiodb\.com|bandcamp\.com|audius)/i;
@@ -56,10 +57,88 @@ export function pickPreferredArtwork(
 }
 
 const COVER_CACHE_KEY = 'vesper_official_covers_v1';
-const NEGATIVE_CACHE_TTL_MS = 2 * 60 * 1000; // Re-try transient failures after 2 minutes instead of locking forever
+const NEGATIVE_CACHE_TTL_MS = 2 * 60 * 1000; // Re-try misses after 2 minutes instead of locking forever
+const RATE_LIMIT_NEGATIVE_TTL_MS = 20 * 1000; // Short backoff when Deezer/iTunes throttles bursts
 const memCoverCache = new Map<string, string>();
 const memNegativeCoverUntil = new Map<string, number>();
 const inflightCovers = new Map<string, Promise<string | null>>();
+
+/**
+ * Pure helper that selects the best matching official square cover URL for a track
+ * from a list of candidate songs (handles multi-artist strings, Cyrillic/Unicode titles,
+ * and remix/featured parentheticals without matching unrelated songs).
+ */
+export function matchOfficialCoverCandidate(
+  candidates: Array<{ title?: string; artist?: string; imageUrl?: string }>,
+  cleanTitle: string,
+  cleanArtist: string
+): string | null {
+  const targetTitle = normalizeText(cleanTitle);
+  const targetArtistParts = cleanArtist
+    .split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+    .map((p) => normalizeText(p))
+    .filter(Boolean);
+  const primaryArtist = targetArtistParts[0] || normalizeText(cleanArtist);
+
+  const usable = candidates.filter(
+    (c) => Boolean(c.imageUrl && /^https:\/\//i.test(c.imageUrl) && !/\/images\/(?:artist|cover)\/\//i.test(c.imageUrl))
+  );
+  if (usable.length === 0) return null;
+
+  const exactBoth = usable.find((c) => {
+    const ct = normalizeText(c.title || '');
+    const ca = normalizeText(c.artist || '');
+    return ct === targetTitle && (!primaryArtist || ca === primaryArtist || ca.includes(primaryArtist));
+  });
+  if (exactBoth?.imageUrl) return exactBoth.imageUrl;
+
+  const fuzzyBoth = usable.find((c) => {
+    const ct = normalizeText(c.title || '');
+    const ca = normalizeText(c.artist || '');
+    const titleOk =
+      Boolean(targetTitle) &&
+      (ct === targetTitle ||
+        (ct.length >= 3 && targetTitle.length >= 3 && (ct.includes(targetTitle) || targetTitle.includes(ct))));
+    const artistOk =
+      targetArtistParts.length === 0 ||
+      targetArtistParts.some((part) => ca === part || ca.includes(part) || part.includes(ca));
+    return titleOk && artistOk;
+  });
+  if (fuzzyBoth?.imageUrl) return fuzzyBoth.imageUrl;
+
+  const exactTitle = usable.find((c) => targetTitle.length >= 4 && normalizeText(c.title || '') === targetTitle);
+  return exactTitle?.imageUrl ?? null;
+}
+
+/**
+ * Pure helper that selects the best matching official artist portrait URL
+ * (case/accent-insensitive exact match, optional leading "The", avoiding homonym substring leaks).
+ */
+export function matchArtistPortraitCandidate(
+  artists: Array<{ name?: string; pictureUrl?: string }>,
+  artistName: string
+): string | null {
+  const key = normalizeText(formatDisplayArtist(artistName));
+  if (!key) return null;
+  const usable = artists.filter(
+    (a) =>
+      Boolean(
+        a.name &&
+          a.pictureUrl &&
+          /^https:\/\//i.test(a.pictureUrl) &&
+          !/\/images\/(?:artist|cover)\/\//i.test(a.pictureUrl)
+      )
+  );
+  const exact = usable.find((a) => normalizeText(a.name || '') === key);
+  if (exact?.pictureUrl) return exact.pictureUrl;
+  const keyNoThe = key.replace(/^the\s+/, '');
+  const strict = usable.find((a) => {
+    const aKey = normalizeText(a.name || '');
+    const aNoThe = aKey.replace(/^the\s+/, '');
+    return aNoThe.length >= 3 && aNoThe === keyNoThe && (key.startsWith('the ') || aKey.startsWith('the '));
+  });
+  return strict?.pictureUrl ?? null;
+}
 
 function readDiskCoverCache(): Record<string, string> {
   try {
@@ -254,27 +333,15 @@ export async function fetchOfficialCoverForTrack(
         if (isJsonApiResponse(dzRes)) {
           const json = (await dzRes.json()) as { tracks?: Track[] };
           const list = Array.isArray(json.tracks) ? json.tracks : [];
-          const targetTitle = normalizeText(cleanTitle);
-          const targetArtist = normalizeText(cleanArtist.split(/[,&]| feat\.?| ft\.?/i)[0] || cleanArtist);
-
-          const best =
-            list.find((cand) => {
-              if (!cand.artwork?.imageUrl) return false;
-              const ct = normalizeText(cand.title);
-              const ca = normalizeText(cand.artist);
-              const titleOk = ct === targetTitle || ct.includes(targetTitle) || targetTitle.includes(ct);
-              const artistOk = !targetArtist || ca.includes(targetArtist) || targetArtist.includes(ca);
-              return titleOk && artistOk;
-            }) ??
-            list.find((cand) => {
-              if (!cand.artwork?.imageUrl) return false;
-              return normalizeText(cand.title) === targetTitle;
-            });
-
-          const foundUrl =
-            best?.artwork?.imageUrl && /^https:\/\//i.test(best.artwork.imageUrl)
-              ? best.artwork.imageUrl
-              : null;
+          const foundUrl = matchOfficialCoverCandidate(
+            list.map((cand) => ({
+              title: cand.title,
+              artist: cand.artist,
+              imageUrl: cand.artwork?.imageUrl,
+            })),
+            cleanTitle,
+            cleanArtist
+          );
           if (foundUrl) {
             memCoverCache.set(key, foundUrl);
             memNegativeCoverUntil.delete(key);
@@ -284,36 +351,57 @@ export async function fetchOfficialCoverForTrack(
         }
       }
 
+      // Desktop Tauri keyless Deezer IPC fallback (high hit rate for global + non-Latin releases)
+      if (preferDirect && isTauriDesktopRuntime()) {
+        try {
+          const { searchDesktopDeezerTracks } = await import('../services/desktopDeezerService');
+          const dzQuery = `${cleanArtist} ${cleanTitle}`.trim();
+          const { tracks: dzTracks } = await searchDesktopDeezerTracks(dzQuery, 6);
+          const foundUrl = matchOfficialCoverCandidate(
+            dzTracks.map((cand) => ({
+              title: cand.title,
+              artist: cand.artist,
+              imageUrl: cand.artwork?.imageUrl,
+            })),
+            cleanTitle,
+            cleanArtist
+          );
+          if (foundUrl) {
+            memCoverCache.set(key, foundUrl);
+            memNegativeCoverUntil.delete(key);
+            writeDiskCoverCache(key, foundUrl);
+            return foundUrl;
+          }
+        } catch {
+          // Fall through to direct iTunes fallback
+        }
+      }
+
       // Direct keyless CORS fallback via iTunes Search API (works on Tauri desktop & static SPAs)
+      let hitRateLimit = false;
       try {
         const itunesQuery = `${cleanArtist} ${cleanTitle}`.trim();
         const itRes = await fetch(
           `https://itunes.apple.com/search?term=${encodeURIComponent(itunesQuery)}&entity=song&limit=6`,
           { headers: { Accept: 'application/json' } }
         );
-        if (isJsonApiResponse(itRes)) {
+        if (itRes.status === 429 || itRes.status === 403) {
+          hitRateLimit = true;
+        } else if (isJsonApiResponse(itRes)) {
           const itJson = (await itRes.json()) as {
             results?: Array<{ trackName?: string; artistName?: string; artworkUrl100?: string; artworkUrl60?: string }>;
           };
           const items = Array.isArray(itJson.results) ? itJson.results : [];
-          const targetTitle = normalizeText(cleanTitle);
-          const targetArtist = normalizeText(cleanArtist.split(/[,&]| feat\.?| ft\.?/i)[0] || cleanArtist);
-          const match =
-            items.find((r) => {
-              const rawArt = r.artworkUrl100 || r.artworkUrl60;
-              if (!rawArt) return false;
-              const ct = normalizeText(r.trackName || '');
-              const ca = normalizeText(r.artistName || '');
-              const titleOk = ct === targetTitle || ct.includes(targetTitle) || targetTitle.includes(ct);
-              const artistOk = !targetArtist || ca.includes(targetArtist) || targetArtist.includes(ca);
-              return titleOk && artistOk;
-            }) ??
-            items.find((r) => {
-              const rawArt = r.artworkUrl100 || r.artworkUrl60;
-              return Boolean(rawArt) && normalizeText(r.trackName || '') === targetTitle;
-            });
-          const rawArt = match?.artworkUrl100 || match?.artworkUrl60;
-          const upgraded = rawArt ? rawArt.replace(/\/\d+x\d+bb\./, '/600x600bb.') : null;
+          const foundRaw = matchOfficialCoverCandidate(
+            items.map((r) => ({
+              title: r.trackName,
+              artist: r.artistName,
+              imageUrl: r.artworkUrl100 || r.artworkUrl60,
+            })),
+            cleanTitle,
+            cleanArtist
+          );
+          const upgraded = foundRaw ? foundRaw.replace(/\/\d+x\d+bb\./, '/600x600bb.') : null;
           if (upgraded && /^https:\/\//i.test(upgraded)) {
             memCoverCache.set(key, upgraded);
             memNegativeCoverUntil.delete(key);
@@ -322,10 +410,13 @@ export async function fetchOfficialCoverForTrack(
           }
         }
       } catch {
-        // Ignore optional direct iTunes cover fallback failure
+        hitRateLimit = true;
       }
 
-      memNegativeCoverUntil.set(key, Date.now() + NEGATIVE_CACHE_TTL_MS);
+      memNegativeCoverUntil.set(
+        key,
+        Date.now() + (hitRateLimit ? RATE_LIMIT_NEGATIVE_TTL_MS : NEGATIVE_CACHE_TTL_MS)
+      );
       return null;
     } catch {
       memNegativeCoverUntil.set(key, Date.now() + 30_000);
@@ -605,22 +696,12 @@ export async function fetchArtistPortrait(
             artists?: Array<{ name?: string; pictureUrl?: string; nbFan?: number }>;
           };
           const list = Array.isArray(json.artists) ? json.artists : [];
-          const exact = list.find(
-            (a) => isUsablePortraitUrl(a.pictureUrl) && normalizeText(a.name || '') === key
-          );
-          const strict = list.find((a) => {
-            if (!isUsablePortraitUrl(a.pictureUrl)) return false;
-            const aKey = normalizeText(a.name || '');
-            const cleanNoThe = key.replace(/^the\s+/, '');
-            const aNoThe = aKey.replace(/^the\s+/, '');
-            return aNoThe.length >= 3 && aNoThe === cleanNoThe && (key.startsWith('the ') || aKey.startsWith('the '));
-          });
-          const best = exact ?? strict;
-          if (best && isUsablePortraitUrl(best.pictureUrl)) {
-            memArtistCache.set(key, best.pictureUrl);
+          const matchedUrl = matchArtistPortraitCandidate(list, clean);
+          if (matchedUrl) {
+            memArtistCache.set(key, matchedUrl);
             memNegativeArtistUntil.delete(key);
-            writeDiskArtistCache(key, best.pictureUrl);
-            return best.pictureUrl;
+            writeDiskArtistCache(key, matchedUrl);
+            return matchedUrl;
           }
         }
 
@@ -664,7 +745,24 @@ export async function fetchArtistPortrait(
         }
       }
 
+      // Desktop Tauri keyless Deezer IPC artist portrait lookup (highest hit rate for global/indie artists)
+      if (preferDirect && isTauriDesktopRuntime()) {
+        try {
+          const { searchDesktopDeezerArtistPortrait } = await import('../services/desktopDeezerService');
+          const dzPortrait = await searchDesktopDeezerArtistPortrait(clean);
+          if (isUsablePortraitUrl(dzPortrait ?? undefined)) {
+            memArtistCache.set(key, dzPortrait!);
+            memNegativeArtistUntil.delete(key);
+            writeDiskArtistCache(key, dzPortrait!);
+            return dzPortrait!;
+          }
+        } catch {
+          // Fall through to TheAudioDB / iTunes
+        }
+      }
+
       // Direct keyless CORS fallback 1: TheAudioDB public free tier (returns real artist portraits)
+      let hitRateLimit = false;
       try {
         const adbRes = await fetch(
           `https://www.theaudiodb.com/api/v1/json/${THEAUDIODB_PUBLIC_KEY}/search.php?s=${encodeURIComponent(clean)}`,
@@ -702,7 +800,9 @@ export async function fetchArtistPortrait(
           `https://itunes.apple.com/search?term=${encodeURIComponent(clean)}&entity=song&limit=6`,
           { headers: { Accept: 'application/json' } }
         );
-        if (isJsonApiResponse(itRes)) {
+        if (itRes.status === 429 || itRes.status === 403) {
+          hitRateLimit = true;
+        } else if (isJsonApiResponse(itRes)) {
           const itJson = (await itRes.json()) as {
             results?: Array<{ artistName?: string; artworkUrl100?: string; artworkUrl60?: string }>;
           };
@@ -726,10 +826,13 @@ export async function fetchArtistPortrait(
           }
         }
       } catch {
-        // Ignore direct iTunes fallback failure
+        hitRateLimit = true;
       }
 
-      memNegativeArtistUntil.set(key, Date.now() + NEGATIVE_CACHE_TTL_MS);
+      memNegativeArtistUntil.set(
+        key,
+        Date.now() + (hitRateLimit ? RATE_LIMIT_NEGATIVE_TTL_MS : NEGATIVE_CACHE_TTL_MS)
+      );
       return null;
     } catch {
       memNegativeArtistUntil.set(key, Date.now() + 30_000);

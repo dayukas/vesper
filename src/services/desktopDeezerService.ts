@@ -61,6 +61,85 @@ export async function searchDesktopDeezerTracks(
   }
 }
 
+function isUsableDeezerImage(raw?: string): raw is string {
+  return Boolean(
+    raw &&
+      /^https:\/\//i.test(raw) &&
+      !/\/images\/(?:artist|cover)\/\/|d41d8cd98f00b204e9800998ecf8427e/i.test(raw)
+  );
+}
+
+function normalizeArtistKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Keyless desktop Deezer artist portrait lookup via Tauri Rust IPC.
+ * Used when no Express `/api/*` backend is available on desktop so artist circles
+ * and station bubbles load official studio portraits instead of monogram fallbacks.
+ */
+export async function searchDesktopDeezerArtistPortrait(
+  artistName: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  const clean = artistName.trim();
+  const key = normalizeArtistKey(clean);
+  if (!clean || !key || signal?.aborted) return null;
+
+  try {
+    const artistRes = await invokeDeezer('search_artist', clean, 6);
+    if (signal?.aborted) return null;
+    const candidates = Array.isArray(artistRes?.data)
+      ? (artistRes.data as DeezerArtistCandidate[])
+      : [];
+
+    const pickUrl = (a: DeezerArtistCandidate): string | undefined =>
+      a.picture_xl || a.picture_big || a.picture_medium;
+
+    const exact = candidates.find(
+      (a) => a.name && normalizeArtistKey(a.name) === key && isUsableDeezerImage(pickUrl(a))
+    );
+    const strictNoThe = candidates.find((a) => {
+      if (!a.name || !isUsableDeezerImage(pickUrl(a))) return false;
+      const aKey = normalizeArtistKey(a.name);
+      const keyNoThe = key.replace(/^the\s+/, '');
+      const aNoThe = aKey.replace(/^the\s+/, '');
+      return aNoThe.length >= 3 && aNoThe === keyNoThe && (key.startsWith('the ') || aKey.startsWith('the '));
+    });
+    const bestUrl = pickUrl(exact ?? strictNoThe ?? {});
+    if (isUsableDeezerImage(bestUrl)) {
+      return bestUrl;
+    }
+
+    const trackRes = await invokeDeezer('search_track', clean, 6);
+    if (signal?.aborted) return null;
+    const rawTracks = Array.isArray(trackRes?.data)
+      ? (trackRes.data as DeezerTrackCandidate[])
+      : [];
+    const mapped = rawTracks
+      .map(mapDeezerApiTrack)
+      .filter((t): t is Track => Boolean(t && isUsableDeezerImage(t.artwork?.imageUrl)));
+
+    const matched = mapped.find((t) => {
+      const parts = (t.artist || '')
+        .split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+        .map((p) => normalizeArtistKey(p))
+        .filter(Boolean);
+      return normalizeArtistKey(t.artist) === key || parts.includes(key);
+    });
+    return matched?.artwork?.imageUrl ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Keyless desktop Deezer related-artist & artist-radio lookup via Tauri Rust IPC.
  * Disambiguates homonyms (e.g. Moroccan rapper "Stormy") using `trackTitle` when available.

@@ -9,7 +9,6 @@ import {
   LogIn,
   LogOut,
   Menu,
-  PanelRightOpen,
   Search,
   Settings,
   User,
@@ -49,7 +48,6 @@ interface TopBarProps {
   onOpenAccount?: () => void;
   onOpenImportLink?: () => void;
   onOpenImportCsv?: () => void;
-  onShowNowPlaying?: () => void;
 }
 
 export const TopBar = memo(function TopBar({
@@ -79,7 +77,6 @@ export const TopBar = memo(function TopBar({
   onOpenAccount,
   onOpenImportLink,
   onOpenImportCsv,
-  onShowNowPlaying,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -486,18 +483,6 @@ export const TopBar = memo(function TopBar({
             </div>
           )}
         </div>
-
-        {onShowNowPlaying && (
-          <button
-            type="button"
-            onClick={onShowNowPlaying}
-            aria-label="Show Now Playing view"
-            title="Show Now Playing view"
-            className="ml-0.5 hidden h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full text-[#a2a2ae] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] md:inline-flex"
-          >
-            <PanelRightOpen className="h-[17px] w-[17px]" aria-hidden="true" />
-          </button>
-        )}
       </div>
     </header>
   );

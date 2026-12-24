@@ -109,7 +109,9 @@ export const DEFAULT_THEME_MODE: ThemeMode = 'obsidian';
 export const DEFAULT_GLASS_ACCENT: GlassAccentId = 'ice';
 
 export function normalizeThemeMode(value: unknown): ThemeMode {
-  return value === 'glassy' ? 'glassy' : 'obsidian';
+  if (value === 'glassy') return 'glassy';
+  if (value === 'black') return 'black';
+  return 'obsidian';
 }
 
 export function normalizeGlassAccent(value: unknown): GlassAccentId {

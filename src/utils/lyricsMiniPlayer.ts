@@ -164,3 +164,72 @@ export function saveMiniPlayerState(state: MiniPlayerState): void {
     // Ignore storage quota errors
   }
 }
+
+export interface GhostLyricEntry {
+  index: number;
+  timeSec: number;
+  text: string;
+  role: 'past' | 'active' | 'next';
+}
+
+/**
+ * Selects a focused, distraction-free lyric window for click-through gaming overlays:
+ * 1 subtle previous line, the active line, and up to 2 upcoming lines.
+ */
+export function getGhostLyricWindow(
+  lines: ReadonlyArray<{ timeSec: number; text: string }>,
+  activeIdx: number,
+  maxUpcoming = 2
+): GhostLyricEntry[] {
+  if (!lines.length) return [];
+  const entries: GhostLyricEntry[] = [];
+  if (activeIdx < 0) {
+    const count = Math.min(lines.length, Math.max(1, maxUpcoming));
+    for (let i = 0; i < count; i++) {
+      entries.push({
+        index: i,
+        timeSec: lines[i].timeSec,
+        text: lines[i].text,
+        role: 'next',
+      });
+    }
+    return entries;
+  }
+
+  if (activeIdx > 0) {
+    const prev = lines[activeIdx - 1];
+    entries.push({
+      index: activeIdx - 1,
+      timeSec: prev.timeSec,
+      text: prev.text,
+      role: 'past',
+    });
+  }
+
+  const current = lines[activeIdx];
+  entries.push({
+    index: activeIdx,
+    timeSec: current.timeSec,
+    text: current.text,
+    role: 'active',
+  });
+
+  const end = Math.min(lines.length, activeIdx + 1 + Math.max(0, maxUpcoming));
+  for (let i = activeIdx + 1; i < end; i++) {
+    entries.push({
+      index: i,
+      timeSec: lines[i].timeSec,
+      text: lines[i].text,
+      role: 'next',
+    });
+  }
+  return entries;
+}
+
+/**
+ * Multi-directional dark outline + ambient halo so floating lyrics remain crisp
+ * over bright explosions, snow, dark corridors, or transparent game overlays.
+ */
+export const GHOST_LYRIC_TEXT_SHADOW =
+  '0 1px 2px rgba(0, 0, 0, 0.98), 0 0 6px rgba(0, 0, 0, 0.94), 0 2px 14px rgba(0, 0, 0, 0.88), 1px 0 3px rgba(0, 0, 0, 0.9), -1px 0 3px rgba(0, 0, 0, 0.9)';
+

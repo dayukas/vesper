@@ -90,6 +90,7 @@ export async function syncDiscordRpcPresence(payload: {
   partyMax?: number | null;
   listenerName?: string | null;
   displayMode?: string | null;
+  clearOnPause?: boolean;
   positionSec?: number | null;
   durationSec?: number | null;
 }): Promise<void> {
@@ -116,6 +117,7 @@ export async function syncDiscordRpcPresence(payload: {
           : null,
       listenerName: payload.listenerName ?? null,
       displayMode: payload.displayMode ?? null,
+      clearOnPause: payload.clearOnPause ?? true,
       positionSec:
         typeof payload.positionSec === 'number' && Number.isFinite(payload.positionSec)
           ? payload.positionSec

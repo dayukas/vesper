@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlignLeft,
   ArrowLeftRight,
   ExternalLink,
   EyeOff,
@@ -44,6 +45,7 @@ interface YouTubeMiniDockProps {
   onToggleMute: () => void;
   onModeChange: (mode: YouTubeMiniPlayerMode) => void;
   onCornerChange: (corner: MiniPlayerCorner) => void;
+  onOpenLyricsOverlay?: () => void;
 }
 
 function getRightInsetPx(rightPanelOpen: boolean): number {
@@ -78,6 +80,7 @@ export function YouTubeMiniDock({
   onToggleMute,
   onModeChange,
   onCornerChange,
+  onOpenLyricsOverlay,
 }: YouTubeMiniDockProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLElement>(null);
@@ -381,6 +384,18 @@ export function YouTubeMiniDock({
             </p>
             <p className="truncate text-[10px] leading-tight text-[#8b8b96]">{track.artist}</p>
           </div>
+
+          {onOpenLyricsOverlay && (
+            <button
+              type="button"
+              onClick={onOpenLyricsOverlay}
+              aria-label="Open floating lyrics overlay"
+              title="Open floating lyrics"
+              className="rounded-full p-1 text-[#8b8b96] transition-colors hover:bg-[#242428] hover:text-[#F06078]"
+            >
+              <AlignLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"

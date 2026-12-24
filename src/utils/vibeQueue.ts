@@ -99,6 +99,36 @@ const VIBE_KEYWORDS = [
   'arabic',
   'french rap',
   'uk rap',
+  'gnawa',
+  'maghreb',
+  'afroswing',
+  'alt rnb',
+  'bedroom pop',
+  'hyperpop',
+  'jersey club',
+  'baile funk',
+  'bossa nova',
+  'city pop',
+  'breakbeat',
+  'uk garage',
+  'deep house',
+  'melodic techno',
+  'minimal',
+  'dubstep',
+  'grime',
+  'cloud rap',
+  'pluggnb',
+  'lo fi',
+  'unplugged',
+  'acoustic',
+  'speed up',
+  'slowed reverb',
+  'moody',
+  'dreamy',
+  'energetic',
+  'chillout',
+  'night drive',
+  'road trip',
 ] as const;
 
 export interface SkipFeedbackState {
@@ -619,6 +649,12 @@ function evaluateCandidateForCentroid(
   }
   if (!centroid.allowsEdits && MASHUP_TITLE_RE.test(candidate.title)) {
     score -= 18;
+  } else if (centroid.allowsEdits && EDIT_VIBE_RE.test(candidate.title)) {
+    EDIT_VIBE_RE.lastIndex = 0;
+    affinityHits += 1;
+    score += 12;
+  } else {
+    EDIT_VIBE_RE.lastIndex = 0;
   }
 
   // Strong anti-drift guardrail: zero similarity/collaborative hits cannot beat on-vibe songs
@@ -682,6 +718,11 @@ function trackRedundancy(a: Track, b: Track): number {
   const aGenre = normalizeText(getCleanGenre(a.genre));
   const bGenre = normalizeText(getCleanGenre(b.genre));
   if (aGenre && bGenre && aGenre === bGenre) sim += 0.15;
+
+  // Avoid queuing two different edits/remixes of the exact same song back-to-back
+  const aBase = normalizeText(a.title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' '));
+  const bBase = normalizeText(b.title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' '));
+  if (aBase && bBase && aBase.length >= 4 && aBase === bBase) sim += 0.55;
 
   return Math.min(1, sim);
 }
@@ -899,7 +940,9 @@ export function buildContinuationQueries(
     queries.push(`${relatedArtists[0]} ${topGenre || 'similar songs'}`.trim());
   }
 
-  if (centroid.topArtists[0] && topGenre) {
+  if (centroid.topArtists[0] && topVibe && normalizeText(centroid.topArtists[0]) !== normalizeText(topVibe)) {
+    queries.push(`${centroid.topArtists[0]} ${topVibe}`);
+  } else if (centroid.topArtists[0] && topGenre) {
     queries.push(`${centroid.topArtists[0]} ${topGenre}`);
   } else if (centroid.topArtists[0]) {
     queries.push(`${centroid.topArtists[0]} ${centroid.topArtists[1] || 'top songs'}`.trim());

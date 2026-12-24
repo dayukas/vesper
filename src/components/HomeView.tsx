@@ -122,6 +122,7 @@ interface HomeViewProps {
   onPlayCommunityPlaylist?: (doc: PublicPlaylistDoc) => void;
   onOpenPublishCommunity?: () => void;
   onRefreshCommunity?: () => void;
+  currentUserUid?: string | null;
 }
 
 function getArtistInitials(name: string): string {
@@ -176,6 +177,7 @@ export const HomeView = memo(function HomeView({
   onPlayCommunityPlaylist,
   onOpenPublishCommunity,
   onRefreshCommunity,
+  currentUserUid = null,
 }: HomeViewProps) {
   const openArtist = useCallback(
     (artistName: string) => onNavigate({ view: 'artist', artistName }),
@@ -268,59 +270,84 @@ export const HomeView = memo(function HomeView({
   useEffect(() => {
     const signal = portraitAbortRef.current?.signal;
     if (!signal || signal.aborted) return;
-    personalizedArtists.forEach((name) => {
-      if (
-        artistImagesRef.current[name] ||
-        failedArtistImagesRef.current[name] ||
-        portraitAttemptedRef.current.has(name)
-      ) {
-        return;
-      }
-      portraitAttemptedRef.current.add(name);
-      const norm = normalizeText(name);
-      // 1. Official Deezer artist portrait (highest hit rate for real global artists)
-      fetchArtistPortrait(name)
-        .then((deezerUrl) => {
-          if (signal.aborted) {
-            portraitAttemptedRef.current.delete(name);
-            return;
-          }
-          if (deezerUrl) {
-            setArtistImages((prev) => (prev[name] === deezerUrl ? prev : { ...prev, [name]: deezerUrl }));
-            return;
-          }
-          // 2. Fallback to TheAudioDB
-          return theAudioDbService.fetchArtistProfile(name, signal).then(({ artist }) => {
-            if (signal.aborted) {
-              portraitAttemptedRef.current.delete(name);
-              return;
-            }
-            const url = artist?.thumbUrl || artist?.fanartUrl;
-            if (url) {
-              setArtistImages((prev) => (prev[name] === url ? prev : { ...prev, [name]: url }));
-              return;
-            }
-            // 3. Fallback to official square cover from one of the artist's own tracks
-            const trackMatch = tracksRef.current.find(
-              (t) =>
-                t.artwork?.imageUrl &&
-                !isVideoThumbnailUrl(t.artwork.imageUrl) &&
-                !isDemoSeedTrack(t) &&
-                normalizeText(formatDisplayArtist(t.artist)).includes(norm)
-            );
-            if (trackMatch?.artwork?.imageUrl) {
-              setArtistImages((prev) =>
-                prev[name] === trackMatch.artwork.imageUrl
-                  ? prev
-                  : { ...prev, [name]: trackMatch.artwork.imageUrl! }
+    const pending = personalizedArtists.filter(
+      (name) =>
+        Boolean(name) &&
+        !artistImagesRef.current[name] &&
+        !failedArtistImagesRef.current[name] &&
+        !portraitAttemptedRef.current.has(name)
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    const runBatch = async () => {
+      const BATCH_SIZE = 3;
+      const BATCH_GAP_MS = 180;
+      for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+        if (cancelled || signal.aborted) return;
+        const batch = pending.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (name) => {
+            if (cancelled || signal.aborted || portraitAttemptedRef.current.has(name)) return;
+            portraitAttemptedRef.current.add(name);
+            const norm = normalizeText(name);
+            try {
+              // 1. Official Deezer artist portrait (highest hit rate for real global artists)
+              const deezerUrl = await fetchArtistPortrait(name);
+              if (cancelled || signal.aborted) {
+                portraitAttemptedRef.current.delete(name);
+                return;
+              }
+              if (deezerUrl) {
+                setArtistImages((prev) => (prev[name] === deezerUrl ? prev : { ...prev, [name]: deezerUrl }));
+                return;
+              }
+              // 2. Fallback to TheAudioDB
+              const { artist } = await theAudioDbService.fetchArtistProfile(name, signal);
+              if (cancelled || signal.aborted) {
+                portraitAttemptedRef.current.delete(name);
+                return;
+              }
+              const url = artist?.thumbUrl || artist?.fanartUrl;
+              if (url) {
+                setArtistImages((prev) => (prev[name] === url ? prev : { ...prev, [name]: url }));
+                return;
+              }
+              // 3. Fallback to official square cover from one of the artist's own tracks
+              const trackMatch = tracksRef.current.find(
+                (t) =>
+                  t.artwork?.imageUrl &&
+                  !isVideoThumbnailUrl(t.artwork.imageUrl) &&
+                  !isDemoSeedTrack(t) &&
+                  normalizeText(formatDisplayArtist(t.artist)).includes(norm)
               );
+              if (trackMatch?.artwork?.imageUrl) {
+                setArtistImages((prev) =>
+                  prev[name] === trackMatch.artwork.imageUrl
+                    ? prev
+                    : { ...prev, [name]: trackMatch.artwork.imageUrl! }
+                );
+              }
+            } catch {
+              portraitAttemptedRef.current.delete(name);
             }
+          })
+        );
+        if (i + BATCH_SIZE < pending.length && !cancelled && !signal.aborted) {
+          await new Promise<void>((resolve) => {
+            const id = window.setTimeout(resolve, BATCH_GAP_MS);
+            signal.addEventListener('abort', () => {
+              window.clearTimeout(id);
+              resolve();
+            }, { once: true });
           });
-        })
-        .catch(() => {
-          portraitAttemptedRef.current.delete(name);
-        });
-    });
+        }
+      }
+    };
+    void runBatch();
+    return () => {
+      cancelled = true;
+    };
   }, [personalizedArtists, portraitReloadNonce]);
 
   const trackFallbackArtMap = useMemo(() => {
@@ -677,41 +704,65 @@ export const HomeView = memo(function HomeView({
       card.featuredArtists.slice(0, 3).forEach((n) => names.add(n));
     }
 
-    names.forEach((artistName) => {
-      if (
-        !artistName ||
-        artistImagesRef.current[artistName] ||
-        failedArtistImagesRef.current[artistName] ||
-        portraitAttemptedRef.current.has(artistName)
-      ) {
-        return;
-      }
-      portraitAttemptedRef.current.add(artistName);
-      fetchArtistPortrait(artistName)
-        .then((url) => {
-          if (signal.aborted) {
-            portraitAttemptedRef.current.delete(artistName);
-            return;
-          }
-          if (url) {
-            setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: url }));
-            return;
-          }
-          return theAudioDbService.fetchArtistProfile(artistName, signal).then(({ artist }) => {
-            if (signal.aborted) {
+    const pending = Array.from(names).filter(
+      (artistName) =>
+        Boolean(artistName) &&
+        !artistImagesRef.current[artistName] &&
+        !failedArtistImagesRef.current[artistName] &&
+        !portraitAttemptedRef.current.has(artistName)
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    const runBatch = async () => {
+      const BATCH_SIZE = 3;
+      const BATCH_GAP_MS = 180;
+      for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+        if (cancelled || signal.aborted) return;
+        const batch = pending.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (artistName) => {
+            if (cancelled || signal.aborted || portraitAttemptedRef.current.has(artistName)) return;
+            portraitAttemptedRef.current.add(artistName);
+            try {
+              const url = await fetchArtistPortrait(artistName);
+              if (cancelled || signal.aborted) {
+                portraitAttemptedRef.current.delete(artistName);
+                return;
+              }
+              if (url) {
+                setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: url }));
+                return;
+              }
+              const { artist } = await theAudioDbService.fetchArtistProfile(artistName, signal);
+              if (cancelled || signal.aborted) {
+                portraitAttemptedRef.current.delete(artistName);
+                return;
+              }
+              const adbUrl = artist?.thumbUrl || artist?.fanartUrl;
+              if (adbUrl) {
+                setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: adbUrl }));
+              }
+            } catch {
               portraitAttemptedRef.current.delete(artistName);
-              return;
             }
-            const adbUrl = artist?.thumbUrl || artist?.fanartUrl;
-            if (adbUrl) {
-              setArtistImages((prev) => (prev[artistName] ? prev : { ...prev, [artistName]: adbUrl }));
-            }
+          })
+        );
+        if (i + BATCH_SIZE < pending.length && !cancelled && !signal.aborted) {
+          await new Promise<void>((resolve) => {
+            const id = window.setTimeout(resolve, BATCH_GAP_MS);
+            signal.addEventListener('abort', () => {
+              window.clearTimeout(id);
+              resolve();
+            }, { once: true });
           });
-        })
-        .catch(() => {
-          portraitAttemptedRef.current.delete(artistName);
-        });
-    });
+        }
+      }
+    };
+    void runBatch();
+    return () => {
+      cancelled = true;
+    };
   }, [curatedShelves, effectiveOffline, portraitReloadNonce]);
 
   const handleOpenCuratedCard = useCallback(
@@ -1379,7 +1430,7 @@ export const HomeView = memo(function HomeView({
           className="relative -mx-4 overflow-hidden px-4 pt-5 pb-6 sm:-mx-5 sm:px-5 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
         >
           <div
-            className="pointer-events-none absolute inset-0"
+            className="vesper-home-hero-glow pointer-events-none absolute inset-0"
             style={{
               background:
                 'radial-gradient(ellipse 65% 85% at 15% 20%, rgba(208, 24, 64, 0.16) 0%, transparent 65%), linear-gradient(180deg, rgba(16,16,22,0.45) 0%, #070709 100%)',
@@ -1482,6 +1533,8 @@ export const HomeView = memo(function HomeView({
           activeCollectionKey={activeCollectionKey}
           isPlaying={isPlaying}
           loadingPublicId={loadingCommunityId}
+          tasteProfile={tasteProfile}
+          currentUserUid={currentUserUid}
           onOpenPlaylist={onOpenCommunityPlaylist}
           onPlayPlaylist={onPlayCommunityPlaylist}
           onOpenPublish={onOpenPublishCommunity}
