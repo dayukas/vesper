@@ -353,6 +353,13 @@ Last updated: 2026-12-22
   - Surfaced **Strict track matching**, **Allow 30s preview fallback**, **Download quality**, **Source selection**, and **Download providers** inside **`src/components/SettingsView.tsx`**.
   - Wired `effectiveOfflineOptions`, manual picker mode (`offlineSourceMode === 'manual'`), `handleRetryAllFailedDownloads`, and `<DownloadSourcePickerModal />` in **`src/App.tsx`** (`LibraryView` forwards props cleanly).
 - **Tests**: Added strict duration, extended/variant filtering, post-download blob guard, and saved mismatch flag tests to `src/utils/logic.test.ts`.
+- **Recheck Fixes (2026-12-24)**:
+  - Fixed `buildMergedOfflineTrack()` (`src/utils/offline.ts`) so replacing an already-cached wrong-length full track updates `source`, `formatLabel`, `isPreview`, and `fullDurationSec` immediately in app state instead of retaining stale provider metadata.
+  - Replaced substring `.includes()` with word-boundary regex matching in `findDisallowedTag()` (`src/utils/offline.ts`) so titles like `"Discover"` or `"Uncover"` cannot bypass `(Cover)` / `(Live)` rejection.
+  - Added a punctuation-stripped query variant (`Shotta's.` → `Shotta s`) and widened secondary query retry slice from `.slice(1, 3)` to `.slice(1, 4)` in `resolveAudioBlobForTrack()` (`src/services/offlineCacheService.ts`) so accented/punctuated titles (e.g., `"Doué"`, `"Shotta's."`) always hit ASCII-folded and title-only fallbacks.
+  - Wired `onChooseDownloadSource={handleOpenDownloadSourcePicker}` into `ExploreView`, `ArtistView`, `PlaylistView`, and `SearchView` (`src/App.tsx`) so **Choose source…** / **Replace / choose source…** is available everywhere, not just inside the Offline Library tab.
+  - Added an inline warning inside `OfflineLibrarySection` Download Options when all 10 download providers are unchecked.
+  - Verified with 178/178 unit tests (`src/utils/logic.test.ts`), `compile_applet`, `lint_applet` (`tsc --noEmit`), and all 3 platform builds (`windows` / `android` without `dist/sw.js`, `web` with `dist/sw.js`).
 
 
 

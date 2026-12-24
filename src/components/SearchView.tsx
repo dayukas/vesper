@@ -48,6 +48,7 @@ interface SearchViewProps {
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
+  onChooseDownloadSource?: (track: Track, mode?: 'offline' | 'file') => void;
   downloadingTrackId?: string | null;
   blockedTrackIds?: ReadonlySet<string>;
   blockedTrackKeys?: ReadonlySet<string>;
@@ -122,6 +123,7 @@ export function SearchView({
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onDownloadTrackFile,
+  onChooseDownloadSource,
   downloadingTrackId = null,
   blockedTrackIds,
   blockedTrackKeys,
@@ -652,6 +654,7 @@ export function SearchView({
                 onSaveTrackOffline={onSaveTrackOffline}
                 onRemoveOfflineTrack={onRemoveOfflineTrack}
                 onDownloadTrackFile={onDownloadTrackFile}
+                onChooseDownloadSource={onChooseDownloadSource}
                 downloadingTrackId={downloadingTrackId}
                 onOpenArtist={openArtist}
               />
@@ -921,6 +924,7 @@ export function SearchView({
                   onSaveTrackOffline={onSaveTrackOffline}
                   onRemoveOfflineTrack={onRemoveOfflineTrack}
                   onDownloadTrackFile={onDownloadTrackFile}
+                  onChooseDownloadSource={onChooseDownloadSource}
                   downloadingTrackId={downloadingTrackId}
                   onOpenArtist={openArtist}
                 />

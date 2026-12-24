@@ -76,6 +76,7 @@ interface PlaylistViewProps {
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
+  onChooseDownloadSource?: (track: Track, mode?: 'offline' | 'file') => void;
   onSavePlaylistOffline?: (tracks: Track[], playlist: Playlist) => void;
   onRemovePlaylistOffline?: (playlist: Playlist) => void;
   playlistDownloadProgress?: PlaylistDownloadProgress;
@@ -142,6 +143,7 @@ export function PlaylistView({
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onDownloadTrackFile,
+  onChooseDownloadSource,
   onSavePlaylistOffline,
   onRemovePlaylistOffline,
   playlistDownloadProgress,
@@ -977,6 +979,7 @@ export function PlaylistView({
           onSaveTrackOffline={onSaveTrackOffline}
           onRemoveOfflineTrack={onRemoveOfflineTrack}
           onDownloadTrackFile={onDownloadTrackFile}
+          onChooseDownloadSource={onChooseDownloadSource}
           downloadingTrackId={downloadingTrackId}
           onOpenArtist={onOpenArtist}
           trackContributors={isCollab ? collabTrackContributors : undefined}

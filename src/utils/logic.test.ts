@@ -8372,6 +8372,64 @@ test('strict offline candidate matching rejects wrong-length versions and extend
   assert.equal(savedCheck.deltaSec, 55);
 });
 
+test('recheck fixes: word-boundary variant rejection and replaced offline track metadata sync', () => {
+  // Substring false-negative guard: "Discover" must not bypass "(Cover)" rejection
+  const discoverTarget = makeTrack({
+    id: 'yt-discover',
+    title: 'Discover',
+    artist: 'Artist One',
+    durationSec: 210,
+    source: 'youtube',
+  });
+  const discoverCover = makeTrack({
+    id: 'aud-discover-cover',
+    title: 'Discover (Cover)',
+    artist: 'Artist One',
+    durationSec: 210,
+    source: 'audius',
+    streamUrl: 'https://example.com/discover-cover.mp3',
+  });
+  assert.equal(
+    evaluateOfflineCandidate(discoverTarget, discoverCover, { strictMatch: true }).accepted,
+    false
+  );
+
+  // Replacing a saved full wrong-length copy refreshes source, formatLabel, and durationSec
+  const existingWrong = makeTrack({
+    id: 't-last-xmas',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 317,
+    fullDurationSec: 262,
+    source: 'archive',
+    formatLabel: 'Archive · FLAC',
+    offlineCached: true,
+    offlineIsPreview: false,
+    offlineSizeBytes: 12_100_000,
+    offlineSavedAt: '2026-12-20T10:00:00.000Z',
+  });
+  const savedFixed = makeTrack({
+    id: 't-last-xmas',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 262,
+    fullDurationSec: 262,
+    source: 'audius',
+    formatLabel: 'Audius · MP3',
+    blobUrl: 'blob:http://localhost/fixed',
+    offlineCached: true,
+    offlineIsPreview: false,
+    offlineSizeBytes: 6_200_000,
+    offlineSavedAt: '2026-12-24T12:00:00.000Z',
+  });
+  const merged = buildMergedOfflineTrack(existingWrong, savedFixed);
+  assert.equal(merged.durationSec, 262);
+  assert.equal(merged.source, 'audius');
+  assert.equal(merged.formatLabel, 'Audius · MP3');
+  assert.equal(merged.offlineSizeBytes, 6_200_000);
+  assert.equal(isSavedTrackDurationMismatch(merged).mismatch, false);
+});
+
 
 
 

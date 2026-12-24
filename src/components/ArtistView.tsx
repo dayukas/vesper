@@ -81,6 +81,7 @@ interface ArtistViewProps {
   onSaveTrackOffline?: (track: Track) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
+  onChooseDownloadSource?: (track: Track, mode?: 'offline' | 'file') => void;
   blockedTrackIds?: ReadonlySet<string>;
   blockedTrackKeys?: ReadonlySet<string>;
   blockedArtistKeys?: ReadonlySet<string>;
@@ -111,6 +112,7 @@ export function ArtistView({
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onDownloadTrackFile,
+  onChooseDownloadSource,
   blockedTrackIds,
   blockedTrackKeys,
   blockedArtistKeys,
@@ -1043,6 +1045,19 @@ export function ArtistView({
                                       className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#70d69c] hover:bg-[#22222a]"
                                     >
                                       Download file
+                                    </button>
+                                  )}
+                                  {onChooseDownloadSource && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        onChooseDownloadSource(track, 'offline');
+                                        setMenuTrackId(null);
+                                      }}
+                                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[#d4d4de] hover:bg-[#22222a] hover:text-[#FCFCFC]"
+                                    >
+                                      {track.offlineCached ? 'Replace / choose source…' : 'Choose source…'}
                                     </button>
                                   )}
                                   {playlists.length > 0 && (

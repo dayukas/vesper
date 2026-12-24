@@ -158,6 +158,18 @@ export function isPreviewOnlyTrack(
 
 export function buildMergedOfflineTrack(existing: Track, saved: Track): Track {
   const upgradedFromPreview = isPreviewOnlyTrack(existing) && !saved.offlineIsPreview && !saved.isPreview;
+  const replacedSavedCopy = Boolean(
+    saved.offlineSavedAt &&
+    existing.offlineSavedAt &&
+    saved.offlineSavedAt !== existing.offlineSavedAt
+  );
+  const shouldUpdateProvider =
+    (upgradedFromPreview || replacedSavedCopy) &&
+    Boolean(saved.source) &&
+    saved.source !== 'deezer' &&
+    saved.source !== 'preview' &&
+    !saved.offlineIsPreview;
+  const shouldUpdateFormat = (upgradedFromPreview || replacedSavedCopy) && Boolean(saved.formatLabel);
   return {
     ...existing,
     playable: true,
@@ -166,19 +178,22 @@ export function buildMergedOfflineTrack(existing: Track, saved: Track): Track {
     offlineSizeBytes: saved.offlineSizeBytes,
     offlineIsPreview: saved.offlineIsPreview,
     offlineSavedAt: saved.offlineSavedAt ?? existing.offlineSavedAt,
+    fullDurationSec: existing.fullDurationSec ?? saved.fullDurationSec,
     durationSec:
       saved.durationSec > 35 || upgradedFromPreview
         ? saved.durationSec
         : existing.durationSec,
-    isPreview: upgradedFromPreview ? false : existing.isPreview,
-    formatLabel:
-      upgradedFromPreview && saved.formatLabel
-        ? saved.formatLabel
-        : existing.formatLabel,
-    source:
-      upgradedFromPreview && saved.source && saved.source !== 'deezer' && saved.source !== 'preview'
-        ? saved.source
-        : existing.source,
+    isPreview: upgradedFromPreview
+      ? false
+      : replacedSavedCopy && saved.offlineIsPreview
+      ? true
+      : existing.isPreview,
+    formatLabel: shouldUpdateFormat
+      ? saved.formatLabel
+      : existing.formatLabel,
+    source: shouldUpdateProvider
+      ? saved.source
+      : existing.source,
     artwork: saved.artwork?.imageUrl ? saved.artwork : existing.artwork,
   };
 }
@@ -620,13 +635,19 @@ export function evaluateOfflineCandidate(
   const targetMetaText = `${target.title} ${target.album || ''}`;
   const candMetaText = `${cand.title} ${cand.album || ''}`;
   const targetNormMeta = targetMetaText.toLowerCase();
+  const hasTagInTarget = (token: string): boolean => {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const leadBoundary = /^[a-z0-9]/i.test(token) ? '\\b' : '';
+    const trailBoundary = /[a-z0-9]$/i.test(token) ? '\\b' : '';
+    return new RegExp(`${leadBoundary}${escaped}${trailBoundary}`, 'i').test(targetNormMeta);
+  };
   const findDisallowedTag = (re: RegExp, text: string): string | null => {
     const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
     const gRe = new RegExp(re.source, flags);
     let m: RegExpExecArray | null;
     while ((m = gRe.exec(text)) !== null) {
       const token = (m[0] || '').trim().toLowerCase();
-      if (token && !targetNormMeta.includes(token)) {
+      if (token && !hasTagInTarget(token)) {
         return token;
       }
     }

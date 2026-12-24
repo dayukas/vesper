@@ -8440,6 +8440,7 @@ export default function App() {
                 onSaveTrackOffline={handleSaveTrackOfflineCb}
                 onRemoveOfflineTrack={handleRemoveOfflineTrackCb}
                 onDownloadTrackFile={handleDownloadTrackFileCb}
+                onChooseDownloadSource={handleOpenDownloadSourcePicker}
                 downloadingTrackId={downloadingTrackId}
                 blockedTrackIds={blockedTrackIdSet}
                 blockedTrackKeys={blockedTrackKeySet}
@@ -8548,6 +8549,7 @@ export default function App() {
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                onChooseDownloadSource={handleOpenDownloadSourcePicker}
                 blockedTrackIds={blockedTrackIdSet}
                 blockedTrackKeys={blockedTrackKeySet}
                 blockedArtistKeys={blockedArtistKeySet}
@@ -8631,6 +8633,7 @@ export default function App() {
                   onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                   onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                   onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                  onChooseDownloadSource={handleOpenDownloadSourcePicker}
                   onSavePlaylistOffline={(list, pl) => {
                     if (liveMixTracks && liveMixTracks.length > 0) {
                       handleAddOnlineTracks(liveMixTracks);
@@ -8775,6 +8778,7 @@ export default function App() {
                 onSaveTrackOffline={(t) => void handleSaveTrackOffline(t)}
                 onRemoveOfflineTrack={(id) => void handleRemoveOfflineTrack(id)}
                 onDownloadTrackFile={(t) => void handleDownloadTrackFile(t)}
+                onChooseDownloadSource={handleOpenDownloadSourcePicker}
                 downloadingTrackId={downloadingTrackId}
                 blockedTrackIds={blockedTrackIdSet}
                 blockedTrackKeys={blockedTrackKeySet}

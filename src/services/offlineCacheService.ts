@@ -611,13 +611,18 @@ async function resolveAudioBlobForTrack(
   const cleanQuery = buildCleanResolverQuery(track.title, track.artist);
   const titleOnly = getCleanTitleOnly(track.title) || track.title;
   const asciiQuery = cleanQuery.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  const strippedPunctQuery = cleanQuery
+    .replace(/['’‘"`.,!?]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const primaryArtist = track.artist.split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b)\s*/i)[0]?.trim() || '';
   const searchQueries = Array.from(
     new Set(
       [
         cleanQuery,
-        `${primaryArtist} ${titleOnly}`.trim(),
+        strippedPunctQuery !== cleanQuery ? strippedPunctQuery : '',
         asciiQuery !== cleanQuery ? asciiQuery : '',
+        `${primaryArtist} ${titleOnly}`.trim(),
         titleOnly,
       ].filter(Boolean)
     )
@@ -659,7 +664,7 @@ async function resolveAudioBlobForTrack(
   // Secondary query retry if primary query yielded no full-length candidate
   const hasFullRanked = ranked.some((c) => !isPreviewOnlyTrack(c));
   if (!hasFullRanked && searchQueries.length > 1 && !options.signal?.aborted) {
-    const extraQueries = searchQueries.slice(1, 3);
+    const extraQueries = searchQueries.slice(1, 4);
     const extraRes = await Promise.allSettled(
       extraQueries.map((altQ) =>
         searchDownloadableTracks(altQ, 36, options.signal, {

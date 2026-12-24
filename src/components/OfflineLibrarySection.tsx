@@ -471,6 +471,11 @@ export function OfflineLibrarySection({
                   </label>
                 ))}
               </div>
+              {disabled.size >= OFFLINE_PROVIDER_OPTIONS.length && (
+                <p className="mt-2.5 text-[12px] text-[#ff9385]">
+                  All providers are turned off — enable at least one source to search or download.
+                </p>
+              )}
             </div>
           </section>
         );
