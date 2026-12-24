@@ -1,9 +1,15 @@
-import { useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Loader2, Pause, Play } from 'lucide-react';
+import { useRef, useState, type ReactNode } from 'react';
+import { ChevronLeft, ChevronRight, Globe, Loader2, Pause, Play, Plus, RefreshCw } from 'lucide-react';
 import type { CuratedMixCard, MoreLikeArtistShelf } from '../utils/discoveryEngine';
 import type { Track } from '../types/music';
+import {
+  formatCommunityCreatorLabel,
+  publicPlaylistDocToPlaylist,
+  type PublicPlaylistDoc,
+} from '../utils/communityPlaylist';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
+import { UserAvatar } from './UserAvatar';
 import { isCollectionActivelyPlaying } from '../utils/recentPlaylists';
 
 function VesperGlyph({ color = '#09090d', size = 16 }: { color?: string; size?: number }) {
@@ -93,6 +99,8 @@ function ShelfHeader({
   onToggleExpand,
   onScrollLeft,
   onScrollRight,
+  showControls = true,
+  action,
 }: {
   id: string;
   eyebrow?: string;
@@ -101,6 +109,8 @@ function ShelfHeader({
   onToggleExpand: () => void;
   onScrollLeft: () => void;
   onScrollRight: () => void;
+  showControls?: boolean;
+  action?: ReactNode;
 }) {
   return (
     <div className="mb-2.5 flex items-end justify-between gap-3">
@@ -116,33 +126,38 @@ function ShelfHeader({
         </h2>
       </div>
       <div className="flex shrink-0 items-center gap-2">
-        {!expanded && (
-          <div className="hidden items-center gap-0.5 sm:flex">
+        {action}
+        {showControls && (
+          <>
+            {!expanded && (
+              <div className="hidden items-center gap-0.5 sm:flex">
+                <button
+                  type="button"
+                  onClick={onScrollLeft}
+                  aria-label={`Scroll ${title} left`}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a98] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                >
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onScrollRight}
+                  aria-label={`Scroll ${title} right`}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a98] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                >
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            )}
             <button
               type="button"
-              onClick={onScrollLeft}
-              aria-label={`Scroll ${title} left`}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a98] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+              onClick={onToggleExpand}
+              className="text-[12.5px] font-semibold text-[#9a9aa8] transition-colors hover:text-[#FCFCFC] hover:underline whitespace-nowrap"
             >
-              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              {expanded ? 'Show less' : 'Show all'}
             </button>
-            <button
-              type="button"
-              onClick={onScrollRight}
-              aria-label={`Scroll ${title} right`}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a98] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
-            >
-              <ChevronRight className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
+          </>
         )}
-        <button
-          type="button"
-          onClick={onToggleExpand}
-          className="text-[12.5px] font-semibold text-[#9a9aa8] transition-colors hover:text-[#FCFCFC] hover:underline whitespace-nowrap"
-        >
-          {expanded ? 'Show less' : 'Show all'}
-        </button>
       </div>
     </div>
   );
@@ -1340,3 +1355,232 @@ export function MoreLikeArtistShelfSection({
     </section>
   );
 }
+
+export interface MiniCommunityShelfProps {
+  id: string;
+  items: PublicPlaylistDoc[];
+  loading?: boolean;
+  effectiveOffline?: boolean;
+  activeCollectionKey?: string | null;
+  isPlaying: boolean;
+  loadingPublicId?: string | null;
+  onOpenPlaylist: (doc: PublicPlaylistDoc) => void;
+  onPlayPlaylist: (doc: PublicPlaylistDoc) => void;
+  onOpenPublish: () => void;
+  onRefresh?: () => void;
+}
+
+export function MiniCommunityShelf({
+  id,
+  items,
+  loading = false,
+  effectiveOffline = false,
+  activeCollectionKey = null,
+  isPlaying,
+  loadingPublicId = null,
+  onOpenPlaylist,
+  onPlayPlaylist,
+  onOpenPublish,
+  onRefresh,
+}: MiniCommunityShelfProps) {
+  const [expanded, setExpanded] = useState(false);
+  const railRef = useRef<HTMLDivElement>(null);
+
+  return (
+    <section aria-labelledby={id}>
+      <ShelfHeader
+        id={id}
+        eyebrow="Shared by listeners"
+        title="Mini Community"
+        expanded={expanded}
+        showControls={items.length > 0}
+        onToggleExpand={() => setExpanded((e) => !e)}
+        onScrollLeft={() => railRef.current?.scrollBy({ left: -420, behavior: 'smooth' })}
+        onScrollRight={() => railRef.current?.scrollBy({ left: 420, behavior: 'smooth' })}
+        action={
+          <div className="flex items-center gap-1.5">
+            {onRefresh && !effectiveOffline && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={loading}
+                aria-label="Refresh Mini Community"
+                title="Refresh"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#8a8a98] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:opacity-45"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+            {items.length > 0 && (
+              <button
+                type="button"
+                onClick={onOpenPublish}
+                className="inline-flex h-7 items-center gap-1 rounded-full bg-white/[0.07] px-3 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                <span>Publish</span>
+              </button>
+            )}
+          </div>
+        }
+      />
+
+      {loading && items.length === 0 ? (
+        <div className="no-scrollbar flex gap-3 overflow-hidden pb-1">
+          {[0, 1, 2, 3, 4].map((slot) => (
+            <div key={`comm-skel-${slot}`} className="w-[144px] shrink-0 sm:w-[160px]">
+              <div className="aspect-square w-full animate-pulse rounded-xl bg-white/[0.045]" />
+              <div className="mt-2 h-3.5 w-4/5 animate-pulse rounded bg-white/[0.05]" />
+              <div className="mt-1.5 h-3 w-3/5 animate-pulse rounded bg-white/[0.035]" />
+            </div>
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="flex flex-col items-start justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.025] px-5 py-4 sm:flex-row sm:items-center">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#241219] text-[#F06078]">
+              <Globe className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="font-display text-[14px] font-bold text-[#FCFCFC]">
+                {effectiveOffline
+                  ? 'Mini Community is paused offline'
+                  : 'Be the first to share a playlist'}
+              </p>
+              <p className="mt-0.5 text-[12.5px] text-[#8d8d9b]">
+                {effectiveOffline
+                  ? 'Reconnect to discover public playlists from other Vesper listeners.'
+                  : 'Publish one of your playlists here so anyone on Vesper can listen and save it.'}
+              </p>
+            </div>
+          </div>
+          {!effectiveOffline && (
+            <button
+              type="button"
+              onClick={onOpenPublish}
+              className="vesper-crimson-glow inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Share a playlist</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <div
+          ref={railRef}
+          className={
+            expanded
+              ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
+              : 'no-scrollbar vesper-rail-fade -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pr-6'
+          }
+        >
+          {items.map((item, idx) => {
+            const active = isCollectionActivelyPlaying({
+              collectionKind: 'mix',
+              collectionId: item.publicId,
+              activeCollectionKey,
+              isPlaying,
+            });
+            const loadingCard = loadingPublicId === item.publicId;
+            const previewPlaylist = publicPlaylistDocToPlaylist(item);
+            const creatorLabel = formatCommunityCreatorLabel(item);
+            const hasCollage = !item.artworkImageUrl && item.coverUrls.length >= 2;
+            const singleCover = item.artworkImageUrl || item.coverUrls[0] || '';
+
+            const fallbackArtwork = (
+              <Artwork
+                artwork={{ ...previewPlaylist.artwork, imageUrl: undefined }}
+                alt={item.name}
+                sizeClass="w-full h-full"
+                roundedClass="rounded-none"
+              />
+            );
+
+            return (
+              <div
+                key={item.publicId}
+                className={`group flex min-w-0 flex-col transition-transform duration-200 ${
+                  expanded ? 'w-full' : 'w-[144px] shrink-0 sm:w-[160px]'
+                }`}
+              >
+                <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPlaylist(item)}
+                    aria-label={`Open ${item.name} by ${creatorLabel}`}
+                    className="absolute inset-0 z-10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
+                  />
+
+                  {hasCollage ? (
+                    <div className="pointer-events-none grid h-full w-full grid-cols-2 grid-rows-2">
+                      {[0, 1, 2, 3].map((slot) => (
+                        <ResilientCoverImg
+                          key={`${item.publicId}-col-${slot}`}
+                          src={item.coverUrls[slot % item.coverUrls.length]}
+                          alt=""
+                          decorative
+                          targetPx={240}
+                          priority={idx < 5 && slot === 0}
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                          fallback={
+                            <div
+                              className="h-full w-full bg-gradient-to-br from-[#231420] to-[#101016]"
+                              aria-hidden="true"
+                            />
+                          }
+                        />
+                      ))}
+                    </div>
+                  ) : singleCover ? (
+                    <ResilientCoverImg
+                      src={singleCover}
+                      alt={item.name}
+                      targetPx={480}
+                      priority={idx < 5}
+                      fallback={fallbackArtwork}
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                    />
+                  ) : (
+                    fallbackArtwork
+                  )}
+
+                  <FloatingPlayButton
+                    active={active}
+                    loading={loadingCard}
+                    label={active ? `Pause ${item.name}` : `Play ${item.name}`}
+                    onClick={() => onPlayPlaylist(item)}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenPlaylist(item)}
+                  className="mt-2 truncate text-left font-display text-[13.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
+                >
+                  {item.name}
+                </button>
+                <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px] text-[#8d8d9b]">
+                  <UserAvatar
+                    photoUrl={item.ownerPhotoUrl}
+                    displayName={creatorLabel}
+                    sizeClass="h-4 w-4 shrink-0"
+                    textClass="text-[8px]"
+                    iconClass="h-2.5 w-2.5"
+                    className="ring-0"
+                  />
+                  <span className="truncate">
+                    {creatorLabel} · {item.trackCount} {item.trackCount === 1 ? 'track' : 'tracks'}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+

@@ -40,10 +40,12 @@ import {
   scoreTrackForTaste,
 } from '../utils/taste';
 import { buildCuratedHomeShelves, buildMixSubtitle, type CuratedMixCard, type MoreLikeShelfItem } from '../utils/discoveryEngine';
+import type { PublicPlaylistDoc } from '../utils/communityPlaylist';
 import { Artwork } from './Artwork';
 import { ArtistLinks } from './ArtistLinks';
 import {
   MadeForShelf,
+  MiniCommunityShelf,
   MoreLikeArtistShelfSection,
   RecommendedStationsShelf,
   TopMixesShelf,
@@ -113,6 +115,13 @@ interface HomeViewProps {
   onCreatePlaylist?: () => void;
   onOpenImportLink?: () => void;
   onOpenImportCsv?: () => void;
+  communityPlaylists?: PublicPlaylistDoc[];
+  communityLoading?: boolean;
+  loadingCommunityId?: string | null;
+  onOpenCommunityPlaylist?: (doc: PublicPlaylistDoc) => void;
+  onPlayCommunityPlaylist?: (doc: PublicPlaylistDoc) => void;
+  onOpenPublishCommunity?: () => void;
+  onRefreshCommunity?: () => void;
 }
 
 function getArtistInitials(name: string): string {
@@ -160,6 +169,13 @@ export const HomeView = memo(function HomeView({
   onCreatePlaylist,
   onOpenImportLink,
   onOpenImportCsv,
+  communityPlaylists = [],
+  communityLoading = false,
+  loadingCommunityId = null,
+  onOpenCommunityPlaylist,
+  onPlayCommunityPlaylist,
+  onOpenPublishCommunity,
+  onRefreshCommunity,
 }: HomeViewProps) {
   const openArtist = useCallback(
     (artistName: string) => onNavigate({ view: 'artist', artistName }),
@@ -1456,6 +1472,22 @@ export const HomeView = memo(function HomeView({
         onPlayMix={(mix) => void handlePlayCuratedCard(mix)}
         onOpenArtist={openArtist}
       />
+
+      {onOpenCommunityPlaylist && onPlayCommunityPlaylist && onOpenPublishCommunity && (
+        <MiniCommunityShelf
+          id="heading-mini-community"
+          items={communityPlaylists}
+          loading={communityLoading}
+          effectiveOffline={effectiveOffline}
+          activeCollectionKey={activeCollectionKey}
+          isPlaying={isPlaying}
+          loadingPublicId={loadingCommunityId}
+          onOpenPlaylist={onOpenCommunityPlaylist}
+          onPlayPlaylist={onPlayCommunityPlaylist}
+          onOpenPublish={onOpenPublishCommunity}
+          onRefresh={onRefreshCommunity}
+        />
+      )}
 
       <TopMixesShelf
         id="heading-top-mixes"

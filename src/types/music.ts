@@ -123,6 +123,7 @@ export interface AppSettings {
   offlineQuality?: OfflineQualityPreference;
   offlineDisabledProviders?: string[];
   offlineSourceMode?: OfflineSourceSelectionMode;
+  offlineStrictMatch?: boolean;
   theme?: ThemeMode;
   glassAccent?: GlassAccentId;
   miniPlayerTheme?: MiniPlayerThemeId;

@@ -665,5 +665,175 @@ service cloud.firestore {
         && isValidId(inviteCode)
         && existing().ownerId == request.auth.uid;
     }
+
+    // Mini Community public playlist helpers (zero PII, strict bounds & URL safety)
+    function isSafeHttpsOrEmpty(val, maxLen) {
+      return val is string
+        && val.size() <= maxLen
+        && (val == '' || val.matches('^https://.+'));
+    }
+
+    function isSafeStreamOrEmpty(val, maxLen) {
+      return val is string
+        && val.size() <= maxLen
+        && (
+          val == ''
+          || val.matches('^https://.+')
+          || val.matches('^http://.+')
+          || val.matches('^/api/.+')
+        );
+    }
+
+    function isValidCoverUrlList(listVal) {
+      return listVal is list
+        && listVal.size() <= 4
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 600 && listVal[0].matches('^https://.+')));
+    }
+
+    function isValidPublicPlaylist(data, publicId) {
+      return data.keys().hasAll([
+        'publicId', 'sourcePlaylistId', 'ownerId', 'ownerName', 'ownerUsername',
+        'ownerPhotoUrl', 'name', 'description', 'genre', 'artworkImageUrl',
+        'coverUrls', 'artworkPalette', 'artworkMotif', 'artworkMonogram',
+        'trackCount', 'isPublic', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'publicId', 'sourcePlaylistId', 'ownerId', 'ownerName', 'ownerUsername',
+          'ownerPhotoUrl', 'name', 'description', 'genre', 'artworkImageUrl',
+          'coverUrls', 'artworkPalette', 'artworkMotif', 'artworkMonogram',
+          'trackCount', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.publicId)
+        && data.publicId == publicId
+        && isValidId(data.sourcePlaylistId)
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && data.ownerUsername is string
+        && (data.ownerUsername == '' || (data.ownerUsername.size() >= 3 && data.ownerUsername.size() <= 24 && data.ownerUsername.matches('^[a-z0-9_.]+$')))
+        && isSafeAvatarUrl(data.ownerPhotoUrl)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.description is string && data.description.size() <= 500
+        && data.genre is string && data.genre.size() <= 40
+        && isSafeHttpsOrEmpty(data.artworkImageUrl, 600)
+        && isValidCoverUrlList(data.coverUrls)
+        && isValidPalette(data.artworkPalette)
+        && data.artworkMotif is string && data.artworkMotif.size() <= 24
+        && data.artworkMonogram is string && data.artworkMonogram.size() <= 8
+        && data.trackCount is number && data.trackCount >= 1 && data.trackCount <= 100
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicPlaylistTrack(data, publicId, trackId) {
+      return data.keys().hasAll([
+        'publicId', 'trackId', 'title', 'artist', 'album', 'durationSec',
+        'source', 'playable', 'youtubeVideoId', 'spotifyUri', 'isrc',
+        'streamUrl', 'formatLabel', 'genre', 'year', 'isPreview',
+        'artworkUrl', 'artworkPalette', 'artworkMotif', 'artworkMonogram',
+        'order', 'addedAt'
+      ])
+        && data.keys().hasOnly([
+          'publicId', 'trackId', 'title', 'artist', 'album', 'durationSec',
+          'source', 'playable', 'youtubeVideoId', 'spotifyUri', 'isrc',
+          'streamUrl', 'formatLabel', 'genre', 'year', 'isPreview',
+          'artworkUrl', 'artworkPalette', 'artworkMotif', 'artworkMonogram',
+          'order', 'addedAt'
+        ])
+        && isValidId(data.publicId)
+        && data.publicId == publicId
+        && isValidId(data.trackId)
+        && data.trackId == trackId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 200
+        && data.album is string && data.album.size() <= 200
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 36000
+        && data.source is string && data.source.size() <= 24
+        && data.playable is bool
+        && data.youtubeVideoId is string && data.youtubeVideoId.size() <= 32
+        && data.spotifyUri is string && data.spotifyUri.size() <= 128
+        && data.isrc is string && data.isrc.size() <= 32
+        && isSafeStreamOrEmpty(data.streamUrl, 1200)
+        && data.formatLabel is string && data.formatLabel.size() <= 80
+        && data.genre is string && data.genre.size() <= 80
+        && data.year is number && data.year >= 0 && data.year <= 2100
+        && data.isPreview is bool
+        && isSafeHttpsOrEmpty(data.artworkUrl, 800)
+        && isValidPalette(data.artworkPalette)
+        && data.artworkMotif is string && data.artworkMotif.size() <= 24
+        && data.artworkMonogram is string && data.artworkMonogram.size() <= 8
+        && data.order is number && data.order >= 0 && data.order <= 10000000000000
+        && data.addedAt is timestamp;
+    }
+
+    function isPublicPlaylistVisible(publicId) {
+      return exists(/databases/$(database)/documents/publicPlaylists/$(publicId))
+        && (
+          get(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.isPublic == true
+          || (isSignedIn() && get(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.ownerId == request.auth.uid)
+        );
+    }
+
+    function isPublicPlaylistOwnerAfter(publicId) {
+      return isSignedIn()
+        && existsAfter(/databases/$(database)/documents/publicPlaylists/$(publicId))
+        && getAfter(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.ownerId == request.auth.uid;
+    }
+
+    // /publicPlaylists/{publicId}: Mini Community public shelf (non-PII, owner-managed)
+    match /publicPlaylists/{publicId} {
+      allow get: if isValidId(publicId)
+        && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if resource.data.isPublic == true;
+      allow create: if isEmailVerified()
+        && isValidId(publicId)
+        && isValidPublicPlaylist(incoming(), publicId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().isPublic == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmailVerified()
+        && isValidId(publicId)
+        && isValidPublicPlaylist(incoming(), publicId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().publicId == existing().publicId
+        && incoming().sourcePlaylistId == existing().sourcePlaylistId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerName', 'ownerUsername', 'ownerPhotoUrl', 'name', 'description',
+          'genre', 'artworkImageUrl', 'coverUrls', 'artworkPalette',
+          'artworkMotif', 'artworkMonogram', 'trackCount', 'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isEmailVerified()
+        && isValidId(publicId)
+        && existing().ownerId == request.auth.uid;
+
+      // /publicPlaylists/{publicId}/tracks/{trackId}
+      match /tracks/{trackId} {
+        allow get: if isValidId(publicId) && isValidId(trackId) && isPublicPlaylistVisible(publicId);
+        allow list: if isPublicPlaylistVisible(publicId);
+        allow create: if isEmailVerified()
+          && isValidId(publicId)
+          && isValidId(trackId)
+          && isValidPublicPlaylistTrack(incoming(), publicId, trackId)
+          && incoming().addedAt == request.time
+          && isPublicPlaylistOwnerAfter(publicId);
+        allow update: if isEmailVerified()
+          && isValidId(publicId)
+          && isValidId(trackId)
+          && isValidPublicPlaylistTrack(incoming(), publicId, trackId)
+          && incoming().publicId == existing().publicId
+          && incoming().trackId == existing().trackId
+          && incoming().addedAt == existing().addedAt
+          && isPublicPlaylistOwnerAfter(publicId);
+        allow delete: if isEmailVerified()
+          && isValidId(publicId)
+          && isValidId(trackId)
+          && exists(/databases/$(database)/documents/publicPlaylists/$(publicId))
+          && get(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.ownerId == request.auth.uid;
+      }
+    }
   }
 }

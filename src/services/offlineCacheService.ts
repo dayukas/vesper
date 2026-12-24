@@ -3,14 +3,17 @@ import { isJsonApiResponse, resolveApiUrl, shouldPreferDirectKeylessApi } from '
 import {
   buildAudioDownloadAttemptUrls,
   buildDownloadFilename,
+  getExpectedFullDurationSec,
   getTrackProviderKey,
   inferAudioExtension,
+  isAudioDurationAcceptable,
   isDirectDownloadableTrack,
   isPreviewOnlyTrack,
   isValidAudioContentType,
   looksLikeNonAudioPayloadStart,
   rankOfflineAudioCandidates,
 } from '../utils/offline';
+import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 import { buildCleanResolverQuery, getCleanTitleOnly } from './fullTrackResolverService';
 import { onlineStreamingService } from './onlineStreamingService';
 import { internetArchiveService } from './internetArchiveService';
@@ -18,6 +21,8 @@ import { ccmixterService } from './ccmixterService';
 import { openverseService } from './openverseService';
 import { wikimediaService } from './wikimediaService';
 import { catalogSearchService } from './catalogSearchService';
+import { deezerService } from './deezerService';
+import { searchDesktopDeezerTracks } from './desktopDeezerService';
 
 const DB_NAME = 'vesper_offline_media_v1';
 const DB_VERSION = 1;
@@ -28,6 +33,7 @@ export interface OfflineDownloadOptions {
   allowPreviewFallback?: boolean;
   quality?: OfflineQualityPreference;
   disabledProviders?: string[];
+  strictMatch?: boolean;
   overrideCandidate?: Track;
   signal?: AbortSignal;
 }
@@ -335,7 +341,16 @@ export async function searchDownloadableTracks(
 
   // Fallback fan-out if unified endpoint failed or returned empty (Best First -> Fallbacks -> Previews)
   // Jamendo is strictly stream-only and never included in offline downloads/caching.
-  const [aud, ht, fma, arc, phish, ov, ccm, wiki, itv] = await Promise.allSettled([
+  const searchDeezerPreviews = () => {
+    if (!includePreviews || disabledSet.has('deezer')) {
+      return Promise.resolve({ tracks: [] as Track[] });
+    }
+    return isTauriDesktopRuntime()
+      ? searchDesktopDeezerTracks(clean, 8, signal)
+      : deezerService.searchTracks(clean, 8, signal);
+  };
+
+  const [aud, ht, fma, arc, phish, ov, ccm, wiki, itv, dzr] = await Promise.allSettled([
     searchAudiusViaServer(clean, 8),
     searchHearThisViaServer(clean, 8),
     searchFmaViaServer(clean, 6),
@@ -344,7 +359,10 @@ export async function searchDownloadableTracks(
     openverseService.searchTracks(clean, 6),
     ccmixterService.searchTracks(clean, 6),
     wikimediaService.searchTracks(clean, 6),
-    includePreviews ? catalogSearchService.searchTracks(clean, 6) : Promise.resolve({ tracks: [] as Track[] }),
+    includePreviews && !disabledSet.has('itunes')
+      ? catalogSearchService.searchTracks(clean, 6)
+      : Promise.resolve({ tracks: [] as Track[] }),
+    searchDeezerPreviews(),
   ]);
 
   const pull = (r: PromiseSettledResult<{ tracks: Track[] }>) =>
@@ -360,6 +378,7 @@ export async function searchDownloadableTracks(
     ccmixter: pull(ccm),
     wikimedia: pull(wiki),
     itunes: pull(itv),
+    deezer: pull(dzr),
   };
 
   const seen = new Set<string>();
@@ -374,6 +393,7 @@ export async function searchDownloadableTracks(
     'ccmixter',
     'wikimedia',
     'itunes',
+    'deezer',
   ] as const) {
     if (disabledSet.has(key)) continue;
     for (const t of buckets[key]) {
@@ -402,6 +422,7 @@ export async function searchOfflineCandidatesForTrack(
     allowPreviewFallback?: boolean;
     quality?: OfflineQualityPreference;
     disabledProviders?: string[];
+    strictMatch?: boolean;
     signal?: AbortSignal;
     includeUnverified?: boolean;
   } = {}
@@ -413,6 +434,7 @@ export async function searchOfflineCandidatesForTrack(
     : Array.from(new Set([cleanQuery, titleOnly].filter((q) => q && q.length >= 2)));
 
   const allowPreview = options.allowPreviewFallback !== false;
+  const strictMatch = options.strictMatch !== false;
   const results = await Promise.allSettled(
     queries.map((q) =>
       searchDownloadableTracks(q, 48, options.signal, {
@@ -443,6 +465,7 @@ export async function searchOfflineCandidatesForTrack(
     allowPreviewFallback: allowPreview,
     quality: options.quality ?? 'best',
     disabledProviders: options.disabledProviders,
+    strictMatch,
     relaxed: false,
   });
   const strictUrls = new Set(strictRanked.map((t) => t.streamUrl));
@@ -453,6 +476,7 @@ export async function searchOfflineCandidatesForTrack(
     allowPreviewFallback: allowPreview,
     quality: options.quality ?? 'best',
     disabledProviders: options.disabledProviders,
+    strictMatch: false,
     relaxed: true,
   });
 
@@ -486,6 +510,7 @@ async function resolveAudioBlobForTrack(
   audioBlob: Blob;
   resolvedFrom?: Track;
   resolvedHint: string;
+  measuredDurationSec?: number | null;
 }> {
   if (options.signal?.aborted) {
     throw new DOMException('Download cancelled.', 'AbortError');
@@ -545,9 +570,25 @@ async function resolveAudioBlobForTrack(
 
   const trackIsPreviewOnly = isPreviewOnlyTrack(track);
   const trackProvider = getTrackProviderKey(track);
+  const strictMatch = options.strictMatch !== false;
+  const expectedDurSec = getExpectedFullDurationSec(track);
+
+  // Skip reusing a direct track.streamUrl if its own metadata clearly indicates a wrong-length version
+  const trackOwnDurationCheck =
+    !trackIsPreviewOnly &&
+    track.fullDurationSec &&
+    track.fullDurationSec > 45 &&
+    track.durationSec > 45
+      ? isAudioDurationAcceptable(track.durationSec, track.fullDurationSec, {
+          isPreview: false,
+          strictMatch,
+        })
+      : { ok: true };
+
   if (
     isDirectDownloadableTrack(track) &&
     track.streamUrl &&
+    trackOwnDurationCheck.ok &&
     !disabledSet.has(trackProvider) &&
     !disabledSet.has(track.source)
   ) {
@@ -610,6 +651,7 @@ async function resolveAudioBlobForTrack(
     allowPreviewFallback: allowPreview,
     quality: options.quality ?? 'best',
     disabledProviders: options.disabledProviders,
+    strictMatch,
     relaxed: false,
   };
   let ranked = rankOfflineAudioCandidates(track, pool, rankOpts);
@@ -632,7 +674,7 @@ async function resolveAudioBlobForTrack(
     ranked = rankOfflineAudioCandidates(track, pool, rankOpts);
   }
 
-  for (const cand of ranked.slice(0, 12)) {
+  for (const cand of ranked.slice(0, 14)) {
     if (!cand.streamUrl) continue;
     const ext = inferAudioExtension(cand.streamUrl);
     const fetchUrls = buildAudioDownloadAttemptUrls(
@@ -652,26 +694,53 @@ async function resolveAudioBlobForTrack(
   // Always exhaust ALL full-length open stream candidates before touching 30s previews
   const attempts = allowPreview ? [...fullAttempts, ...previewAttempts] : fullAttempts;
   if (attempts.length === 0) {
+    if (pool.length > 0) {
+      throw new Error(
+        `No exact version matched "${track.title}" (skipped wrong-length/remix uploads). Open Choose source to pick manually.`
+      );
+    }
     if (!allowPreview) {
       throw new Error(
-        `No full-length open audio found yet for "${track.title}". Allow 30s previews in Download Options or pick a source.`
+        `No full-length open audio found for "${track.title}". Allow 30s previews in Download Options or choose a source.`
       );
     }
     throw new Error(
-      track.source === 'youtube'
-        ? `No downloadable open stream or preview found for "${track.title}".`
-        : `No downloadable audio file is available for "${track.title}".`
+      `No downloadable open stream or preview found for "${track.title}". Open Choose source to search manually.`
     );
   }
 
   let lastError: Error | null = null;
+  let rejectedForDuration = 0;
   for (const attempt of attempts) {
+    const attemptIsPreview = attempt.resolvedFrom ? isPreviewOnlyTrack(attempt.resolvedFrom) : false;
     for (const fetchUrl of attempt.fetchUrls) {
       if (options.signal?.aborted) {
         throw new DOMException('Download cancelled.', 'AbortError');
       }
       try {
         const audioBlob = await fetchAudioBlob(fetchUrl, options.signal);
+        // Post-download real audio duration guard: reject wrong-length uploads or silent 30s clips
+        if (!attemptIsPreview && expectedDurSec > 45) {
+          const measuredSec = await measureAudioBlobDurationSec(audioBlob);
+          const check = isAudioDurationAcceptable(measuredSec, expectedDurSec, {
+            isPreview: false,
+            strictMatch,
+          });
+          if (!check.ok) {
+            rejectedForDuration += 1;
+            lastError = new Error(
+              check.reason || `Downloaded version length did not match "${track.title}".`
+            );
+            // Break out of mirror URLs for this same wrong-length candidate and try the next candidate
+            break;
+          }
+          return {
+            audioBlob,
+            resolvedFrom: attempt.resolvedFrom,
+            resolvedHint: attempt.hint,
+            measuredDurationSec: measuredSec,
+          };
+        }
         return {
           audioBlob,
           resolvedFrom: attempt.resolvedFrom,
@@ -684,6 +753,12 @@ async function resolveAudioBlobForTrack(
         lastError = err instanceof Error ? err : new Error('Download failed.');
       }
     }
+  }
+
+  if (rejectedForDuration > 0) {
+    throw new Error(
+      `Rejected ${rejectedForDuration} wrong-length file${rejectedForDuration === 1 ? '' : 's'} for "${track.title}". Open Choose source to inspect manually.`
+    );
   }
 
   throw (
@@ -874,11 +949,14 @@ export async function saveTrackOffline(
     return hydrated;
   }
 
-  const { audioBlob, resolvedFrom } = await resolveAudioBlobForTrack(track, {
+  const { audioBlob, resolvedFrom, measuredDurationSec } = await resolveAudioBlobForTrack(track, {
     ...options,
     requireFullOnly: Boolean(options.forceUpgrade && existingBlob && !options.overrideCandidate),
   });
-  const measuredDuration = await measureAudioBlobDurationSec(audioBlob);
+  const measuredDuration =
+    measuredDurationSec !== undefined
+      ? measuredDurationSec
+      : await measureAudioBlobDurationSec(audioBlob);
   const coverUrl = track.artwork?.imageUrl || resolvedFrom?.artwork?.imageUrl;
   const artBlob = await tryFetchArtworkBlob(coverUrl);
 

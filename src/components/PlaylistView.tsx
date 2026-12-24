@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   Download,
+  Globe,
   HardDriveDownload,
   ImagePlus,
   ListMusic,
@@ -102,6 +103,14 @@ interface PlaylistViewProps {
   collabMembers?: CollabMemberDoc[];
   collabTrackContributors?: Record<string, CollabTrackContributor>;
   onOpenCollaborate?: (playlist: Playlist, orderedTracks: Track[]) => void;
+  isPublicCommunity?: boolean;
+  communityOwnerName?: string;
+  communityOwnerPhotoUrl?: string;
+  communityGenre?: string;
+  isCommunityOwner?: boolean;
+  isPublishedInCommunity?: boolean;
+  onOpenPublishCommunity?: (playlist: Playlist, orderedTracks: Track[]) => void;
+  onUnpublishCommunity?: () => void;
 }
 
 export function PlaylistView({
@@ -160,6 +169,14 @@ export function PlaylistView({
   collabMembers = [],
   collabTrackContributors,
   onOpenCollaborate,
+  isPublicCommunity = false,
+  communityOwnerName,
+  communityOwnerPhotoUrl,
+  communityGenre,
+  isCommunityOwner = false,
+  isPublishedInCommunity = false,
+  onOpenPublishCommunity,
+  onUnpublishCommunity,
 }: PlaylistViewProps) {
   const editableDetails = !isEphemeralMix && Boolean(onUpdatePlaylist) && canEditDetails && (!isCollab || isCollabOwner);
   const [filterMode, setFilterMode] = useState<'all' | 'playable' | 'unmatched'>('all');
@@ -355,7 +372,9 @@ export function PlaylistView({
           <div className="min-w-0 flex-1 pb-0.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-[#B8B8C0]">
               <span className="text-[#F06078]">
-                {isEphemeralMix
+                {isPublicCommunity
+                  ? 'Mini Community'
+                  : isEphemeralMix
                   ? 'Mix For You'
                   : isCollab
                   ? 'Collaborative Playlist'
@@ -367,6 +386,12 @@ export function PlaylistView({
                   ? 'Curated Playlist'
                   : 'Personal Playlist'}
               </span>
+              {isPublicCommunity && communityGenre && (
+                <>
+                  <span className="text-[#565660]" aria-hidden="true">·</span>
+                  <span className="text-[#a8a8b6]">{communityGenre}</span>
+                </>
+              )}
               {offlineSummary.status === 'full' && (
                 <>
                   <span className="text-[#565660]" aria-hidden="true">·</span>
@@ -439,6 +464,22 @@ export function PlaylistView({
               )}
               <span aria-hidden="true">·</span>
               <span>{formatTotalDuration(orderedTracks)}</span>
+              {isPublicCommunity && communityOwnerName && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1.5 text-[#D0D0D8]">
+                    <UserAvatar
+                      photoUrl={communityOwnerPhotoUrl}
+                      displayName={communityOwnerName}
+                      sizeClass="h-5 w-5"
+                      textClass="text-[9px]"
+                      iconClass="h-3 w-3"
+                      className="ring-[#070709]"
+                    />
+                    <span>by {communityOwnerName}</span>
+                  </span>
+                </>
+              )}
               {isCollab && collabMembers.length > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -576,6 +617,35 @@ export function PlaylistView({
                 >
                   <Users className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   <span>{isCollab ? 'Collaborators' : 'Collaborate'}</span>
+                </button>
+              )}
+
+              {!isEphemeralMix && !isCollab && onOpenPublishCommunity && orderedTracks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPublishCommunity(playlist, orderedTracks)}
+                  className={`inline-flex h-9.5 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                    isPublishedInCommunity
+                      ? 'bg-[#15211a] text-[#70d69c] hover:bg-[#1b2b22]'
+                      : 'bg-white/[0.07] text-[#FCFCFC] hover:bg-white/[0.14]'
+                  }`}
+                >
+                  <Globe
+                    className={`h-3.5 w-3.5 ${isPublishedInCommunity ? 'text-[#70d69c]' : 'text-[#F06078]'}`}
+                    aria-hidden="true"
+                  />
+                  <span>{isPublishedInCommunity ? 'Published' : 'Publish'}</span>
+                </button>
+              )}
+
+              {isPublicCommunity && isCommunityOwner && onUnpublishCommunity && (
+                <button
+                  type="button"
+                  onClick={onUnpublishCommunity}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#f2a6b3] transition-colors hover:bg-[#F06078]/15 whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Unpublish</span>
                 </button>
               )}
 

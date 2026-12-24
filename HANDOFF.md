@@ -324,5 +324,36 @@ Last updated: 2026-12-22
 - **Fixed station-related cache key mismatch in `src/services/mixExpanderService.ts`**: Added `buildStationRelatedCacheKey(artist, trackTitle)` so `getCachedStationRelated()` and `fetchRelatedArtistsPreview()` read and write the exact same `trackTitle`-scoped key (`artist::title`) instead of stripping `::` on lookup.
 - **Fixed desktop Spotify fallback for non-JSON HTTP errors in `src/services/spotifyImportService.ts`**: On Tauri desktop, any non-JSON response (including static HTML `404`/`405`) now falls back to `desktop_spotify_public_fetch` instead of surfacing a false "private or removed" error.
 
+## 26. Mini Community Public Playlists (2026-12-23)
+- **Data Model & Hardened Firestore Rules (`firebase-blueprint.json`, `firestore.rules`, `security_spec.md`)**:
+  - Added `/publicPlaylists/{publicId}` (`PublicPlaylist`, zero PII — no `email`) and `/publicPlaylists/{publicId}/tracks/{trackId}` (`PublicPlaylistTrack`, capped at 100 playable non-local tracks).
+  - Public `get`/`list` strictly scoped to `isPublic == true` (plus owner `get`); writes require `email_verified == true`, owner match (`ownerId == request.auth.uid`, immutable after create), strict `hasAll`/`hasOnly` keys, `request.time` timestamps, and HTTPS-only artwork URL validation.
+  - Linted cleanly with `npx eslint firestore.rules` (0 errors, 0 warnings via `@firebase/eslint-plugin-security-rules`).
+  - **Note on rule deployment**: Calling `DeployRules` / `deploy_firebase` from this session returned `The caller does not have permission`; deploy the updated `firestore.rules` to Firebase project `impressive-client-pg33w` from an authorized Firebase console/CLI session so live reads/writes activate. The frontend degrades gracefully (showing the clean empty state) when rules aren't yet deployed.
+- **Pure Helpers & Service (`src/utils/communityPlaylist.ts`, `src/services/communityPlaylistService.ts`)**:
+  - Deterministic `pub_<uid>_<playlistId>` IDs so republishing updates in place instead of creating duplicates.
+  - Filters out local-only (`source === 'local'` / `blob:`) and unplayable tracks, capping published snapshots at `100` tracks.
+  - Uses quota-friendly bounded `getDocs` (`where('isPublic', '==', true), limit(24)`) with a 5-minute in-memory cache and atomic `writeBatch` publish/update/unpublish operations.
+- **UI (`src/components/DiscoveryShelves.tsx`, `src/components/CommunityPublishModal.tsx`, `src/components/HomeView.tsx`, `src/components/PlaylistView.tsx`, `src/App.tsx`)**:
+  - Added `MiniCommunityShelf` right beneath `MadeForShelf` on `HomeView` using the exact same `ShelfHeader`, scroll rail, `Show all` grid toggle, square rounded-xl cover cards (2x2 collage or custom artwork), `FloatingPlayButton`, and unboxed creator attribution (`UserAvatar` + `<creator> · <N> tracks`). Zero mock/seeded community playlists.
+  - Added **Publish** / **Share a playlist** action on the shelf and **Publish** / **Published** button inside `PlaylistView` for owned personal playlists, plus creator attribution and **Unpublish** when viewing your own community playlist.
+  - Unit tests added to `src/utils/logic.test.ts` covering deterministic IDs, track filtering, 100-track cap, HTTPS safety, blueprint bounds, sorting, ownership checks, and round-trip mapping.
+
+## 27. Offline Download Accuracy, Options & Source Picker (2026-12-23)
+- **Root causes fixed**:
+  1. **Loose duration tolerance** in `src/utils/offline.ts`: `evaluateOfflineCandidate()` previously allowed `±max(45s, 45%)`, letting wrong-length uploads like *Last Christmas* (`5:17` vs `4:22`) and *Eyes Without A Face* (`6:45` vs `4:58`) pass as Strong Matches. Tightened to `max(12, min(25, 12%))` in strict mode (`max(25, min(40, 22%))` in relaxed mode), capped match % on drifted durations, and exposed `durationDeltaSec` + `rejectReason`.
+  2. **Variant leaks**: Expanded `HARD_JUNK_VARIANT_RE` and `EDIT_VARIANT_RE` to reject `extended`, `club mix`, `12"`, `dub mix`, `rework`, `remake`, `vip`, `flip`, `pudding mix`, `acoustic`, `radio edit`, `demo`, `lo-fi`, `unplugged`, `orchestral`, `choir`, `bass boosted`, `chopped`, `screwed`, `pitched`, and `phonk` unless requested by the target track title/album.
+  3. **No post-download duration verification**: `resolveAudioBlobForTrack()` (`src/services/offlineCacheService.ts`) now measures the real downloaded audio blob duration **inside** the candidate loop (`isAudioDurationAcceptable`) before saving to IndexedDB, rejecting mislabeled uploads or silent 30s clips and automatically trying the next candidate.
+  4. **Missing Deezer preview fallback on desktop**: Exported `searchDesktopDeezerTracks()` via the existing Rust IPC command `desktop_deezer_public_get` (`src/services/desktopDeezerService.ts`) and wired it (plus web `deezerService.searchTracks`) into `searchDownloadableTracks()`'s direct fallback fan-out when 30s previews are enabled.
+- **New UI & Settings Wiring**:
+  - Added `offlineStrictMatch?: boolean` (default `true`) to `AppSettings` (`src/types/music.ts`, `src/services/musicService.ts`).
+  - Built **`src/components/DownloadSourcePickerModal.tsx`** so users can inspect every candidate's provider/tier, length delta, and match %, audition audio inline, toggle strict match / 30s previews / show all, search custom queries, and **Save Offline / Replace** or **Download File** for any track.
+  - Added inline **Download Options** panel, **Retry all** on Failed Downloads, and per-row **Choose source** buttons in **`src/components/OfflineLibrarySection.tsx`**.
+  - Added duration-mismatch warning icon (`isSavedTrackDurationMismatch`) + **Choose download source / Replace** actions in **`src/components/TrackTable.tsx`**.
+  - Surfaced **Strict track matching**, **Allow 30s preview fallback**, **Download quality**, **Source selection**, and **Download providers** inside **`src/components/SettingsView.tsx`**.
+  - Wired `effectiveOfflineOptions`, manual picker mode (`offlineSourceMode === 'manual'`), `handleRetryAllFailedDownloads`, and `<DownloadSourcePickerModal />` in **`src/App.tsx`** (`LibraryView` forwards props cleanly).
+- **Tests**: Added strict duration, extended/variant filtering, post-download blob guard, and saved mismatch flag tests to `src/utils/logic.test.ts`.
+
+
 
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpCircle,
@@ -16,12 +17,13 @@ import {
   Play,
   Plus,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import type { Playlist, SortDirection, SortField, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
-import { formatBytes, isPreviewOnlyTrack } from '../utils/offline';
+import { formatBytes, isPreviewOnlyTrack, isSavedTrackDurationMismatch } from '../utils/offline';
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import {
   computeAutoScrollDelta,
@@ -67,6 +69,7 @@ interface TrackTableProps {
   onSaveTrackOffline?: (track: Track, options?: { forceUpgrade?: boolean }) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
+  onChooseDownloadSource?: (track: Track, mode?: 'offline' | 'file') => void;
   downloadingTrackId?: string | null;
   activeDownloadIds?: Set<string>;
   directOfflineRemove?: boolean;
@@ -103,6 +106,7 @@ export function TrackTable({
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onDownloadTrackFile,
+  onChooseDownloadSource,
   downloadingTrackId = null,
   activeDownloadIds,
   directOfflineRemove = false,
@@ -117,7 +121,9 @@ export function TrackTable({
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [dropState, setDropState] = useState<{ index: number; position: DropPosition } | null>(null);
   const canDragReorder = Boolean(showPlaylistOrderControls && onReorderTrack);
-  const hasDownloadHandlers = Boolean(onSaveTrackOffline || onDownloadTrackFile || onRemoveOfflineTrack);
+  const hasDownloadHandlers = Boolean(
+    onSaveTrackOffline || onDownloadTrackFile || onRemoveOfflineTrack || onChooseDownloadSource
+  );
   const isTrackDownloading = (id: string) => Boolean(activeDownloadIds?.has(id) || downloadingTrackId === id);
 
   useEffect(() => {
@@ -566,6 +572,32 @@ export function TrackTable({
 
                       {directOfflineRemove && track.offlineCached && onRemoveOfflineTrack ? (
                         <>
+                          {onChooseDownloadSource && (() => {
+                            const durCheck = isSavedTrackDurationMismatch(track);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => onChooseDownloadSource(track, 'offline')}
+                                title={
+                                  durCheck.mismatch
+                                    ? `Saved length is ${durCheck.deltaSec && durCheck.deltaSec > 0 ? '+' : ''}${durCheck.deltaSec}s off — click to pick the right version`
+                                    : 'Choose a different download source or version'
+                                }
+                                aria-label={`Choose download source for ${track.title}`}
+                                className={`rounded-full p-1.5 transition-colors hover:bg-[#242428] ${
+                                  durCheck.mismatch
+                                    ? 'text-[#ff9385] opacity-100 hover:text-[#FCFCFC]'
+                                    : 'text-[#8e8e98] opacity-70 group-hover:opacity-100 hover:text-[#FCFCFC]'
+                                }`}
+                              >
+                                {durCheck.mismatch ? (
+                                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                                ) : (
+                                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                                )}
+                              </button>
+                            );
+                          })()}
                           {onSaveTrackOffline && isPreviewOnlyTrack(track) && (
                             <button
                               type="button"
@@ -680,6 +712,20 @@ export function TrackTable({
                                   >
                                     <Download className="h-3.5 w-3.5 shrink-0 text-[#70d69c]" aria-hidden="true" />
                                     <span>Download file to device</span>
+                                  </button>
+                                )}
+                                {onChooseDownloadSource && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      onChooseDownloadSource(track, 'offline');
+                                      setDownloadMenuTrackId(null);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                                  >
+                                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[#9696a4]" aria-hidden="true" />
+                                    <span>{track.offlineCached ? 'Replace / choose source…' : 'Choose source…'}</span>
                                   </button>
                                 )}
                               </div>
@@ -851,6 +897,20 @@ export function TrackTable({
                                   >
                                     <Download className="h-3 w-3 shrink-0 text-[#70d69c]" aria-hidden="true" />
                                     <span>Download File</span>
+                                  </button>
+                                )}
+                                {onChooseDownloadSource && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      onChooseDownloadSource(track, 'offline');
+                                      setMenuTrackId(null);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[#FCFCFC] transition-colors hover:bg-[#242428]"
+                                  >
+                                    <SlidersHorizontal className="h-3 w-3 shrink-0 text-[#9696a4]" aria-hidden="true" />
+                                    <span>{track.offlineCached ? 'Replace / Choose Source' : 'Choose Download Source'}</span>
                                   </button>
                                 )}
                               </div>

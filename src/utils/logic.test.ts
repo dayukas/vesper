@@ -5,6 +5,20 @@ import {
   extractSpotifyEmbedEntity,
 } from './spotifyEmbed';
 import {
+  buildPublicPlaylistId,
+  buildPublicPlaylistPayload,
+  buildPublicPlaylistTrackPayload,
+  COMMUNITY_LIMITS,
+  extractCommunityCoverUrls,
+  filterPublishableTracks,
+  formatCommunityMetaLine,
+  isCommunityPlaylistOwner,
+  publicPlaylistDocToPlaylist,
+  publicPlaylistTrackDocToTrack,
+  sanitizeHttpsUrlForCommunity,
+  sortCommunityPlaylists,
+} from './communityPlaylist';
+import {
   MOBILE_NAV_DESTINATIONS,
   isMobileNavItemActive,
   getRouteForMobileNavItem,
@@ -433,13 +447,17 @@ import {
   buildOfflineLibraryGroups,
   buildProxyDownloadUrl,
   filterAndSortOfflineTracks,
+  evaluateOfflineCandidate,
   formatBytes,
+  getAllowedDurationDeltaSec,
   getOfflineStats,
   getPlaylistOfflineSummary,
   inferAudioExtension,
+  isAudioDurationAcceptable,
   isDirectDownloadableTrack,
   isOfflinePlayableTrack,
   isPreviewOnlyTrack,
+  isSavedTrackDurationMismatch,
   isTrackAvailableOffline,
   isValidAudioContentType,
   looksLikeNonAudioPayloadStart,
@@ -8101,6 +8119,260 @@ test('rerankWithMMRAndDiversity prefers full-length scene-matched tracks over 30
   assert.ok(picked.some((t) => t.artist === 'ElGrandeToto'));
   assert.ok(picked.some((t) => t.artist === 'Draganov'));
 });
+
+test('Mini Community builds deterministic safe IDs and filters local or unplayable tracks', () => {
+  const pubId = buildPublicPlaylistId('uid_alice_123456', 'pl-late night!');
+  assert.match(pubId, /^[a-zA-Z0-9_-]+$/);
+  assert.equal(pubId, buildPublicPlaylistId('uid_alice_123456', 'pl-late night!'));
+
+  const localTrack = makeTrack({
+    id: 'loc-file-1',
+    title: 'Local Demo',
+    artist: 'Me',
+    source: 'local',
+    streamUrl: 'blob:http://localhost/abc',
+    playable: true,
+  });
+  const unmatchedTrack = makeTrack({
+    id: 'unmatched-1',
+    title: 'Missing',
+    artist: 'Nobody',
+    source: 'imported',
+    playable: false,
+    streamUrl: '',
+    youtubeVideoId: '',
+  });
+  const validYt = makeTrack({
+    id: 'yt-ok-1',
+    title: 'Good Song',
+    artist: 'Artist One',
+    source: 'youtube',
+    youtubeVideoId: 'dQw4w9WgXcQ',
+    playable: true,
+    artwork: {
+      imageUrl: 'https://cdn-images.dzcdn.net/images/cover/a/500x500.jpg',
+      palette: ['#101015', '#28101a', '#D01840'],
+      motif: 'waves',
+      monogram: 'GS',
+    },
+  });
+  const duplicateYt = makeTrack({ ...validYt });
+
+  const filtered = filterPublishableTracks([localTrack, unmatchedTrack, validYt, duplicateYt]);
+  assert.equal(filtered.tracks.length, 1);
+  assert.equal(filtered.tracks[0].id, 'yt-ok-1');
+  assert.equal(filtered.skippedLocal, 1);
+  assert.equal(filtered.skippedUnplayable, 1);
+  assert.equal(filtered.truncatedCount, 0);
+
+  // Enforce 100-track cap
+  const manyTracks = Array.from({ length: 105 }, (_, i) =>
+    makeTrack({
+      id: `yt-cap-${i}`,
+      title: `Track ${i}`,
+      artist: 'Artist',
+      source: 'youtube',
+      youtubeVideoId: `vid${i}`,
+      playable: true,
+    })
+  );
+  const capped = filterPublishableTracks(manyTracks);
+  assert.equal(capped.tracks.length, COMMUNITY_LIMITS.maxTracks);
+  assert.equal(capped.truncatedCount, 5);
+});
+
+test('Mini Community enforces HTTPS artwork safety, blueprint bounds, sorting, and round-trip mapping', () => {
+  assert.equal(sanitizeHttpsUrlForCommunity('javascript:alert(1)', 600), '');
+  assert.equal(sanitizeHttpsUrlForCommunity('http://insecure.example/cover.jpg', 600), '');
+  assert.equal(sanitizeHttpsUrlForCommunity('data:image/png;base64,abc', 600), '');
+  assert.equal(
+    sanitizeHttpsUrlForCommunity('https://cdn.example.com/cover.jpg', 600),
+    'https://cdn.example.com/cover.jpg'
+  );
+
+  const track = makeTrack({
+    id: 'yt-comm-1',
+    title: 'Kilowat',
+    artist: 'Stormy',
+    album: 'Iceberg',
+    source: 'youtube',
+    youtubeVideoId: 'hVAFYXNcCRA',
+    playable: true,
+    year: 2024,
+    artwork: {
+      imageUrl: 'https://cdn-images.dzcdn.net/images/cover/k/500x500.jpg',
+      palette: ['#121218', '#2a111a', '#D01840'],
+      motif: 'waves',
+      monogram: 'KW',
+    },
+  });
+
+  const covers = extractCommunityCoverUrls([track], 4);
+  assert.deepEqual(covers, ['https://cdn-images.dzcdn.net/images/cover/k/500x500.jpg']);
+
+  const payload = buildPublicPlaylistPayload({
+    publicId: 'pub_u1_pl1',
+    sourcePlaylistId: 'pl1',
+    ownerId: 'uid_1',
+    ownerName: 'Yukas',
+    ownerUsername: 'Yukas_99!',
+    ownerPhotoUrl: 'avatar:crimson_pulse',
+    name: 'A'.repeat(200),
+    description: 'Night drive rap',
+    genre: 'Hip-Hop / Rap',
+    publishableTracks: [track],
+  });
+  assert.equal(payload.name.length, COMMUNITY_LIMITS.nameMax);
+  assert.equal(payload.isPublic, true);
+  assert.equal(payload.ownerUsername, 'yukas_99');
+  assert.equal(payload.ownerPhotoUrl, 'avatar:crimson_pulse');
+  assert.equal(payload.trackCount, 1);
+  assert.equal('email' in payload, false);
+
+  const trackPayload = buildPublicPlaylistTrackPayload({
+    publicId: 'pub_u1_pl1',
+    track,
+    order: 0,
+  });
+  const mappedTrack = publicPlaylistTrackDocToTrack(trackPayload);
+  assert.equal(mappedTrack.id, 'yt-comm-1');
+  assert.equal(mappedTrack.youtubeVideoId, 'hVAFYXNcCRA');
+  assert.equal(mappedTrack.year, 2024);
+
+  const olderDoc = { ...payload, publicId: 'pub_old', name: 'Older', updatedAt: 1000 };
+  const newerDoc = { ...payload, publicId: 'pub_new', name: 'Newer', updatedAt: 5000 };
+  const hiddenDoc = { ...payload, publicId: 'pub_hidden', name: 'Hidden', isPublic: false, updatedAt: 9999 };
+  const sorted = sortCommunityPlaylists([olderDoc, hiddenDoc, newerDoc]);
+  assert.deepEqual(sorted.map((d) => d.publicId), ['pub_new', 'pub_old']);
+
+  assert.equal(isCommunityPlaylistOwner(newerDoc, 'uid_1'), true);
+  assert.equal(isCommunityPlaylistOwner(newerDoc, 'uid_2'), false);
+  assert.equal(formatCommunityMetaLine(newerDoc), 'Yukas · 1 track');
+
+  const mappedPlaylist = publicPlaylistDocToPlaylist(newerDoc, ['yt-comm-1']);
+  assert.equal(mappedPlaylist.id, 'pub_new');
+  assert.deepEqual(mappedPlaylist.trackIds, ['yt-comm-1']);
+});
+
+test('strict offline candidate matching rejects wrong-length versions and extended edits', () => {
+  const lastChristmas = makeTrack({
+    id: 'yt-last-xmas',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 262, // 4:22 studio original
+    source: 'youtube',
+  });
+  const wrong517 = makeTrack({
+    id: 'aud-wrong-517',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 317, // 5:17 wrong version
+    source: 'audius',
+    streamUrl: 'https://example.com/last-xmas-517.mp3',
+  });
+  const exact423 = makeTrack({
+    id: 'aud-exact-423',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 263, // 4:23 studio match
+    source: 'audius',
+    streamUrl: 'https://example.com/last-xmas-423.mp3',
+  });
+  const evalWrong = evaluateOfflineCandidate(lastChristmas, wrong517, { strictMatch: true });
+  assert.equal(evalWrong.accepted, false);
+  assert.match(evalWrong.rejectReason ?? '', /Length mismatch/i);
+
+  const evalWrongBalanced = evaluateOfflineCandidate(lastChristmas, wrong517, { strictMatch: false });
+  assert.equal(evalWrongBalanced.accepted, false);
+
+  const evalExact = evaluateOfflineCandidate(lastChristmas, exact423, { strictMatch: true });
+  assert.equal(evalExact.accepted, true);
+  assert.equal(evalExact.matchLabel, 'Exact Match');
+
+  const eyesTarget = makeTrack({
+    id: 'yt-eyes',
+    title: 'Eyes Without A Face',
+    artist: 'Billy Idol',
+    durationSec: 298, // 4:58 studio original
+    source: 'youtube',
+  });
+  const eyesExtended = makeTrack({
+    id: 'aud-eyes-645',
+    title: 'Eyes Without A Face',
+    artist: 'Billy Idol',
+    durationSec: 405, // 6:45 extended/wrong version
+    source: 'audius',
+    streamUrl: 'https://example.com/eyes-645.mp3',
+  });
+  assert.equal(evaluateOfflineCandidate(eyesTarget, eyesExtended, { strictMatch: true }).accepted, false);
+
+  // Variant rejection unless target title requests it
+  const variantTitles = [
+    'Last Christmas (Extended Mix)',
+    'Last Christmas (Club Mix)',
+    'Last Christmas (12" Version)',
+    'Last Christmas (Lo-Fi Flip)',
+    'Last Christmas (Acoustic Version)',
+    'Last Christmas (Pudding Mix)',
+  ];
+  for (const vt of variantTitles) {
+    const vCand = makeTrack({
+      id: `v-${vt}`,
+      title: vt,
+      artist: 'Wham!',
+      durationSec: 262,
+      source: 'audius',
+      streamUrl: `https://example.com/${encodeURIComponent(vt)}.mp3`,
+    });
+    assert.equal(
+      evaluateOfflineCandidate(lastChristmas, vCand, { strictMatch: true }).accepted,
+      false,
+      `Expected variant "${vt}" to be rejected`
+    );
+  }
+
+  // Allowed when target title explicitly requests the variant
+  const acousticTarget = makeTrack({
+    id: 'yt-acoustic',
+    title: 'Last Christmas (Acoustic)',
+    artist: 'Wham!',
+    durationSec: 262,
+    source: 'youtube',
+  });
+  const acousticCand = makeTrack({
+    id: 'aud-acoustic',
+    title: 'Last Christmas (Acoustic)',
+    artist: 'Wham!',
+    durationSec: 261,
+    source: 'audius',
+    streamUrl: 'https://example.com/acoustic.mp3',
+  });
+  assert.equal(evaluateOfflineCandidate(acousticTarget, acousticCand, { strictMatch: true }).accepted, true);
+
+  // Duration helpers & post-download guard
+  assert.equal(getAllowedDurationDeltaSec(262, true), 25);
+  assert.equal(getAllowedDurationDeltaSec(262, false), 40);
+  assert.equal(isAudioDurationAcceptable(30, 262, { isPreview: false, strictMatch: true }).ok, false);
+  assert.equal(isAudioDurationAcceptable(317, 262, { isPreview: false, strictMatch: true }).ok, false);
+  assert.equal(isAudioDurationAcceptable(263, 262, { isPreview: false, strictMatch: true }).ok, true);
+  assert.equal(isAudioDurationAcceptable(30, 262, { isPreview: true, strictMatch: true }).ok, true);
+
+  // Saved track mismatch flag catches previously cached wrong-length copies
+  const savedWrong = makeTrack({
+    id: 'saved-wrong',
+    title: 'Last Christmas',
+    artist: 'Wham!',
+    durationSec: 317,
+    fullDurationSec: 262,
+    offlineCached: true,
+    offlineIsPreview: false,
+  });
+  const savedCheck = isSavedTrackDurationMismatch(savedWrong);
+  assert.equal(savedCheck.mismatch, true);
+  assert.equal(savedCheck.deltaSec, 55);
+});
+
+
 
 
 

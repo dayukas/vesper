@@ -21,3 +21,15 @@
 10. **Denial-of-Wallet oversized payload**: `alice` setting `playlist.name` to 5000 chars or `trackIds` with 1001 entries -> DENIED.
 11. **Backdated/forged timestamp**: `alice` creating `/users/alice/tracks/t1` with `createdAt: Timestamp(2020-01-01)` instead of `request.time` -> DENIED.
 12. **Immortal field tamper on update**: `alice` updating `/users/alice/playlists/pl-1` to mutate `createdAt` or `ownerId` -> DENIED.
+
+## 3. Mini Community Public Playlists (`/publicPlaylists/{publicId}`)
+1. **Zero PII**: Public playlist docs store only display name, optional username, avatar URL, artwork, genre, track count, and metadata — never `email`.
+2. **Scoped Public Read**: `get` and `list` only expose documents where `isPublic == true` (owners may also `get` their own document).
+3. **Owner-Only Verified Writes**: Only an authenticated user with `email_verified == true` may create/update/delete their own `/publicPlaylists/{publicId}` and `/tracks/{trackId}` subcollection documents (`ownerId == request.auth.uid`, immutable after create).
+4. **Strict Bounds & URL Safety**: `trackCount` is capped at `100`, `coverUrls` at `4` HTTPS URLs, `artworkImageUrl` is empty or `https://`, and `streamUrl` rejects `blob:`/`data:`/`javascript:`.
+5. **Adversarial Checks**:
+   - `bob` updating or deleting `alice`'s `/publicPlaylists/pub_alice_1` -> DENIED.
+   - `alice` setting `isPublic: false` on a `list` query to bypass filter -> DENIED (`resource.data.isPublic == true`).
+   - `alice` adding an extra field `featured: true` or `email: "a@b.com"` -> DENIED (`hasOnly`).
+   - `alice` publishing `trackCount: 500` or `artworkImageUrl: "javascript:alert(1)"` -> DENIED.
+

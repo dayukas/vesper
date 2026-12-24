@@ -39,7 +39,7 @@ import type {
 import { AUDIO_OUTPUT_DEVICES } from '../services/musicService';
 import { formatCacheSize } from '../utils/cacheSharding';
 import type { CloudUserInfo } from '../utils/cloudSync';
-import { formatBytes } from '../utils/offline';
+import { formatBytes, OFFLINE_PROVIDER_OPTIONS } from '../utils/offline';
 import type { DiscordDisplayMode } from '../utils/desktopShell';
 import type { DesktopUpdateState } from '../utils/desktopUpdater';
 import type { BlockedTrackEntry, ShuffleMode, StartScreen } from '../utils/playbackTools';
@@ -549,7 +549,7 @@ export function SettingsView({
   );
   const showOfflineCard = showCard(
     'library',
-    'offline mode saved downloaded music airplane storage bytes clear remove save file'
+    'offline mode saved downloaded music airplane storage bytes clear remove save file quality strict match preview providers source picker'
   );
   const showCacheCard = showCard(
     'library',
@@ -1434,7 +1434,113 @@ export function SettingsView({
                 }
               />
 
-              <div className="py-4">
+              <SettingRow
+                title="Strict track matching"
+                description="Rejects remixes, extended mixes, covers, and wrong-length versions so offline downloads match the studio track."
+                control={
+                  <ToggleSwitch
+                    checked={settings.offlineStrictMatch !== false}
+                    onChange={() =>
+                      onUpdateSettings({ offlineStrictMatch: settings.offlineStrictMatch === false })
+                    }
+                    ariaLabel="Toggle strict track matching for downloads"
+                  />
+                }
+              />
+
+              <SettingRow
+                title="Allow 30s preview fallback"
+                description="When no full-length open stream matches, fall back to official iTunes or Deezer 30-second previews."
+                control={
+                  <ToggleSwitch
+                    checked={settings.offlineAllowPreviewFallback !== false}
+                    onChange={() =>
+                      onUpdateSettings({
+                        offlineAllowPreviewFallback: settings.offlineAllowPreviewFallback === false,
+                      })
+                    }
+                    ariaLabel="Toggle 30s preview fallback for downloads"
+                  />
+                }
+              />
+
+              <SettingRow
+                title="Download quality preference"
+                description="Prefer lossless/high-bitrate sources when available, or smaller standard files to save space."
+                control={
+                  <SegmentedRadio
+                    value={settings.offlineQuality === 'standard' ? 'standard' : 'best'}
+                    options={[
+                      { value: 'best', label: 'Best' },
+                      { value: 'standard', label: 'Standard' },
+                    ]}
+                    onChange={(value) => onUpdateSettings({ offlineQuality: value })}
+                    ariaLabel="Offline download quality preference"
+                  />
+                }
+              />
+
+              <SettingRow
+                title="Source selection"
+                description="Automatically download the best verified match, or open the source picker to preview and choose yourself."
+                control={
+                  <SegmentedRadio
+                    value={settings.offlineSourceMode === 'manual' ? 'manual' : 'auto'}
+                    options={[
+                      { value: 'auto', label: 'Auto-pick' },
+                      { value: 'manual', label: 'Ask me' },
+                    ]}
+                    onChange={(value) => onUpdateSettings({ offlineSourceMode: value })}
+                    ariaLabel="Offline source selection mode"
+                  />
+                }
+              />
+
+              <div className="border-t border-white/[0.06] py-3.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[13px] font-medium text-[#FCFCFC]">Download providers</p>
+                    <p className="text-[12px] text-[#9696a4]">
+                      Toggle which open-audio and preview sources Vesper checks when downloading.
+                    </p>
+                  </div>
+                  {(settings.offlineDisabledProviders?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ offlineDisabledProviders: [] })}
+                      className="text-[12px] font-medium text-[#F06078] hover:underline whitespace-nowrap"
+                    >
+                      Enable all
+                    </button>
+                  )}
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-2">
+                  {OFFLINE_PROVIDER_OPTIONS.map((prov) => {
+                    const disabled = (settings.offlineDisabledProviders ?? []).includes(prov.id);
+                    return (
+                      <label
+                        key={prov.id}
+                        className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#c8c8d4] whitespace-nowrap"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!disabled}
+                          onChange={() => {
+                            const next = new Set(settings.offlineDisabledProviders ?? []);
+                            if (next.has(prov.id)) next.delete(prov.id);
+                            else next.add(prov.id);
+                            onUpdateSettings({ offlineDisabledProviders: Array.from(next) });
+                          }}
+                          className="h-3.5 w-3.5 accent-[#D01840]"
+                        />
+                        <span>{prov.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="border-t border-white/[0.06] py-4">
                 <div className="flex items-center justify-between gap-2 text-[12.5px]">
                   <span className="font-medium text-[#FCFCFC] tabular-nums">
                     Saved in app ({offlineTracks.length}{' '}

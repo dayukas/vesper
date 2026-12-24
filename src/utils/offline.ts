@@ -425,10 +425,10 @@ const GENERIC_UPLOADER_ARTISTS = new Set([
 ]);
 
 const HARD_JUNK_VARIANT_RE =
-  /\b(karaoke|instrumental|tribute|parody|cover|reaction|tutorial|lesson|type\s*beat|free\s*beat|ringtone|8d|slowed|reverb|nightcore|sped\s*up|acapella|a\s*cappella|backing\s*track|soundalike|made\s*famous\s*by|in\s*the\s*style\s*of|midi)\b/i;
+  /\b(karaoke|instrumental|tribute|parody|cover|reaction|tutorial|lesson|type\s*beat|free\s*beat|ringtone|8d|slowed|reverb|nightcore|sped\s*up|acapella|a\s*cappella|backing\s*track|soundalike|made\s*famous\s*by|in\s*the\s*style\s*of|midi|lo[\s-]*fi|unplugged|piano\s*(?:cover|version)|guitar\s*(?:cover|version)|violin|saxophone|sax\s*cover|orchestral|choir|bass\s*boosted|chopped|screwed|pitched|phonk|chipmunk)\b/i;
 
 const EDIT_VARIANT_RE =
-  /\b(remix|mashup|bootleg|megamix|dj\s*mix|live\s+(?:at|from|in|session))\b/i;
+  /(?:\b(?:remix|mashup|bootleg|megamix|dj\s*mix|live\s+(?:at|from|in|session)|extended(?:\s+mix|\s+version|\s+edit)?|club\s*mix|12\s*inch|dub\s*mix|rework|remake|vip\s*mix|vip|flip|pudding\s*mix|acoustic(?:\s+version)?|radio\s*edit|demo(?:\s+version)?|stripped|single\s*mix|long\s*version|short\s*edit)\b|\b12\s*")/i;
 
 function stripParens(raw: string): string {
   return String(raw || '')
@@ -472,11 +472,93 @@ function tokenMatchRatio(needleRaw: string, haystackRaw: string): number {
   return hits / needleTokens.length;
 }
 
+/**
+ * Returns the expected full-length studio duration (in seconds) of a track,
+ * ignoring 30s preview clip lengths when full metadata is present.
+ */
+export function getExpectedFullDurationSec(track: Pick<Track, 'durationSec' | 'fullDurationSec' | 'source' | 'isPreview' | 'offlineIsPreview' | 'formatLabel'>): number {
+  if (track.fullDurationSec && track.fullDurationSec > 45) {
+    return Math.round(track.fullDurationSec);
+  }
+  if (track.durationSec > 45 && !isPreviewOnlyTrack(track as Track)) {
+    return Math.round(track.durationSec);
+  }
+  return 0;
+}
+
+/**
+ * Computes the maximum allowed duration drift (in seconds) between expected and actual audio.
+ * Strict mode rejects extended edits, wrong versions, and remixes (e.g. 5:17 vs 4:22 or 6:45 vs 4:58).
+ */
+export function getAllowedDurationDeltaSec(expectedSec: number, strictMatch = true): number {
+  if (!Number.isFinite(expectedSec) || expectedSec <= 45) return Infinity;
+  if (strictMatch) {
+    return Math.max(12, Math.min(25, Math.round(expectedSec * 0.12)));
+  }
+  return Math.max(25, Math.min(40, Math.round(expectedSec * 0.22)));
+}
+
+/**
+ * Validates measured audio duration after downloading so mislabeled uploads
+ * (or silent 30s preview substitutions) are rejected before caching.
+ */
+export function isAudioDurationAcceptable(
+  measuredSec: number | null,
+  expectedSec: number,
+  options: { isPreview?: boolean; strictMatch?: boolean } = {}
+): { ok: boolean; reason?: string; deltaSec?: number } {
+  if (measuredSec === null || !Number.isFinite(measuredSec) || measuredSec <= 0) {
+    return { ok: true };
+  }
+  const { isPreview = false, strictMatch = true } = options;
+  if (!isPreview && expectedSec > 45 && measuredSec <= 35) {
+    return {
+      ok: false,
+      reason: `Downloaded clip was only ${Math.round(measuredSec)}s instead of full track.`,
+      deltaSec: Math.round(measuredSec - expectedSec),
+    };
+  }
+  if (!isPreview && expectedSec > 45) {
+    const delta = Math.abs(measuredSec - expectedSec);
+    const maxDelta = getAllowedDurationDeltaSec(expectedSec, strictMatch);
+    if (delta > maxDelta) {
+      const signed = Math.round(measuredSec - expectedSec);
+      return {
+        ok: false,
+        reason: `Length mismatch (${signed > 0 ? `+${signed}s` : `${signed}s`} vs expected track length).`,
+        deltaSec: signed,
+      };
+    }
+    return { ok: true, deltaSec: Math.round(measuredSec - expectedSec) };
+  }
+  return { ok: true };
+}
+
+/**
+ * Flags a saved offline track whose stored duration strongly diverges from its known
+ * fullDurationSec metadata (for example, a previously cached extended/wrong version).
+ */
+export function isSavedTrackDurationMismatch(track: Track): { mismatch: boolean; deltaSec: number | null } {
+  if (!track.offlineCached || isPreviewOnlyTrack(track)) {
+    return { mismatch: false, deltaSec: null };
+  }
+  if (!track.fullDurationSec || track.fullDurationSec <= 45 || track.durationSec <= 45) {
+    return { mismatch: false, deltaSec: null };
+  }
+  const delta = Math.round(track.durationSec - track.fullDurationSec);
+  const maxDelta = getAllowedDurationDeltaSec(track.fullDurationSec, true);
+  return {
+    mismatch: Math.abs(delta) > maxDelta,
+    deltaSec: delta,
+  };
+}
+
 export interface OfflineRankOptions {
   allowPreviewFallback?: boolean;
   quality?: 'best' | 'standard';
   disabledProviders?: string[];
   relaxed?: boolean;
+  strictMatch?: boolean;
 }
 
 export interface OfflineCandidateEvaluation {
@@ -487,6 +569,8 @@ export interface OfflineCandidateEvaluation {
   matchPercent: number;
   matchLabel: 'Exact Match' | 'Strong Match' | 'Possible Match' | 'Mismatch';
   providerKey: string;
+  durationDeltaSec?: number | null;
+  rejectReason?: string;
 }
 
 /**
@@ -504,13 +588,14 @@ export function evaluateOfflineCandidate(
     quality = 'best',
     disabledProviders = [],
     relaxed = false,
+    strictMatch = true,
   } = options;
 
   const providerKey = getTrackProviderKey(cand);
   const tier = getProviderTier(providerKey);
   const disabledSet = new Set(disabledProviders);
 
-  const reject = (): OfflineCandidateEvaluation => ({
+  const reject = (rejectReason?: string, durationDeltaSec?: number | null): OfflineCandidateEvaluation => ({
     accepted: false,
     isFull: false,
     tier,
@@ -518,28 +603,44 @@ export function evaluateOfflineCandidate(
     matchPercent: 0,
     matchLabel: 'Mismatch',
     providerKey,
+    durationDeltaSec,
+    rejectReason,
   });
 
-  if (!isDirectDownloadableTrack(cand) || !cand.streamUrl) return reject();
-  if (disabledSet.has(providerKey) || disabledSet.has(cand.source)) return reject();
+  if (!isDirectDownloadableTrack(cand) || !cand.streamUrl) return reject('No direct stream');
+  if (disabledSet.has(providerKey) || disabledSet.has(cand.source)) return reject('Provider disabled');
 
   const candIsPreview = isPreviewOnlyTrack(cand);
-  if (!allowPreviewFallback && candIsPreview) return reject();
+  if (!allowPreviewFallback && candIsPreview) return reject('Preview disabled');
 
   // Reject ultra-short non-preview clips
-  if (!candIsPreview && cand.durationSec > 0 && cand.durationSec < 45) return reject();
+  if (!candIsPreview && cand.durationSec > 0 && cand.durationSec < 45) return reject('Too short');
 
-  // Strict junk / variant guard (unless target title intentionally contains the same tag)
+  // Strict junk / variant guard (unless target title/album intentionally contains the same tag)
   const targetMetaText = `${target.title} ${target.album || ''}`;
   const candMetaText = `${cand.title} ${cand.album || ''}`;
-  const junkMatch = candMetaText.match(HARD_JUNK_VARIANT_RE);
-  if (junkMatch && !HARD_JUNK_VARIANT_RE.test(targetMetaText)) {
-    return reject();
+  const targetNormMeta = targetMetaText.toLowerCase();
+  const findDisallowedTag = (re: RegExp, text: string): string | null => {
+    const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+    const gRe = new RegExp(re.source, flags);
+    let m: RegExpExecArray | null;
+    while ((m = gRe.exec(text)) !== null) {
+      const token = (m[0] || '').trim().toLowerCase();
+      if (token && !targetNormMeta.includes(token)) {
+        return token;
+      }
+    }
+    return null;
+  };
+
+  const disallowedJunk = findDisallowedTag(HARD_JUNK_VARIANT_RE, candMetaText);
+  if (disallowedJunk) {
+    return reject(`Variant excluded (${disallowedJunk})`);
   }
-  if (!relaxed) {
-    const editMatch = cand.title.match(EDIT_VARIANT_RE);
-    if (editMatch && !EDIT_VARIANT_RE.test(target.title)) {
-      return reject();
+  if (!relaxed && strictMatch) {
+    const disallowedEdit = findDisallowedTag(EDIT_VARIANT_RE, cand.title);
+    if (disallowedEdit) {
+      return reject(`Different version (${disallowedEdit})`);
     }
   }
 
@@ -567,7 +668,7 @@ export function evaluateOfflineCandidate(
   const candCleanTitle = stripParens(effectiveCandTitle) || effectiveCandTitle;
   const candNormTitle = normalizeText(candCleanTitle);
 
-  if (!normTargetTitle || !candNormTitle) return reject();
+  if (!normTargetTitle || !candNormTitle) return reject('Missing title');
 
   const titleExact = candNormTitle === normTargetTitle;
   const titleForward = tokenMatchRatio(targetCleanTitle, candCleanTitle);
@@ -575,11 +676,11 @@ export function evaluateOfflineCandidate(
 
   if (!relaxed) {
     if (!titleExact && (titleForward < 0.72 || titleReverse < 0.5)) {
-      return reject();
+      return reject('Title mismatch');
     }
   } else {
     if (!titleExact && titleForward < 0.45) {
-      return reject();
+      return reject('Title mismatch');
     }
   }
 
@@ -618,33 +719,34 @@ export function evaluateOfflineCandidate(
     }
 
     if (!artistMatched && !relaxed) {
-      return reject();
+      return reject('Artist mismatch');
     }
     if (!artistMatched && relaxed && (!titleExact || candHasNamedArtist)) {
-      return reject();
+      return reject('Artist mismatch');
     }
   }
 
   // Strict duration sanity check on full tracks
   const isFull = !candIsPreview && (cand.durationSec === 0 || cand.durationSec > 45);
-  const expectedDur =
-    target.fullDurationSec && target.fullDurationSec > 45
-      ? target.fullDurationSec
-      : target.durationSec > 45 && !isPreviewOnlyTrack(target)
-      ? target.durationSec
-      : 0;
+  const expectedDur = getExpectedFullDurationSec(target);
 
   let durationScore = 0;
+  let durationDeltaSec: number | null = null;
   if (isFull && expectedDur > 45 && cand.durationSec > 45) {
-    const delta = Math.abs(expectedDur - cand.durationSec);
-    const maxDelta = Math.max(45, Math.round(expectedDur * 0.45));
+    durationDeltaSec = Math.round(cand.durationSec - expectedDur);
+    const delta = Math.abs(durationDeltaSec);
+    const maxDelta = getAllowedDurationDeltaSec(expectedDur, strictMatch);
     if (!relaxed && delta > maxDelta) {
-      return reject();
+      return reject(
+        `Length mismatch (${durationDeltaSec > 0 ? `+${durationDeltaSec}s` : `${durationDeltaSec}s`})`,
+        durationDeltaSec
+      );
     }
-    if (delta <= 6) durationScore = 24;
-    else if (delta <= 18) durationScore = 14;
-    else if (delta <= 35) durationScore = 5;
-    else durationScore = -16;
+    if (delta <= 4) durationScore = 26;
+    else if (delta <= 10) durationScore = 18;
+    else if (delta <= 18) durationScore = 8;
+    else if (delta <= 30) durationScore = -8;
+    else durationScore = -28;
   } else if (isFull && cand.durationSec >= 90 && cand.durationSec <= 480) {
     durationScore = 6;
   }
@@ -667,8 +769,13 @@ export function evaluateOfflineCandidate(
   const rawMatchRatio =
     (titleExact ? 0.5 : Math.min(0.45, titleForward * 0.28 + titleReverse * 0.17)) +
     (artistMatched ? Math.min(0.35, (artistScore / 36) * 0.35) : 0) +
-    (durationScore >= 14 ? 0.15 : durationScore >= 0 ? 0.1 : 0.02);
-  const matchPercent = Math.max(40, Math.min(99, Math.round(rawMatchRatio * 100)));
+    (durationScore >= 18 ? 0.15 : durationScore >= 6 ? 0.11 : durationScore >= 0 ? 0.06 : -0.18);
+  let matchPercent = Math.max(32, Math.min(99, Math.round(rawMatchRatio * 100)));
+  if (durationDeltaSec !== null && Math.abs(durationDeltaSec) > 25) {
+    matchPercent = Math.min(matchPercent, 62);
+  } else if (durationDeltaSec !== null && Math.abs(durationDeltaSec) > 15) {
+    matchPercent = Math.min(matchPercent, 79);
+  }
   const matchLabel: OfflineCandidateEvaluation['matchLabel'] =
     matchPercent >= 88 ? 'Exact Match' : matchPercent >= 74 ? 'Strong Match' : 'Possible Match';
 
@@ -680,6 +787,7 @@ export function evaluateOfflineCandidate(
     matchPercent,
     matchLabel,
     providerKey,
+    durationDeltaSec,
   };
 }
 

@@ -191,6 +191,7 @@ import { YouTubeMiniDock } from './components/YouTubeMiniDock';
 import { applyThemeToDocument, DEFAULT_GLASS_ACCENT, DEFAULT_MINI_PLAYER_THEME, DEFAULT_THEME_MODE } from './utils/theme';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import type { FailedDownloadItem } from './components/OfflineLibrarySection';
+import { DownloadSourcePickerModal } from './components/DownloadSourcePickerModal';
 import { UpdatePrompt } from './components/UpdatePrompt';
 import {
   checkForDesktopUpdate,
@@ -323,6 +324,18 @@ import {
   CollabJoinByCodeModal,
   CollabManageModal,
 } from './components/CollabPlaylistModal';
+import {
+  fetchPublicPlaylists,
+  fetchPublicPlaylistTracks,
+  publishPublicPlaylist,
+  unpublishPublicPlaylist,
+} from './services/communityPlaylistService';
+import {
+  isCommunityPlaylistOwner,
+  publicPlaylistDocToPlaylist,
+  type PublicPlaylistDoc,
+} from './utils/communityPlaylist';
+import { CommunityPublishModal } from './components/CommunityPublishModal';
 import {
   cancelDesktopGoogleAuthFlow,
   reopenDesktopGoogleAuthBrowser,
@@ -567,6 +580,11 @@ export default function App() {
   const [importModalTab, setImportModalTab] = useState<'link' | 'csv' | null>(null);
   const [pendingCsvFile, setPendingCsvFile] = useState<File | null>(null);
   const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
+  const [downloadPickerState, setDownloadPickerState] = useState<{
+    open: boolean;
+    track: Track | null;
+    mode: 'offline' | 'file';
+  }>({ open: false, track: null, mode: 'offline' });
   const [addLocalOpen, setAddLocalOpen] = useState(false);
   const [addLocalMode, setAddLocalMode] = useState<'files' | 'folder'>('files');
   const [addAudioUrlOpen, setAddAudioUrlOpen] = useState(false);
@@ -689,6 +707,13 @@ export default function App() {
   const [collabTracksById, setCollabTracksById] = useState<Record<string, CollabTrackDoc[]>>({});
   const fetchedCollabTrackIdsRef = useRef<Set<string>>(new Set());
   const [activeCollabManageId, setActiveCollabManageId] = useState<string | null>(null);
+  const [communityPlaylists, setCommunityPlaylists] = useState<PublicPlaylistDoc[]>([]);
+  const [communityLoading, setCommunityLoading] = useState(false);
+  const [loadingCommunityId, setLoadingCommunityId] = useState<string | null>(null);
+  const [communityModalState, setCommunityModalState] = useState<{
+    open: boolean;
+    initialPlaylistId: string | null;
+  }>({ open: false, initialPlaylistId: null });
   const [joinCollabCodeOpen, setJoinCollabCodeOpen] = useState(false);
   const [joinCollabCodeLoading, setJoinCollabCodeLoading] = useState(false);
   const [joinCollabCodeError, setJoinCollabCodeError] = useState<string | null>(null);
@@ -6847,8 +6872,41 @@ export default function App() {
     });
   }, []);
 
+  const effectiveOfflineOptions = useMemo(
+    () => ({
+      allowPreviewFallback: settings.offlineAllowPreviewFallback !== false,
+      quality: (settings.offlineQuality === 'standard' ? 'standard' : 'best') as 'best' | 'standard',
+      disabledProviders: settings.offlineDisabledProviders ?? [],
+      strictMatch: settings.offlineStrictMatch !== false,
+    }),
+    [
+      settings.offlineAllowPreviewFallback,
+      settings.offlineQuality,
+      settings.offlineDisabledProviders,
+      settings.offlineStrictMatch,
+    ]
+  );
+
+  const handleOpenDownloadSourcePicker = useCallback(
+    (track: Track, mode: 'offline' | 'file' = 'offline') => {
+      if (effectiveOffline && !isTrackAvailableOffline(track)) {
+        showToast(
+          !isOnline
+            ? 'You are offline — connect to the internet to choose a download source.'
+            : 'Turn off Offline Mode to search download sources.'
+        );
+        return;
+      }
+      setDownloadPickerState({ open: true, track, mode });
+    },
+    [effectiveOffline, isOnline, showToast]
+  );
+
   const handleSaveTrackOffline = useCallback(
-    async (track: Track, options?: { forceUpgrade?: boolean }) => {
+    async (
+      track: Track,
+      options?: { forceUpgrade?: boolean; overrideCandidate?: Track; skipManualPicker?: boolean }
+    ) => {
       if (activeDownloadIdsRef.current.has(track.id)) return;
       if (effectiveOffline && (!isTrackAvailableOffline(track) || options?.forceUpgrade)) {
         showToast(
@@ -6858,11 +6916,25 @@ export default function App() {
         );
         return;
       }
+      if (
+        settings.offlineSourceMode === 'manual' &&
+        !options?.overrideCandidate &&
+        !options?.skipManualPicker &&
+        !options?.forceUpgrade
+      ) {
+        setDownloadPickerState({ open: true, track, mode: 'offline' });
+        return;
+      }
       markTrackDownloading(track.id, true);
       clearFailedDownload(track.id);
       try {
         let targetTrack = track;
-        if (!track.playable && track.source === 'imported' && !effectiveOffline) {
+        if (
+          !options?.overrideCandidate &&
+          !track.playable &&
+          track.source === 'imported' &&
+          !effectiveOffline
+        ) {
           const summary = await autoMatchUnmatchedTracks([track], tracksRef.current).catch(() => null);
           const matched = summary?.matches[0]?.matchedTrack;
           if (matched) {
@@ -6871,9 +6943,13 @@ export default function App() {
           }
         }
         const previousBlobUrl = track.blobUrl;
-        const saved = await saveTrackOffline(targetTrack, options);
+        const saved = await saveTrackOffline(targetTrack, {
+          ...effectiveOfflineOptions,
+          forceUpgrade: options?.forceUpgrade,
+          overrideCandidate: options?.overrideCandidate,
+        });
         if (
-          options?.forceUpgrade &&
+          (options?.forceUpgrade || options?.overrideCandidate) &&
           previousBlobUrl &&
           previousBlobUrl !== saved.blobUrl &&
           track.source !== 'local' &&
@@ -6895,7 +6971,11 @@ export default function App() {
           return found ? next : [saved, ...next];
         });
         showToast(
-          options?.forceUpgrade
+          options?.overrideCandidate
+            ? `Replaced "${saved.title}" with selected version${
+                saved.offlineSizeBytes ? ` (${formatBytes(saved.offlineSizeBytes)})` : ''
+              }.`
+            : options?.forceUpgrade
             ? `Upgraded "${saved.title}" to full offline audio${
                 saved.offlineSizeBytes ? ` (${formatBytes(saved.offlineSizeBytes)})` : ''
               }.`
@@ -6905,18 +6985,29 @@ export default function App() {
         );
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Could not save track offline.';
-        if (!options?.forceUpgrade) {
+        if (!options?.forceUpgrade && !options?.overrideCandidate) {
           setFailedDownloads((prev) => ({
             ...prev,
             [track.id]: { track, error: message, mode: 'offline', timestamp: Date.now() },
           }));
         }
         showToast(message);
+        if (options?.overrideCandidate) {
+          throw err;
+        }
       } finally {
         markTrackDownloading(track.id, false);
       }
     },
-    [effectiveOffline, isOnline, showToast, markTrackDownloading, clearFailedDownload]
+    [
+      effectiveOffline,
+      isOnline,
+      settings.offlineSourceMode,
+      effectiveOfflineOptions,
+      showToast,
+      markTrackDownloading,
+      clearFailedDownload,
+    ]
   );
 
   const handleRemoveOfflineTrack = useCallback(
@@ -7047,7 +7138,10 @@ export default function App() {
   );
 
   const handleDownloadTrackFile = useCallback(
-    async (track: Track) => {
+    async (
+      track: Track,
+      options?: { overrideCandidate?: Track; skipManualPicker?: boolean }
+    ) => {
       if (activeDownloadIdsRef.current.has(track.id)) return;
       if (effectiveOffline && !isTrackAvailableOffline(track)) {
         showToast(
@@ -7057,35 +7151,73 @@ export default function App() {
         );
         return;
       }
+      if (
+        settings.offlineSourceMode === 'manual' &&
+        !options?.overrideCandidate &&
+        !options?.skipManualPicker &&
+        !isTrackAvailableOffline(track)
+      ) {
+        setDownloadPickerState({ open: true, track, mode: 'file' });
+        return;
+      }
       markTrackDownloading(track.id, true);
       clearFailedDownload(track.id);
       try {
-        const { filename } = await downloadTrackFileToDevice(track);
+        const { filename } = await downloadTrackFileToDevice(track, {
+          ...effectiveOfflineOptions,
+          overrideCandidate: options?.overrideCandidate,
+        });
         showToast(`Downloading "${filename}" to your device.`);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Download failed for this track.';
-        setFailedDownloads((prev) => ({
-          ...prev,
-          [track.id]: { track, error: message, mode: 'file', timestamp: Date.now() },
-        }));
+        if (!options?.overrideCandidate) {
+          setFailedDownloads((prev) => ({
+            ...prev,
+            [track.id]: { track, error: message, mode: 'file', timestamp: Date.now() },
+          }));
+        }
         showToast(message);
+        if (options?.overrideCandidate) {
+          throw err;
+        }
       } finally {
         markTrackDownloading(track.id, false);
       }
     },
-    [effectiveOffline, isOnline, showToast, markTrackDownloading, clearFailedDownload]
+    [
+      effectiveOffline,
+      isOnline,
+      settings.offlineSourceMode,
+      effectiveOfflineOptions,
+      showToast,
+      markTrackDownloading,
+      clearFailedDownload,
+    ]
   );
 
   const handleRetryFailedDownload = useCallback(
     (item: FailedDownloadItem) => {
       if (item.mode === 'file') {
-        void handleDownloadTrackFile(item.track);
+        void handleDownloadTrackFile(item.track, { skipManualPicker: true });
       } else {
-        void handleSaveTrackOffline(item.track);
+        void handleSaveTrackOffline(item.track, { skipManualPicker: true });
       }
     },
     [handleDownloadTrackFile, handleSaveTrackOffline]
   );
+
+  const handleRetryAllFailedDownloads = useCallback(() => {
+    const items = Object.values(failedDownloads);
+    if (items.length === 0) return;
+    showToast(`Retrying ${items.length} failed download${items.length === 1 ? '' : 's'}…`);
+    for (const item of items) {
+      if (item.mode === 'file') {
+        void handleDownloadTrackFile(item.track, { skipManualPicker: true });
+      } else {
+        void handleSaveTrackOffline(item.track, { skipManualPicker: true });
+      }
+    }
+  }, [failedDownloads, handleDownloadTrackFile, handleSaveTrackOffline, showToast]);
 
   const handleClearFailedDownloads = useCallback(() => {
     setFailedDownloads({});
@@ -7105,7 +7237,10 @@ export default function App() {
         markTrackDownloading(track.id, true);
         try {
           const prevBlob = track.blobUrl;
-          const saved = await saveTrackOffline(track, { forceUpgrade: true });
+          const saved = await saveTrackOffline(track, {
+            ...effectiveOfflineOptions,
+            forceUpgrade: true,
+          });
           if (prevBlob && prevBlob !== saved.blobUrl && track.source !== 'local') {
             try {
               URL.revokeObjectURL(prevBlob);
@@ -7131,7 +7266,7 @@ export default function App() {
     } finally {
       setUpgradingPreviews(false);
     }
-  }, [upgradingPreviews, showToast, markTrackDownloading]);
+  }, [upgradingPreviews, effectiveOfflineOptions, showToast, markTrackDownloading]);
 
   const handleSavePlaylistOffline = useCallback(
     async (playlistTracks: Track[], playlist: Playlist) => {
@@ -7199,7 +7334,7 @@ export default function App() {
           const targetTrack = resolvedTrackMap.get(baseTrack.id) ?? baseTrack;
           markTrackDownloading(targetTrack.id, true);
           try {
-            const saved = await saveTrackOffline(targetTrack);
+            const saved = await saveTrackOffline(targetTrack, effectiveOfflineOptions);
             savedCount += 1;
             clearFailedDownload(saved.id);
             setTracks((prev) =>
@@ -7258,7 +7393,7 @@ export default function App() {
         showToast(`No downloadable audio found for "${playlist.name}".`);
       }
     },
-    [playlistDownloadProgress.running, effectiveOffline, showToast]
+    [playlistDownloadProgress.running, effectiveOffline, effectiveOfflineOptions, showToast]
   );
 
   // ── Firebase Auth + Cloud Library Sync ───────────────────────────────────────
@@ -7837,6 +7972,188 @@ export default function App() {
     [collabPlaylists, handleSignInWithGoogle, isOnline, navigate, settings.offlineMode, showToast, user]
   );
 
+  // Mini Community (public listener playlists)
+  const refreshCommunityPlaylists = useCallback(
+    async (forceRefresh = false) => {
+      if (!isOnline || settings.offlineMode) return;
+      setCommunityLoading(true);
+      try {
+        const res = await fetchPublicPlaylists({ forceRefresh });
+        setCommunityPlaylists(res.items);
+      } catch {
+        // Non-fatal: Mini Community degrades quietly when unavailable
+      } finally {
+        setCommunityLoading(false);
+      }
+    },
+    [isOnline, settings.offlineMode]
+  );
+
+  useEffect(() => {
+    if (!isOnline || settings.offlineMode) return;
+    void refreshCommunityPlaylists(false);
+  }, [isOnline, settings.offlineMode, refreshCommunityPlaylists]);
+
+  const communityBySourceId = useMemo(() => {
+    const map: Record<string, PublicPlaylistDoc> = {};
+    if (!user?.uid) return map;
+    for (const item of communityPlaylists) {
+      if (item.ownerId === user.uid) {
+        map[item.sourcePlaylistId] = item;
+      }
+    }
+    return map;
+  }, [communityPlaylists, user?.uid]);
+
+  const communityByPublicId = useMemo(() => {
+    const map = new Map<string, PublicPlaylistDoc>();
+    for (const item of communityPlaylists) {
+      map.set(item.publicId, item);
+    }
+    return map;
+  }, [communityPlaylists]);
+
+  const handleOpenPublishCommunity = useCallback(
+    (playlistId?: string | null) => {
+      if (!user) {
+        showToast('Sign in with Google to publish a playlist to Mini Community.');
+        void handleSignInWithGoogle();
+        return;
+      }
+      if (!isOnline || settings.offlineMode) {
+        showToast('Go online to publish a playlist to Mini Community.');
+        return;
+      }
+      setCommunityModalState({
+        open: true,
+        initialPlaylistId: playlistId ?? null,
+      });
+    },
+    [handleSignInWithGoogle, isOnline, settings.offlineMode, showToast, user]
+  );
+
+  const handleOpenCommunityPlaylist = useCallback(
+    async (doc: PublicPlaylistDoc) => {
+      if (!isOnline || settings.offlineMode) {
+        showToast('Go online to open this community playlist.');
+        return;
+      }
+      setLoadingCommunityId(doc.publicId);
+      try {
+        const { tracks: fetchedTracks } = await fetchPublicPlaylistTracks(doc.publicId);
+        if (fetchedTracks.length === 0) {
+          showToast('This community playlist has no playable tracks right now.');
+          return;
+        }
+        handleAddOnlineTracks(fetchedTracks);
+        const playlistObj = publicPlaylistDocToPlaylist(
+          doc,
+          fetchedTracks.map((t) => t.id)
+        );
+        navigate({ view: 'mix', playlist: playlistObj, tracks: fetchedTracks });
+      } catch {
+        showToast('Could not load this community playlist right now.');
+      } finally {
+        setLoadingCommunityId((prev) => (prev === doc.publicId ? null : prev));
+      }
+    },
+    [handleAddOnlineTracks, isOnline, navigate, settings.offlineMode, showToast]
+  );
+
+  const handlePlayCommunityPlaylist = useCallback(
+    async (doc: PublicPlaylistDoc) => {
+      if (activeCollectionKey === `mix:${doc.publicId}` && isPlaying) {
+        handleTogglePlay();
+        return;
+      }
+      if (!isOnline || settings.offlineMode) {
+        showToast('Go online to play this community playlist.');
+        return;
+      }
+      setLoadingCommunityId(doc.publicId);
+      try {
+        const { tracks: fetchedTracks } = await fetchPublicPlaylistTracks(doc.publicId);
+        const playable = fetchedTracks.filter((t) => t.playable);
+        if (playable.length === 0) {
+          showToast('This community playlist has no playable tracks right now.');
+          return;
+        }
+        handleAddOnlineTracks(playable);
+        recordCollection({
+          id: doc.publicId,
+          kind: 'mix',
+          title: doc.name,
+          coverUrl: doc.artworkImageUrl || doc.coverUrls[0],
+          artwork: publicPlaylistDocToPlaylist(doc).artwork,
+          trackCount: playable.length,
+        });
+        playTrack(playable[0], playable, doc.name);
+      } catch {
+        showToast('Could not start this community playlist.');
+      } finally {
+        setLoadingCommunityId((prev) => (prev === doc.publicId ? null : prev));
+      }
+    },
+    [
+      activeCollectionKey,
+      handleAddOnlineTracks,
+      handleTogglePlay,
+      isOnline,
+      isPlaying,
+      playTrack,
+      recordCollection,
+      settings.offlineMode,
+      showToast,
+    ]
+  );
+
+  const handlePublishCommunityPlaylist = useCallback(
+    async (params: {
+      playlist: Playlist;
+      tracks: Track[];
+      name: string;
+      description: string;
+      genre: string;
+      existingPublicId?: string;
+    }) => {
+      if (!user) throw new Error('Sign in with Google first.');
+      const res = await publishPublicPlaylist({
+        user,
+        playlist: params.playlist,
+        tracks: params.tracks,
+        overrideName: params.name,
+        overrideDescription: params.description,
+        overrideGenre: params.genre,
+        existingPublicId: params.existingPublicId,
+      });
+      setCommunityPlaylists((prev) => [
+        res.doc,
+        ...prev.filter((item) => item.publicId !== res.doc.publicId),
+      ]);
+      const skipped = res.skippedLocal + res.skippedUnplayable;
+      showToast(
+        params.existingPublicId
+          ? `Updated "${res.doc.name}" in Mini Community.`
+          : skipped > 0
+          ? `Published "${res.doc.name}" (${res.tracks.length} tracks · ${skipped} skipped).`
+          : `Published "${res.doc.name}" to Mini Community!`
+      );
+    },
+    [showToast, user]
+  );
+
+  const handleUnpublishCommunityPlaylist = useCallback(
+    async (publicId: string, playlistName: string) => {
+      await unpublishPublicPlaylist(publicId);
+      setCommunityPlaylists((prev) => prev.filter((item) => item.publicId !== publicId));
+      if (currentRoute.view === 'mix' && currentRoute.playlist.id === publicId) {
+        navigate({ view: 'home' });
+      }
+      showToast(`Removed "${playlistName}" from Mini Community.`);
+    },
+    [currentRoute, navigate, showToast]
+  );
+
   const activePlaylist =
     currentRoute.view === 'playlist'
       ? combinedPlaylists.find((p) => p.id === currentRoute.playlistId) ?? null
@@ -8088,6 +8405,13 @@ export default function App() {
                 onOpenImportCsv={handleHomeOpenImportCsv}
                 effectiveOffline={effectiveOffline}
                 onNotifyOffline={handleHomeNotifyOffline}
+                communityPlaylists={communityPlaylists}
+                communityLoading={communityLoading}
+                loadingCommunityId={loadingCommunityId}
+                onOpenCommunityPlaylist={(doc) => void handleOpenCommunityPlaylist(doc)}
+                onPlayCommunityPlaylist={(doc) => void handlePlayCommunityPlaylist(doc)}
+                onOpenPublishCommunity={() => handleOpenPublishCommunity(null)}
+                onRefreshCommunity={() => void refreshCommunityPlaylists(true)}
               />
             )}
 
@@ -8180,15 +8504,19 @@ export default function App() {
                 onRemoveUnmatchedTrack={handleRemoveUnmatchedTrack}
                 onClearUnmatchedTracks={handleClearUnmatchedTracks}
                 onDownloadTrackFile={handleDownloadTrackFileCb}
+                onChooseDownloadSource={handleOpenDownloadSourcePicker}
                 downloadingTrackId={downloadingTrackId}
                 activeDownloadIds={activeDownloadIds}
                 failedDownloads={failedDownloadsList}
                 upgradingPreviews={upgradingPreviews}
                 effectiveOffline={effectiveOffline}
                 onRetryFailedDownload={handleRetryFailedDownload}
+                onRetryAllFailedDownloads={handleRetryAllFailedDownloads}
                 onDismissFailedDownload={clearFailedDownload}
                 onClearFailedDownloads={handleClearFailedDownloads}
                 onUpgradeAllPreviews={handleUpgradeAllPreviewsCb}
+                settings={settings}
+                onUpdateSettings={handleUpdateSettings}
                 onOpenPlaylist={handleOpenPlaylistCb}
                 onOpenArtist={handleOpenArtistCb}
                 blockedTrackIds={blockedTrackIdSet}
@@ -8362,6 +8690,53 @@ export default function App() {
                     return map;
                   })()}
                   onOpenCollaborate={handleOpenCollaborate}
+                  isPublicCommunity={
+                    currentRoute.view === 'mix' && communityByPublicId.has(resolvedPlaylist.id)
+                  }
+                  communityOwnerName={
+                    currentRoute.view === 'mix'
+                      ? communityByPublicId.get(resolvedPlaylist.id)?.ownerName
+                      : undefined
+                  }
+                  communityOwnerPhotoUrl={
+                    currentRoute.view === 'mix'
+                      ? communityByPublicId.get(resolvedPlaylist.id)?.ownerPhotoUrl
+                      : undefined
+                  }
+                  communityGenre={
+                    currentRoute.view === 'mix'
+                      ? communityByPublicId.get(resolvedPlaylist.id)?.genre
+                      : undefined
+                  }
+                  isCommunityOwner={
+                    currentRoute.view === 'mix' &&
+                    isCommunityPlaylistOwner(
+                      communityByPublicId.get(resolvedPlaylist.id),
+                      user?.uid
+                    )
+                  }
+                  isPublishedInCommunity={
+                    currentRoute.view === 'playlist' &&
+                    Boolean(communityBySourceId[resolvedPlaylist.id])
+                  }
+                  onOpenPublishCommunity={
+                    currentRoute.view === 'playlist' && !isResolvedCollab
+                      ? (pl) => handleOpenPublishCommunity(pl.id)
+                      : undefined
+                  }
+                  onUnpublishCommunity={
+                    currentRoute.view === 'mix' &&
+                    communityByPublicId.has(resolvedPlaylist.id)
+                      ? () => {
+                          const target = communityByPublicId.get(resolvedPlaylist.id);
+                          if (target) {
+                            void handleUnpublishCommunityPlaylist(target.publicId, target.name).catch(() => {
+                              showToast('Could not unpublish this playlist right now.');
+                            });
+                          }
+                        }
+                      : undefined
+                  }
                 />
               );
             })()}
@@ -9182,6 +9557,20 @@ export default function App() {
         );
       })()}
 
+      {communityModalState.open && user && (
+        <CommunityPublishModal
+          open={communityModalState.open}
+          playlists={playlists}
+          allTracks={tracks}
+          initialPlaylistId={communityModalState.initialPlaylistId}
+          existingBySourceId={communityBySourceId}
+          creatorName={user.displayName || (user.username ? `@${user.username}` : 'Vesper Listener')}
+          onPublish={handlePublishCommunityPlaylist}
+          onUnpublish={handleUnpublishCommunityPlaylist}
+          onClose={() => setCommunityModalState({ open: false, initialPlaylistId: null })}
+        />
+      )}
+
       {joinCollabCodeOpen && (
         <CollabJoinByCodeModal
           loading={joinCollabCodeLoading}
@@ -9304,6 +9693,36 @@ export default function App() {
           onDismiss={(ver) => setDismissedUpdateVersion(ver)}
         />
       )}
+      {/* Manual download source picker modal (audition, inspect length, replace wrong track) */}
+      <DownloadSourcePickerModal
+        open={downloadPickerState.open}
+        track={downloadPickerState.track}
+        initialMode={downloadPickerState.mode}
+        allowPreviewFallback={effectiveOfflineOptions.allowPreviewFallback}
+        quality={effectiveOfflineOptions.quality}
+        disabledProviders={effectiveOfflineOptions.disabledProviders}
+        strictMatch={effectiveOfflineOptions.strictMatch}
+        onClose={() => setDownloadPickerState((prev) => ({ ...prev, open: false }))}
+        onPauseMainPlayer={() => {
+          if (isPlaying) {
+            setIsPlaying(false);
+            audioEngine.pause();
+            youtubePlayerController.pause();
+          }
+        }}
+        onChooseOfflineCandidate={(track, candidate) =>
+          handleSaveTrackOffline(track, {
+            overrideCandidate: candidate,
+            skipManualPicker: true,
+          })
+        }
+        onDownloadFileCandidate={(track, candidate) =>
+          handleDownloadTrackFile(track, {
+            overrideCandidate: candidate,
+            skipManualPicker: true,
+          })
+        }
+      />
     </div>
   );
 }

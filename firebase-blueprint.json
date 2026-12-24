@@ -647,6 +647,246 @@
         "expiresAt",
         "createdAt"
       ]
+    },
+    "PublicPlaylist": {
+      "title": "PublicPlaylist",
+      "description": "Publicly shared playlist visible in Vesper Mini Community (zero PII).",
+      "type": "object",
+      "properties": {
+        "publicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sourcePlaylistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerUsername": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "ownerPhotoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "artworkImageUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "coverUrls": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "maxLength": 600
+          }
+        },
+        "artworkPalette": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "artworkMotif": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "artworkMonogram": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "trackCount": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "publicId",
+        "sourcePlaylistId",
+        "ownerId",
+        "ownerName",
+        "ownerUsername",
+        "ownerPhotoUrl",
+        "name",
+        "description",
+        "genre",
+        "artworkImageUrl",
+        "coverUrls",
+        "artworkPalette",
+        "artworkMotif",
+        "artworkMonogram",
+        "trackCount",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicPlaylistTrack": {
+      "title": "PublicPlaylistTrack",
+      "description": "Playable non-local track snapshot published inside a Mini Community playlist.",
+      "type": "object",
+      "properties": {
+        "publicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "durationSec": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 36000
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "playable": {
+          "type": "boolean"
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "spotifyUri": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isrc": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "streamUrl": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "formatLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "year": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2100
+        },
+        "isPreview": {
+          "type": "boolean"
+        },
+        "artworkUrl": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "artworkPalette": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "artworkMotif": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "artworkMonogram": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "order": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000000000000
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "publicId",
+        "trackId",
+        "title",
+        "artist",
+        "album",
+        "durationSec",
+        "source",
+        "playable",
+        "youtubeVideoId",
+        "spotifyUri",
+        "isrc",
+        "streamUrl",
+        "formatLabel",
+        "genre",
+        "year",
+        "isPreview",
+        "artworkUrl",
+        "artworkPalette",
+        "artworkMotif",
+        "artworkMonogram",
+        "order",
+        "addedAt"
+      ]
     }
   },
   "firestore": {
@@ -703,6 +943,18 @@
         "$ref": "#/entities/CollabInvite"
       },
       "description": "Expiring invite preview documents (non-PII, get-only, no list)."
+    },
+    "/publicPlaylists/{publicId}": {
+      "schema": {
+        "$ref": "#/entities/PublicPlaylist"
+      },
+      "description": "Publicly listed Mini Community playlists (non-PII, owner-managed, public read where isPublic == true)."
+    },
+    "/publicPlaylists/{publicId}/tracks/{trackId}": {
+      "schema": {
+        "$ref": "#/entities/PublicPlaylistTrack"
+      },
+      "description": "Track snapshots inside each public Mini Community playlist (capped at 100 tracks)."
     }
   }
 }

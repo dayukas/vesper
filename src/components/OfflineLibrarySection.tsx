@@ -10,12 +10,13 @@ import {
   Play,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   User,
   X,
 } from 'lucide-react';
-import type { Playlist, Track } from '../types/music';
+import type { AppSettings, Playlist, Track } from '../types/music';
 import { formatTime } from '../utils/formatters';
 import {
   buildOfflineLibraryGroups,
@@ -23,6 +24,7 @@ import {
   formatBytes,
   getOfflineStats,
   isPreviewOnlyTrack,
+  OFFLINE_PROVIDER_OPTIONS,
   type OfflineSongsFilter,
   type OfflineSortBy,
 } from '../utils/offline';
@@ -63,11 +65,15 @@ interface OfflineLibrarySectionProps {
   onSaveTrackOffline?: (track: Track, options?: { forceUpgrade?: boolean }) => void;
   onRemoveOfflineTrack?: (trackId: string) => void;
   onDownloadTrackFile?: (track: Track) => void;
+  onChooseDownloadSource?: (track: Track, mode?: 'offline' | 'file') => void;
   onRetryFailedDownload?: (item: FailedDownloadItem) => void;
+  onRetryAllFailedDownloads?: () => void;
   onDismissFailedDownload?: (trackId: string) => void;
   onClearFailedDownloads?: () => void;
   onUpgradeAllPreviews?: () => void;
   onClearOfflineTracks?: () => void;
+  settings?: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -106,16 +112,21 @@ export function OfflineLibrarySection({
   onSaveTrackOffline,
   onRemoveOfflineTrack,
   onDownloadTrackFile,
+  onChooseDownloadSource,
   onRetryFailedDownload,
+  onRetryAllFailedDownloads,
   onDismissFailedDownload,
   onClearFailedDownloads,
   onUpgradeAllPreviews,
   onClearOfflineTracks,
+  settings,
+  onUpdateSettings,
 }: OfflineLibrarySectionProps) {
   const [subTab, setSubTab] = useState<OfflineSubTab>('songs');
   const [songsFilter, setSongsFilter] = useState<OfflineSongsFilter>('all');
   const [sortBy, setSortBy] = useState<OfflineSortBy>('recent');
   const [drillFilter, setDrillFilter] = useState<{ kind: 'artist'; label: string; key: string } | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   // Inline "Find & Download" multi-provider search state
   const [finderOpen, setFinderOpen] = useState(false);
@@ -178,7 +189,10 @@ export function OfflineLibrarySection({
     setFinderSearched(true);
     setFinderError(null);
     try {
-      const result = await searchDownloadableTracks(q, 24, controller.signal);
+      const result = await searchDownloadableTracks(q, 24, controller.signal, {
+        includePreviews: settings?.offlineAllowPreviewFallback !== false,
+        disabledProviders: settings?.offlineDisabledProviders ?? [],
+      });
       if (controller.signal.aborted) return;
       setFinderResult(result);
     } catch (err) {
@@ -249,6 +263,22 @@ export function OfflineLibrarySection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onUpdateSettings && settings && (
+            <button
+              type="button"
+              onClick={() => setOptionsOpen((o) => !o)}
+              aria-expanded={optionsOpen}
+              className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                optionsOpen
+                  ? 'bg-white/[0.16] text-[#FCFCFC]'
+                  : 'bg-white/[0.06] text-[#C8C8D2] hover:bg-white/[0.12] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Download Options</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setFinderOpen((o) => !o)}
@@ -290,6 +320,161 @@ export function OfflineLibrarySection({
           )}
         </div>
       </div>
+
+      {/* Inline Download Options Panel */}
+      {optionsOpen && settings && onUpdateSettings && (() => {
+        const disabled = new Set(settings.offlineDisabledProviders ?? []);
+        const quality = settings.offlineQuality === 'standard' ? 'standard' : 'best';
+        const sourceMode = settings.offlineSourceMode === 'manual' ? 'manual' : 'auto';
+        const strictMatch = settings.offlineStrictMatch !== false;
+        const allowPreviews = settings.offlineAllowPreviewFallback !== false;
+
+        const toggleProvider = (providerId: string) => {
+          const next = new Set(disabled);
+          if (next.has(providerId)) next.delete(providerId);
+          else next.add(providerId);
+          onUpdateSettings({ offlineDisabledProviders: Array.from(next) });
+        };
+
+        return (
+          <section
+            aria-label="Download options"
+            className="rounded-xl border border-white/[0.08] bg-[#111116] p-4 sm:p-5"
+          >
+            <div className="mb-3.5 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-[15px] font-semibold text-[#FCFCFC]">
+                  Download Options
+                </h2>
+                <p className="mt-0.5 text-[12px] text-[#8e8e98]">
+                  Controls track matching accuracy, audio quality, preview fallbacks, and enabled sources.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOptionsOpen(false)}
+                aria-label="Close download options"
+                className="rounded-full p-1.5 text-[#707070] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <p className="mb-1.5 text-[11.5px] font-medium text-[#9696a4]">Audio quality</p>
+                <div className="inline-flex w-full rounded-lg bg-white/[0.05] p-0.5 text-[12px]">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ offlineQuality: 'best' })}
+                    className={`flex-1 rounded-md px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap ${
+                      quality === 'best' ? 'bg-[#D01840] text-[#FCFCFC]' : 'text-[#9696a4] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    Best Available
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ offlineQuality: 'standard' })}
+                    className={`flex-1 rounded-md px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap ${
+                      quality === 'standard' ? 'bg-[#D01840] text-[#FCFCFC]' : 'text-[#9696a4] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    Standard Size
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <p className="mb-1.5 text-[11.5px] font-medium text-[#9696a4]">When downloading</p>
+                <div className="inline-flex w-full rounded-lg bg-white/[0.05] p-0.5 text-[12px]">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ offlineSourceMode: 'auto' })}
+                    className={`flex-1 rounded-md px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap ${
+                      sourceMode === 'auto' ? 'bg-[#D01840] text-[#FCFCFC]' : 'text-[#9696a4] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    Auto-pick best
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ offlineSourceMode: 'manual' })}
+                    className={`flex-1 rounded-md px-2.5 py-1.5 font-medium transition-colors whitespace-nowrap ${
+                      sourceMode === 'manual' ? 'bg-[#D01840] text-[#FCFCFC]' : 'text-[#9696a4] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    Ask me first
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-white/[0.03] px-3 py-2.5 transition-colors hover:bg-white/[0.06]">
+                <input
+                  type="checkbox"
+                  checked={strictMatch}
+                  onChange={(e) => onUpdateSettings({ offlineStrictMatch: e.target.checked })}
+                  className="h-3.5 w-3.5 shrink-0 accent-[#D01840]"
+                />
+                <span className="min-w-0">
+                  <span className="block text-[12.5px] font-medium text-[#FCFCFC]">Strict track match</span>
+                  <span className="block truncate text-[11px] text-[#8e8e98]">
+                    Block remixes &amp; wrong lengths
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-white/[0.03] px-3 py-2.5 transition-colors hover:bg-white/[0.06]">
+                <input
+                  type="checkbox"
+                  checked={allowPreviews}
+                  onChange={(e) => onUpdateSettings({ offlineAllowPreviewFallback: e.target.checked })}
+                  className="h-3.5 w-3.5 shrink-0 accent-[#D01840]"
+                />
+                <span className="min-w-0">
+                  <span className="block text-[12.5px] font-medium text-[#FCFCFC]">Allow 30s previews</span>
+                  <span className="block truncate text-[11px] text-[#8e8e98]">
+                    Fallback when no full copy exists
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div className="mt-4 border-t border-white/[0.06] pt-3.5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-[11.5px] font-medium text-[#9696a4]">
+                  Enabled download providers
+                </p>
+                {disabled.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ offlineDisabledProviders: [] })}
+                    className="text-[11.5px] text-[#F06078] hover:underline"
+                  >
+                    Enable all
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-2">
+                {OFFLINE_PROVIDER_OPTIONS.map((prov) => (
+                  <label
+                    key={prov.id}
+                    className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#c8c8d4] whitespace-nowrap"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={!disabled.has(prov.id)}
+                      onChange={() => toggleProvider(prov.id)}
+                      className="h-3.5 w-3.5 accent-[#D01840]"
+                    />
+                    <span>{prov.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Inline Multi-Provider Find & Download Panel */}
       {finderOpen && (
@@ -497,40 +682,62 @@ export function OfflineLibrarySection({
           aria-label="Failed downloads"
           className="rounded-xl border border-[#F85038]/25 bg-[#1a1112] px-4 py-3"
         >
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <p className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#ff9385]">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>
                 {failedDownloads.length} download{failedDownloads.length === 1 ? '' : 's'} failed
               </span>
             </p>
-            {onClearFailedDownloads && (
-              <button
-                type="button"
-                onClick={onClearFailedDownloads}
-                className="text-[11.5px] text-[#9696a4] transition-colors hover:text-[#FCFCFC]"
-              >
-                Dismiss all
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              {onRetryAllFailedDownloads && failedDownloads.length > 1 && (
+                <button
+                  type="button"
+                  onClick={onRetryAllFailedDownloads}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#FCFCFC] transition-colors hover:text-[#F06078] whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>Retry all</span>
+                </button>
+              )}
+              {onClearFailedDownloads && (
+                <button
+                  type="button"
+                  onClick={onClearFailedDownloads}
+                  className="text-[11.5px] text-[#9696a4] transition-colors hover:text-[#FCFCFC] whitespace-nowrap"
+                >
+                  Dismiss all
+                </button>
+              )}
+            </div>
           </div>
           <div className="divide-y divide-white/[0.05]">
             {failedDownloads.map((item) => {
               const busy = activeDownloadIds.has(item.track.id);
               return (
-                <div key={item.track.id} className="flex items-center justify-between gap-3 py-1.5 text-[12px]">
+                <div key={item.track.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-[12px] sm:flex-nowrap sm:gap-3">
                   <div className="min-w-0 flex-1">
                     <span className="truncate font-medium text-[#FCFCFC]">{item.track.title}</span>
                     <span className="mx-1.5 text-[#666670]">·</span>
                     <span className="text-[#b58a85]">{item.error}</span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {onChooseDownloadSource && (
+                      <button
+                        type="button"
+                        onClick={() => onChooseDownloadSource(item.track, item.mode)}
+                        className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11.5px] font-medium text-[#d4d4de] transition-colors hover:bg-white/[0.14] hover:text-[#FCFCFC] whitespace-nowrap"
+                      >
+                        <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                        <span>Choose source</span>
+                      </button>
+                    )}
                     {onRetryFailedDownload && (
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => onRetryFailedDownload(item)}
-                        className="inline-flex items-center gap-1 rounded-full bg-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#D01840] disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-full bg-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-[#D01840] disabled:opacity-50 whitespace-nowrap"
                       >
                         <RotateCcw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
                         <span>Retry</span>
@@ -692,6 +899,7 @@ export function OfflineLibrarySection({
             onSaveTrackOffline={onSaveTrackOffline}
             onRemoveOfflineTrack={onRemoveOfflineTrack}
             onDownloadTrackFile={onDownloadTrackFile}
+            onChooseDownloadSource={onChooseDownloadSource}
             activeDownloadIds={activeDownloadIds}
             onOpenArtist={onOpenArtist}
             directOfflineRemove

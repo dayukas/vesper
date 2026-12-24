@@ -76,6 +76,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   offlineQuality: 'best',
   offlineDisabledProviders: [],
   offlineSourceMode: 'auto',
+  offlineStrictMatch: true,
   theme: DEFAULT_THEME_MODE,
   glassAccent: DEFAULT_GLASS_ACCENT,
   miniPlayerTheme: DEFAULT_MINI_PLAYER_THEME,
@@ -186,6 +187,10 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
         ? saved.offlineDisabledProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
         : [],
     offlineSourceMode: saved?.offlineSourceMode === 'manual' ? 'manual' : 'auto',
+    offlineStrictMatch:
+      typeof saved?.offlineStrictMatch === 'boolean'
+        ? saved.offlineStrictMatch
+        : DEFAULT_SETTINGS.offlineStrictMatch,
     theme: normalizeThemeMode(saved?.theme),
     glassAccent: normalizeGlassAccent(saved?.glassAccent),
     miniPlayerTheme: normalizeMiniPlayerTheme(saved?.miniPlayerTheme),

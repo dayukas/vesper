@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { AutoMatchProgress } from './HomeView';
 import type {
+  AppSettings,
   LibrarySourceFilter,
   Playlist,
   SortDirection,
@@ -71,15 +72,19 @@ interface LibraryViewProps {
   onRemoveUnmatchedTrack?: (trackId: string) => void;
   onClearUnmatchedTracks?: () => void;
   onDownloadTrackFile?: (track: Track) => void;
+  onChooseDownloadSource?: (track: Track, mode?: 'offline' | 'file') => void;
   downloadingTrackId?: string | null;
   activeDownloadIds?: Set<string>;
   failedDownloads?: FailedDownloadItem[];
   upgradingPreviews?: boolean;
   effectiveOffline?: boolean;
   onRetryFailedDownload?: (item: FailedDownloadItem) => void;
+  onRetryAllFailedDownloads?: () => void;
   onDismissFailedDownload?: (trackId: string) => void;
   onClearFailedDownloads?: () => void;
   onUpgradeAllPreviews?: () => void;
+  settings?: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   onOpenPlaylist?: (playlistId: string) => void;
   onOpenArtist?: (artistName: string) => void;
   blockedTrackIds?: ReadonlySet<string>;
@@ -134,15 +139,19 @@ export const LibraryView = memo(function LibraryView({
   onRemoveUnmatchedTrack,
   onClearUnmatchedTracks,
   onDownloadTrackFile,
+  onChooseDownloadSource,
   downloadingTrackId = null,
   activeDownloadIds,
   failedDownloads = [],
   upgradingPreviews = false,
   effectiveOffline = false,
   onRetryFailedDownload,
+  onRetryAllFailedDownloads,
   onDismissFailedDownload,
   onClearFailedDownloads,
   onUpgradeAllPreviews,
+  settings,
+  onUpdateSettings,
   onOpenPlaylist,
   onOpenArtist,
   blockedTrackIds,
@@ -763,11 +772,15 @@ export const LibraryView = memo(function LibraryView({
           onSaveTrackOffline={onSaveTrackOffline}
           onRemoveOfflineTrack={onRemoveOfflineTrack}
           onDownloadTrackFile={onDownloadTrackFile}
+          onChooseDownloadSource={onChooseDownloadSource}
           onRetryFailedDownload={onRetryFailedDownload}
+          onRetryAllFailedDownloads={onRetryAllFailedDownloads}
           onDismissFailedDownload={onDismissFailedDownload}
           onClearFailedDownloads={onClearFailedDownloads}
           onUpgradeAllPreviews={onUpgradeAllPreviews}
           onClearOfflineTracks={onClearOfflineTracks}
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
         />
       ) : (
         <TrackTable
@@ -800,6 +813,7 @@ export const LibraryView = memo(function LibraryView({
           onSaveTrackOffline={onSaveTrackOffline}
           onRemoveOfflineTrack={onRemoveOfflineTrack}
           onDownloadTrackFile={onDownloadTrackFile}
+          onChooseDownloadSource={onChooseDownloadSource}
           downloadingTrackId={downloadingTrackId}
           activeDownloadIds={activeDownloadIds}
           onOpenArtist={onOpenArtist}

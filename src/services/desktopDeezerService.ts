@@ -32,6 +32,36 @@ async function invokeDeezer(
 }
 
 /**
+ * Keyless desktop Deezer track search via Tauri Rust IPC.
+ * Provides official 30s preview fallback candidates on Windows desktop
+ * when full-length open audio streams are unavailable.
+ */
+export async function searchDesktopDeezerTracks(
+  query: string,
+  limit = 10,
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
+  if (!isTauriDesktopRuntime()) {
+    return { tracks: [], online: false };
+  }
+  const clean = query.trim();
+  if (!clean || signal?.aborted) {
+    return { tracks: [], online: true };
+  }
+  try {
+    const res = await invokeDeezer('search_track', clean, Math.max(1, Math.min(25, limit)));
+    if (signal?.aborted) return { tracks: [], online: false };
+    const raw = Array.isArray(res?.data) ? (res.data as DeezerTrackCandidate[]) : [];
+    const tracks = raw
+      .map(mapDeezerApiTrack)
+      .filter((t): t is Track => Boolean(t && t.streamUrl));
+    return { tracks, online: true };
+  } catch {
+    return { tracks: [], online: false };
+  }
+}
+
+/**
  * Keyless desktop Deezer related-artist & artist-radio lookup via Tauri Rust IPC.
  * Disambiguates homonyms (e.g. Moroccan rapper "Stormy") using `trackTitle` when available.
  */
