@@ -381,7 +381,7 @@ fn sync_mini_player_click_through_tray_label(app: &AppHandle, locked: bool) {
         if let Some(item) = guard.as_ref() {
             let _ = item.set_text(label);
         }
-    }
+    };
 }
 
 #[cfg(desktop)]
