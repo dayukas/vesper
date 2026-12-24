@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Globe, Loader2, Trash2, X } from 'lucide-react';
+import { Globe, Loader2, LogIn, Trash2, X } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
 import {
   COMMUNITY_GENRE_OPTIONS,
@@ -13,11 +13,14 @@ import { ResilientCoverImg } from './ResilientCoverImg';
 
 interface CommunityPublishModalProps {
   open: boolean;
+  isSignedIn: boolean;
+  authBusy?: boolean;
   playlists: Playlist[];
   allTracks: Track[];
   initialPlaylistId?: string | null;
   existingBySourceId: Record<string, PublicPlaylistDoc>;
   creatorName: string;
+  onSignIn?: () => void;
   onPublish: (params: {
     playlist: Playlist;
     tracks: Track[];
@@ -32,11 +35,14 @@ interface CommunityPublishModalProps {
 
 export function CommunityPublishModal({
   open,
+  isSignedIn,
+  authBusy = false,
   playlists,
   allTracks,
   initialPlaylistId = null,
   existingBySourceId,
   creatorName,
+  onSignIn,
   onPublish,
   onUnpublish,
   onClose,
@@ -118,6 +124,10 @@ export function CommunityPublishModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSignedIn) {
+      onSignIn?.();
+      return;
+    }
     if (!selectedPlaylist) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -179,25 +189,50 @@ export function CommunityPublishModal({
                 id="community-publish-title"
                 className="flex items-center gap-2 font-display text-[17px] font-bold tracking-[-0.02em] text-[#FCFCFC]"
               >
-                <Globe className={`h-4 w-4 ${existingDoc ? 'text-[#70d69c]' : 'text-[#F06078]'}`} aria-hidden="true" />
-                <span>{existingDoc ? 'Update on Darbe' : 'Publish to Darbe'}</span>
+                <Globe
+                  className={`h-4 w-4 ${
+                    !isSignedIn
+                      ? 'text-[#F06078]'
+                      : existingDoc
+                      ? 'text-[#70d69c]'
+                      : 'text-[#F06078]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {!isSignedIn
+                    ? 'Sign in to publish'
+                    : existingDoc
+                    ? 'Update on Darbe'
+                    : 'Publish to Darbe'}
+                </span>
               </h2>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
-                  existingDoc
+                  !isSignedIn
+                    ? 'border-[#F06078]/30 bg-[#241219] text-[#f59aa9]'
+                    : existingDoc
                     ? 'border-[#70d69c]/30 bg-[#15211a] text-[#70d69c]'
                     : 'border-white/[0.1] bg-white/[0.05] text-[#a4a4b4]'
                 }`}
               >
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${existingDoc ? 'bg-[#70d69c]' : 'bg-[#7d7d8d]'}`}
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    !isSignedIn
+                      ? 'bg-[#F06078]'
+                      : existingDoc
+                      ? 'bg-[#70d69c]'
+                      : 'bg-[#7d7d8d]'
+                  }`}
                   aria-hidden="true"
                 />
-                {existingDoc ? 'Live' : 'Draft'}
+                {!isSignedIn ? 'Sign in required' : existingDoc ? 'Live' : 'Draft'}
               </span>
             </div>
             <p className="mt-0.5 text-[12.5px] text-[#90909e]">
-              Share a public copy on Darbe so other Vesper listeners can play and save it.
+              {!isSignedIn
+                ? 'Connect your Google account so listeners see who shared this playlist and you can manage or unpublish it.'
+                : 'Share a public copy on Darbe so other Vesper listeners can play and save it.'}
             </p>
           </div>
           <button
@@ -211,15 +246,98 @@ export function CommunityPublishModal({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 px-5 py-4">
-          {playlists.length === 0 ? (
-            <div className="rounded-xl bg-white/[0.04] px-4 py-6 text-center">
-              <p className="text-[13.5px] font-medium text-[#FCFCFC]">No playlists yet</p>
-              <p className="mt-1 text-[12.5px] text-[#8e8e9c]">
-                Create a playlist and add a few online tracks first, then publish it here.
+        {!isSignedIn ? (
+          <div className="space-y-4 px-5 py-5" data-testid="community-publish-signin-gate">
+            {selectedPlaylist && (
+              <div className="flex items-center gap-3.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3">
+                <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-[#181822]">
+                  {previewCovers.length >= 2 && !selectedPlaylist.artwork.imageUrl ? (
+                    <div className="grid h-full w-full grid-cols-2 grid-rows-2">
+                      {[0, 1, 2, 3].map((slot) => (
+                        <ResilientCoverImg
+                          key={`signin-prev-${slot}`}
+                          src={previewCovers[slot % previewCovers.length]}
+                          alt=""
+                          decorative
+                          targetPx={140}
+                          className="h-full w-full object-cover"
+                          fallback={
+                            <div className="h-full w-full bg-[#1e1e29]" aria-hidden="true" />
+                          }
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <Artwork
+                      artwork={selectedPlaylist.artwork}
+                      alt={selectedPlaylist.name}
+                      sizeClass="h-14 w-14"
+                      roundedClass="rounded-lg"
+                      targetPx={140}
+                    />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-display text-[14px] font-bold text-[#FCFCFC]">
+                    {selectedPlaylist.name}
+                  </p>
+                  <p className="mt-0.5 truncate text-[12px] text-[#9898a6] tabular-nums">
+                    {filterSummary.tracks.length}{' '}
+                    {filterSummary.tracks.length === 1 ? 'track' : 'tracks'} ready to publish
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] px-4 py-4">
+              <p className="text-[13px] font-semibold text-[#FCFCFC]">
+                Google Sign-In required
+              </p>
+              <p className="mt-1 text-[12.5px] leading-relaxed text-[#9292a2]">
+                Sign in with Google to publish playlists to Darbe. Your profile name and avatar appear as the creator, and your email stays private.
               </p>
             </div>
-          ) : (
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={authBusy}
+                className="inline-flex h-9.5 items-center rounded-full px-4 text-[12.5px] font-medium text-[#b4b4c2] transition-colors hover:bg-white/[0.06] hover:text-[#FCFCFC] disabled:opacity-45 whitespace-nowrap"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="publish-signin-button"
+                disabled={authBusy || !onSignIn}
+                onClick={() => onSignIn?.()}
+                className="vesper-crimson-glow inline-flex h-9.5 items-center gap-2 rounded-full bg-[#D01840] px-5 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-55 disabled:shadow-none whitespace-nowrap"
+              >
+                {authBusy ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>Signing in…</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Sign in with Google</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 px-5 py-4">
+            {playlists.length === 0 ? (
+              <div className="rounded-xl bg-white/[0.04] px-4 py-6 text-center">
+                <p className="text-[13.5px] font-medium text-[#FCFCFC]">No playlists yet</p>
+                <p className="mt-1 text-[12.5px] text-[#8e8e9c]">
+                  Create a playlist and add a few online tracks first, then publish it here.
+                </p>
+              </div>
+            ) : (
             <>
               {!initialPlaylistId && (
                 <div>
@@ -433,6 +551,7 @@ export function CommunityPublishModal({
             </>
           )}
         </form>
+        )}
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Globe, Loader2, Pause, Play, Plus, RefreshCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Globe, Loader2, LogIn, Pause, Play, Plus, RefreshCw } from 'lucide-react';
 import type { CuratedMixCard, MoreLikeArtistShelf } from '../utils/discoveryEngine';
 import type { Track } from '../types/music';
 import {
@@ -1440,10 +1440,19 @@ export function MiniCommunityShelf({
               <button
                 type="button"
                 onClick={onOpenPublish}
-                className="inline-flex h-7 items-center gap-1 rounded-full bg-white/[0.07] px-3 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+                title={
+                  currentUserUid
+                    ? 'Publish one of your playlists to Darbe'
+                    : 'Sign in with Google to publish a playlist to Darbe'
+                }
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-white/[0.07] px-3 text-[12px] font-semibold text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
               >
-                <Plus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                <span>Publish</span>
+                {currentUserUid ? (
+                  <Plus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                ) : (
+                  <LogIn className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                )}
+                <span>{currentUserUid ? 'Publish' : 'Sign in to publish'}</span>
               </button>
             )}
           </div>
@@ -1546,7 +1555,9 @@ export function MiniCommunityShelf({
               <p className="mt-0.5 text-[12.5px] text-[#8d8d9b]">
                 {effectiveOffline
                   ? 'Reconnect to discover public playlists on Darbe.'
-                  : 'Publish one of your playlists to Darbe so anyone on Vesper can listen and save it.'}
+                  : currentUserUid
+                  ? 'Publish one of your playlists to Darbe so anyone on Vesper can listen and save it.'
+                  : 'Sign in with Google to publish one of your playlists to Darbe so anyone on Vesper can listen and save it.'}
               </p>
             </div>
           </div>
@@ -1556,8 +1567,12 @@ export function MiniCommunityShelf({
               onClick={onOpenPublish}
               className="vesper-crimson-glow inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#D01840] px-4 text-[12.5px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] whitespace-nowrap"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Share a playlist</span>
+              {currentUserUid ? (
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{currentUserUid ? 'Share a playlist' : 'Sign in to publish'}</span>
             </button>
           )}
         </div>

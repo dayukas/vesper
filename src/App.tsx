@@ -8184,11 +8184,6 @@ export default function App() {
 
   const handleOpenPublishCommunity = useCallback(
     (playlistId?: string | null) => {
-      if (!user) {
-        showToast('Sign in with Google to publish a playlist to Darbe.');
-        void handleSignInWithGoogle();
-        return;
-      }
       if (!isOnline || settings.offlineMode) {
         showToast('Go online to publish a playlist to Darbe.');
         return;
@@ -8198,7 +8193,7 @@ export default function App() {
         initialPlaylistId: playlistId ?? null,
       });
     },
-    [handleSignInWithGoogle, isOnline, settings.offlineMode, showToast, user]
+    [isOnline, settings.offlineMode, showToast]
   );
 
   const handleOpenCommunityPlaylist = useCallback(
@@ -8884,6 +8879,7 @@ export default function App() {
                     currentRoute.view === 'playlist' &&
                     Boolean(communityBySourceId[resolvedPlaylist.id])
                   }
+                  isSignedIn={Boolean(user)}
                   onOpenPublishCommunity={
                     currentRoute.view === 'playlist' && !isResolvedCollab
                       ? (pl) => handleOpenPublishCommunity(pl.id)
@@ -9794,14 +9790,21 @@ export default function App() {
         );
       })()}
 
-      {communityModalState.open && user && (
+      {communityModalState.open && (
         <CommunityPublishModal
           open={communityModalState.open}
+          isSignedIn={Boolean(user)}
+          authBusy={authBusy}
           playlists={playlists}
           allTracks={tracks}
           initialPlaylistId={communityModalState.initialPlaylistId}
           existingBySourceId={communityBySourceId}
-          creatorName={user.displayName || (user.username ? `@${user.username}` : 'Vesper Listener')}
+          creatorName={
+            user
+              ? user.displayName || (user.username ? `@${user.username}` : 'Vesper Listener')
+              : 'Vesper Listener'
+          }
+          onSignIn={() => void handleSignInWithGoogle()}
           onPublish={handlePublishCommunityPlaylist}
           onUnpublish={handleUnpublishCommunityPlaylist}
           onClose={() => setCommunityModalState({ open: false, initialPlaylistId: null })}

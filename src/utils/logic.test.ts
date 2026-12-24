@@ -18,6 +18,7 @@ import {
   filterPublishableTracks,
   formatCommunityFreshness,
   formatCommunityMetaLine,
+  getPublishAuthStatus,
   isCommunityPlaylistOwner,
   publicPlaylistDocToPlaylist,
   publicPlaylistTrackDocToTrack,
@@ -8779,6 +8780,26 @@ test('Ghost click-through lyrics overlay windowing, IPC validation, and tray lab
   assert.equal(isValidTrayAction('toggle_mini_click_through'), true);
   assert.match(getTrayMiniClickThroughLabel(true), /Unlock/i);
   assert.match(getTrayMiniClickThroughLabel(false), /Lock/i);
+});
+
+test('getPublishAuthStatus requires an active verified user before publishing playlists', () => {
+  assert.deepEqual(getPublishAuthStatus(null, null), {
+    allowed: false,
+    reason: 'sign_in_required',
+    message: 'Sign in with Google to publish a playlist to Darbe.',
+  });
+
+  assert.equal(getPublishAuthStatus({ uid: 'u1', emailVerified: true }, null).reason, 'sign_in_required');
+  assert.equal(getPublishAuthStatus({ uid: 'u1', emailVerified: true }, 'u2').reason, 'sign_in_required');
+  assert.equal(
+    getPublishAuthStatus({ uid: 'u1', emailVerified: false }, 'u1').reason,
+    'email_verification_required'
+  );
+  assert.deepEqual(getPublishAuthStatus({ uid: 'u1', emailVerified: true }, 'u1'), {
+    allowed: true,
+    reason: null,
+    message: '',
+  });
 });
 
 

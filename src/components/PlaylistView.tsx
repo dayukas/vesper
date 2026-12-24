@@ -8,6 +8,7 @@ import {
   ImagePlus,
   ListMusic,
   Loader2,
+  LogIn,
   LogOut,
   MoreHorizontal,
   Pencil,
@@ -110,6 +111,7 @@ interface PlaylistViewProps {
   communityGenre?: string;
   isCommunityOwner?: boolean;
   isPublishedInCommunity?: boolean;
+  isSignedIn?: boolean;
   onOpenPublishCommunity?: (playlist: Playlist, orderedTracks: Track[]) => void;
   onUnpublishCommunity?: () => void;
 }
@@ -177,6 +179,7 @@ export function PlaylistView({
   communityGenre,
   isCommunityOwner = false,
   isPublishedInCommunity = false,
+  isSignedIn = false,
   onOpenPublishCommunity,
   onUnpublishCommunity,
 }: PlaylistViewProps) {
@@ -663,12 +666,16 @@ export function PlaylistView({
                   aria-label={
                     isPublishedInCommunity
                       ? 'Edit published community playlist'
-                      : 'Publish playlist to Community'
+                      : isSignedIn
+                      ? 'Publish playlist to Darbe'
+                      : 'Sign in with Google to publish playlist'
                   }
                   title={
                     isPublishedInCommunity
-                      ? 'Live in Community — click to edit or unpublish'
-                      : 'Share a public copy on Home Community'
+                      ? 'Live on Darbe — click to edit or unpublish'
+                      : isSignedIn
+                      ? 'Share a public copy on Darbe'
+                      : 'Sign in with Google to publish this playlist'
                   }
                   className={`inline-flex h-9.5 items-center gap-2 rounded-full border px-4 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
                     isPublishedInCommunity
@@ -678,10 +685,18 @@ export function PlaylistView({
                 >
                   {isPublishedInCommunity ? (
                     <span className="h-2 w-2 rounded-full bg-[#70d69c]" aria-hidden="true" />
-                  ) : (
+                  ) : isSignedIn ? (
                     <Globe className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  ) : (
+                    <LogIn className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   )}
-                  <span>{isPublishedInCommunity ? 'Published' : 'Publish'}</span>
+                  <span>
+                    {isPublishedInCommunity
+                      ? 'Published'
+                      : isSignedIn
+                      ? 'Publish'
+                      : 'Sign in to publish'}
+                  </span>
                 </button>
               )}
 

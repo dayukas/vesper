@@ -109,6 +109,52 @@ export interface PublishableTracksResult {
   truncatedCount: number;
 }
 
+export interface PublishAuthStatus {
+  allowed: boolean;
+  reason: 'sign_in_required' | 'email_verification_required' | null;
+  message: string;
+}
+
+export function getPublishAuthStatus(
+  user: { uid?: string | null; emailVerified?: boolean | null } | null | undefined,
+  firebaseAuthUid?: string | null
+): PublishAuthStatus {
+  const uid = typeof user?.uid === 'string' ? user.uid.trim() : '';
+  if (!uid) {
+    return {
+      allowed: false,
+      reason: 'sign_in_required',
+      message: 'Sign in with Google to publish a playlist to Darbe.',
+    };
+  }
+  if (typeof firebaseAuthUid === 'string' && firebaseAuthUid.trim() !== uid) {
+    return {
+      allowed: false,
+      reason: 'sign_in_required',
+      message: 'Your Google session changed — sign in again to publish.',
+    };
+  }
+  if (firebaseAuthUid === null) {
+    return {
+      allowed: false,
+      reason: 'sign_in_required',
+      message: 'Sign in with Google to publish a playlist to Darbe.',
+    };
+  }
+  if (!user?.emailVerified) {
+    return {
+      allowed: false,
+      reason: 'email_verification_required',
+      message: 'Verify your Google email address before publishing playlists.',
+    };
+  }
+  return {
+    allowed: true,
+    reason: null,
+    message: '',
+  };
+}
+
 function sanitizePalette(palette?: [string, string, string]): [string, string, string] {
   if (!Array.isArray(palette) || palette.length < 3) {
     return ['#121218', '#2a111a', '#D01840'];

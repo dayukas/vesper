@@ -17,12 +17,13 @@ import {
   buildPublicPlaylistTrackPayload,
   COMMUNITY_LIMITS,
   filterPublishableTracks,
+  getPublishAuthStatus,
   publicPlaylistTrackDocToTrack,
   sortCommunityPlaylists,
   type PublicPlaylistDoc,
   type PublicPlaylistTrackDoc,
 } from '../utils/communityPlaylist';
-import { db, handleFirestoreError, OperationType } from './firebaseService';
+import { auth, db, handleFirestoreError, OperationType } from './firebaseService';
 
 const COMMUNITY_COLLECTION = 'publicPlaylists';
 const LIST_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -134,8 +135,9 @@ export async function publishPublicPlaylist(params: {
   truncatedCount: number;
 }> {
   const { user, playlist } = params;
-  if (!user.emailVerified) {
-    throw new Error('Please verify your Google email address before publishing.');
+  const authCheck = getPublishAuthStatus(user, auth.currentUser?.uid ?? null);
+  if (!authCheck.allowed) {
+    throw new Error(authCheck.message || 'Sign in with Google to publish a playlist.');
   }
 
   const filtered = filterPublishableTracks(params.tracks);

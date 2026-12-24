@@ -783,7 +783,10 @@ service cloud.firestore {
     // /publicPlaylists/{publicId}: Mini Community public shelf (non-PII, owner-managed)
     match /publicPlaylists/{publicId} {
       allow get: if isValidId(publicId)
-        && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid));
+        && (
+          (resource == null && isSignedIn())
+          || (resource != null && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid)))
+        );
       allow list: if resource.data.isPublic == true;
       allow create: if isEmailVerified()
         && isValidId(publicId)
