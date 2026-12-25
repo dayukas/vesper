@@ -87,6 +87,12 @@ import {
   sanitizeWorkspaceRoute,
 } from './workspaceState';
 import {
+  computeResponsiveWorkspaceLayout,
+  WORKSPACE_COMPACT_RAIL_WIDTH,
+  WORKSPACE_EDGE_HANDLE_WIDTH,
+  WORKSPACE_MIN_MAIN_WIDTH,
+} from './responsiveWorkspace';
+import {
   buildSilentKeepAliveWavDataUri,
   computeTrackProgressAfterHiddenGap,
   isYouTubeBackgroundPause,
@@ -391,8 +397,11 @@ import {
 } from './taste';
 import {
   dedupeAndRankArtistTracks,
+  enrichArtistTrackYearsAndAlbums,
   filterAndDedupeArtistAlbums,
+  formatReleaseTitle,
   isAudioDbArtistMatch,
+  isSingleOrEpRelease,
   matchesArtistName,
   parseArtistCreditParts,
   pickMatchingAudioDbArtist,
@@ -588,10 +597,12 @@ import {
   DEFAULT_DESKTOP_API_BASE_URL,
   formatGoogleSignInError,
   getApiBaseUrl,
+  isBackendApiAvailable,
   isJsonApiResponse,
   normalizeApiBaseUrl,
   resolveApiUrl,
   resolveWsUrl,
+  setBackendApiAvailable,
   shouldPreferDirectKeylessApi,
 } from './apiBase';
 import {
@@ -10057,11 +10068,14 @@ import {
   decodeSpotifyCanvasResponse,
   encodeSpotifyCanvasRequest,
   extractAppleMotionFromEditorialVideo,
+  extractAppleAlbumIdAndCountry,
   extractAppleMotionFromHtml,
   extractAppleMusicVideoPageUrlsFromSearchHtml,
   extractAppleMusicVideoPreviewFromHtml,
   extractSpotifyTrackUri,
+  extractYouTubeIdFromPipedUrl,
   generateSpotifyTotp,
+  getCanvasLookupCacheKey,
   getCanvasMotionVariant,
   getTrackCanvasKey,
   isAllowedAmbientLoopProxyUrl,
@@ -10074,9 +10088,11 @@ import {
   isValidYouTubeVideoId,
   matchSpotifyCanvasArchive,
   normalizeCanvasPreferences,
+  parsePipedCanvasCandidates,
   parseSpotifyCanvasArchive,
   pickAppleMusicVideoPreview,
   pickDailymotionVideoId,
+  pickDirectArchiveAmbientLoop,
   pickKeylessMoodLoopClip,
   pickMatchingSpotifyTrackUris,
   rankAppleAlbumUrls,
@@ -10087,6 +10103,7 @@ import {
   shouldCacheCanvasLookup,
   validateCachedCanvasLookup,
 } from './canvasClip';
+import { lookupTrackCanvasClips, peekCachedCanvasLookup } from '../services/canvasClipService';
 
 test('canvasClip clamps duration strictly into Spotify Canvas 3-8s spec', () => {
   assert.equal(clampCanvasClipDuration(1.2), 3);
@@ -10857,13 +10874,657 @@ test('canvasClip extracts Apple editorialVideo, parses Spotify Canvas archive & 
   );
 });
 
+test('canvasClip pairs multi-entry Spotify protobuf records by track URI, scopes lookup cache keys, and honors preferSource', () => {
+  const encodePbField = (fieldNum: number, payload: Buffer) => {
+    const out: number[] = [(fieldNum << 3) | 2];
+    let v = payload.length;
+    while (v >= 0x80) {
+      out.push((v & 0x7f) | 0x80);
+      v >>>= 7;
+    }
+    out.push(v);
+    return Buffer.concat([Buffer.from(out), payload]);
+  };
+  const uri1 = 'spotify:track:0WQ3Tia6vwHjbWuMGTsQU4';
+  const uri2 = 'spotify:track:7b6z03ctOD39o4Cez0wr0X';
+  const url1 = 'https://canvaz.scdn.co/upload/artist/2kxP07DLgs4xlWz8YHlvfh/video/firstcanvas00001.cnvs.mp4';
+  const url2 = 'https://canvaz.scdn.co/upload/artist/2kxP07DLgs4xlWz8YHlvfh/video/secondcanvas0002.cnvs.mp4';
+  const rec1 = Buffer.concat([
+    encodePbField(2, Buffer.from(url1, 'utf8')),
+    encodePbField(5, Buffer.from(uri1, 'utf8')),
+    encodePbField(9, Buffer.from('spotify:canvas:first001', 'utf8')),
+  ]);
+  const rec2 = Buffer.concat([
+    encodePbField(2, Buffer.from(url2, 'utf8')),
+    encodePbField(5, Buffer.from(uri2, 'utf8')),
+  ]);
+  const multiResp = Buffer.concat([encodePbField(1, rec1), encodePbField(1, rec2)]);
 
+  // Matches requested first track without mixing fields from second record
+  assert.deepEqual(decodeSpotifyCanvasResponse(multiResp, uri1), {
+    url: url1,
+    uri: 'spotify:canvas:first001',
+  });
+  // Matches requested second track and leaves uri undefined (never bleeds rec1's uri)
+  assert.deepEqual(decodeSpotifyCanvasResponse(multiResp, uri2), {
+    url: url2,
+    uri: undefined,
+  });
 
+  // Lookup cache key incorporates valid spotify:track URI only
+  assert.equal(getCanvasLookupCacheKey('track-1', uri1), `track-1::${uri1}`);
+  assert.equal(getCanvasLookupCacheKey('track-1', 'https://evil.example.com/nope'), 'track-1');
+  assert.equal(getCanvasLookupCacheKey('track-1', undefined), 'track-1');
 
+  // Explicit preferSource overrides Spotify Canvas priority cleanly
+  const appleUrl = 'https://mvod.itunes.apple.com/itunes-assets/HLSMusic122/v4/aa/bb/cc/afterhours/P2_tall.m3u8';
+  const baseLookup = {
+    trackKey: 'track-1',
+    spotifyCanvasUrl: url1,
+    appleMotionUrl: appleUrl,
+    youtubeCandidates: [],
+    fetchedAt: Date.now(),
+  };
+  assert.equal(
+    resolveActiveCanvasSource({
+      mode: 'clip',
+      reduceMotion: false,
+      track: { id: 'track-1' },
+      override: { preferSource: 'apple_motion' },
+      lookup: baseLookup,
+    }).sourceKind,
+    'apple_motion'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({
+      mode: 'clip',
+      reduceMotion: false,
+      track: { id: 'track-1' },
+      override: { preferSource: 'spotify_canvas' },
+      lookup: baseLookup,
+    }).sourceKind,
+    'spotify_canvas'
+  );
+});
 
+test('canvasClip direct web/desktop helpers extract Apple album IDs, parse Piped MVs, and fall back when backend returns SPA HTML', async () => {
+  // Apple album URL country + ID parser
+  assert.deepEqual(
+    extractAppleAlbumIdAndCountry('https://music.apple.com/se/album/habibi/1550987704?i=1550987736&uo=4'),
+    { country: 'se', albumId: '1550987704' }
+  );
+  assert.deepEqual(
+    extractAppleAlbumIdAndCountry('https://music.apple.com/us/album/1499378108'),
+    { country: 'us', albumId: '1499378108' }
+  );
+  assert.equal(extractAppleAlbumIdAndCountry('https://evil.example.com/us/album/habibi/1550987704'), null);
 
+  // Piped URL extractor + candidate scorer
+  assert.equal(extractYouTubeIdFromPipedUrl('/watch?v=OU8ISPw-0Ig'), 'OU8ISPw-0Ig');
+  assert.equal(extractYouTubeIdFromPipedUrl('/watch?v=bad'), null);
+  const pipedCands = parsePipedCanvasCandidates(
+    { title: 'Habibi', artist: 'Ricky Rich, ARAM Mafia', durationSec: 179 },
+    [
+      {
+        url: '/watch?v=tMUHWqyCfrQ',
+        title: 'Ricky Rich & ARAM Mafia - Habibi (Lyrics)',
+        uploaderName: 'Spicy Tutorials',
+        duration: 179,
+      },
+      {
+        url: '/watch?v=qcVt9-LqpJI',
+        title: 'DJ Gimi-O x Ricky Rich x Dardan - Habibi [Albanian Remix]',
+        uploaderName: 'DJ Gimi-O',
+        duration: 138,
+      },
+      {
+        url: '/watch?v=OU8ISPw-0Ig',
+        title: 'Ricky Rich & ARAM Mafia - Habibi (Official Video)',
+        uploaderName: 'Ricky Rich',
+        duration: 193,
+        thumbnail: 'https://i.ytimg.com/vi/OU8ISPw-0Ig/hqdefault.jpg',
+      },
+    ]
+  );
+  assert.equal(pipedCands[0]?.videoId, 'OU8ISPw-0Ig');
+  assert.equal(pipedCands[0]?.kind, 'music_video');
+  assert.ok(!pipedCands.some((c) => c.videoId === 'qcVt9-LqpJI'));
 
+  // Direct archive.org ambient loop is deterministic & allowlisted
+  const dLoopA = pickDirectArchiveAmbientLoop('habibi-key', 'night city');
+  const dLoopB = pickDirectArchiveAmbientLoop('habibi-key', 'night city');
+  assert.deepEqual(dLoopA, dLoopB);
+  assert.match(dLoopA.url, /^https:\/\/archive\.org\/download\/4_SLOWBEATS\/\d{3}_512kb\.mp4$/);
 
+  // Static SPA host fallback: /api/canvas/lookup returns 200 text/html -> falls through directly to CORS APIs
+  const origFetch = globalThis.fetch;
+  const origBackend = isBackendApiAvailable();
+  setBackendApiAvailable(null);
+  const sampleM4v =
+    'https://video-ssl.itunes.apple.com/itunes-assets/Video124/v4/d5/2a/f5/d52af56b-8e49-8899-0876-babdd87b5423/mzvf_5945094199544540809.720w.h264lc.U.p.m4v';
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const u = String(input);
+    if (u.includes('/api/canvas/lookup')) {
+      return new Response('<!doctype html><html><body>SPA</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (u.includes('raw.githubusercontent.com/kywagaha/spotify-canvases')) {
+      return new Response(JSON.stringify({ canvases: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.includes('itunes.apple.com/search') && u.includes('entity=musicVideo') && u.includes('country=US')) {
+      return new Response(JSON.stringify({ resultCount: 0, results: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.includes('itunes.apple.com/search') && u.includes('entity=musicVideo') && u.includes('country=GB')) {
+      return new Response(
+        JSON.stringify({
+          resultCount: 1,
+          results: [
+            {
+              artistName: 'Ricky Rich & ARAM Mafia',
+              trackName: 'Habibi',
+              previewUrl: sampleM4v,
+              artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/Video114/v4/a/b/100x100bb.jpg',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (u.includes('api.piped.private.coffee/search')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              url: '/watch?v=OU8ISPw-0Ig',
+              title: 'Ricky Rich & ARAM Mafia - Habibi (Official Video)',
+              uploaderName: 'Ricky Rich',
+              duration: 193,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
 
+  try {
+    const result = await lookupTrackCanvasClips(
+      makeTrack({
+        id: 'spa-fallback-habibi',
+        title: 'Habibi',
+        artist: 'Ricky Rich, ARAM Mafia',
+        durationSec: 179,
+      }),
+      undefined,
+      { forceRefresh: true }
+    );
+    assert.equal(isBackendApiAvailable(), false);
+    assert.equal(result?.appleVideoUrl, sampleM4v);
+    assert.equal(result?.youtubeCandidates[0]?.videoId, 'OU8ISPw-0Ig');
+    assert.equal(
+      resolveActiveCanvasSource({
+        mode: 'clip',
+        reduceMotion: false,
+        track: { id: 'spa-fallback-habibi', isLive: false },
+        override: null,
+        lookup: result,
+      }).sourceKind,
+      'apple_video'
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    setBackendApiAvailable(origBackend);
+  }
+});
+
+test('canvasClipService streams progressive onPartial hits to concurrent callers and recovers backend availability', async () => {
+  const origFetch = globalThis.fetch;
+  const origBackend = isBackendApiAvailable();
+  const sampleCanvas =
+    'https://canvaz.scdn.co/upload/licensor/7JGwF0zhX9oItt9901OvB5/video/80837d5e8e364513ad82eb3eb0458707.cnvs.mp4';
+  const sampleM4v =
+    'https://video-ssl.itunes.apple.com/itunes-assets/Video221/v4/89/fe/ad/89fead15-8e64-81ce-280a-d3b0589d57af/mzvf_7147164497642008513.720w.h264lc.U.p.m4v';
+
+  setBackendApiAvailable(false);
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    if (u.includes('raw.githubusercontent.com/kywagaha/spotify-canvases')) {
+      return new Response(
+        JSON.stringify({
+          canvases: [
+            {
+              title: 'Whisper My Name',
+              artist: 'Drake',
+              canvas: sampleCanvas,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (u.includes('itunes.apple.com/search')) {
+      await new Promise((r) => setTimeout(r, 120));
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              artistName: 'Drake',
+              trackName: 'Whisper My Name',
+              previewUrl: sampleM4v,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (u.includes('api.piped.private.coffee/search')) {
+      await new Promise((r) => setTimeout(r, 140));
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.includes('/api/canvas/lookup')) {
+      return new Response(
+        JSON.stringify({
+          spotifyCanvasUrl: sampleCanvas,
+          appleVideoUrl: sampleM4v,
+          candidates: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const partialsA: string[] = [];
+    const partialsB: string[] = [];
+    const track = makeTrack({
+      id: 'partial-whisper-drake',
+      title: 'Whisper My Name',
+      artist: 'Drake',
+      durationSec: 223,
+    });
+    const acA = new AbortController();
+    const pA = lookupTrackCanvasClips(track, acA.signal, {
+      forceRefresh: true,
+      onPartial: (p) => {
+        if (p.spotifyCanvasUrl) partialsA.push(p.spotifyCanvasUrl);
+      },
+    });
+    // Simulate React StrictMode aborting mount A and immediately mounting B
+    const pB = lookupTrackCanvasClips(track, undefined, {
+      onPartial: (p) => {
+        if (p.spotifyCanvasUrl) partialsB.push(p.spotifyCanvasUrl);
+      },
+    });
+    acA.abort();
+
+    const [resA, resB] = await Promise.all([pA, pB]);
+    assert.equal(resA, null);
+    assert.equal(partialsA.length, 0);
+    assert.equal(partialsB[0], sampleCanvas);
+    assert.equal(resB?.spotifyCanvasUrl, sampleCanvas);
+    assert.equal(resB?.appleVideoUrl, sampleM4v);
+
+    // Recover backend API availability when JSON endpoint returns 200
+    setBackendApiAvailable(true);
+    const recovered = await lookupTrackCanvasClips(
+      makeTrack({
+        id: 'recover-backend-whisper',
+        title: 'Whisper My Name',
+        artist: 'Drake',
+        durationSec: 223,
+      }),
+      undefined,
+      { forceRefresh: true }
+    );
+    assert.equal(isBackendApiAvailable(), true);
+    assert.equal(recovered?.spotifyCanvasUrl, sampleCanvas);
+  } finally {
+    globalThis.fetch = origFetch;
+    setBackendApiAvailable(origBackend);
+  }
+});
+
+test('canvasClipService hedges slow backend lookups with parallel direct search and supports synchronous cache peek', async () => {
+  const origFetch = globalThis.fetch;
+  const origBackend = isBackendApiAvailable();
+  const sampleM4v =
+    'https://video-ssl.itunes.apple.com/itunes-assets/Video221/v4/89/fe/ad/89fead15-8e64-81ce-280a-d3b0589d57af/mzvf_7147164497642008513.720w.h264lc.U.p.m4v';
+
+  setBackendApiAvailable(true);
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = String(input);
+    if (u.includes('/api/canvas/lookup')) {
+      // Simulate a slow/stalled backend that never resolves before timeout
+      return await new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    }
+    if (u.includes('itunes.apple.com/search')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              artistName: 'Tester',
+              trackName: 'Hedged Track',
+              previewUrl: sampleM4v,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ results: [], items: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const track = makeTrack({
+      id: 'hedged-track-1',
+      title: 'Hedged Track',
+      artist: 'Tester',
+      durationSec: 180,
+    });
+    const t0 = Date.now();
+    let firstPartialMs = -1;
+    const partials: string[] = [];
+    const result = await lookupTrackCanvasClips(track, undefined, {
+      forceRefresh: true,
+      onPartial: (p) => {
+        if (p.appleVideoUrl) {
+          if (firstPartialMs < 0) firstPartialMs = Date.now() - t0;
+          partials.push(p.appleVideoUrl);
+        }
+      },
+    });
+    assert.equal(partials[0], sampleM4v);
+    assert.ok(firstPartialMs >= 900 && firstPartialMs < 2400, `Expected hedged partial ~1.1s, got ${firstPartialMs}ms`);
+    assert.equal(result?.appleVideoUrl, sampleM4v);
+
+    // Synchronous cache peek should return the resolved hit immediately
+    const peeked = peekCachedCanvasLookup(track);
+    assert.equal(peeked?.appleVideoUrl, sampleM4v);
+  } finally {
+    globalThis.fetch = origFetch;
+    setBackendApiAvailable(origBackend);
+  }
+});test('mergeAndDiversifyMixTracks with lockExisting never reorders already displayed tracks across batches', () => {
+  const mk = (id: string, artist: string, title: string, isPreview = false) =>
+    makeTrack({
+      id,
+      artist,
+      title,
+      album: `${title} Album`,
+      source: isPreview ? 'deezer' : 'youtube',
+      youtubeVideoId: isPreview ? undefined : `yt_${id}`,
+      streamUrl: isPreview ? `https://example.com/${id}.mp3` : undefined,
+      isPreview,
+      durationSec: isPreview ? 30 : 195,
+      playable: true,
+    });
+
+  const initial = [
+    mk('t1', 'ElGrandeToto', '7elmet Ado'),
+    mk('t2', 'Stormy', 'Moon'),
+    mk('t3', 'Tagne', 'Nadi Canadi'),
+    mk('t4', 'Draganov', 'Tchin Tchin'),
+  ];
+
+  // Phase 1 arrives with duplicates of t2 + new tracks (full + preview)
+  const batch1 = [
+    mk('t2-dup', 'Stormy', 'Moon'),
+    mk('t5', 'Inkonnu', 'Arabia'),
+    mk('t6', 'ElGrandeToto', 'Salade Coco'),
+    mk('t7-prev', 'Madd', 'Ey', true),
+    mk('t8', 'Shayfeen', 'OMG'),
+  ];
+
+  const afterBatch1 = mergeAndDiversifyMixTracks(initial, batch1, {
+    targetCount: 50,
+    seedKey: 'station-elgrandetoto-b1',
+    maxTotalPerArtist: 7,
+    lockExisting: true,
+  });
+
+  // First 4 rows must stay 100% locked in exact original order
+  assert.deepEqual(
+    afterBatch1.slice(0, 4).map((t) => t.id),
+    ['t1', 't2', 't3', 't4']
+  );
+  // Duplicate core track (Stormy - Moon) must not appear twice
+  assert.equal(afterBatch1.some((t) => t.id === 't2-dup'), false);
+  // Full-length tracks in newly appended tail stay ahead of 30s preview
+  const prevIdx = afterBatch1.findIndex((t) => t.id === 't7-prev');
+  const fullTailIndices = ['t5', 't6', 't8'].map((id) => afterBatch1.findIndex((t) => t.id === id));
+  assert.ok(fullTailIndices.every((idx) => idx >= 4 && idx < prevIdx));
+
+  // Phase 2 arrives: prefix after batch 1 MUST remain identical in order
+  const batch2 = [
+    mk('t9', 'Dizzy DROS', 'Cazafonia'),
+    mk('t10', '7liwa', 'Batal'),
+  ];
+  const afterBatch2 = mergeAndDiversifyMixTracks(afterBatch1, batch2, {
+    targetCount: 50,
+    seedKey: 'station-elgrandetoto-b2',
+    maxTotalPerArtist: 7,
+    lockExisting: true,
+  });
+  assert.deepEqual(
+    afterBatch2.slice(0, afterBatch1.length).map((t) => t.id),
+    afterBatch1.map((t) => t.id)
+  );
+  assert.equal(afterBatch2.length, afterBatch1.length + 2);
+});
+
+test('formatReleaseTitle and isSingleOrEpRelease strip distribution suffixes cleanly', () => {
+  assert.equal(formatReleaseTitle('Blast Off / Lamb Truck - Single'), 'Blast Off / Lamb Truck');
+  assert.equal(formatReleaseTitle('Hardy Boys 2 - EP'), 'Hardy Boys 2');
+  assert.equal(formatReleaseTitle('VVV (Single)'), 'VVV');
+  assert.equal(formatReleaseTitle('After Dark x Sweater Weather'), 'After Dark x Sweater Weather');
+
+  assert.equal(isSingleOrEpRelease({ title: 'Blast Off / Lamb Truck - Single', trackCount: 2 }), true);
+  assert.equal(isSingleOrEpRelease({ title: 'VVV', trackCount: 10 }), false);
+});
+
+test('filterAndDedupeArtistAlbums merges "- Single" duplicates preferring dated entries and enrichArtistTrackYearsAndAlbums fills YouTube years', () => {
+  const dedupedAlbums = filterAndDedupeArtistAlbums(
+    [
+      {
+        id: 'itunes-1',
+        title: 'Blast Off / Lamb Truck - Single',
+        artist: 'mikeeysmind',
+        year: 2026,
+        releaseDate: '2026-10-26',
+        coverUrl: 'https://example.com/blast-it.jpg',
+        palette: ['#111', '#222', '#333'],
+        motif: 'rings',
+        monogram: 'BO',
+        source: 'itunes',
+        trackCount: 2,
+      },
+      {
+        id: 'dz-1',
+        title: 'Blast Off / Lamb Truck',
+        artist: 'mikeeysmind',
+        year: 2026,
+        releaseDate: '2026-10-26',
+        coverUrl: 'https://example.com/blast-dz.jpg',
+        palette: ['#111', '#222', '#333'],
+        motif: 'rings',
+        monogram: 'BO',
+        source: 'deezer',
+        trackCount: 2,
+      },
+      {
+        id: 'dz-2',
+        title: 'After Dark x Sweater Weather',
+        artist: 'mikeeysmind',
+        year: 2022,
+        releaseDate: '2022-06-15',
+        coverUrl: 'https://example.com/afterdark.jpg',
+        palette: ['#111', '#222', '#333'],
+        motif: 'rings',
+        monogram: 'AD',
+        source: 'deezer',
+        trackCount: 1,
+      },
+    ],
+    'mikeeysmind'
+  );
+
+  assert.equal(dedupedAlbums.length, 2);
+  assert.equal(formatReleaseTitle(dedupedAlbums[0].title), 'Blast Off / Lamb Truck');
+
+  // Simulate YouTube winning track dedupe without year or real album name
+  const ytWinner = makeTrack({
+    id: 'yt-ad',
+    title: 'After Dark x Sweater Weather',
+    artist: 'mikeeysmind',
+    album: 'YouTube Music',
+    source: 'youtube',
+    youtubeVideoId: 'yt_ad_123',
+    year: undefined,
+    releaseDate: undefined,
+    durationSec: 289,
+    playable: true,
+  });
+
+  const enriched = enrichArtistTrackYearsAndAlbums([ytWinner], dedupedAlbums, []);
+  assert.equal(enriched[0].year, 2022);
+  assert.equal(enriched[0].releaseDate, '2022-06-15');
+  assert.equal(enriched[0].album, 'After Dark x Sweater Weather');
+});
+
+test('230: computeResponsiveWorkspaceLayout handles 390px mobile viewport with zero side flow columns', () => {
+  const closed = computeResponsiveWorkspaceLayout({
+    windowWidth: 390,
+    showSidebar: true,
+    preferredSidebarCompact: false,
+    preferredSidebarWidth: 264,
+    rightPanelOpen: false,
+    preferredRightPanelWidth: 360,
+  });
+  assert.equal(closed.isMobile, true);
+  assert.equal(closed.sidebarFlowWidth, 0);
+  assert.equal(closed.rightPanelMode, 'closed');
+  assert.equal(closed.rightPanelFlowWidth, 0);
+  assert.equal(closed.estimatedMainWidth, 390);
+
+  const open = computeResponsiveWorkspaceLayout({
+    windowWidth: 390,
+    showSidebar: true,
+    preferredSidebarCompact: false,
+    preferredSidebarWidth: 264,
+    rightPanelOpen: true,
+    preferredRightPanelWidth: 360,
+  });
+  assert.equal(open.isMobile, true);
+  assert.equal(open.rightPanelMode, 'overlay');
+  assert.equal(open.rightPanelFlowWidth, 0);
+  assert.equal(open.effectiveRightPanelWidth, 390);
+});
+
+test('231: computeResponsiveWorkspaceLayout protects main content >= 440px at 780px narrow desktop', () => {
+  const closed = computeResponsiveWorkspaceLayout({
+    windowWidth: 780,
+    showSidebar: true,
+    preferredSidebarCompact: false,
+    preferredSidebarWidth: 280,
+    rightPanelOpen: false,
+    preferredRightPanelWidth: 360,
+  });
+  assert.equal(closed.isMobile, false);
+  assert.equal(closed.rightPanelMode, 'edge');
+  assert.equal(closed.rightPanelFlowWidth, WORKSPACE_EDGE_HANDLE_WIDTH);
+  assert.ok(
+    closed.estimatedMainWidth >= WORKSPACE_MIN_MAIN_WIDTH,
+    `Expected main width >= ${WORKSPACE_MIN_MAIN_WIDTH}, got ${closed.estimatedMainWidth}`
+  );
+  assert.equal(
+    closed.sidebarFlowWidth + closed.estimatedMainWidth + closed.rightPanelFlowWidth,
+    780
+  );
+
+  // When RightPanel opens at 780px, it must auto-compact sidebar and switch to overlay drawer so main never gets crushed
+  const open = computeResponsiveWorkspaceLayout({
+    windowWidth: 780,
+    showSidebar: true,
+    preferredSidebarCompact: false,
+    preferredSidebarWidth: 280,
+    rightPanelOpen: true,
+    preferredRightPanelWidth: 360,
+  });
+  assert.equal(open.isMobile, false);
+  assert.equal(open.effectiveSidebarCompact, true);
+  assert.equal(open.sidebarFlowWidth, WORKSPACE_COMPACT_RAIL_WIDTH);
+  assert.equal(open.rightPanelMode, 'overlay');
+  assert.equal(open.rightPanelFlowWidth, 0);
+  assert.ok(open.estimatedMainWidth >= WORKSPACE_MIN_MAIN_WIDTH);
+});
+
+test('232: computeResponsiveWorkspaceLayout compacts sidebar to keep RightPanel docked cleanly at 960px', () => {
+  const medium = computeResponsiveWorkspaceLayout({
+    windowWidth: 960,
+    showSidebar: true,
+    preferredSidebarCompact: false,
+    preferredSidebarWidth: 280,
+    rightPanelOpen: true,
+    preferredRightPanelWidth: 360,
+  });
+  assert.equal(medium.isMobile, false);
+  assert.equal(medium.effectiveSidebarCompact, true);
+  assert.equal(medium.sidebarFlowWidth, WORKSPACE_COMPACT_RAIL_WIDTH);
+  assert.equal(medium.rightPanelMode, 'docked');
+  assert.ok(medium.effectiveRightPanelWidth >= 280);
+  assert.ok(medium.estimatedMainWidth >= WORKSPACE_MIN_MAIN_WIDTH);
+  assert.equal(
+    medium.sidebarFlowWidth + medium.estimatedMainWidth + medium.rightPanelFlowWidth,
+    960
+  );
+});
+
+test('233: computeResponsiveWorkspaceLayout preserves expanded docked layout at 1440px and hidden sidebar widths', () => {
+  const wide = computeResponsiveWorkspaceLayout({
+    windowWidth: 1440,
+    showSidebar: true,
+    preferredSidebarCompact: false,
+    preferredSidebarWidth: 264,
+    rightPanelOpen: true,
+    preferredRightPanelWidth: 360,
+  });
+  assert.equal(wide.isMobile, false);
+  assert.equal(wide.effectiveSidebarCompact, false);
+  assert.equal(wide.effectiveSidebarWidth, 264);
+  assert.equal(wide.rightPanelMode, 'docked');
+  assert.equal(wide.effectiveRightPanelWidth, 360);
+  assert.equal(wide.estimatedMainWidth, 1440 - 264 - 360);
+
+  const noSidebar = computeResponsiveWorkspaceLayout({
+    windowWidth: 800,
+    showSidebar: false,
+    preferredSidebarCompact: false,
+    preferredSidebarWidth: 264,
+    rightPanelOpen: true,
+    preferredRightPanelWidth: 360,
+  });
+  assert.equal(noSidebar.sidebarFlowWidth, 0);
+  assert.equal(noSidebar.rightPanelMode, 'docked');
+  assert.equal(noSidebar.effectiveRightPanelWidth, 360);
+  assert.equal(noSidebar.estimatedMainWidth, 440);
+});
 
 

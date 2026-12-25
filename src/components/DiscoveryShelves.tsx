@@ -651,10 +651,10 @@ export function RecommendedStationsShelf({
                   </span>
                 </div>
 
-                {/* Overlapping Trio Artist Circles — proportional height so bottom title never clips */}
-                <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 items-center justify-center">
+                {/* Overlapping Trio Artist Circles — balanced proportions above bottom title & play button */}
+                <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 items-center justify-center pb-1">
                   <div
-                    className="-mr-4 aspect-square h-[58%] max-h-[48px] shrink-0 overflow-hidden rounded-full bg-black/25 shadow-sm transition-transform duration-300 group-hover:-translate-x-1"
+                    className="-mr-3.5 aspect-square h-[52%] max-h-[42px] shrink-0 overflow-hidden rounded-full bg-black/25 shadow-sm transition-transform duration-300 group-hover:-translate-x-1"
                     style={{ boxShadow: `0 0 0 2px ${mix.surfaceColor}` }}
                   >
                     {leftImg ? (
@@ -679,7 +679,7 @@ export function RecommendedStationsShelf({
                   </div>
 
                   <div
-                    className="relative z-10 aspect-square h-[88%] max-h-[76px] shrink-0 overflow-hidden rounded-full bg-black/30 shadow-md transition-transform duration-300 group-hover:scale-[1.06]"
+                    className="relative z-10 aspect-square h-[78%] max-h-[68px] shrink-0 overflow-hidden rounded-full bg-black/30 shadow-md transition-transform duration-300 group-hover:scale-[1.05]"
                     style={{ boxShadow: `0 0 0 3px ${mix.surfaceColor}` }}
                   >
                     {centerImg ? (
@@ -704,7 +704,7 @@ export function RecommendedStationsShelf({
                   </div>
 
                   <div
-                    className="-ml-4 aspect-square h-[58%] max-h-[48px] shrink-0 overflow-hidden rounded-full bg-black/25 shadow-sm transition-transform duration-300 group-hover:translate-x-1"
+                    className="-ml-3.5 aspect-square h-[52%] max-h-[42px] shrink-0 overflow-hidden rounded-full bg-black/25 shadow-sm transition-transform duration-300 group-hover:translate-x-1"
                     style={{ boxShadow: `0 0 0 2px ${mix.surfaceColor}` }}
                   >
                     {rightImg ? (
@@ -729,7 +729,7 @@ export function RecommendedStationsShelf({
                   </div>
                 </div>
 
-                <p className="pointer-events-none relative z-10 shrink-0 truncate pb-0.5 text-left font-display text-[15.5px] leading-[1.2] font-black tracking-[-0.025em]">
+                <p className="pointer-events-none relative z-10 shrink-0 truncate pr-9 pb-0.5 text-left font-display text-[15px] leading-[1.2] font-black tracking-[-0.025em]">
                   {mix.title}
                 </p>
 

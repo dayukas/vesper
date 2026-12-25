@@ -234,17 +234,53 @@ export function createDeezerService(): DeezerService {
       const clean = artistName.trim();
       if (!clean) return { tracks: [], albums: [], online: true };
 
-      const [tracksRes, albumsRes] = await Promise.all([
+      const cacheKey = `dzr:artist-cat:${normalizeText(clean)}`;
+      const cached = readCache<{ tracks: Track[]; albums: AlbumSummary[] }>(cacheKey);
+      if (cached) return { ...cached, online: true };
+
+      const catalogPromise = fetch(
+        resolveApiUrl(`/api/deezer/artist/catalog?artist=${encodeURIComponent(clean)}`),
+        {
+          signal,
+          headers: { Accept: 'application/json' },
+        }
+      )
+        .then(async (res) => {
+          if (!isJsonApiResponse(res)) return { tracks: [] as Track[], albums: [] as AlbumSummary[], online: false };
+          const json = (await res.json()) as {
+            tracks?: Track[];
+            albums?: AlbumSummary[];
+            online?: boolean;
+          };
+          return {
+            tracks: Array.isArray(json.tracks) ? json.tracks : [],
+            albums: Array.isArray(json.albums) ? json.albums : [],
+            online: json.online !== false,
+          };
+        })
+        .catch(() => ({ tracks: [] as Track[], albums: [] as AlbumSummary[], online: false }));
+
+      const [artistCatalogRes, tracksRes, albumsRes] = await Promise.all([
+        catalogPromise,
         this.searchTracks(clean, 25, signal),
         this.searchAlbums(clean, 16, signal),
       ]);
-      const filteredTracks = tracksRes.tracks.filter((t) => matchesArtistName(t.artist, clean));
-      const filteredAlbums = albumsRes.albums.filter((a) => matchesArtistName(a.artist, clean));
+
+      const mergedTracks = [...artistCatalogRes.tracks, ...tracksRes.tracks].filter((t) =>
+        matchesArtistName(t.artist, clean)
+      );
+      const mergedAlbums = [...artistCatalogRes.albums, ...albumsRes.albums].filter((a) =>
+        matchesArtistName(a.artist, clean)
+      );
+      const online = artistCatalogRes.online || tracksRes.online || albumsRes.online;
+      if (online && (mergedTracks.length > 0 || mergedAlbums.length > 0)) {
+        writeCache(cacheKey, { tracks: mergedTracks, albums: mergedAlbums });
+      }
 
       return {
-        tracks: filteredTracks,
-        albums: filteredAlbums,
-        online: tracksRes.online || albumsRes.online,
+        tracks: mergedTracks,
+        albums: mergedAlbums,
+        online,
       };
     },
 

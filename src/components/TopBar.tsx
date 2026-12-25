@@ -149,12 +149,12 @@ export const TopBar = memo(function TopBar({
     <header
       data-topbar-position={position}
       data-topbar-align={searchAlign}
-      className={`${isBelow ? 'border-t border-white/[0.06]' : 'vesper-safe-top border-b border-white/[0.05]'} relative z-20 flex shrink-0 items-center justify-between gap-1.5 bg-[#07070b]/90 px-2.5 backdrop-blur-xl sm:gap-3 sm:px-4 lg:gap-4 lg:px-5 ${
-        compact ? 'min-h-[50px] sm:h-[52px] md:min-h-[52px]' : 'min-h-[60px] sm:h-[64px] md:min-h-[64px]'
+      className={`${isBelow ? 'border-t border-white/[0.06]' : 'vesper-safe-top border-b border-white/[0.05]'} @container/topbar relative z-20 flex shrink-0 items-center justify-between gap-1.5 overflow-visible bg-[#07070b]/90 px-2.5 backdrop-blur-xl @[520px]/topbar:gap-2.5 @[520px]/topbar:px-4 @[860px]/topbar:gap-4 @[860px]/topbar:px-5 ${
+        compact ? 'min-h-[50px] @[520px]/topbar:h-[52px]' : 'min-h-[58px] @[520px]/topbar:h-[64px]'
       }`}
     >
       {/* Left: Mobile Menu + History Navigation */}
-      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+      <div className="flex shrink-0 items-center gap-0.5 @[520px]/topbar:gap-1">
         {onOpenMobileMenu && (
           <button
             type="button"
@@ -171,9 +171,9 @@ export const TopBar = memo(function TopBar({
             type="button"
             onClick={onGoBack}
             aria-label="Go back"
-            className="flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-[#D0D0D8] transition-colors active:bg-white/[0.1] hover:bg-white/[0.08] hover:text-[#FCFCFC] sm:hidden"
+            className="flex h-9 w-8 shrink-0 items-center justify-center rounded-full text-[#D0D0D8] transition-colors active:bg-white/[0.1] hover:bg-white/[0.08] hover:text-[#FCFCFC] @[460px]/topbar:hidden"
           >
-            <ChevronLeft className="h-[19px] w-[19px]" aria-hidden="true" />
+            <ChevronLeft className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
         )}
         {showRestoreSidebarButton && onRestoreSidebar && (
@@ -188,31 +188,31 @@ export const TopBar = memo(function TopBar({
           </button>
         )}
         {showHistoryArrows && (
-          <div className="hidden shrink-0 items-center gap-0.5 sm:flex">
+          <div className="hidden shrink-0 items-center gap-0.5 @[460px]/topbar:flex">
             <button
               type="button"
               onClick={onGoBack}
               disabled={!canGoBack}
-            aria-label="Go back"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:cursor-not-allowed disabled:opacity-25"
-          >
-            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={onGoForward}
-            disabled={!canGoForward}
-            aria-label="Go forward"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:cursor-not-allowed disabled:opacity-25"
-          >
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
+              aria-label="Go back"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:cursor-not-allowed disabled:opacity-25"
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={onGoForward}
+              disabled={!canGoForward}
+              aria-label="Go forward"
+              className="hidden h-8 w-8 items-center justify-center rounded-full text-[#B8B8C0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:cursor-not-allowed disabled:opacity-25 @[540px]/topbar:flex"
+            >
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         )}
       </div>
 
-      {/* Center: Home Button (Desktop) + Unified Search & Vesper Explore Pill */}
-      <div className={`flex min-w-0 flex-1 items-center ${alignClass} gap-2 sm:px-2`}>
+      {/* Center: Home Button + Unified Search & Vesper Explore Pill */}
+      <div className={`flex min-w-0 flex-1 items-center ${alignClass} gap-1.5 @[520px]/topbar:gap-2 @[520px]/topbar:px-1`}>
         {onGoHome && (
           <button
             type="button"
@@ -223,14 +223,14 @@ export const TopBar = memo(function TopBar({
             aria-label="Home"
             aria-current={isHomeActive ? 'page' : undefined}
             title="Home"
-            className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-all duration-150 md:flex ${
+            className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-all duration-150 @[420px]/topbar:flex ${
               isHomeActive
                 ? 'border-white/[0.14] bg-white/[0.12] text-[#FCFCFC] shadow-[0_2px_10px_rgba(0,0,0,0.35)]'
                 : 'border-white/[0.06] bg-[#14141b] text-[#9e9eac] hover:border-white/[0.12] hover:bg-[#1b1b24] hover:text-[#FCFCFC]'
             }`}
           >
             <Home
-              className={`h-[18px] w-[18px] transition-colors sm:h-[19px] sm:w-[19px] ${isHomeActive ? 'text-[#FCFCFC]' : ''}`}
+              className={`h-[18px] w-[18px] transition-colors ${isHomeActive ? 'text-[#FCFCFC]' : ''}`}
               strokeWidth={isHomeActive ? 2.25 : 1.85}
               aria-hidden="true"
             />
@@ -242,14 +242,14 @@ export const TopBar = memo(function TopBar({
             e.preventDefault();
             onSearchSubmit(searchQuery);
           }}
-          className="group/search relative flex h-10 w-full min-w-0 max-w-[492px] flex-1 items-center rounded-full border border-white/[0.07] bg-[#14141b] transition-all duration-150 hover:border-white/[0.14] hover:bg-[#191922] focus-within:border-white/[0.24] focus-within:bg-[#1c1c26] focus-within:shadow-[0_0_0_3px_rgba(255,255,255,0.04)]"
+          className="group/search relative flex h-10 w-full min-w-0 max-w-[492px] flex-1 items-center overflow-hidden rounded-full border border-white/[0.07] bg-[#14141b] transition-all duration-150 hover:border-white/[0.14] hover:bg-[#191922] focus-within:border-white/[0.24] focus-within:bg-[#1c1c26] focus-within:shadow-[0_0_0_3px_rgba(255,255,255,0.04)]"
           role="search"
         >
           <label htmlFor="vesper-global-search" className="sr-only">
             What do you want to play?
           </label>
           <Search
-            className="pointer-events-none ml-3.5 h-[17px] w-[17px] shrink-0 text-[#8a8a98] transition-colors group-focus-within/search:text-[#d8d8e4] sm:ml-4 sm:h-[18px] sm:w-[18px]"
+            className="pointer-events-none ml-3 h-[16px] w-[16px] shrink-0 text-[#8a8a98] transition-colors group-focus-within/search:text-[#d8d8e4] @[520px]/topbar:ml-4 @[520px]/topbar:h-[18px] @[520px]/topbar:w-[18px]"
             aria-hidden="true"
           />
           <input
@@ -269,7 +269,7 @@ export const TopBar = memo(function TopBar({
             }}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={effectivelyOffline ? 'Search offline...' : 'Search music...'}
-            className="h-full min-w-0 flex-1 bg-transparent pl-2.5 pr-2 text-[16px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] focus:outline-none sm:text-[13.5px]"
+            className="h-full w-0 min-w-0 flex-1 bg-transparent pl-2 pr-1.5 text-[16px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] focus:outline-none @[520px]/topbar:pl-2.5 @[520px]/topbar:pr-2 @[520px]/topbar:text-[13.5px]"
           />
 
           {searchQuery ? (
@@ -283,7 +283,7 @@ export const TopBar = memo(function TopBar({
             </button>
           ) : (
             <kbd
-              className="pointer-events-none mr-2 hidden shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#8e8e9c] lg:inline-block"
+              className="pointer-events-none mr-2 hidden shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#8e8e9c] @[720px]/topbar:inline-block"
               aria-hidden="true"
             >
               ⌘K
@@ -294,7 +294,7 @@ export const TopBar = memo(function TopBar({
             <>
               <span
                 aria-hidden="true"
-                className="hidden h-5 w-px shrink-0 bg-white/[0.1] sm:block"
+                className="hidden h-5 w-px shrink-0 bg-white/[0.1] @[360px]/topbar:block"
               />
               <button
                 type="button"
@@ -306,7 +306,7 @@ export const TopBar = memo(function TopBar({
                 aria-current={isExploreActive ? 'page' : undefined}
                 title="Explore music"
                 data-testid="topbar-explore-btn"
-                className={`group/exp mr-1 hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full transition-all duration-150 sm:ml-1 sm:flex ${
+                className={`group/exp mr-1 hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full transition-all duration-150 @[360px]/topbar:ml-1 @[360px]/topbar:flex ${
                   isExploreActive
                     ? 'bg-[#D01840]/20 ring-1 ring-[#F06078]/65'
                     : 'hover:bg-white/[0.08]'
@@ -327,7 +327,7 @@ export const TopBar = memo(function TopBar({
       </div>
 
       {/* Right: Quiet utility controls + Spotify-style Profile Menu */}
-      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+      <div className="flex shrink-0 items-center gap-0.5 @[520px]/topbar:gap-1.5">
         <PWAInstallButton compact />
 
         {onToggleOfflineMode && showOfflineControl && (
@@ -343,14 +343,14 @@ export const TopBar = memo(function TopBar({
                 ? 'Browser is offline'
                 : 'Switch to Offline Mode'
             }
-            className={`inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium transition-colors whitespace-nowrap sm:h-9 ${
+            className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium transition-colors whitespace-nowrap ${
               effectivelyOffline
-                ? 'bg-[#D01840]/20 px-2.5 text-[#F06078] ring-1 ring-[#F06078]/40 hover:bg-[#D01840]/30 2xl:px-3'
-                : 'w-9 text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC] sm:w-9 2xl:w-auto 2xl:px-3'
+                ? 'bg-[#D01840]/20 px-2.5 text-[#F06078] ring-1 ring-[#F06078]/40 hover:bg-[#D01840]/30 @[860px]/topbar:px-3'
+                : 'w-9 text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC] @[860px]/topbar:w-auto @[860px]/topbar:px-3'
             }`}
           >
             <WifiOff className="h-[16px] w-[16px] shrink-0" aria-hidden="true" />
-            <span className="hidden 2xl:inline">Offline</span>
+            <span className="hidden @[860px]/topbar:inline">Offline</span>
           </button>
         )}
 
@@ -360,10 +360,10 @@ export const TopBar = memo(function TopBar({
             onClick={onToggleParty}
             aria-label={partyActive ? `Listening Party (${partyMemberCount} listening)` : 'Listen together with friends'}
             title={partyActive ? `Listening Party (${partyMemberCount} listening)` : 'Listen together with friends'}
-            className={`inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium transition-colors whitespace-nowrap sm:h-9 ${
+            className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium transition-colors whitespace-nowrap ${
               partyActive
-                ? 'bg-[#D01840]/20 px-2.5 text-[#FCFCFC] ring-1 ring-[#F06078]/40 hover:bg-[#D01840]/30 2xl:px-3'
-                : 'w-9 text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC] 2xl:w-auto 2xl:px-3'
+                ? 'bg-[#D01840]/20 px-2.5 text-[#FCFCFC] ring-1 ring-[#F06078]/40 hover:bg-[#D01840]/30 @[860px]/topbar:px-3'
+                : 'hidden w-9 text-[#a2a2ae] hover:bg-white/[0.07] hover:text-[#FCFCFC] @[440px]/topbar:inline-flex @[860px]/topbar:w-auto @[860px]/topbar:px-3'
             }`}
           >
             {partyActive ? (
@@ -371,7 +371,7 @@ export const TopBar = memo(function TopBar({
             ) : (
               <Users className="h-[16px] w-[16px] shrink-0" aria-hidden="true" />
             )}
-            <span className="hidden 2xl:inline">
+            <span className="hidden @[860px]/topbar:inline">
               {partyActive ? `Party · ${partyMemberCount}` : 'Party'}
             </span>
           </button>
@@ -385,14 +385,14 @@ export const TopBar = memo(function TopBar({
             aria-label={authBusy ? 'Finish Google sign-in in your browser' : 'Sign in with Google'}
             title={authBusy ? 'Click to view browser sign-in status' : 'Sign in with Google'}
             data-testid="google-signin-btn"
-            className="hidden h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.16] disabled:opacity-55 whitespace-nowrap sm:inline-flex"
+            className="hidden h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.09] px-3 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.16] disabled:opacity-55 whitespace-nowrap @[520px]/topbar:inline-flex @[600px]/topbar:px-3.5"
           >
             {authBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
             ) : (
               <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>{authBusy ? 'Waiting…' : 'Sign in'}</span>
+            <span className="hidden @[580px]/topbar:inline">{authBusy ? 'Waiting…' : 'Sign in'}</span>
           </button>
         )}
 

@@ -414,8 +414,32 @@ export function dedupeAndRankArtistTracks(tracks: Track[], targetArtist: string)
   });
 }
 
+const RELEASE_SUFFIX_RE = /\s*(?:[-–—]\s*(?:Single|EP)|[\(\[]\s*(?:Single|EP)\s*[\)\]])\s*$/i;
+
 /**
- * Filters and deduplicates albums strictly by credited artist name.
+ * Strips distribution noise like " - Single" or " - EP" for clean display titles
+ * (e.g. "Blast Off / Lamb Truck - Single" -> "Blast Off / Lamb Truck").
+ */
+export function formatReleaseTitle(rawTitle: string): string {
+  const trimmed = (rawTitle || '').trim();
+  if (!trimmed) return 'Untitled Release';
+  const stripped = trimmed.replace(RELEASE_SUFFIX_RE, '').trim();
+  return stripped || trimmed;
+}
+
+/**
+ * Detects whether an album entry represents a Single or EP rather than a full-length album.
+ */
+export function isSingleOrEpRelease(album: Pick<AlbumSummary, 'title' | 'trackCount'>): boolean {
+  if (RELEASE_SUFFIX_RE.test(album.title) || /\b-\s*(?:single|ep)\b/i.test(album.title)) {
+    return true;
+  }
+  return typeof album.trackCount === 'number' && album.trackCount > 0 && album.trackCount < 7;
+}
+
+/**
+ * Filters and deduplicates albums strictly by credited artist name, normalizing out
+ * "- Single" / "- EP" store suffixes so Deezer & iTunes duplicates merge cleanly.
  */
 export function filterAndDedupeArtistAlbums(
   albums: AlbumSummary[],
@@ -424,15 +448,23 @@ export function filterAndDedupeArtistAlbums(
   const byTitle = new Map<string, AlbumSummary>();
   for (const alb of albums) {
     if (!matchesArtistName(alb.artist, targetArtist)) continue;
-    const key = normalizeText(alb.title);
+    const key = normalizeText(formatReleaseTitle(alb.title));
     if (!key) continue;
     const existing = byTitle.get(key);
     if (!existing) {
       byTitle.set(key, alb);
       continue;
     }
-    const existingScore = (existing.coverUrl ? 10 : 0) + (existing.trackCount ?? 0);
-    const nextScore = (alb.coverUrl ? 10 : 0) + (alb.trackCount ?? 0);
+    const existingScore =
+      (existing.releaseDate ? 12 : existing.year ? 6 : 0) +
+      (existing.coverUrl ? 10 : 0) +
+      (existing.trackCount ?? 0) +
+      (RELEASE_SUFFIX_RE.test(existing.title) ? 0 : 2);
+    const nextScore =
+      (alb.releaseDate ? 12 : alb.year ? 6 : 0) +
+      (alb.coverUrl ? 10 : 0) +
+      (alb.trackCount ?? 0) +
+      (RELEASE_SUFFIX_RE.test(alb.title) ? 0 : 2);
     if (nextScore > existingScore) {
       byTitle.set(key, {
         ...alb,
@@ -441,6 +473,14 @@ export function filterAndDedupeArtistAlbums(
         releaseDate: alb.releaseDate || existing.releaseDate,
         trackCount: Math.max(alb.trackCount ?? 0, existing.trackCount ?? 0) || undefined,
       });
+    } else {
+      byTitle.set(key, {
+        ...existing,
+        coverUrl: existing.coverUrl || alb.coverUrl,
+        year: existing.year || alb.year,
+        releaseDate: existing.releaseDate || alb.releaseDate,
+        trackCount: Math.max(existing.trackCount ?? 0, alb.trackCount ?? 0) || undefined,
+      });
     }
   }
   return Array.from(byTitle.values()).sort((a, b) => {
@@ -448,6 +488,113 @@ export function filterAndDedupeArtistAlbums(
     const bDate = b.releaseDate || (b.year ? `${b.year}-01-01` : '');
     if (aDate !== bDate) return bDate.localeCompare(aDate);
     return (b.year ?? 0) - (a.year ?? 0);
+  });
+}
+
+const GENERIC_ALBUM_NAME_RE = /^(?:youtube music|single|deezer release|untitled album)$/i;
+
+/**
+ * Enriches deduped artist tracks (especially YouTube full-track winners that lack dates/albums)
+ * with release year, releaseDate, and real album names from artist releases & supplemental provider tracks.
+ */
+export function enrichArtistTrackYearsAndAlbums(
+  tracks: Track[],
+  albums: AlbumSummary[],
+  supplementalTracks: Track[] = []
+): Track[] {
+  const baseAlbumKey = (raw: string) =>
+    normalizeText(
+      formatReleaseTitle(raw)
+        .replace(/\s*\([^)]*(?:deluxe|edition|remaster(?:ed)?|explicit|clean)[^)]*\)\s*$/i, '')
+        .trim()
+    );
+
+  const albumMetaByKey = new Map<string, { year?: number; releaseDate?: string; title?: string }>();
+  for (const alb of albums) {
+    const cleanAlbTitle = formatReleaseTitle(alb.title);
+    const meta = {
+      year: alb.year && alb.year > 1900 ? alb.year : undefined,
+      releaseDate: alb.releaseDate,
+      title: cleanAlbTitle,
+    };
+    const exactKey = normalizeText(alb.title);
+    const strippedKey = baseAlbumKey(alb.title);
+    for (const k of [exactKey, strippedKey]) {
+      if (!k) continue;
+      const prev = albumMetaByKey.get(k);
+      if (!prev || (!prev.year && meta.year) || (!prev.releaseDate && meta.releaseDate)) {
+        albumMetaByKey.set(k, meta);
+      }
+    }
+  }
+
+  const trackMetaByTitleKey = new Map<
+    string,
+    { year?: number; releaseDate?: string; album?: string }
+  >();
+  for (const src of [...supplementalTracks, ...tracks]) {
+    if (!src?.title) continue;
+    const key = getTitleDedupeKey(src);
+    if (!key) continue;
+    const srcYear = src.year && src.year > 1900 ? src.year : undefined;
+    const srcAlb =
+      src.album && !GENERIC_ALBUM_NAME_RE.test(src.album.trim())
+        ? formatReleaseTitle(src.album)
+        : undefined;
+    const albFallback = srcAlb ? albumMetaByKey.get(normalizeText(srcAlb)) : undefined;
+    const resolvedYear = srcYear ?? albFallback?.year;
+    const resolvedDate = src.releaseDate || albFallback?.releaseDate;
+    if (!resolvedYear && !resolvedDate && !srcAlb) continue;
+
+    const prev = trackMetaByTitleKey.get(key);
+    if (!prev) {
+      trackMetaByTitleKey.set(key, {
+        year: resolvedYear,
+        releaseDate: resolvedDate,
+        album: srcAlb,
+      });
+    } else {
+      trackMetaByTitleKey.set(key, {
+        year: prev.year ?? resolvedYear,
+        releaseDate: prev.releaseDate || resolvedDate,
+        album: prev.album || srcAlb,
+      });
+    }
+  }
+
+  return tracks.map((t) => {
+    const rawAlb = (t.album || '').trim();
+    const isGenericAlb = !rawAlb || GENERIC_ALBUM_NAME_RE.test(rawAlb);
+    const titleKey = getTitleDedupeKey(t);
+    const fromTrackMeta = titleKey ? trackMetaByTitleKey.get(titleKey) : undefined;
+    const fromAlbKey = !isGenericAlb
+      ? albumMetaByKey.get(normalizeText(rawAlb)) || albumMetaByKey.get(baseAlbumKey(rawAlb))
+      : undefined;
+    const fromTitleAsSingle = titleKey ? albumMetaByKey.get(titleKey) : undefined;
+
+    const nextYear =
+      (t.year && t.year > 1900 ? t.year : undefined) ??
+      fromAlbKey?.year ??
+      fromTrackMeta?.year ??
+      fromTitleAsSingle?.year;
+    const nextDate =
+      t.releaseDate ||
+      fromAlbKey?.releaseDate ||
+      fromTrackMeta?.releaseDate ||
+      fromTitleAsSingle?.releaseDate;
+    const nextAlbum = !isGenericAlb
+      ? formatReleaseTitle(rawAlb)
+      : fromTrackMeta?.album || fromTitleAsSingle?.title || t.album;
+
+    if (nextYear === t.year && nextDate === t.releaseDate && nextAlbum === t.album) {
+      return t;
+    }
+    return {
+      ...t,
+      year: nextYear,
+      releaseDate: nextDate,
+      album: nextAlbum,
+    };
   });
 }
 

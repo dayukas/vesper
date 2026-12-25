@@ -655,3 +655,134 @@ Last updated: 2026-12-22
   - `npx --yes tsx --test src/utils/logic.test.ts`: **212/212 passed**.
   - `compile_applet`, `lint_applet` (`tsc --noEmit`), and `TAURI_ENV_PLATFORM=windows npm run build:web` all succeeded cleanly.
   - Live `playwright-cli` verification (`1440×900`) switched themes through Settings → Appearance (`Pure Black` and `Glassy`), confirmed seamless rounded search pill styling (`rgb(0, 0, 0)` / `rgba(255, 255, 255, 0.1)` parent with `rgba(0, 0, 0, 0)` inner input), verified MiniPlayer Compact HUD (`176px`), Heart/Liked Songs sync, Volume popover, and Theme dropdown, and cleaned up `.playwright-cli/`.
+
+## 44. Spotify Canvas Clips Audit, Token/Protobuf Fixes & Source Switcher (2026-12-25)
+- **Live Spotify Endpoint Audit**:
+  - Verified live responses without storing or committing any user cookie: `CycloneAddons` and `xyloflake/spot-secrets-go` `secretDict.json` return `200 OK` (keys `59`, `60`, `61`; `ver 60` expired with `400`, `ver 61` and `59` return `200 OK`), `open.spotify.com/api/server-time` returns `200 OK`, `clienttoken.spotify.com/v1/clienttoken` returns `200 OK`, `api-partner.spotify.com/pathfinder/v2/query` persisted hashes for `canvas` and `searchTracks` return `200 OK` (with `canvas: null` for anonymous tokens — logged-in `SPOTIFY_SP_DC` is required for live non-archived tracks), and `canvaz.scdn.co` serves MP4 loops with `200 OK` and `Access-Control-Allow-Origin: *`.
+  - Confirmed `SPOTIFY_SP_DC` is unset in this sandbox environment; never hardcode or commit user cookies in tracked files.
+- **Fixes Applied**:
+  - **`src/utils/canvasClip.ts`**:
+    - Fixed `decodeSpotifyCanvasResponse(bytes, expectedTrackUri?)` to parse each `Canvas` protobuf message independently (keeping `url`, `uri`, and `track_uri` paired and matching `expectedTrackUri` when provided).
+    - Added `'spotify_canvas'` to `TrackCanvasOverride.preferSource` (with validation in `loadAllCanvasOverrides` and priority handling in `resolveActiveCanvasSource` alongside `'apple_motion'`).
+    - Added `getCanvasLookupCacheKey(trackKey, spotifyUri)` so late-resolved Spotify track URIs trigger fresh Canvas lookups.
+  - **`src/services/canvasClipService.ts`**:
+    - Bumped cache key to `vesper_canvas_lookup_cache_v7` and keyed both lookup cache and in-flight requests by `getCanvasLookupCacheKey(trackKey, spUri)`.
+  - **`server.ts`**:
+    - Upgraded `getSpotifyTotpSecrets()` with backup mirror (`xyloflake/spot-secrets-go`), tried newest secret versions sequentially on `400`, sent `totpServer`/`sTime`/`cTime` + `Origin`/`Referer`/`App-Platform: WebPlayer`, stripped accidental `sp_dc=` prefixes, and fingerprinted cached user tokens via SHA-256 (never logging or exposing the cookie/token).
+    - Sent `client-token` and `App-Platform: WebPlayer` on `spclient.wg.spotify.com/canvaz-cache/v0/canvases`, passed `trackUri` into `decodeSpotifyCanvasResponse`, cleared `cachedSpotifyUserToken` on `401`, and scoped `canvasLookupCache` keys by auth state (`::sp` vs `::anon`).
+    - Added anonymous Pathfinder URI resolution fallback when matching the keyless community Canvas archive (`123` tracks).
+  - **`src/components/NowPlayingCanvasCard.tsx`**:
+    - Added `track.spotifyUri` to the lookup effect dependency array, skipped `loopWindow` seek-clamping for `isSpotifyCanvasActive` so native Spotify Canvas loops play without stutter, added `onLoadedData` crossfade reveal, honored `prefs.pauseWhenTrackPaused`, and expanded the Clip options popover to switch across `Canvas` / `Motion art` / `Video` with a subtle active source caption.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **223/223 passed**.
+  - Security scan confirmed zero hardcoded cookies or token logs.
+  - `compile_applet` and `lint_applet` (`tsc --noEmit`) passed cleanly.
+  - Live `/api/canvas/lookup` verified `Wide Open (Foreword)` (Spotify Canvas archive hit), `Switchblade` (URI-matched Spotify Canvas hit), and `Blinding Lights` (Apple Motion `tall` + Apple Video + Dailymotion HLS).
+  - Live `playwright-cli` verification (`1440×900`) confirmed `Blinding Lights` by `The Weeknd` played tall Apple Motion (`310×414`, `readyState: 4`, `loop: true`), opened Clip options (`Source: Motion art`), switched to `Video` (`Source: Music video`, `Hook` / `Chorus`, `Reset`), and cleaned up `.playwright-cli/`.
+- **User Action Required**: Set `SPOTIFY_SP_DC` in the backend runtime Secrets / environment variables (and rotate the cookie pasted in chat) and restart/redeploy the server to enable live official Spotify Canvas loops for non-archived tracks.
+
+## 45. Canvas Clips Working on Static Web & Tauri Desktop (2026-12-25)
+
+- **Root Cause**: `https://vesper.ds-yukas.workers.dev/api/canvas/lookup` serves the static SPA `index.html` (`200 text/html`), causing `canvasClipService.ts` to bail out and return `null` (`Source: Animated cover`) on both static web hosting and Tauri desktop (which defaults `DEFAULT_DESKTOP_API_BASE_URL` to that host).
+- **Fixes Applied**:
+  - **`src/utils/canvasClip.ts`**: Added `extractAppleAlbumIdAndCountry`, `extractYouTubeIdFromPipedUrl`, `parsePipedCanvasCandidates`, and `pickDirectArchiveAmbientLoop`.
+  - **`src-tauri/src/desktop_canvas.rs` & `src-tauri/src/lib.rs`**: Added zero-dependency `#[cfg(desktop)]` `desktop_canvas_public_fetch` IPC command with strict HTTPS allowlists (`music.apple.com` and `amp-api.music.apple.com`) so Tauri desktop fetches official Apple Music Motion Artwork (`3:4` tall HLS loops) and music-video pages without a backend server.
+  - **`src/services/desktopCanvasService.ts`**: Added typed wrapper around `desktop_canvas_public_fetch` with token/album caching and HTML fallback.
+  - **`src/services/canvasClipService.ts`**: Bumped cache key to `vesper_canvas_lookup_cache_v8`, marked backend unavailable (`setBackendApiAvailable(false)`) when `/api/canvas/lookup` returns non-JSON (`text/html`), added `forceRefresh`, and added direct keyless client fallback combining Spotify Canvas archive (`raw.githubusercontent.com/kywagaha/spotify-canvases`), Tauri desktop Apple Motion, multi-storefront iTunes Music Videos (`US`/`GB`, then `FR`/`DE`), Piped official MV search (`api.piped.private.coffee`), and direct `archive.org` ambient loops.
+  - **`server.ts`**: Added `GB`/`SE` storefront fallback to `lookupAppleMotionArtwork` when `US` returns zero matching albums.
+  - **`src/components/NowPlayingCanvasCard.tsx`**: Showed `Finding clip...` while lookup is in progress and added a `Retry` button when falling back to `Source: Animated cover`.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **224/224 passed**.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), and `TAURI_ENV_PLATFORM=windows npm run build:web` passed.
+  - Live `playwright-cli` verification confirmed direct Chromium decoding for Apple `.m4v` (`853×480`, `readyState: 4`), Spotify Canvas `.cnvs.mp4` (`720×1280`, `readyState: 4`), and `archive.org` ambient `.mp4` (`320×240`, `readyState: 3`).
+  - Simulated static SPA host (`**/api/canvas/lookup*` returning `200 text/html`) playing `Habibi` by `Ricky Rich, ARAM Mafia`: resolved `apple_video` (`1920×1080`, `readyState: 4`, `data-canvas-clip-ready="true"`, `Source: Music video`).
+- **Notes**: Rebuild the Windows desktop installer via GitHub Actions to pick up the new `desktop_canvas_public_fetch` Rust command; set `SPOTIFY_SP_DC` in a backend runtime to enable live non-archived official Spotify Canvases.
+
+## 46. Faster Clip Resolution, Stuck "Finding clip..." Fix & Responsive Popover (2026-12-25)
+
+- **Root Causes**:
+  - Direct client/desktop lookups waited sequentially/unbounded for all upstreams (`9s` server timeout + un-capped direct fallback + sequential desktop Apple Motion country checks), leaving the popover stuck on `Finding clip...` on slow or static-SPA connections.
+  - React StrictMode / concurrent callers on the same lookup key could drop early hits, and mid-track `spotifyUri` updates reset `lookupDone` back to `Finding clip...`.
+  - Direct client fallback skipped attaching an `archive.org` ambient MP4 backup when YouTube MV candidates existed, causing blocked/stalled YouTube embeds to fall back to static artwork instead of playing a native looping clip.
+  - Clip options popover used fixed `w-[216px] right-3`, which crowded/clipped the left edge on narrow right-panel widths (~220px cards).
+- **Fixes Applied**:
+  - **`src/services/canvasClipService.ts`**: Tightened timeouts (`CANVAS_FETCH_TIMEOUT_MS = 4_200`, `DIRECT_LOOKUP_CAP_MS = 4_800`, `ITUNES_STOREFRONT_TIMEOUT_MS = 2_400`, `PIPED_SEARCH_TIMEOUT_MS = 2_600`, `SPOTIFY_ARCHIVE_TIMEOUT_MS = 3_200`), parallelized desktop Apple Motion `US`/`GB` searches with per-IPC timeouts, added `warmSpotifyCanvasArchive()`, broadcast progressive `onPartial` hits via `inFlightPartialListeners` so concurrent/StrictMode mounts stream the first available clip immediately, recovered backend availability on JSON `200` responses, bypassed stale `inFlight` entries on `forceRefresh`, and always attached a direct `archive.org` ambient MP4 backup whenever no direct studio video stream (`spotifyCanvasUrl`/`appleMotionUrl`/`appleVideoUrl`) resolved.
+  - **`server.ts`**: Tightened page/search scrape timeouts in `lookupAppleMusicVideoPreview` (`1.9s`/`2.0s`), capped all 4 upstream providers (`2.4s–3.2s`), and added a `650ms` grace window after the first fast studio hit (`spotifyCanvas`/`appleMotion`/`appleVideo`) so cold lookups return quickly instead of stalling on slower fallbacks.
+  - **`src/components/NowPlayingCanvasCard.tsx`**: Preloaded the Spotify Canvas archive on mount, wired progressive `onPartial` updates, added a `6s` UI safety timeout so `Finding clip...` can never hang indefinitely, preserved already-playing clips during mid-track `spotifyUri` updates, added a subtle pulsing dot beside `Finding clip...`, and changed the popover container to `left-3 right-3 z-20 ml-auto max-w-[236px]` (`data-testid="canvas-options-popover"`) so it never clips on narrow sidebars.
+  - **`src/utils/logic.test.ts`**: Added test #225 covering progressive `onPartial` delivery across aborted/concurrent callers and backend availability recovery.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **225/225 passed**.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), and `TAURI_ENV_PLATFORM=windows npm run build:web` passed.
+  - Cold server benchmark (`/api/canvas/lookup`): `Whisper My Name` **1389ms** (`sp=true`, `av=true`, `yt=6`), `Last Christmas` **1980ms** (`sp=true`, `av=true`, `dm=true`, `yt=6`), `Habibi` **2235ms** (`av=true`, `dm=true`), `IMITADORA FUNK (Slowed)` **1329ms** (`sp=true`, `yt=6`).
+  - Live `playwright-cli` verification:
+    - With backend (`1440×900`): `Whisper My Name (Drake)` played official Spotify Canvas (`1080×1920`, `readyState: 4`, `canvaz.scdn.co`) in **2.3s** from empty cache; popover gaps `23px` left / `12px` right.
+    - Narrow right panel (`252px` aside / `~220px` card): popover fit cleanly with equal side margins and zero clipping.
+    - Simulated static SPA (`200 text/html` on `/api/canvas/lookup`): `Whisper My Name (Drake)` resolved and played native `archive.org` ambient MP4 (`320×240`, `readyState: 4`, `data-canvas-clip-ready="true"`, `Source: Ambient loop`) in **5.5s** with no stuck `Finding clip...`.
+    - Removed `.playwright-cli/`.
+
+## 47. Hedged Lookup Racing, Sync Cache Peek & Same-Song Clip Continuity (2026-12-25)
+
+- **Root Causes**:
+  - Preview→full-track upgrades (`sp-*` → `yt-*` via `fullTrackResolverService.mergeResolvedFullTrack`) changed `track.id` for the same song, causing `NowPlayingCanvasCard` to clear `lookup`, close the popover, and reset to `Finding clip...`.
+  - Cached clips were not hydrated synchronously on mount/track change, causing a brief `Finding clip...` flash on repeat plays.
+  - Imported Spotify tracks in playlists (e.g., `Deaduo`) could carry a re-issue/mismatched `spotifyUri` that missed `fetchSpotifyCanvasForUri` without falling back to Pathfinder search.
+  - Slow or stalled backends delayed direct keyless search until the full backend timeout elapsed, and a follow-up degraded response could overwrite an already-active rich clip.
+- **Fixes Applied**:
+  - **`src/services/canvasClipService.ts`**: Tightened timeouts (`CANVAS_FETCH_TIMEOUT_MS = 3_500`, `SERVER_HEDGE_DELAY_MS = 1_100`, `DIRECT_PROVIDER_TIMEOUT_MS = 2_400`, `DIRECT_LOOKUP_CAP_MS = 2_800`, `SPOTIFY_ARCHIVE_TIMEOUT_MS = 2_400`, `ITUNES_STOREFRONT_TIMEOUT_MS = 2_000`, `PIPED_SEARCH_TIMEOUT_MS = 2_000`), exported synchronous `peekCachedCanvasLookup(track)`, and added hedged parallel racing after `1.1s` so slow backends never stall clip resolution.
+  - **`server.ts`**: Added Pathfinder `title + artist` fallback inside `lookupSpotifyCanvas` when an explicit `spotifyUri` misses `fetchSpotifyCanvasForUri`, and tightened `ytHardCap` from `3500ms` to `2500ms`.
+  - **`src/components/NowPlayingCanvasCard.tsx`**: Hydrates cached lookups synchronously on mount and song switches via `peekCachedCanvasLookup(track)`, preserves active clip/popover across same-song (`artist::title`) ID/URI updates, skips redundant refetch when the same song already has a Spotify Canvas (unless retrying), prevents degraded results from overwriting an active rich clip, and lowered `uiSafetyTimer` from `6s` to `3.5s`.
+  - **`src/utils/logic.test.ts`**: Added test #226 covering hedged parallel lookup racing and synchronous cache peek.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **226/226 passed**.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), and `TAURI_ENV_PLATFORM=windows npm run build:web` passed.
+  - Server mismatched-URI test (`/api/canvas/lookup`): **1358ms** with `sp: true, av: true, yt: 6, stock: true`.
+  - Live `playwright-cli` verification across `Deaduo`:
+    - `IMITADORA FUNK (Slowed)`: `spotify_canvas` (`1080×1180`, `readyState: 4`) in **578ms**.
+    - `Whisper My Name` (Drake): `spotify_canvas` (`1080×1920`, `readyState: 4`, `Source: Spotify Canvas`, `Canvas | Video` toggle) in **392ms–1027ms**.
+    - `Last Christmas` (Wham!): `spotify_canvas` (`720×1280`, `readyState: 4`) in **846ms**.
+    - `Habibi` (Ricky Rich): `apple_video` (`853×480`, `readyState: 4`) in **731ms**.
+    - `Habiba` (Theodora): `youtube_clip` in **746ms** (also fell back cleanly to `stock_mp4` ambient loop).
+    - `N#22` (HINATAX): `stock_mp4` (`320×240`, `readyState: 4`) in **748ms**.
+    - Stalled backend (`/api/canvas/lookup` hung) + static SPA (`200 text/html`): resolved and played `archive.org` ambient MP4 (`readyState: 4`, `Source: Ambient loop`) with no stuck `Finding clip...`.
+- **Notes**: Rebuild the Windows desktop installer via GitHub Actions to pick up these frontend fixes in the installed desktop app. Upstream note: `itunes.apple.com/search` occasionally returns `403` rate limits (without CORS header on `403`), which the client handles silently; `archive.org/download/4_SLOWBEATS/013_512kb.mp4` fallback frames contain baked-in `"slowbeats three"` text when no studio clip exists.
+
+## 48. Artist Page Release/Metadata Polish & Generated Mix / Radio Track-Order Lock (2026-12-25)
+
+- **Root Causes**:
+  - **Artist Page**:
+    - Store suffixes (`- Single`, `- EP`) caused release titles such as `Blast Off / Lamb Truck - Single` to truncate awkwardly (`Blast Off / Lamb Truck - Si...`) and split duplicates when merged across catalogs.
+    - Deezer `/search/*` endpoints omit `release_date`, leaving YouTube-winning deduped artist tracks without years or album links when iTunes rate-limits, and selected release panels could inherit mismatched track years.
+    - When `RightPanel` was open at `1440px`, the hero title column lacked `min-w-0 flex-1`, causing the `Latest Release` spotlight card and `← Back` header row to clip/overflow horizontally.
+  - **Generated Mixes & Recommended Stations**:
+    - Async mix expansion in `mixExpanderService.pushIncoming` re-passed `[...existing, ...incoming]` through `enforceDiversityOrder(..., { seedKey })` whose `jitterTier()` re-scored all tracks from index `0` on every arriving batch, visibly scrambling track order (`1 → 2 → 4 → 3 → 8 → 7 → 6`) and breaking sequential `queueIds` sync.
+    - Secondary peer artist fetches in Phase 1 raced ahead of the primary station artist when expanding an empty station, and `PlaylistView` toolbar text (`Updating X/50`) shifted action buttons horizontally.
+- **Fixes Applied**:
+  - **`server.ts` & `src/services/deezerService.ts`**: Added `releaseDate` extraction to `mapDeezerTrack`/`mapDeezerAlbum` and `GET /api/deezer/artist/catalog` (resolving exact Deezer artist ID, `/artist/:id/top?limit=50`, and `/artist/:id/albums?limit=100` with full release dates), wired into `deezerService.fetchArtistCatalog`.
+  - **`src/utils/artistMatch.ts` & `src/components/ArtistView.tsx`**: Exported `formatReleaseTitle`, `isSingleOrEpRelease`, and `enrichArtistTrackYearsAndAlbums`; normalized `- Single` / `- EP` suffixes while preferring dated entries; preferred canonical release year (`res.year ?? album.year ?? t.year`) inside selected releases; balanced row `+` action opacity (`md:opacity-40 md:group-hover:opacity-100`); and added `min-w-0 flex-1`, `break-words`, and bounded width (`w-[264px] xl:w-[288px]`) on the Artist hero + `Latest Release` card to eliminate horizontal overflow when `RightPanel` is open.
+  - **`src/utils/discoveryEngine.ts`, `src/services/mixExpanderService.ts`, `src/App.tsx`, `src/components/PlaylistView.tsx`, & `src/components/DiscoveryShelves.tsx`**: Added `appendWithDiversitySpacing` and `lockExisting` append-only mode in `mergeAndDiversifyMixTracks` so indices `0..K-1` never move across async batches; bumped cache key to `vesper_curated_mix_cache_v6`; prioritized the lead seed artist first in `radio-station` Phase 1; synced expanded tail tracks smoothly to active playback `queueIds` in `App.tsx`; moved `Updating X/50` into the stats row in `PlaylistView`; added canonical mixed-case artist normalization (`setCanonicalArtistName`); and balanced `Recommended Stations` trio artwork proportions & title clearance in `DiscoveryShelves`.
+  - **`src/utils/logic.test.ts`**: Added tests #227–229 covering locked append-only mix merging, distribution suffix normalization, and `filterAndDedupeArtistAlbums` + `enrichArtistTrackYearsAndAlbums`.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **229/229 passed**.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), and `TAURI_ENV_PLATFORM=windows npm run build:web` passed after the final edit.
+  - Live `playwright-cli` (`1440×900`):
+    - Verified `The Weeknd Radio` fresh expansion from cleared cache held strict `prefixStable: true` across batches (`48 tracks → 50 tracks`), non-shifting toolbar buttons, and sequential `1 → 2 → 3` playback with smart shuffle off.
+    - Verified `mikeeysmind` Artist page showed `Blast Off / Lamb Truck` (`2026 · 2 tracks`) cleanly with zero `- Single` truncation, matching `2026` inner track years (`Blast Off`, `Lamb Truck`), and `mainScrollW === mainClientW === 872` (`latestOverflowRight: false`, `backOverflowLeft: false`) with `RightPanel` open.
+    - Cleaned up `.playwright-cli/` and `/tmp/mikeey_dz.jpg`.
+
+
+## 49. Responsive Workspace Adaptation, Playlist UI Polish, & Skip Lag Elimination (2026-12-25)
+
+- **Root Causes**:
+  - **Responsive Layout**: Narrow windows (`~780px`) caused `TopBar` Explore pill / search bar overlaps, Sidebar crowding, and `RightPanel` clipping.
+  - **Playlist & TrackList UI**: Playlist hero action pills lacked container wrapping (`@container/playlist`), causing wrapping clipping, and orphan trailing middots appeared on import badges.
+  - **Skip Lag & Freezing**: Skipping tracks triggered full 10Hz re-renders across memoized views and track rows, synchronous localStorage writes, and uncoalesced YouTube player `loadVideoById` iframe churn.
+- **Fixes Applied**:
+  - **`src/utils/responsiveWorkspace.ts` & `src/App.tsx`**: Created pure layout solver `computeResponsiveWorkspaceLayout` protecting main content (`>= 440px`), auto-compacting sidebar to `72px` rail, and switching `RightPanel` to `'overlay'` drawer mode on narrow/tablet viewports; wired into `App.tsx` with requestAnimationFrame-coalesced window resize listeners.
+  - **`src/components/TopBar.tsx`, `Sidebar.tsx`, `RightPanel.tsx`, `PlayerBar.tsx`**: Added `@container/topbar` and `@container/player` container queries and memoization wrappers.
+  - **`src/components/PlaylistView.tsx` & `src/components/TrackTable.tsx`**: Extracted `TrackTableRow` wrapped in `React.memo` reading stable callback references via `handlersRef`, eliminating 100+ row re-renders on track switches.
+  - **`src/services/youtubePlayerService.ts` & `src/components/NowPlayingCanvasCard.tsx`**: Added rapid consecutive load request coalescing (`150ms` window) and `150ms` delay on uncached canvas lookups.
+  - **`src/utils/logic.test.ts`**: Added tests #230–233 verifying responsive workspace layout computation across mobile (`390px`), narrow desktop (`780px`), medium desktop (`960px`), and wide desktop (`1440px`).
+- **Verification**:
+  - Unit tests: **233/233 passed**.
+  - `compile_applet`, `lint_applet`, and web production build passed successfully.
+  - Live Playwright browser verification (`1440×900` & `780×720` viewports): confirmed zero overlap/clipping, clean reflow, and lag-free rapid track skipping.

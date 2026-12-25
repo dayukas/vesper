@@ -140,6 +140,15 @@ class VesperYouTubeController {
   private activeVideoId: string | null = null;
   private seekHoldTargetSec: number | null = null;
   private seekHoldUntilMs = 0;
+  private pendingLoadTimer: number | null = null;
+  private lastLoadVideoAtMs = 0;
+
+  private clearPendingLoadTimer() {
+    if (this.pendingLoadTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.pendingLoadTimer);
+      this.pendingLoadTimer = null;
+    }
+  }
 
   public setCallbacks(callbacks: YouTubePlayerCallbacks) {
     this.callbacks = callbacks;
@@ -265,6 +274,7 @@ class VesperYouTubeController {
   }
 
   public destroy() {
+    this.clearPendingLoadTimer();
     if (this.player) {
       try {
         this.player.destroy();
@@ -280,6 +290,7 @@ class VesperYouTubeController {
   }
 
   public cue(videoId: string, startSec = 0) {
+    this.clearPendingLoadTimer();
     const safeStart = Number.isFinite(startSec) ? Math.max(0, startSec) : 0;
     this.pendingVideoId = videoId;
     this.pendingStartSec = safeStart;
@@ -307,20 +318,45 @@ class VesperYouTubeController {
   }
 
   public loadAndPlay(videoId: string, startSec = 0) {
+    this.clearPendingLoadTimer();
+    const safeStart = Math.max(0, Number.isFinite(startSec) ? startSec : 0);
     this.pendingVideoId = videoId;
-    this.pendingStartSec = startSec;
+    this.pendingStartSec = safeStart;
     this.pendingAutoPlay = true;
-    this.seekHoldTargetSec = startSec > 0 ? startSec : null;
-    this.seekHoldUntilMs = startSec > 0 ? Date.now() + 1200 : 0;
+    this.seekHoldTargetSec = safeStart > 0 ? safeStart : null;
+    this.seekHoldUntilMs = safeStart > 0 ? Date.now() + 1200 : 0;
 
     if (!this.player || !this.ready) return;
     if (this.activeVideoId === videoId) {
-      if (startSec > 0) this.player.seekTo(startSec, true);
+      this.lastLoadVideoAtMs = Date.now();
+      if (safeStart > 0) this.player.seekTo(safeStart, true);
       this.player.playVideo();
       return;
     }
-    this.activeVideoId = videoId;
-    this.player.loadVideoById({ videoId, startSeconds: Math.max(0, startSec) });
+
+    const commitLoad = () => {
+      if (!this.player || !this.ready || !this.pendingAutoPlay) return;
+      const targetId = this.pendingVideoId;
+      if (!targetId) return;
+      const targetStart = Math.max(0, Number.isFinite(this.pendingStartSec) ? this.pendingStartSec : 0);
+      this.activeVideoId = targetId;
+      this.lastLoadVideoAtMs = Date.now();
+      try {
+        this.player.loadVideoById({ videoId: targetId, startSeconds: targetStart });
+      } catch {
+        // Ignore load errors during rapid transitions
+      }
+    };
+
+    const elapsedMs = Date.now() - this.lastLoadVideoAtMs;
+    if (elapsedMs >= 150 || typeof window === 'undefined') {
+      commitLoad();
+      return;
+    }
+    this.pendingLoadTimer = window.setTimeout(() => {
+      this.pendingLoadTimer = null;
+      commitLoad();
+    }, 85);
   }
 
   public resume() {
@@ -331,6 +367,7 @@ class VesperYouTubeController {
   }
 
   public pause() {
+    this.clearPendingLoadTimer();
     this.pendingAutoPlay = false;
     if (this.player && this.ready) {
       try {

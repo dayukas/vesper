@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -110,7 +110,7 @@ interface PlayerBarProps {
   showAmbientEdgeLine?: boolean;
 }
 
-export function PlayerBar({
+export const PlayerBar = memo(function PlayerBar({
   currentTrack,
   isPlaying,
   currentTimeSec,
@@ -286,10 +286,10 @@ export function PlayerBar({
     <div
       className={`flex min-w-0 flex-1 items-center gap-2.5 md:gap-3 ${
         trackCenterCapsule
-          ? 'md:min-w-[190px] md:max-w-[460px] md:rounded-xl md:border md:border-white/[0.08] md:bg-white/[0.035] md:px-2.5 md:py-1.5 xl:w-full xl:justify-self-center'
+          ? 'md:min-w-[130px] md:max-w-[460px] md:rounded-xl md:border md:border-white/[0.08] md:bg-white/[0.035] md:px-2.5 md:py-1.5 xl:w-full xl:justify-self-center'
           : layout === 'controls-right'
-          ? 'md:min-w-[180px] md:max-w-[460px]'
-          : 'md:min-w-[160px] xl:flex-none xl:w-auto xl:min-w-0'
+          ? 'md:min-w-[130px] md:max-w-[460px]'
+          : 'md:min-w-[120px] xl:flex-none xl:w-auto xl:min-w-0'
       }`}
     >
       {currentTrack ? (
@@ -387,7 +387,7 @@ export function PlayerBar({
               onClick={() => onShareTrack(currentTrack)}
               title="Share song link"
               aria-label={`Share ${currentTrack.title}`}
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#F06078] lg:inline-flex"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#707070] transition-colors hover:bg-[#242428] hover:text-[#F06078] @[920px]/player:inline-flex"
             >
               <Share2 className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -489,9 +489,9 @@ export function PlayerBar({
           : 'items-center xl:w-full xl:max-w-[500px] xl:justify-self-center'
       } ${
         !isEdgeProgress && layout !== 'standard'
-          ? 'md:w-[230px] lg:w-[280px]'
+          ? 'md:w-[196px] @[820px]/player:w-[240px] lg:w-[280px]'
           : !isEdgeProgress
-          ? 'md:w-[240px] lg:w-[320px] xl:w-full'
+          ? 'md:w-[200px] @[820px]/player:w-[250px] lg:w-[320px] xl:w-full'
           : ''
       }`}
     >
@@ -938,7 +938,7 @@ export function PlayerBar({
             </button>
 
             <div
-              className="group/range relative flex h-4 w-[50px] shrink-0 items-center lg:w-[70px] xl:w-[92px]"
+              className="group/range relative hidden h-4 w-[50px] shrink-0 items-center @[780px]/player:flex lg:w-[70px] xl:w-[92px]"
               onPointerEnter={() => setVolumeHover(true)}
               onPointerLeave={() => setVolumeHover(false)}
             >
@@ -975,17 +975,17 @@ export function PlayerBar({
 
   const desktopGridClass =
     layout === 'controls-right'
-      ? 'md:flex md:items-center md:justify-between md:gap-3 lg:gap-5'
-      : 'md:flex md:items-center md:justify-between md:gap-3 lg:gap-4 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(280px,460px)_minmax(0,1fr)]';
+      ? 'md:flex md:items-center md:justify-between md:gap-2.5 lg:gap-5'
+      : 'md:flex md:items-center md:justify-between md:gap-2.5 lg:gap-4 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(280px,460px)_minmax(0,1fr)]';
 
   return (
     <footer
       data-player-position={position}
       data-player-layout={layout}
       data-progress-placement={progressPlacement}
-      className={`vesper-ambient-bar relative ${position === 'top' ? 'z-40' : 'z-30'} flex ${
+      className={`@container/player vesper-ambient-bar relative ${position === 'top' ? 'z-40' : 'z-30'} flex ${
         compact ? 'h-[52px] md:h-[60px]' : isEdgeProgress ? 'h-[58px] md:h-[70px]' : 'h-[58px] md:h-[80px]'
-      } shrink-0 items-center justify-between gap-1.5 px-2.5 backdrop-blur-md md:px-4 lg:px-5 ${desktopGridClass} ${
+      } shrink-0 items-center justify-between gap-1.5 overflow-visible px-2.5 backdrop-blur-md md:px-4 lg:px-5 ${desktopGridClass} ${
         position === 'floating'
           ? 'vesper-player-floating'
           : position === 'top'
@@ -1104,4 +1104,4 @@ export function PlayerBar({
       )}
     </footer>
   );
-}
+});

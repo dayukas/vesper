@@ -63,8 +63,8 @@ export interface TrackCanvasOverride {
   customStartSec?: number;
   clipDurationSec?: number;
   videoId?: string;
-  /** Prefer YouTube MV clip instead of Apple Motion when both are available */
-  preferSource?: 'apple_motion' | 'youtube_clip';
+  /** Prefer a specific visual source when multiple are available */
+  preferSource?: 'spotify_canvas' | 'apple_motion' | 'youtube_clip';
   customVideoUrl?: string;
   /** Used in-memory only for local file picker blob URLs */
   localLabel?: string;
@@ -607,14 +607,21 @@ export function encodeSpotifyCanvasRequest(trackUris: ReadonlyArray<string>): Ui
   return new Uint8Array(out);
 }
 
-/** Decode Spotify `EntityCanvasesResponse` protobuf and extract the first valid Canvas MP4 URL + URI. */
-export function decodeSpotifyCanvasResponse(bytes: Uint8Array): { url: string; uri?: string } | null {
+/**
+ * Decode Spotify `EntityCanvasesResponse` protobuf and extract a valid Canvas MP4 URL + URI.
+ * Parses each `Canvas` entry independently so `url`, `uri`, and `track_uri` stay paired,
+ * and prefers the entry matching `expectedTrackUri` when provided.
+ */
+export function decodeSpotifyCanvasResponse(
+  bytes: Uint8Array,
+  expectedTrackUri?: string
+): { url: string; uri?: string } | null {
   const dec = new TextDecoder();
-  const readVarint = (pos: number): [number, number] | null => {
+  const readVarint = (pos: number, limit: number): [number, number] | null => {
     let val = 0;
     let shift = 0;
     let i = pos;
-    while (i < bytes.length && i - pos < 5) {
+    while (i < limit && i - pos < 5) {
       const b = bytes[i++];
       val |= (b & 0x7f) << shift;
       if ((b & 0x80) === 0) return [val >>> 0, i];
@@ -623,19 +630,25 @@ export function decodeSpotifyCanvasResponse(bytes: Uint8Array): { url: string; u
     return null;
   };
 
-  let urlCandidate: string | null = null;
-  let uriCandidate: string | undefined;
+  interface DecodedCanvasRecord {
+    url?: string;
+    uri?: string;
+    trackUri?: string;
+  }
 
-  const walk = (start: number, end: number) => {
+  const records: DecodedCanvasRecord[] = [];
+  const parseCanvasMessage = (start: number, end: number): DecodedCanvasRecord => {
+    const rec: DecodedCanvasRecord = {};
     let i = start;
     while (i < end) {
-      const tagRes = readVarint(i);
+      const tagRes = readVarint(i, end);
       if (!tagRes) break;
       const [tag, afterTag] = tagRes;
+      const fieldNum = tag >>> 3;
       const wireType = tag & 0x07;
       i = afterTag;
       if (wireType === 0) {
-        const v = readVarint(i);
+        const v = readVarint(i, end);
         if (!v) break;
         i = v[1];
       } else if (wireType === 1) {
@@ -643,18 +656,25 @@ export function decodeSpotifyCanvasResponse(bytes: Uint8Array): { url: string; u
       } else if (wireType === 5) {
         i += 4;
       } else if (wireType === 2) {
-        const lenRes = readVarint(i);
+        const lenRes = readVarint(i, end);
         if (!lenRes) break;
         const [len, contentStart] = lenRes;
         const contentEnd = Math.min(end, contentStart + len);
         if (len > 4) {
-          const text = dec.decode(bytes.subarray(contentStart, contentEnd)).trim();
-          if (text.startsWith('spotify:canvas:')) {
-            uriCandidate = text;
-          } else if (isAllowedSpotifyCanvasUrl(text)) {
-            urlCandidate = text;
-          } else if (len > 8) {
-            walk(contentStart, contentEnd);
+          const text: string = dec.decode(bytes.subarray(contentStart, contentEnd)).trim();
+          const isCanvasUrl = Boolean(isAllowedSpotifyCanvasUrl(text));
+          if (isCanvasUrl) {
+            if (!rec.url) rec.url = text;
+          } else if (text.startsWith('spotify:canvas:')) {
+            if (!rec.uri) rec.uri = text;
+          } else if (text.startsWith('spotify:track:') || fieldNum === 5) {
+            const parsedUri = extractSpotifyTrackUri(text);
+            if (parsedUri && !rec.trackUri) rec.trackUri = parsedUri;
+          } else if (len > 8 && fieldNum !== 1 && fieldNum !== 2 && fieldNum !== 5 && fieldNum !== 9) {
+            const nested = parseCanvasMessage(contentStart, contentEnd);
+            if (!rec.url && nested.url) rec.url = nested.url;
+            if (!rec.uri && nested.uri) rec.uri = nested.uri;
+            if (!rec.trackUri && nested.trackUri) rec.trackUri = nested.trackUri;
           }
         }
         i = contentEnd;
@@ -662,10 +682,49 @@ export function decodeSpotifyCanvasResponse(bytes: Uint8Array): { url: string; u
         break;
       }
     }
+    return rec;
   };
 
-  walk(0, bytes.length);
-  return urlCandidate ? { url: urlCandidate, uri: uriCandidate } : null;
+  let i = 0;
+  while (i < bytes.length) {
+    const tagRes = readVarint(i, bytes.length);
+    if (!tagRes) break;
+    const [tag, afterTag] = tagRes;
+    const fieldNum = tag >>> 3;
+    const wireType = tag & 0x07;
+    i = afterTag;
+    if (wireType === 0) {
+      const v = readVarint(i, bytes.length);
+      if (!v) break;
+      i = v[1];
+    } else if (wireType === 1) {
+      i += 8;
+    } else if (wireType === 5) {
+      i += 4;
+    } else if (wireType === 2) {
+      const lenRes = readVarint(i, bytes.length);
+      if (!lenRes) break;
+      const [len, contentStart] = lenRes;
+      const contentEnd = Math.min(bytes.length, contentStart + len);
+      if (fieldNum === 1 && len > 8) {
+        const rec = parseCanvasMessage(contentStart, contentEnd);
+        if (rec.url) records.push(rec);
+      } else if (len > 8) {
+        const text = dec.decode(bytes.subarray(contentStart, contentEnd)).trim();
+        if (isAllowedSpotifyCanvasUrl(text)) {
+          records.push({ url: text });
+        }
+      }
+      i = contentEnd;
+    } else {
+      break;
+    }
+  }
+
+  if (records.length === 0) return null;
+  const expected = expectedTrackUri ? extractSpotifyTrackUri(expectedTrackUri) : null;
+  const picked = (expected ? records.find((r) => r.trackUri === expected) : null) ?? records[0];
+  return picked.url ? { url: picked.url, uri: picked.uri } : null;
 }
 
 export interface DailymotionVideoSearchItem {
@@ -785,6 +844,90 @@ export function pickKeylessMoodLoopClip(
     url: `/api/canvas/ambient-loop/${picked.file}`,
     attribution: 'Ambient loop',
   };
+}
+
+/** Pick a deterministic direct archive.org ambient loop MP4 for serverless/static runtimes. */
+export function pickDirectArchiveAmbientLoop(
+  seedKey: string,
+  moodQuery = ''
+): { url: string; attribution: string } {
+  const input = `${seedKey}|${moodQuery}`;
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const picked = ARCHIVE_SLOWBEATS_LOOPS[h % ARCHIVE_SLOWBEATS_LOOPS.length];
+  return {
+    url: `https://archive.org/download/4_SLOWBEATS/${picked.file}`,
+    attribution: 'Ambient loop',
+  };
+}
+
+/** Extract canonical Apple Music `{ country, albumId }` from an album URL. */
+export function extractAppleAlbumIdAndCountry(
+  albumUrl: string
+): { country: string; albumId: string } | null {
+  if (typeof albumUrl !== 'string') return null;
+  const m = albumUrl.trim().match(/^https:\/\/music\.apple\.com\/([a-z]{2})\/album\/(?:[^/]+\/)?(\d{4,16})(?:[/?#]|$)/i);
+  if (!m) return null;
+  return { country: m[1].toLowerCase(), albumId: m[2] };
+}
+
+/** Extract a validated YouTube video ID from a Piped `/watch?v=...` URL. */
+export function extractYouTubeIdFromPipedUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const m = trimmed.match(/[?&]v=([a-zA-Z0-9_-]{6,20})/);
+  return m && isValidYouTubeVideoId(m[1]) ? m[1] : null;
+}
+
+/** Parse and rank public Piped search items into Canvas YouTube candidates. */
+export function parsePipedCanvasCandidates(
+  track: { title: string; artist: string; durationSec?: number },
+  items: ReadonlyArray<unknown>,
+  maxCandidates = 6
+): CanvasVideoCandidate[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const seen = new Set<string>();
+  const out: CanvasVideoCandidate[] = [];
+
+  for (const raw of items.slice(0, 16)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as {
+      url?: unknown;
+      title?: unknown;
+      uploaderName?: unknown;
+      duration?: unknown;
+      thumbnail?: unknown;
+    };
+    const videoId = extractYouTubeIdFromPipedUrl(item.url);
+    if (!videoId || seen.has(videoId)) continue;
+    seen.add(videoId);
+
+    const title = typeof item.title === 'string' ? item.title.trim().slice(0, 140) : '';
+    const channel = typeof item.uploaderName === 'string' ? item.uploaderName.trim().slice(0, 90) : '';
+    const durationSec = Math.max(0, Math.round(Number(item.duration || 0)));
+    const scored = scoreCanvasVideoCandidate(track, { videoId, title, channel, durationSec });
+    if (scored.score < 10) continue;
+
+    const thumbnailUrl =
+      typeof item.thumbnail === 'string' && isSafeCanvasVideoUrl(item.thumbnail)
+        ? item.thumbnail.trim()
+        : `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
+
+    out.push({
+      videoId,
+      title,
+      channel,
+      durationSec,
+      thumbnailUrl,
+      score: scored.score,
+      kind: scored.kind,
+    });
+  }
+
+  return out.sort((a, b) => b.score - a.score).slice(0, maxCandidates);
 }
 
 export interface AppleMusicSearchItem {
@@ -1371,6 +1514,12 @@ export function getTrackCanvasKey(track: Pick<Track, 'id' | 'title' | 'artist'>)
   return `${track.artist.toLowerCase().trim()}::${track.title.toLowerCase().trim()}`;
 }
 
+/** Cache key for lookup responses; incorporates `spotifyUri` so late-enriched URIs re-query Canvas. */
+export function getCanvasLookupCacheKey(trackKey: string, spotifyUri?: string | null): string {
+  const cleanUri = extractSpotifyTrackUri(spotifyUri);
+  return cleanUri ? `${trackKey}::${cleanUri}` : trackKey;
+}
+
 /**
  * Compute official YouTube IFrame playerVars tailored for a silent Canvas background clip.
  * Note: actual `[startSec, endSec]` seamless looping is enforced via player polling so YouTube
@@ -1455,7 +1604,11 @@ export function loadAllCanvasOverrides(): Record<string, TrackCanvasOverride> {
         entry.clipDurationSec = clampCanvasClipDuration(v.clipDurationSec);
       }
       if (isValidYouTubeVideoId(v.videoId)) entry.videoId = v.videoId.trim();
-      if (v.preferSource === 'apple_motion' || v.preferSource === 'youtube_clip') {
+      if (
+        v.preferSource === 'spotify_canvas' ||
+        v.preferSource === 'apple_motion' ||
+        v.preferSource === 'youtube_clip'
+      ) {
         entry.preferSource = v.preferSource;
       }
       // Never persist blob: URLs across reloads
@@ -1560,6 +1713,20 @@ export function resolveActiveCanvasSource(params: {
   const hasGoodYouTube = Boolean(bestCandidate && isValidYouTubeVideoId(bestCandidate.videoId) && bestCandidate.score >= 10);
 
   // Respect explicit user source choice when available
+  if (override?.preferSource === 'spotify_canvas' && hasSpotifyCanvas && lookup?.spotifyCanvasUrl) {
+    return {
+      sourceKind: 'spotify_canvas',
+      videoUrl: lookup.spotifyCanvasUrl,
+      attribution: 'Canvas',
+    };
+  }
+  if (override?.preferSource === 'apple_motion' && hasAppleMotion && lookup?.appleMotionUrl) {
+    return {
+      sourceKind: 'apple_motion',
+      videoUrl: lookup.appleMotionUrl,
+      attribution: 'Motion art',
+    };
+  }
   if (override?.preferSource === 'youtube_clip') {
     if (hasAppleVideo && lookup?.appleVideoUrl) {
       return {

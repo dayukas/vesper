@@ -258,9 +258,36 @@ export function enforceDiversityOrder(
     fallbackTier.splice(0, fallbackTier.length, ...jitterTier(fallbackTier));
   }
 
-  const out: Track[] = [];
+  return appendWithDiversitySpacing(
+    [],
+    [...fullTier, ...previewTier, ...fallbackTier],
+    {
+      targetCount,
+      windowSize,
+      maxPerArtist,
+      maxTotalPerArtist,
+    }
+  );
+}
+
+function appendWithDiversitySpacing(
+  lockedPrefix: Track[],
+  incomingCandidates: Track[],
+  options: {
+    targetCount: number;
+    windowSize: number;
+    maxPerArtist: number;
+    maxTotalPerArtist: number;
+  }
+): Track[] {
+  const { targetCount, windowSize, maxPerArtist, maxTotalPerArtist } = options;
+  const out: Track[] = [...lockedPrefix.slice(0, targetCount)];
   const totalCounts = new Map<string, number>();
-  const remaining = [...fullTier, ...previewTier, ...fallbackTier];
+  for (const t of out) {
+    const k = getPrimaryArtistKey(t.artist);
+    totalCounts.set(k, (totalCounts.get(k) ?? 0) + 1);
+  }
+  const remaining = [...incomingCandidates];
 
   while (out.length < targetCount && remaining.length > 0) {
     const recentArtists = out
@@ -279,7 +306,7 @@ export function enforceDiversityOrder(
       }
     }
 
-    // Pass 2: relax sliding window if needed to reach 50 songs
+    // Pass 2: relax sliding window if needed to reach targetCount
     if (chosenIdx < 0) {
       for (let i = 0; i < remaining.length; i++) {
         const aKey = getPrimaryArtistKey(remaining[i].artist);
@@ -433,6 +460,7 @@ export function mergeAndDiversifyMixTracks(
     seedKey?: string;
     maxTotalPerArtist?: number;
     preserveOrder?: boolean;
+    lockExisting?: boolean;
   } = {}
 ): Track[] {
   const targetCount = options.targetCount ?? TARGET_MIX_TRACK_COUNT;
@@ -442,15 +470,80 @@ export function mergeAndDiversifyMixTracks(
   const blockedArtistKeys = options.blockedArtistKeys;
   const emptyIds = blockedTrackIds ?? new Set<string>();
   const emptyArtists = blockedArtistKeys ?? new Set<string>();
+  const maxTotalPerArtist = options.maxTotalPerArtist ?? 6;
 
-  const usable = prioritizeRealPlayable(
-    [...existing, ...incoming].filter((t) => {
-      if (!isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC })) return false;
-      if (isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys)) return false;
-      if (excludeIds?.has(t.id)) return false;
-      return true;
-    })
-  );
+  const isUsable = (t: Track): boolean => {
+    if (!isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC })) return false;
+    if (isTrackHidden(t, emptyIds, emptyArtists, blockedTrackKeys)) return false;
+    if (excludeIds?.has(t.id)) return false;
+    return true;
+  };
+
+  // Append-only stable mode: preserve existing track positions 0..K-1 intact and ONLY
+  // diversity-order & append genuinely new incoming tracks below them so live expansion
+  // never causes rows 1..K to jump or swap indices while the user watches or listens.
+  if (options.lockExisting && existing.length > 0) {
+    const seenIds = new Set<string>();
+    const seenCores = new Set<string>();
+    const lockedPrefix: Track[] = [];
+    for (const t of existing) {
+      if (!t || !t.id || seenIds.has(t.id) || !isUsable(t)) continue;
+      const core = getCoreTrackKey(t);
+      if (core !== '::' && seenCores.has(core)) continue;
+      seenIds.add(t.id);
+      if (core !== '::') seenCores.add(core);
+      lockedPrefix.push(t);
+      if (lockedPrefix.length >= targetCount) break;
+    }
+
+    if (lockedPrefix.length >= targetCount || incoming.length === 0) {
+      return lockedPrefix;
+    }
+
+    const usableIncoming = prioritizeRealPlayable(
+      incoming.filter((t) => {
+        if (!t || !t.id || seenIds.has(t.id) || !isUsable(t)) return false;
+        const core = getCoreTrackKey(t);
+        if (core !== '::' && seenCores.has(core)) return false;
+        return true;
+      })
+    );
+    const trustedIncoming = usableIncoming.filter(
+      (t) => !isLowTrustAlgorithmicTrack(t, { minAudiusPlays: 350 })
+    );
+    const incomingPool =
+      lockedPrefix.length + trustedIncoming.length >= Math.min(targetCount, 10)
+        ? trustedIncoming
+        : usableIncoming;
+
+    const rankedIncoming = enforceDiversityOrder(incomingPool, {
+      targetCount: Math.max(targetCount - lockedPrefix.length, incomingPool.length),
+      windowSize: 3,
+      maxPerArtist: 1,
+      maxTotalPerArtist,
+      seedKey: options.seedKey,
+      preserveOrder: options.preserveOrder,
+    });
+
+    const tailOnly: Track[] = [];
+    for (const t of rankedIncoming) {
+      if (seenIds.has(t.id)) continue;
+      const core = getCoreTrackKey(t);
+      if (core !== '::' && seenCores.has(core)) continue;
+      seenIds.add(t.id);
+      if (core !== '::') seenCores.add(core);
+      tailOnly.push(t);
+    }
+
+    return appendWithDiversitySpacing(lockedPrefix, tailOnly, {
+      targetCount,
+      windowSize: 3,
+      maxPerArtist: 1,
+      maxTotalPerArtist,
+    });
+  }
+
+  const usable = prioritizeRealPlayable([...existing, ...incoming].filter(isUsable));
   const trustedUsable = usable.filter((t) => !isLowTrustAlgorithmicTrack(t, { minAudiusPlays: 350 }));
   const finalPool = trustedUsable.length >= Math.min(targetCount, 10) ? trustedUsable : usable;
 
@@ -458,7 +551,7 @@ export function mergeAndDiversifyMixTracks(
     targetCount,
     windowSize: 3,
     maxPerArtist: 1,
-    maxTotalPerArtist: options.maxTotalPerArtist ?? 6,
+    maxTotalPerArtist,
     seedKey: options.seedKey,
     preserveOrder: options.preserveOrder,
   });
@@ -635,11 +728,23 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
       )
     : basePlayable;
 
-  // Build playlist co-occurrence graph & canonical artist display-name lookup
   const canonicalArtistName = new Map<string, string>();
   const artistWeight = new Map<string, number>();
   const artistGenreMap = new Map<string, Set<string>>();
   const artistYearsMap = new Map<string, number[]>();
+
+  const setCanonicalArtistName = (key: string, clean: string) => {
+    const prev = canonicalArtistName.get(key);
+    if (!prev) {
+      canonicalArtistName.set(key, clean);
+      return;
+    }
+    const isPrevFlatCase = prev === prev.toLowerCase() || prev === prev.toUpperCase();
+    const isNextMixedCase = clean !== clean.toLowerCase() && clean !== clean.toUpperCase();
+    if (isPrevFlatCase && isNextMixedCase) {
+      canonicalArtistName.set(key, clean);
+    }
+  };
 
   const recordArtistWeight = (rawName: string, weight: number, genre?: string, year?: number) => {
     const clean = rawName.trim();
@@ -649,7 +754,7 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     }
     const key = normalizeText(clean);
     if (!key) return;
-    if (!canonicalArtistName.has(key)) canonicalArtistName.set(key, clean);
+    setCanonicalArtistName(key, clean);
     artistWeight.set(key, (artistWeight.get(key) ?? 0) + weight);
     const cleanedGenre = getCleanGenre(genre);
     const g = normalizeText(cleanedGenre);
@@ -1148,13 +1253,23 @@ export function buildCuratedHomeShelves(input: BuildCuratedShelvesInput): Curate
     );
     const initialPool = [...exactArtistTracks, ...peerTracks];
 
-    const stationTracks = enforceDiversityOrder(initialPool, {
+    const stationTracksRaw = enforceDiversityOrder(initialPool, {
       targetCount: TARGET_MIX_TRACK_COUNT,
       windowSize: 3,
       maxPerArtist: 1,
       maxTotalPerArtist: 7,
       seedKey: `station-${normalizeText(artist)}-${dateKey}${nonceSuffix}`,
     });
+    // Ensure a radio station opens on its seed artist when an exact flagship track exists
+    const seedLeadIdx = stationTracksRaw.findIndex((t) => matchesArtistName(t.artist, artist));
+    const stationTracks =
+      seedLeadIdx > 0
+        ? [
+            stationTracksRaw[seedLeadIdx],
+            ...stationTracksRaw.slice(0, seedLeadIdx),
+            ...stationTracksRaw.slice(seedLeadIdx + 1),
+          ]
+        : stationTracksRaw;
 
     // Exclude the station's own lead artist from "With A, B, C and more"
     const featured = neighborArtists.slice(0, 3);

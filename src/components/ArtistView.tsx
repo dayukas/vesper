@@ -26,8 +26,11 @@ import { theAudioDbService } from '../services/theAudioDbService';
 import { formatTime, normalizeText } from '../utils/formatters';
 import {
   dedupeAndRankArtistTracks,
+  enrichArtistTrackYearsAndAlbums,
   filterAndDedupeArtistAlbums,
+  formatReleaseTitle,
   isAudioDbArtistMatch,
+  isSingleOrEpRelease,
   matchesArtistName,
   sortArtistTracksByMode,
 } from '../utils/artistMatch';
@@ -235,21 +238,6 @@ export function ArtistView({
         );
         setArtistAlbums(dedupedAlbums);
 
-        const baseAlbumKey = (raw: string) =>
-          normalizeText(raw.replace(/\s*[-–—(]\s*(?:single|ep|deluxe(?:\s+edition)?)\s*\)?$/i, '').trim());
-        const albumMetaByKey = new Map<string, { year?: number; releaseDate?: string }>();
-        for (const alb of dedupedAlbums) {
-          if (!alb.year && !alb.releaseDate) continue;
-          const exactKey = normalizeText(alb.title);
-          const strippedKey = baseAlbumKey(alb.title);
-          if (exactKey && !albumMetaByKey.has(exactKey)) {
-            albumMetaByKey.set(exactKey, { year: alb.year, releaseDate: alb.releaseDate });
-          }
-          if (strippedKey && !albumMetaByKey.has(strippedKey)) {
-            albumMetaByKey.set(strippedKey, { year: alb.year, releaseDate: alb.releaseDate });
-          }
-        }
-
         const rawCombined = [
           ...ytRes.tracks,
           ...audiusRes.tracks,
@@ -260,15 +248,11 @@ export function ArtistView({
           ...itunesRes.tracks,
         ];
 
-        const strictTracks = dedupeAndRankArtistTracks(rawCombined, artistName).map((t) => {
-          const albRaw = t.album || '';
-          const matchedMeta =
-            albumMetaByKey.get(normalizeText(albRaw)) || albumMetaByKey.get(baseAlbumKey(albRaw));
-          const nextYear = t.year && t.year > 1900 ? t.year : matchedMeta?.year;
-          const nextDate = t.releaseDate || matchedMeta?.releaseDate;
-          if (nextYear === t.year && nextDate === t.releaseDate) return t;
-          return { ...t, year: nextYear, releaseDate: nextDate };
-        });
+        const strictTracks = enrichArtistTrackYearsAndAlbums(
+          dedupeAndRankArtistTracks(rawCombined, artistName),
+          dedupedAlbums,
+          [...deezerRes.tracks, ...itunesRes.tracks, ...localMatches]
+        );
         setArtistTracks(strictTracks);
 
         const onlineNew = strictTracks.filter(
@@ -325,6 +309,9 @@ export function ArtistView({
   const activeSelectedAlbumTracks = useMemo(() => {
     if (!selectedAlbum) return null;
     const loaded = albumTracksMap[selectedAlbum.id];
+    const cleanReleaseTitle = formatReleaseTitle(selectedAlbum.title);
+    const releaseYear =
+      selectedAlbum.year && selectedAlbum.year > 1900 ? selectedAlbum.year : undefined;
     if (loaded && loaded.length > 0) {
       return filterHiddenTracks(
         loaded,
@@ -333,9 +320,14 @@ export function ArtistView({
         activeBlockedTrackKeys
       );
     }
-    const key = normalizeText(selectedAlbum.title);
-    const local = playableTracks.filter((t) => normalizeText(t.album) === key);
-    return local;
+    const key = normalizeText(cleanReleaseTitle);
+    return playableTracks
+      .filter((t) => normalizeText(formatReleaseTitle(t.album)) === key)
+      .map((t) => ({
+        ...t,
+        year: releaseYear ?? t.year,
+        album: cleanReleaseTitle || t.album,
+      }));
   }, [
     selectedAlbum,
     albumTracksMap,
@@ -376,13 +368,18 @@ export function ArtistView({
           : null;
 
       if (res && res.tracks.length > 0) {
+        const canonicalYear =
+          (res.year && res.year > 1900 ? res.year : undefined) ??
+          (album.year && album.year > 1900 ? album.year : undefined);
+        const cleanAlbumTitle = formatReleaseTitle(album.title);
         const fetchedPlayable = res.tracks
           .map((item) => item.track)
           .filter((t): t is Track => Boolean(t && t.playable))
           .map((t) => ({
             ...t,
-            year: t.year ?? res.year ?? album.year,
-            album: t.album || album.title,
+            year: canonicalYear ?? t.year,
+            releaseDate: album.releaseDate || t.releaseDate,
+            album: cleanAlbumTitle || formatReleaseTitle(t.album),
             artwork: t.artwork?.imageUrl
               ? t.artwork
               : {
@@ -415,10 +412,10 @@ export function ArtistView({
 
   const filteredAlbums = useMemo(() => {
     if (releaseFilter === 'albums') {
-      return artistAlbums.filter((a) => (a.trackCount ?? 0) >= 7 && !/\b-\s*single\b/i.test(a.title));
+      return artistAlbums.filter((a) => !isSingleOrEpRelease(a));
     }
     if (releaseFilter === 'singles') {
-      return artistAlbums.filter((a) => (a.trackCount ?? 0) < 7 || /\b-\s*(?:single|ep)\b/i.test(a.title));
+      return artistAlbums.filter((a) => isSingleOrEpRelease(a));
     }
     return artistAlbums;
   }, [artistAlbums, releaseFilter]);
@@ -510,7 +507,7 @@ export function ArtistView({
           </div>
 
           <div className="mt-5 flex flex-col gap-5 sm:mt-8 sm:gap-6 lg:flex-row lg:items-end lg:justify-between">
-            <div className="flex items-center gap-3.5 sm:items-end sm:gap-6">
+            <div className="flex min-w-0 flex-1 items-center gap-3.5 sm:items-end sm:gap-6">
               {heroArt && (
                 <div className="relative h-[88px] w-[88px] shrink-0 overflow-hidden rounded-full bg-[#181820] shadow-[0_20px_54px_rgba(0,0,0,0.65)] ring-1 ring-white/[0.14] sm:h-[156px] sm:w-[156px]">
                   <ResilientCoverImg
@@ -540,7 +537,7 @@ export function ArtistView({
                     <h1 className="sr-only">{artistName}</h1>
                   </div>
                 ) : (
-                  <h1 className="text-balance font-display text-[clamp(1.85rem,6vw,4.15rem)] leading-[1.02] font-bold tracking-tight text-[#FCFCFC]">
+                  <h1 className="break-words text-balance font-display text-[clamp(1.75rem,4.4vw,3.75rem)] leading-[1.02] font-bold tracking-tight text-[#FCFCFC]">
                     {artistName}
                   </h1>
                 )}
@@ -555,7 +552,7 @@ export function ArtistView({
               <button
                 type="button"
                 onClick={() => void handleOpenRelease(latestRelease)}
-                className="group hidden w-[290px] shrink-0 items-center gap-3.5 rounded-2xl border border-white/[0.1] bg-black/45 p-2.5 text-left backdrop-blur-md transition-all hover:border-[#F06078]/40 hover:bg-black/65 lg:flex"
+                className="group hidden w-[264px] max-w-full shrink-0 items-center gap-3.5 rounded-2xl border border-white/[0.1] bg-black/45 p-2.5 text-left backdrop-blur-md transition-all hover:border-[#F06078]/40 hover:bg-black/65 lg:flex xl:w-[288px]"
               >
                 <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-[#181820]">
                   {latestRelease.coverUrl ? (
@@ -576,7 +573,7 @@ export function ArtistView({
                     Latest Release
                   </p>
                   <p className="mt-0.5 truncate font-display text-[14px] font-semibold text-[#FCFCFC] group-hover:underline">
-                    {latestRelease.title}
+                    {formatReleaseTitle(latestRelease.title)}
                   </p>
                   <p className="mt-0.5 text-[12px] text-[#A2A2AE] tabular-nums">
                     {[
@@ -752,7 +749,7 @@ export function ArtistView({
                     className="font-display text-[22px] font-bold tracking-tight text-[#FCFCFC]"
                   >
                     {selectedAlbum
-                      ? selectedAlbum.title
+                      ? formatReleaseTitle(selectedAlbum.title)
                       : viewMode === 'all'
                       ? 'All Music'
                       : 'Popular'}
@@ -965,7 +962,7 @@ export function ArtistView({
                                 type="button"
                                 onClick={() => setMenuTrackId(menuTrackId === track.id ? null : track.id)}
                                 aria-label={`More options for ${track.title}`}
-                                className="p-1 text-[#8e8e9c] opacity-85 transition-opacity hover:text-[#FCFCFC] md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
+                                className="p-1 text-[#8e8e9c] opacity-85 transition-opacity hover:text-[#FCFCFC] md:opacity-40 md:group-hover:opacity-100 focus-visible:opacity-100"
                               >
                                 <Plus className="h-4 w-4" aria-hidden="true" />
                               </button>
@@ -1217,7 +1214,7 @@ export function ArtistView({
                           )}
                         </div>
                         <p className="mt-2.5 truncate text-[13.5px] font-semibold text-[#FCFCFC] group-hover:text-[#F06078]">
-                          {alb.title}
+                          {formatReleaseTitle(alb.title)}
                         </p>
                         <p className="mt-0.5 truncate text-[12px] text-[#858592] tabular-nums">
                           {[

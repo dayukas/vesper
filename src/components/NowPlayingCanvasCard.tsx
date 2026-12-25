@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
   Check,
@@ -40,7 +40,11 @@ import {
   type TrackCanvasOverride,
 } from '../utils/canvasClip';
 import { resolveApiUrl } from '../utils/apiBase';
-import { lookupTrackCanvasClips } from '../services/canvasClipService';
+import {
+  lookupTrackCanvasClips,
+  peekCachedCanvasLookup,
+  warmSpotifyCanvasArchive,
+} from '../services/canvasClipService';
 import { loadYouTubeIframeApi, type YTPlayerInstance } from '../services/youtubePlayerService';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
@@ -87,7 +91,7 @@ function useReducedMotionPref(): boolean {
   return reduced;
 }
 
-export function NowPlayingCanvasCard({
+export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
   track,
   queueContextLabel,
   isPlaying,
@@ -102,12 +106,14 @@ export function NowPlayingCanvasCard({
 }: NowPlayingCanvasCardProps) {
   const reduceMotion = useReducedMotionPref();
   const trackKey = getTrackCanvasKey(track);
+  const songIdentity = `${(track.artist || '').toLowerCase().trim()}::${(track.title || '').toLowerCase().trim()}`;
 
   const [prefs, setPrefs] = useState<CanvasPreferences>(loadCanvasPreferences);
   const [override, setOverride] = useState<TrackCanvasOverride | null>(() => getTrackCanvasOverride(trackKey));
   const [localBlobUrl, setLocalBlobUrl] = useState<string | null>(null);
-  const [lookup, setLookup] = useState<CanvasLookupResult | null>(null);
-  const [lookupDone, setLookupDone] = useState(false);
+  const [lookup, setLookup] = useState<CanvasLookupResult | null>(() => peekCachedCanvasLookup(track));
+  const [lookupDone, setLookupDone] = useState<boolean>(() => Boolean(peekCachedCanvasLookup(track)));
+  const [lookupRetryNonce, setLookupRetryNonce] = useState(0);
   const [clipReady, setClipReady] = useState(false);
   const [spotifyFailedUrl, setSpotifyFailedUrl] = useState<string | null>(null);
   const [appleFailedUrl, setAppleFailedUrl] = useState<string | null>(null);
@@ -138,6 +144,11 @@ export function NowPlayingCanvasCard({
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
+  // Preload the tiny Spotify Canvas archive index once so direct lookups feel instantaneous
+  useEffect(() => {
+    if (canvasEnabled) warmSpotifyCanvasArchive();
+  }, [canvasEnabled]);
+
   // Close compact popover on outside click / Escape
   useEffect(() => {
     if (!menuOpen) return;
@@ -167,13 +178,25 @@ export function NowPlayingCanvasCard({
   const trackDurationRef = useRef(track.durationSec || 180);
   trackDurationRef.current = track.durationSec || 180;
 
-  // Reset per-track Canvas state immediately when track changes (prevents stale clip flash)
-  // Intentionally keyed only on trackKey so mid-track duration metadata updates never wipe the loaded clip.
+  const lastSongIdentityRef = useRef<string>(songIdentity);
+  const lookupSongIdentityRef = useRef<string>(songIdentity);
+
+  // Reset per-track Canvas state only when the actual song changes (artist::title).
+  // Preview -> full-track upgrades change track.id (sp-* -> yt-*) for the SAME song,
+  // so keeping the active clip/lookup avoids flashing back to "Finding clip..." or closing the menu.
   useEffect(() => {
     const nextOverride = getTrackCanvasOverride(trackKey);
     setOverride(nextOverride);
-    setLookup(null);
-    setLookupDone(false);
+    const sameSong = lastSongIdentityRef.current === songIdentity;
+    lastSongIdentityRef.current = songIdentity;
+    if (sameSong) {
+      return;
+    }
+    const cached = peekCachedCanvasLookup(track);
+    lookupSongIdentityRef.current = songIdentity;
+    setLookup(cached);
+    setLookupDone(Boolean(cached));
+    setLookupRetryNonce(0);
     setMenuOpen(false);
     setClipReady(false);
     setSpotifyFailedUrl(null);
@@ -184,7 +207,7 @@ export function NowPlayingCanvasCard({
     setVideoFailedUrl(null);
     setVideoDurationSec(trackDurationRef.current);
     setLocalBlobUrl(null);
-  }, [trackKey]);
+  }, [trackKey, songIdentity]);
 
   const effectiveMode: CanvasViewMode = !canvasEnabled
     ? 'cover'
@@ -206,31 +229,139 @@ export function NowPlayingCanvasCard({
   const loopWindowRef = useRef(loopWindow);
   loopWindowRef.current = loopWindow;
 
-  // Fetch Apple Motion Artwork + official MV candidates in parallel when in 'clip' mode
+  const activeLookupMatchesSong = Boolean(
+    lookup && (lookup.trackKey === trackKey || lookupSongIdentityRef.current === songIdentity)
+  );
+  const activeLookupRef = useRef<CanvasLookupResult | null>(null);
+  activeLookupRef.current = activeLookupMatchesSong ? lookup : null;
+
+  // Fetch Spotify Canvas + Apple Motion + official MV candidates in parallel when in 'clip' mode
   useEffect(() => {
     if (!canvasEnabled || effectiveMode !== 'clip' || reduceMotion || track.isLive) {
       setLookup(null);
       setLookupDone(false);
       return;
     }
-    const controller = new AbortController();
-    setLookupDone(false);
-    void lookupTrackCanvasClips(track, controller.signal).then((res) => {
-      if (!controller.signal.aborted) {
-        setLookup(res);
-        setLookupDone(true);
-      }
-    });
-    return () => controller.abort();
-  }, [canvasEnabled, effectiveMode, reduceMotion, trackKey, track.isLive]);
 
-  const activeLookup = lookup && lookup.trackKey === trackKey ? lookup : null;
+    const cached = lookupRetryNonce === 0 ? peekCachedCanvasLookup(track) : null;
+    if (cached) {
+      lookupSongIdentityRef.current = songIdentity;
+      setLookup(cached);
+      setLookupDone(true);
+      return;
+    }
+
+    const alreadyHasSpotifyCanvas = Boolean(
+      activeLookupRef.current?.spotifyCanvasUrl &&
+        lookupSongIdentityRef.current === songIdentity
+    );
+    if (lookupRetryNonce === 0 && alreadyHasSpotifyCanvas) {
+      setLookupDone(true);
+      return;
+    }
+
+    const controller = new AbortController();
+    const alreadyHasClip = Boolean(
+      activeLookupRef.current?.spotifyCanvasUrl ||
+        activeLookupRef.current?.appleMotionUrl ||
+        activeLookupRef.current?.appleVideoUrl ||
+        activeLookupRef.current?.dailymotionHlsUrl ||
+        activeLookupRef.current?.stockMp4Url
+    );
+    const alreadyHasRichClip = Boolean(
+      activeLookupRef.current?.spotifyCanvasUrl ||
+        activeLookupRef.current?.appleMotionUrl ||
+        activeLookupRef.current?.appleVideoUrl ||
+        activeLookupRef.current?.dailymotionHlsUrl
+    );
+    const alreadyResolvedSameSong =
+      lookupSongIdentityRef.current === songIdentity && activeLookupRef.current !== null;
+
+    // Never flash back to "Finding clip..." if spotifyUri or track.id updates for the same song
+    if ((!alreadyHasClip && !alreadyResolvedSameSong) || lookupRetryNonce > 0) {
+      setLookupDone(false);
+    }
+
+    // Settle briefly (150ms) before starting uncached network lookups or worker streams
+    // so rapid consecutive track skips cancel queued fetches cleanly.
+    let uiSafetyTimer: number | null = null;
+    const settleDelayMs = lookupRetryNonce > 0 ? 0 : 150;
+    const lookupStartTimer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+
+      // Hard UI safety cap so "Finding clip..." can never linger even on stalled networks/IPC
+      uiSafetyTimer = window.setTimeout(() => {
+        if (!controller.signal.aborted) {
+          setLookupDone(true);
+        }
+      }, 3_500);
+
+      void lookupTrackCanvasClips(track, controller.signal, {
+        forceRefresh: lookupRetryNonce > 0,
+        onPartial: (partial) => {
+          if (controller.signal.aborted) return;
+          const wasSameSong = lookupSongIdentityRef.current === songIdentity;
+          lookupSongIdentityRef.current = songIdentity;
+          setLookup((prev) => {
+            if (!prev || (!wasSameSong && prev.trackKey !== partial.trackKey)) {
+              return partial;
+            }
+            return {
+              ...prev,
+              ...partial,
+              spotifyCanvasUrl: partial.spotifyCanvasUrl ?? prev.spotifyCanvasUrl,
+              spotifyCanvasUri: partial.spotifyCanvasUri ?? prev.spotifyCanvasUri,
+              appleMotionUrl: partial.appleMotionUrl ?? prev.appleMotionUrl,
+              appleMotionAspect: partial.appleMotionAspect ?? prev.appleMotionAspect,
+              appleMotionPosterUrl: partial.appleMotionPosterUrl ?? prev.appleMotionPosterUrl,
+              appleVideoUrl: partial.appleVideoUrl ?? prev.appleVideoUrl,
+              appleVideoPosterUrl: partial.appleVideoPosterUrl ?? prev.appleVideoPosterUrl,
+              dailymotionHlsUrl: partial.dailymotionHlsUrl ?? prev.dailymotionHlsUrl,
+              youtubeCandidates:
+                partial.youtubeCandidates.length > 0 ? partial.youtubeCandidates : prev.youtubeCandidates,
+            };
+          });
+        },
+      }).then((res) => {
+        if (!controller.signal.aborted) {
+          if (uiSafetyTimer !== null) window.clearTimeout(uiSafetyTimer);
+          const resHasRichClip = Boolean(
+            res?.spotifyCanvasUrl ||
+              res?.appleMotionUrl ||
+              res?.appleVideoUrl ||
+              res?.dailymotionHlsUrl
+          );
+          const shouldApply =
+            Boolean(res && (!alreadyHasRichClip || resHasRichClip || lookupRetryNonce > 0)) ||
+            (!res && !alreadyHasClip);
+          if (shouldApply) {
+            lookupSongIdentityRef.current = songIdentity;
+            setLookup(res);
+          }
+          setLookupDone(true);
+        }
+      });
+    }, settleDelayMs);
+
+    return () => {
+      window.clearTimeout(lookupStartTimer);
+      if (uiSafetyTimer !== null) window.clearTimeout(uiSafetyTimer);
+      controller.abort();
+    };
+  }, [canvasEnabled, effectiveMode, reduceMotion, trackKey, songIdentity, track.spotifyUri, track.isLive, lookupRetryNonce]);
+
+  const activeLookup = activeLookupMatchesSong ? lookup : null;
 
   const ytFailedSet = useMemo(() => new Set(ytFailedIds), [ytFailedIds]);
   const markYtFailed = (id: string) => {
     setYtFailedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
   };
 
+  const hasSpotifyCanvasOption = Boolean(
+    activeLookup?.spotifyCanvasUrl &&
+      isAllowedSpotifyCanvasUrl(activeLookup.spotifyCanvasUrl) &&
+      activeLookup.spotifyCanvasUrl !== spotifyFailedUrl
+  );
   const hasAppleOption = Boolean(
     activeLookup?.appleMotionUrl &&
       isAllowedAppleMotionUrl(activeLookup.appleMotionUrl) &&
@@ -651,11 +782,12 @@ export function NowPlayingCanvasCard({
     };
   }, [resolvedSource.sourceKind, resolvedSource.videoUrl]);
 
-  // Pause video elements only when the tab is hidden (keeps silent loops alive when viewing track)
+  // Pause video elements when the tab is hidden or when pauseWhenTrackPaused is enabled and audio is paused
+  const shouldPauseVisual = pageHidden || (prefs.pauseWhenTrackPaused && !isPlaying);
   useEffect(() => {
     const vid = videoRef.current;
     if (vid) {
-      if (pageHidden) {
+      if (shouldPauseVisual) {
         vid.pause();
       } else {
         vid.muted = true;
@@ -665,7 +797,7 @@ export function NowPlayingCanvasCard({
     const p = ytPlayerRef.current;
     if (p && resolvedSource.sourceKind === 'youtube_clip') {
       try {
-        if (pageHidden) p.pauseVideo();
+        if (shouldPauseVisual) p.pauseVideo();
         else {
           p.mute();
           p.playVideo();
@@ -674,7 +806,7 @@ export function NowPlayingCanvasCard({
         // Ignore if not ready
       }
     }
-  }, [pageHidden, resolvedSource.sourceKind, resolvedSource.videoUrl]);
+  }, [shouldPauseVisual, resolvedSource.sourceKind, resolvedSource.videoUrl]);
 
   const updateOverride = (patch: TrackCanvasOverride) => {
     setOverride((prev) => {
@@ -910,7 +1042,8 @@ export function NowPlayingCanvasCard({
             preload="auto"
             aria-hidden="true"
             onLoadedMetadata={(e) => {
-              if (isAppleMotionActive) return;
+              // Let official Spotify Canvas and Apple Motion loops play natively without seek cuts
+              if (isAppleMotionActive || isSpotifyCanvasActive) return;
               const d = e.currentTarget.duration;
               if (Number.isFinite(d) && d > 2) {
                 setVideoDurationSec(Math.round(d));
@@ -924,10 +1057,11 @@ export function NowPlayingCanvasCard({
                 }
               }
             }}
+            onLoadedData={() => setClipReady(true)}
             onCanPlay={() => setClipReady(true)}
             onPlaying={() => setClipReady(true)}
             onTimeUpdate={(e) => {
-              if (isAppleMotionActive) return;
+              if (isAppleMotionActive || isSpotifyCanvasActive) return;
               const v = e.currentTarget;
               const d = v.duration;
               if (Number.isFinite(d) && d > loopWindow.durationSec + 1.5) {
@@ -1019,7 +1153,8 @@ export function NowPlayingCanvasCard({
           <div
             role="dialog"
             aria-label="Clip options"
-            className="absolute top-11 right-3 z-20 w-[216px] space-y-2.5 rounded-xl border border-white/[0.12] bg-[#121218]/95 p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            data-testid="canvas-options-popover"
+            className="absolute top-11 left-3 right-3 z-20 ml-auto max-w-[236px] space-y-2.5 rounded-xl border border-white/[0.12] bg-[#121218]/95 p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.75)] backdrop-blur-xl"
           >
             {/* 3-way view mode switch */}
             <div className="grid grid-cols-3 gap-1 rounded-lg bg-white/[0.06] p-0.5" role="radiogroup" aria-label="Display mode">
@@ -1042,45 +1177,122 @@ export function NowPlayingCanvasCard({
               })}
             </div>
 
-            {/* Source toggle — only shown if both Motion art & Music video exist */}
-            {effectiveMode === 'clip' && hasAppleOption && hasVideoAltOption && (
-              <div
-                className="grid grid-cols-2 gap-1 rounded-lg bg-white/[0.05] p-0.5"
-                role="radiogroup"
-                aria-label="Clip source"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={resolvedSource.sourceKind === 'apple_motion'}
-                  onClick={() => updateOverride({ preferSource: 'apple_motion', videoId: undefined, mode: 'clip' })}
-                  className={`rounded-md py-1 text-[11px] font-medium transition-colors ${
-                    resolvedSource.sourceKind === 'apple_motion'
-                      ? 'bg-[#D01840]/30 text-white'
-                      : 'text-[#9a9aa8] hover:text-white'
+            {/* Source toggle — shown whenever two or more visual sources are available */}
+            {effectiveMode === 'clip' &&
+              [hasSpotifyCanvasOption, hasAppleOption, hasVideoAltOption].filter(Boolean).length >= 2 && (
+                <div
+                  className={`grid gap-1 rounded-lg bg-white/[0.05] p-0.5 ${
+                    hasSpotifyCanvasOption && hasAppleOption && hasVideoAltOption
+                      ? 'grid-cols-3'
+                      : 'grid-cols-2'
                   }`}
+                  role="radiogroup"
+                  aria-label="Clip source"
                 >
-                  Motion art
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={
-                    resolvedSource.sourceKind === 'apple_video' ||
-                    resolvedSource.sourceKind === 'dailymotion_hls' ||
-                    resolvedSource.sourceKind === 'youtube_clip'
-                  }
-                  onClick={() => updateOverride({ preferSource: 'youtube_clip', videoId: undefined, mode: 'clip' })}
-                  className={`rounded-md py-1 text-[11px] font-medium transition-colors ${
-                    resolvedSource.sourceKind === 'apple_video' ||
-                    resolvedSource.sourceKind === 'dailymotion_hls' ||
-                    resolvedSource.sourceKind === 'youtube_clip'
-                      ? 'bg-[#D01840]/30 text-white'
-                      : 'text-[#9a9aa8] hover:text-white'
-                  }`}
-                >
-                  Music video
-                </button>
+                  {hasSpotifyCanvasOption && (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={resolvedSource.sourceKind === 'spotify_canvas'}
+                      onClick={() => updateOverride({ preferSource: 'spotify_canvas', videoId: undefined, mode: 'clip' })}
+                      className={`rounded-md py-1 text-[11px] font-medium transition-colors ${
+                        resolvedSource.sourceKind === 'spotify_canvas'
+                          ? 'bg-[#D01840]/30 text-white'
+                          : 'text-[#9a9aa8] hover:text-white'
+                      }`}
+                    >
+                      Canvas
+                    </button>
+                  )}
+                  {hasAppleOption && (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={resolvedSource.sourceKind === 'apple_motion'}
+                      onClick={() => updateOverride({ preferSource: 'apple_motion', videoId: undefined, mode: 'clip' })}
+                      className={`rounded-md py-1 text-[11px] font-medium transition-colors ${
+                        resolvedSource.sourceKind === 'apple_motion'
+                          ? 'bg-[#D01840]/30 text-white'
+                          : 'text-[#9a9aa8] hover:text-white'
+                      }`}
+                    >
+                      Motion art
+                    </button>
+                  )}
+                  {hasVideoAltOption && (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={
+                        resolvedSource.sourceKind === 'apple_video' ||
+                        resolvedSource.sourceKind === 'dailymotion_hls' ||
+                        resolvedSource.sourceKind === 'youtube_clip'
+                      }
+                      onClick={() => updateOverride({ preferSource: 'youtube_clip', videoId: undefined, mode: 'clip' })}
+                      className={`rounded-md py-1 text-[11px] font-medium transition-colors ${
+                        resolvedSource.sourceKind === 'apple_video' ||
+                        resolvedSource.sourceKind === 'dailymotion_hls' ||
+                        resolvedSource.sourceKind === 'youtube_clip'
+                          ? 'bg-[#D01840]/30 text-white'
+                          : 'text-[#9a9aa8] hover:text-white'
+                      }`}
+                    >
+                      Video
+                    </button>
+                  )}
+                </div>
+              )}
+
+            {/* Calm active clip source caption inside popover */}
+            {effectiveMode === 'clip' && (
+              <div className="flex items-center justify-between gap-2 px-1">
+                <p className="flex min-w-0 items-center gap-1.5 truncate text-[10.5px] font-medium text-[#8a8a98]">
+                  {!lookupDone && resolvedSource.sourceKind === 'artwork' ? (
+                    <>
+                      <span
+                        className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#F06078] animate-pulse motion-reduce:animate-none"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">Finding clip...</span>
+                    </>
+                  ) : (
+                    <span className="truncate">
+                      {resolvedSource.sourceKind === 'spotify_canvas'
+                        ? 'Source: Spotify Canvas'
+                        : resolvedSource.sourceKind === 'apple_motion'
+                        ? 'Source: Motion art'
+                        : resolvedSource.sourceKind === 'apple_video' ||
+                          resolvedSource.sourceKind === 'dailymotion_hls' ||
+                          resolvedSource.sourceKind === 'youtube_clip'
+                        ? 'Source: Music video'
+                        : resolvedSource.sourceKind === 'stock_mp4'
+                        ? `Source: ${resolvedSource.attribution || 'Ambient loop'}`
+                        : resolvedSource.sourceKind === 'local_file'
+                        ? 'Source: Local clip'
+                        : resolvedSource.sourceKind === 'custom_url'
+                        ? 'Source: Custom URL'
+                        : 'Source: Animated cover'}
+                    </span>
+                  )}
+                </p>
+                {lookupDone && resolvedSource.sourceKind === 'artwork' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpotifyFailedUrl(null);
+                      setAppleFailedUrl(null);
+                      setAppleVideoFailedUrl(null);
+                      setDailymotionFailedUrl(null);
+                      setYtFailedIds([]);
+                      setVideoFailedUrl(null);
+                      setClipReady(false);
+                      setLookupRetryNonce((n) => n + 1);
+                    }}
+                    className="shrink-0 text-[10.5px] font-semibold text-[#F06078] transition-colors hover:text-white"
+                  >
+                    Retry
+                  </button>
+                )}
               </div>
             )}
 
@@ -1220,4 +1432,4 @@ export function NowPlayingCanvasCard({
       </div>
     </div>
   );
-}
+});

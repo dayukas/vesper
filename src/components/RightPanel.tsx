@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -107,13 +107,15 @@ interface RightPanelProps {
   onOpenFullscreenLyrics?: () => void;
   side?: 'left' | 'right';
   preferredWidth?: number;
+  maxPanelWidth?: number;
+  overlayMode?: boolean;
   onWidthChange?: (width: number) => void;
   isPlaying?: boolean;
   canvasClipsEnabled?: boolean;
   onToggleCanvasClips?: (enabled: boolean) => void;
 }
 
-export function RightPanel({
+export const RightPanel = memo(function RightPanel({
   tab,
   currentTrack,
   currentTimeSec,
@@ -146,6 +148,8 @@ export function RightPanel({
   onOpenFullscreenLyrics,
   side = 'right',
   preferredWidth,
+  maxPanelWidth,
+  overlayMode = false,
   onWidthChange,
   isPlaying = false,
   canvasClipsEnabled = true,
@@ -238,14 +242,21 @@ export function RightPanel({
     }
     const fallback = getAmbientRgbFromArtwork(currentTrack.artwork);
     setLyricsCardRgb(isMutedBrownOrGrayRgb(fallback) ? '148, 22, 48' : fallback);
-    if (!currentTrack.artwork?.imageUrl) return;
+    const imgUrl = currentTrack.artwork?.imageUrl;
+    if (!imgUrl) return;
     const controller = new AbortController();
-    void sampleAmbientRgbFromImage(currentTrack.artwork.imageUrl, controller.signal).then((rgb) => {
-      if (!controller.signal.aborted && rgb && !isMutedBrownOrGrayRgb(rgb)) {
-        setLyricsCardRgb(rgb);
-      }
-    });
-    return () => controller.abort();
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      void sampleAmbientRgbFromImage(imgUrl, controller.signal).then((rgb) => {
+        if (!controller.signal.aborted && rgb && !isMutedBrownOrGrayRgb(rgb)) {
+          setLyricsCardRgb(rgb);
+        }
+      });
+    }, 140);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [currentTrack?.id, currentTrack?.artwork?.imageUrl]);
 
   useEffect(() => {
@@ -258,27 +269,33 @@ export function RightPanel({
     setArtistProfile(null);
     setArtistPhotoUrl(null);
 
-    void fetchArtistPortrait(primaryArtistName).then((deezerUrl) => {
-      if (!controller.signal.aborted && deezerUrl) {
-        setArtistPhotoUrl(deezerUrl);
-      }
-    });
-
-    void theAudioDbService
-      .fetchArtistProfile(primaryArtistName, controller.signal)
-      .then(({ artist }) => {
-        if (controller.signal.aborted || !artist) return;
-        setArtistProfile(artist);
-        const adbUrl = artist.fanartUrl || artist.bannerUrl || artist.thumbUrl;
-        if (adbUrl) {
-          setArtistPhotoUrl((prev) => prev || adbUrl);
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      void fetchArtistPortrait(primaryArtistName).then((deezerUrl) => {
+        if (!controller.signal.aborted && deezerUrl) {
+          setArtistPhotoUrl(deezerUrl);
         }
-      })
-      .catch(() => {
-        // Optional enrichment; degrade gracefully
       });
 
-    return () => controller.abort();
+      void theAudioDbService
+        .fetchArtistProfile(primaryArtistName, controller.signal)
+        .then(({ artist }) => {
+          if (controller.signal.aborted || !artist) return;
+          setArtistProfile(artist);
+          const adbUrl = artist.fanartUrl || artist.bannerUrl || artist.thumbUrl;
+          if (adbUrl) {
+            setArtistPhotoUrl((prev) => prev || adbUrl);
+          }
+        })
+        .catch(() => {
+          // Optional enrichment; degrade gracefully
+        });
+    }, 150);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [tab, primaryArtistName]);
 
   const previewLyricsLines = useMemo(() => {
@@ -336,18 +353,27 @@ export function RightPanel({
       ? pointerDrag.payload.index
       : null;
 
+  const effectiveMaxW =
+    typeof maxPanelWidth === 'number' && Number.isFinite(maxPanelWidth)
+      ? Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, Math.round(maxPanelWidth)))
+      : MAX_PANEL_WIDTH;
+  const appliedWidth = Math.min(layout.width, effectiveMaxW);
+
   const asideStyle = {
-    '--right-panel-w': `${layout.width}px`,
+    '--right-panel-w': `${appliedWidth}px`,
   } as React.CSSProperties;
 
   return (
     <aside
       style={asideStyle}
+      data-right-panel-mode={overlayMode ? 'overlay' : 'docked'}
       className={`vesper-safe-top vesper-safe-bottom fixed inset-0 z-50 flex w-full shrink-0 flex-col ${
         side === 'left' ? 'border-r' : 'border-l'
-      } border-white/[0.07] bg-[#09090E] shadow-2xl md:relative md:inset-auto md:z-auto md:pt-0 md:pb-0 md:w-[var(--right-panel-w)] md:shadow-none ${
-        isResizing ? 'select-none' : ''
-      }`}
+      } border-white/[0.07] bg-[#09090E] shadow-2xl ${
+        overlayMode
+          ? `md:inset-y-0 ${side === 'left' ? 'md:left-0 md:right-auto' : 'md:left-auto md:right-0'} md:w-[min(var(--right-panel-w),92vw)]`
+          : 'md:relative md:inset-auto md:z-auto md:pt-0 md:pb-0 md:w-[var(--right-panel-w)] md:shadow-none'
+      } ${isResizing ? 'select-none' : ''}`}
       aria-label={
         tab === 'now_playing'
           ? 'Now playing panel'
@@ -1189,4 +1215,4 @@ export function RightPanel({
       )}
     </aside>
   );
-}
+});

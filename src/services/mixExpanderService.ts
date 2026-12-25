@@ -22,7 +22,7 @@ import {
   searchDesktopYouTubeTracks,
 } from './desktopYoutubeService';
 
-const MIX_CACHE_STORAGE_KEY = 'vesper_curated_mix_cache_v5';
+const MIX_CACHE_STORAGE_KEY = 'vesper_curated_mix_cache_v6';
 const STATION_RELATED_CACHE_KEY = 'vesper_station_related_v2';
 const STATION_RELATED_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
 const MAX_CACHED_MIXES = 40;
@@ -299,14 +299,16 @@ export async function expandMixToTarget(
         blockedArtistKeys: options.blockedArtistKeys,
         seedKey: `${mix.id}-${mix.refreshKey}`,
         maxTotalPerArtist: mix.maxTotalPerArtist,
-        preserveOrder: mix.preserveOrder,
+        preserveOrder: true,
+        lockExisting: true,
       });
       onProgress?.(sanitized, cached.relatedArtists);
       return { tracks: sanitized, relatedArtists: cached.relatedArtists, fromCache: true };
     }
   }
 
-  // Start ONLY from the mix's already relevance-filtered seed tracks (never dump raw catalogPool up front).
+  // Start ONLY from the mix's already relevance-filtered seed tracks (never dump raw catalogPool up front),
+  // preserving their displayed order so rows 1..K never jump while async batches stream in.
   let collected: Track[] = forceRefresh
     ? []
     : mergeAndDiversifyMixTracks(
@@ -319,7 +321,8 @@ export async function expandMixToTarget(
           blockedArtistKeys: options.blockedArtistKeys,
           seedKey: `${mix.id}-${mix.refreshKey}`,
           maxTotalPerArtist: mix.maxTotalPerArtist,
-          preserveOrder: mix.preserveOrder,
+          preserveOrder: true,
+          lockExisting: true,
         }
       );
 
@@ -334,6 +337,7 @@ export async function expandMixToTarget(
       : mix.featuredArtists
   );
   const discoveredArtists = new Set<string>();
+  let batchSeq = 0;
 
   const pushIncoming = (incoming: Track[], relatedNames: string[] = []) => {
     for (const rawName of relatedNames) {
@@ -344,44 +348,84 @@ export async function expandMixToTarget(
       discoveredArtists.add(clean);
     }
     if (incoming.length === 0) return;
-    const prepared = mix.kind === 'release-radar' ? sortByNewestRelease(incoming) : incoming;
+
+    const cleanIncoming = incoming.filter((t) =>
+      isCleanMusicTrack(t, { maxDurationSec: MAX_CURATED_TRACK_SEC, strictSourceTrust: true, minAudiusPlays: 500 })
+    );
+    if (cleanIncoming.length === 0) return;
+
+    // For Radio Stations & Artist Mixes, order relevant seed & discovered peer artists ahead of unrelated filler
+    let prepared: Track[];
+    if (mix.kind === 'release-radar') {
+      prepared = sortByNewestRelease(cleanIncoming);
+    } else if (mix.kind === 'radio-station') {
+      const seedPeers = new Set<string>([...mix.seedArtists, ...relatedSet].filter(Boolean));
+      const directSeed: Track[] = [];
+      const peerMatch: Track[] = [];
+      const otherClean: Track[] = [];
+      for (const t of cleanIncoming) {
+        if (matchesArtistSet(t, mix.seedArtists)) directSeed.push(t);
+        else if (matchesArtistSet(t, seedPeers)) peerMatch.push(t);
+        else otherClean.push(t);
+      }
+      prepared = [...directSeed, ...peerMatch, ...otherClean];
+    } else {
+      prepared = cleanIncoming;
+    }
+
+    batchSeq += 1;
+    const prevCount = collected.length;
     collected = mergeAndDiversifyMixTracks(collected, prepared, {
       targetCount,
       excludeIds: options.excludeIds,
       blockedTrackIds: options.blockedTrackIds,
       blockedArtistKeys: options.blockedArtistKeys,
-      seedKey: `${mix.id}-${mix.refreshKey}`,
+      seedKey: `${mix.id}-${mix.refreshKey}-b${batchSeq}`,
       maxTotalPerArtist: mix.maxTotalPerArtist,
       preserveOrder: mix.preserveOrder,
+      lockExisting: prevCount > 0,
     });
-    onProgress?.(collected, Array.from(relatedSet).slice(0, 6));
+    if (collected.length !== prevCount || relatedNames.length > 0) {
+      onProgress?.(collected, Array.from(relatedSet).slice(0, 6));
+    }
   };
 
-  // Phase 1: Parallel seed artist expansion via YouTube similar/search + Deezer related mix
+  // Phase 1: Seed artist expansion via YouTube + Deezer related mix.
+  // For radio stations starting empty, resolve the lead seed artist first so track #1 is an authentic
+  // flagship seed track instead of whichever secondary peer artist resolved first over the network.
   const artistSeeds = mix.seedArtists.filter(Boolean).slice(0, mix.kind === 'release-radar' ? 4 : 3);
+  const expandOneArtistSeed = async (artist: string, includeLeadFlagship: boolean) => {
+    if (signal?.aborted || collected.length >= targetCount) return;
+    const releaseQuery = `${artist} new song ${new Date().getFullYear()} official audio`;
+    const [ytRes, dzRes, flagshipRes] = await Promise.all([
+      mix.kind === 'release-radar'
+        ? youtubeService.searchTracks(releaseQuery, 18).catch(() => ({ tracks: [] as Track[] }))
+        : youtubeService.fetchSimilarTracks({ artist, limit: 22 }).catch(() => ({ tracks: [] as Track[] })),
+      deezerService.fetchRelatedMix(artist, 6, signal).catch(() => ({ relatedArtists: [], tracks: [] as Track[] })),
+      includeLeadFlagship
+        ? youtubeService.searchTracks(`${artist} official audio`, 10).catch(() => ({ tracks: [] as Track[] }))
+        : Promise.resolve({ tracks: [] as Track[] }),
+    ]);
+    if (signal?.aborted) return;
+    const relatedNames = dzRes.relatedArtists.map((r) => r.name);
+    const dzTracks =
+      mix.kind === 'release-radar'
+        ? dzRes.tracks.filter(
+            (t) => matchesArtistName(t.artist, artist) || relatedNames.some((n) => matchesArtistName(t.artist, n))
+          )
+        : dzRes.tracks;
+    pushIncoming([...flagshipRes.tracks, ...ytRes.tracks, ...dzTracks], relatedNames);
+  };
+
   if (artistSeeds.length > 0 && !signal?.aborted) {
-    await Promise.allSettled(
-      artistSeeds.map(async (artist) => {
-        if (signal?.aborted || collected.length >= targetCount) return;
-        const releaseQuery = `${artist} new song ${new Date().getFullYear()} official audio`;
-        const [ytRes, dzRes] = await Promise.all([
-          mix.kind === 'release-radar'
-            ? youtubeService.searchTracks(releaseQuery, 18).catch(() => ({ tracks: [] as Track[] }))
-            : youtubeService.fetchSimilarTracks({ artist, limit: 22 }).catch(() => ({ tracks: [] as Track[] })),
-          deezerService.fetchRelatedMix(artist, 6, signal).catch(() => ({ relatedArtists: [], tracks: [] as Track[] })),
-        ]);
-        if (signal?.aborted) return;
-        const relatedNames = dzRes.relatedArtists.map((r) => r.name);
-        // For Release Radar, keep only tracks matching the artist or newly discovered peers
-        const dzTracks =
-          mix.kind === 'release-radar'
-            ? dzRes.tracks.filter(
-                (t) => matchesArtistName(t.artist, artist) || relatedNames.some((n) => matchesArtistName(t.artist, n))
-              )
-            : dzRes.tracks;
-        pushIncoming([...ytRes.tracks, ...dzTracks], relatedNames);
-      })
-    );
+    if (mix.kind === 'radio-station') {
+      await expandOneArtistSeed(artistSeeds[0], true);
+      if (artistSeeds.length > 1 && !signal?.aborted && collected.length < targetCount) {
+        await Promise.allSettled(artistSeeds.slice(1).map((artist) => expandOneArtistSeed(artist, false)));
+      }
+    } else {
+      await Promise.allSettled(artistSeeds.map((artist) => expandOneArtistSeed(artist, false)));
+    }
   }
 
   // Phase 2: Query-based expansion tuned to the mix's genre, mood, or weekly theme
@@ -427,6 +471,7 @@ export async function expandMixToTarget(
         seedKey: `${mix.id}-${mix.refreshKey}-rel`,
         maxTotalPerArtist: mix.maxTotalPerArtist,
         preserveOrder: mix.preserveOrder,
+        lockExisting: collected.length > 0,
       });
     }
   }
@@ -438,6 +483,7 @@ export async function expandMixToTarget(
       blockedTrackIds: options.blockedTrackIds,
       blockedArtistKeys: options.blockedArtistKeys,
       seedKey: `${mix.id}-${mix.refreshKey}-offline`,
+      lockExisting: collected.length > 0,
     });
   }
 

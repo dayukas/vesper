@@ -97,6 +97,7 @@ interface SidebarProps {
   showPlaylists?: boolean;
   compactRail?: boolean;
   preferredWidth?: number;
+  maxExpandedWidth?: number;
   onCompactRailChange?: (compact: boolean) => void;
   onWidthChange?: (width: number) => void;
 }
@@ -124,6 +125,7 @@ export const Sidebar = memo(function Sidebar({
   showPlaylists = true,
   compactRail = false,
   preferredWidth,
+  maxExpandedWidth,
   onCompactRailChange,
   onWidthChange,
 }: SidebarProps) {
@@ -252,7 +254,11 @@ export const Sidebar = memo(function Sidebar({
   };
 
   const collapsed = mobileOpen ? false : compactRail ? true : sidebarState.collapsed;
-  const width = sidebarState.width;
+  const effectiveMaxExpanded =
+    typeof maxExpandedWidth === 'number' && Number.isFinite(maxExpandedWidth)
+      ? Math.min(MAX_EXPANDED_WIDTH, Math.max(MIN_EXPANDED_WIDTH, Math.round(maxExpandedWidth)))
+      : MAX_EXPANDED_WIDTH;
+  const width = Math.min(sidebarState.width, effectiveMaxExpanded);
   const isWide = !collapsed && width >= 340;
 
   useEffect(() => {
@@ -277,7 +283,7 @@ export const Sidebar = memo(function Sidebar({
         setSidebarState((prev) => (prev.collapsed ? prev : { ...prev, collapsed: true }));
         return;
       }
-      const clamped = Math.min(MAX_EXPANDED_WIDTH, Math.max(MIN_EXPANDED_WIDTH, Math.round(nextRaw)));
+      const clamped = Math.min(effectiveMaxExpanded, Math.max(MIN_EXPANDED_WIDTH, Math.round(nextRaw)));
       lastExpandedWidthRef.current = clamped;
       setSidebarState({ collapsed: false, width: clamped });
     };

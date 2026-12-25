@@ -1161,6 +1161,11 @@ function mapDeezerTrack(raw: DeezerTrackRaw) {
   const yearMatch = raw.release_date?.match(/\d{4}/);
   const fullDur = typeof raw.duration === 'number' && raw.duration > 0 ? Math.round(raw.duration) : 0;
 
+  const releaseDate =
+    typeof raw.release_date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.release_date)
+      ? raw.release_date.slice(0, 10)
+      : undefined;
+
   return {
     id: `dzr-${id}`,
     title,
@@ -1176,6 +1181,7 @@ function mapDeezerTrack(raw: DeezerTrackRaw) {
     formatLabel: preview ? 'Deezer · 30s Preview' : 'Deezer · Metadata',
     genre: 'Pop',
     year: yearMatch ? Number(yearMatch[0]) : undefined,
+    releaseDate,
     energy: 0.64,
     plays: typeof raw.rank === 'number' && raw.rank > 0 ? raw.rank : 0,
     addedAt: new Date().toISOString().slice(0, 10),
@@ -1189,11 +1195,15 @@ function mapDeezerTrack(raw: DeezerTrackRaw) {
   };
 }
 
-function mapDeezerAlbum(raw: DeezerAlbumRaw) {
+function mapDeezerAlbum(raw: DeezerAlbumRaw, artistFallback?: string) {
   const id = String(raw.id ?? '');
   if (!/^\d{1,15}$/.test(id)) return null;
   const title = (raw.title || 'Untitled Album').trim();
   const yearMatch = raw.release_date?.match(/\d{4}/);
+  const releaseDate =
+    typeof raw.release_date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.release_date)
+      ? raw.release_date.slice(0, 10)
+      : undefined;
   const cover =
     safeHttpsUrl(raw.cover_big) ||
     safeHttpsUrl(raw.cover_xl) ||
@@ -1202,8 +1212,9 @@ function mapDeezerAlbum(raw: DeezerAlbumRaw) {
   return {
     id: `deezer-alb-${id}`,
     title,
-    artist: (raw.artist?.name || 'Unknown Artist').trim(),
+    artist: (raw.artist?.name || artistFallback || 'Unknown Artist').trim(),
     year: yearMatch ? Number(yearMatch[0]) : undefined,
+    releaseDate,
     coverUrl: cover,
     palette: ['#140a14', '#34162c', '#f06078'],
     motif: deterministicMotif(id),
@@ -1665,8 +1676,9 @@ async function createApp() {
 
   let cachedAppleDevToken: { token: string; expiresAt: number } | null = null;
   let cachedSpotifyCanvasArchive: { index: SpotifyCanvasArchiveIndex; expiresAt: number } | null = null;
-  let cachedSpotifyTotpSecret: { ver: string; bytes: number[]; expiresAt: number } | null = null;
-  let cachedSpotifyUserToken: { token: string; expiresAt: number } | null = null;
+  let cachedSpotifyTotpSecrets: { entries: Array<{ ver: string; bytes: number[] }>; expiresAt: number } | null = null;
+  let cachedSpotifyUserToken: { token: string; fp: string; expiresAt: number } | null = null;
+  let cachedSpotifyAnonToken: { token: string; expiresAt: number } | null = null;
 
   const MAX_APPLE_HTML_BYTES = 1_600_000;
 
@@ -1833,20 +1845,26 @@ async function createApp() {
 
     let failed = false;
     let songUrls: string[] = [];
-    try {
-      const term = [cleanArtist, cleanTitle].filter(Boolean).join(' ').slice(0, 100);
-      const songResp = await fetchJsonWithTimeout(
-        `${ITUNES_API_BASE}?term=${encodeURIComponent(term)}&entity=song&limit=8&country=US`,
-        2800
-      );
-      if (songResp.ok) {
-        const list = ((songResp.data as { results?: Array<{ collectionViewUrl?: string; artistName?: string; trackName?: string; collectionName?: string }> })?.results) ?? [];
-        songUrls = rankAppleAlbumUrls(list, cleanArtist, cleanTitle, false, 3, trackAlbum);
-      } else {
+    const term = [cleanArtist, cleanTitle].filter(Boolean).join(' ').slice(0, 100);
+    for (const country of ['US', 'GB', 'SE'] as const) {
+      try {
+        const songResp = await fetchJsonWithTimeout(
+          `${ITUNES_API_BASE}?term=${encodeURIComponent(term)}&entity=song&limit=8&country=${country}`,
+          country === 'US' ? 2800 : 2000
+        );
+        if (songResp.ok) {
+          const list = ((songResp.data as { results?: Array<{ collectionViewUrl?: string; artistName?: string; trackName?: string; collectionName?: string }> })?.results) ?? [];
+          songUrls = rankAppleAlbumUrls(list, cleanArtist, cleanTitle, false, 3, trackAlbum);
+          if (songUrls.length > 0) {
+            failed = false;
+            break;
+          }
+        } else {
+          failed = true;
+        }
+      } catch {
         failed = true;
       }
-    } catch {
-      failed = true;
     }
 
     const songHit = await pickFromUrls(songUrls);
@@ -1928,76 +1946,137 @@ async function createApp() {
     }
   }
 
-  async function getSpotifyTotpSecret(): Promise<{ ver: string; bytes: number[] } | null> {
-    if (cachedSpotifyTotpSecret && Date.now() < cachedSpotifyTotpSecret.expiresAt) {
-      return cachedSpotifyTotpSecret;
+  const SPOTIFY_SECRET_DICT_URLS = [
+    'https://raw.githubusercontent.com/CycloneAddons/spotify-token-generator/main/secrets/secretDict.json',
+    'https://raw.githubusercontent.com/xyloflake/spot-secrets-go/main/secrets/secretDict.json',
+  ] as const;
+
+  async function getSpotifyTotpSecrets(): Promise<Array<{ ver: string; bytes: number[] }>> {
+    if (cachedSpotifyTotpSecrets && Date.now() < cachedSpotifyTotpSecrets.expiresAt) {
+      return cachedSpotifyTotpSecrets.entries;
     }
-    try {
-      const resp = await fetchJsonWithTimeout(
-        'https://raw.githubusercontent.com/CycloneAddons/spotify-token-generator/main/secrets/secretDict.json',
-        3200
-      );
-      if (!resp.ok || !resp.data || typeof resp.data !== 'object') return null;
-      const dict = resp.data as Record<string, unknown>;
-      const entries = Object.entries(dict)
-        .filter(([, v]) => Array.isArray(v) && v.every((n) => typeof n === 'number'))
-        .sort((a, b) => Number(b[0]) - Number(a[0]));
-      if (entries.length === 0) return null;
-      const [ver, bytes] = entries[0] as [string, number[]];
-      cachedSpotifyTotpSecret = { ver, bytes, expiresAt: Date.now() + 1000 * 60 * 60 * 6 };
-      return cachedSpotifyTotpSecret;
-    } catch {
-      return null;
+    for (const secretUrl of SPOTIFY_SECRET_DICT_URLS) {
+      try {
+        const resp = await fetchJsonWithTimeout(secretUrl, 3200);
+        if (!resp.ok || !resp.data || typeof resp.data !== 'object') continue;
+        const dict = resp.data as Record<string, unknown>;
+        const entries = Object.entries(dict)
+          .filter(([, v]) => Array.isArray(v) && v.length > 0 && v.every((n) => typeof n === 'number'))
+          .sort((a, b) => Number(b[0]) - Number(a[0]))
+          .map(([ver, bytes]) => ({ ver, bytes: bytes as number[] }));
+        if (entries.length === 0) continue;
+        cachedSpotifyTotpSecrets = { entries, expiresAt: Date.now() + 1000 * 60 * 60 * 6 };
+        return entries;
+      } catch {
+        // Try backup secret mirror
+      }
     }
+    return [];
   }
 
-  async function getSpotifyUserAccessTokenFromSpDc(spDc: string): Promise<string | null> {
-    if (cachedSpotifyUserToken && Date.now() < cachedSpotifyUserToken.expiresAt) {
-      return cachedSpotifyUserToken.token;
-    }
-    const secret = await getSpotifyTotpSecret();
-    if (!secret) return null;
+  async function requestSpotifyWebPlayerToken(
+    spDc?: string | null
+  ): Promise<{ accessToken: string; expiresAt: number; isAnonymous: boolean } | null> {
+    const secrets = await getSpotifyTotpSecrets();
+    if (secrets.length === 0) return null;
+
+    let serverTimeSec = Math.floor(Date.now() / 1000);
     try {
-      let serverTimeMs = Date.now();
       const timeResp = await fetchJsonWithTimeout('https://open.spotify.com/api/server-time', 2500);
-      if (timeResp.ok && typeof (timeResp.data as { serverTime?: unknown })?.serverTime === 'number') {
-        serverTimeMs = ((timeResp.data as { serverTime: number }).serverTime) * 1000;
+      const rawTime = (timeResp.data as { serverTime?: unknown })?.serverTime;
+      if (timeResp.ok && typeof rawTime === 'number' && Number.isFinite(rawTime)) {
+        serverTimeSec = Math.floor(rawTime);
       }
+    } catch {
+      // Fall back to local clock
+    }
+    const serverTimeMs = serverTimeSec * 1000;
+    const clientTimeSec = Math.floor(Date.now() / 1000);
+
+    // Try newest secret versions first so an expired intermediate version never blocks exchange
+    for (const secret of secrets.slice(0, 3)) {
       const totp = generateSpotifyTotp(secret.bytes, serverTimeMs);
       const tokenUrl =
-        `https://open.spotify.com/api/token?reason=init&productType=web-player&totp=${totp}&totpVer=${encodeURIComponent(secret.ver)}&ts=${Math.floor(serverTimeMs / 1000)}`;
+        `https://open.spotify.com/api/token?reason=init&productType=web-player` +
+        `&totp=${totp}&totpServer=${totp}&totpVer=${encodeURIComponent(secret.ver)}` +
+        `&sTime=${serverTimeSec}&cTime=${clientTimeSec}`;
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), 3500);
       try {
-        const resp = await fetch(tokenUrl, {
-          headers: {
-            Cookie: `sp_dc=${spDc}`,
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
-            Accept: 'application/json',
-          },
-          signal: ctrl.signal,
-        });
+        const headers: Record<string, string> = {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'application/json',
+          Origin: 'https://open.spotify.com',
+          Referer: 'https://open.spotify.com/',
+          'App-Platform': 'WebPlayer',
+        };
+        if (spDc) {
+          headers.Cookie = `sp_dc=${spDc}`;
+        }
+        const resp = await fetch(tokenUrl, { headers, signal: ctrl.signal });
+        if (resp.status === 400) {
+          // Expired/rejected TOTP version; try next version in dict
+          continue;
+        }
         if (!resp.ok) return null;
         const json = (await resp.json()) as {
           accessToken?: string;
           accessTokenExpirationTimestampMs?: number;
           isAnonymous?: boolean;
         };
-        if (!json?.accessToken || json.isAnonymous) return null;
-        cachedSpotifyUserToken = {
-          token: json.accessToken,
-          expiresAt: Math.min(
-            json.accessTokenExpirationTimestampMs ? json.accessTokenExpirationTimestampMs - 30_000 : Date.now() + 1800_000,
-            Date.now() + 1800_000
-          ),
+        if (!json?.accessToken || typeof json.accessToken !== 'string') return null;
+        const expiresAt = Math.min(
+          json.accessTokenExpirationTimestampMs
+            ? json.accessTokenExpirationTimestampMs - 30_000
+            : Date.now() + 1800_000,
+          Date.now() + 1800_000
+        );
+        return {
+          accessToken: json.accessToken,
+          expiresAt,
+          isAnonymous: Boolean(json.isAnonymous),
         };
-        return json.accessToken;
+      } catch {
+        return null;
       } finally {
         clearTimeout(tid);
       }
-    } catch {
-      return null;
     }
+    return null;
+  }
+
+  async function getSpotifyUserAccessTokenFromSpDc(spDc: string): Promise<string | null> {
+    const cleanSpDc = spDc.trim().replace(/^sp_dc=/i, '').split(';')[0].trim();
+    if (!cleanSpDc) return null;
+    const fp = crypto.createHash('sha256').update(cleanSpDc).digest('hex').slice(0, 16);
+    if (
+      cachedSpotifyUserToken &&
+      cachedSpotifyUserToken.fp === fp &&
+      Date.now() < cachedSpotifyUserToken.expiresAt
+    ) {
+      return cachedSpotifyUserToken.token;
+    }
+    const tokenRes = await requestSpotifyWebPlayerToken(cleanSpDc);
+    if (!tokenRes || tokenRes.isAnonymous) return null;
+    cachedSpotifyUserToken = {
+      token: tokenRes.accessToken,
+      fp,
+      expiresAt: tokenRes.expiresAt,
+    };
+    return tokenRes.accessToken;
+  }
+
+  async function getSpotifyAnonymousToken(): Promise<string | null> {
+    if (cachedSpotifyAnonToken && Date.now() < cachedSpotifyAnonToken.expiresAt) {
+      return cachedSpotifyAnonToken.token;
+    }
+    const tokenRes = await requestSpotifyWebPlayerToken(null);
+    if (!tokenRes) return null;
+    cachedSpotifyAnonToken = {
+      token: tokenRes.accessToken,
+      expiresAt: tokenRes.expiresAt,
+    };
+    return tokenRes.accessToken;
   }
 
   async function getSpotifyCanvasArchive(): Promise<SpotifyCanvasArchiveIndex | null> {
@@ -2086,20 +2165,27 @@ async function createApp() {
     const spTid = setTimeout(() => spCtrl.abort(), 3000);
     try {
       const bodyBytes = encodeSpotifyCanvasRequest([trackUri]);
+      const spHeaders: Record<string, string> = {
+        Accept: 'application/protobuf',
+        'Content-Type': 'application/x-protobuf',
+        Authorization: `Bearer ${accessToken}`,
+        'User-Agent': 'Spotify/8.9.76 iOS/17.5 (iPhone15,2)',
+        'App-Platform': 'WebPlayer',
+      };
+      if (clientToken) {
+        spHeaders['client-token'] = clientToken;
+      }
       const spResp = await fetch(SPOTIFY_SPCLIENT_CANVAS_URL, {
         method: 'POST',
-        headers: {
-          Accept: 'application/protobuf',
-          'Content-Type': 'application/x-protobuf',
-          Authorization: `Bearer ${accessToken}`,
-          'User-Agent': 'Spotify/8.9.76 iOS/17.5 (iPhone15,2)',
-        },
+        headers: spHeaders,
         body: Buffer.from(bodyBytes),
         signal: spCtrl.signal,
       });
-      if (spResp.ok) {
+      if (spResp.status === 401) {
+        cachedSpotifyUserToken = null;
+      } else if (spResp.ok) {
         const buf = new Uint8Array(await spResp.arrayBuffer());
-        const decoded = decodeSpotifyCanvasResponse(buf);
+        const decoded = decodeSpotifyCanvasResponse(buf, trackUri);
         if (decoded) return decoded;
       }
     } catch {
@@ -2119,6 +2205,9 @@ async function createApp() {
             Accept: 'application/json',
             Authorization: `Bearer ${accessToken}`,
             'client-token': clientToken,
+            'App-Platform': 'WebPlayer',
+            Origin: 'https://open.spotify.com',
+            Referer: 'https://open.spotify.com/',
           },
           body: JSON.stringify({
             operationName: 'canvas',
@@ -2132,7 +2221,9 @@ async function createApp() {
           }),
           signal: controller.signal,
         });
-        if (resp.ok) {
+        if (resp.status === 401) {
+          cachedSpotifyUserToken = null;
+        } else if (resp.ok) {
           const json = (await resp.json()) as {
             data?: { trackUnion?: { canvas?: { url?: string; uri?: string } } };
           };
@@ -2160,7 +2251,8 @@ async function createApp() {
    * Fetch an official Spotify Canvas looping .mp4 via:
    * 1) spclient protobuf / Pathfinder GraphQL (using SPOTIFY_SP_DC TOTP exchange or SPOTIFY_ACCESS_TOKEN)
    *    — automatically resolves spotify:track:<id> via Pathfinder searchTracks when no URI is supplied.
-   * 2) Keyless community Canvas archive fallback for archived tracks
+   * 2) Keyless community Canvas archive fallback (matches by exact URI or artist + title).
+   *    When no URI is provided, resolves a candidate URI via anonymous Pathfinder search so archive URI hits work too.
    */
   async function lookupSpotifyCanvas(
     trackUri: string,
@@ -2169,27 +2261,64 @@ async function createApp() {
   ): Promise<{ url: string; uri?: string } | null> {
     const spDc = getSecret('SPOTIFY_SP_DC');
     const explicitToken = getSecret('SPOTIFY_ACCESS_TOKEN');
-    const [accessToken, clientToken] = await Promise.all([
-      explicitToken ? Promise.resolve(explicitToken) : spDc ? getSpotifyUserAccessTokenFromSpDc(spDc) : Promise.resolve(null),
-      spDc || explicitToken ? getSpotifyClientToken() : Promise.resolve(null),
-    ]);
+    const hasUserAuth = Boolean(explicitToken || spDc);
 
+    const [accessToken, clientToken] = hasUserAuth
+      ? await Promise.all([
+          explicitToken ? Promise.resolve(explicitToken) : getSpotifyUserAccessTokenFromSpDc(spDc),
+          getSpotifyClientToken(),
+        ])
+      : [null, null];
+
+    let resolvedTrackUri = trackUri;
     if (accessToken) {
-      const candidateUris: string[] = [];
-      if (trackUri) candidateUris.push(trackUri);
-      if (candidateUris.length === 0 && clientToken && title) {
-        const searched = await searchSpotifyTrackUrisPathfinder(accessToken, clientToken, title, artist);
-        candidateUris.push(...searched);
+      const seenUris = new Set<string>();
+      const tryUri = async (uri: string) => {
+        if (!uri || seenUris.has(uri)) return null;
+        seenUris.add(uri);
+        return fetchSpotifyCanvasForUri(accessToken, clientToken, uri);
+      };
+
+      if (trackUri) {
+        const directHit = await tryUri(trackUri);
+        if (directHit) return directHit;
       }
-      for (const uri of candidateUris.slice(0, 2)) {
-        const hit = await fetchSpotifyCanvasForUri(accessToken, clientToken, uri);
-        if (hit) return hit;
+      // Also search Pathfinder by title + artist in case an imported playlist URI points
+      // to a re-issue/regional release without a Canvas while another edition has one.
+      if (clientToken && title && seenUris.size < 2) {
+        const searched = await searchSpotifyTrackUrisPathfinder(accessToken, clientToken, title, artist);
+        if (!resolvedTrackUri && searched[0]) resolvedTrackUri = searched[0];
+        for (const uri of searched.slice(0, 2)) {
+          const hit = await tryUri(uri);
+          if (hit) return hit;
+        }
       }
     }
 
     // Keyless archive fallback for known Spotify Canvas tracks
     const archive = await getSpotifyCanvasArchive();
-    return matchSpotifyCanvasArchive(archive, { spotifyUri: trackUri, title, artist });
+    const directArchiveHit = matchSpotifyCanvasArchive(archive, {
+      spotifyUri: resolvedTrackUri,
+      title,
+      artist,
+    });
+    if (directArchiveHit) return directArchiveHit;
+
+    // If artist/title missed and we have no Spotify URI yet, try anonymous Pathfinder search to match archive by URI
+    if (archive && !resolvedTrackUri && title && artist) {
+      const [anonToken, anonClientToken] = await Promise.all([
+        getSpotifyAnonymousToken(),
+        getSpotifyClientToken(),
+      ]);
+      if (anonToken && anonClientToken) {
+        const searched = await searchSpotifyTrackUrisPathfinder(anonToken, anonClientToken, title, artist);
+        for (const uri of searched.slice(0, 2)) {
+          const uriHit = matchSpotifyCanvasArchive(archive, { spotifyUri: uri, title, artist });
+          if (uriHit) return uriHit;
+        }
+      }
+    }
+    return null;
   }
 
   async function lookupDailymotionClip(
@@ -2308,7 +2437,7 @@ async function createApp() {
   ): Promise<{ url: string; posterUrl?: string } | null> {
     if (!/^https:\/\/music\.apple\.com\/[a-z]{2}\/music-video\//.test(pageUrl)) return null;
     const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 3500);
+    const tid = setTimeout(() => controller.abort(), 1900);
     try {
       const resp = await fetch(pageUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Vesper/1.0)' },
@@ -2377,7 +2506,7 @@ async function createApp() {
 
     // 3. Fallback: scrape music.apple.com/us/search HTML for music-video links (finds international/new MVs)
     const searchController = new AbortController();
-    const searchTid = setTimeout(() => searchController.abort(), 3200);
+    const searchTid = setTimeout(() => searchController.abort(), 2000);
     try {
       const searchResp = await fetch(
         `https://music.apple.com/us/search?term=${encodeURIComponent(term)}`,
@@ -2507,7 +2636,8 @@ async function createApp() {
       return;
     }
 
-    const cacheKey = `${artist.toLowerCase().trim()}::${title.toLowerCase().trim()}${spotifyUri ? `::${spotifyUri}` : ''}`;
+    const hasSpotifyAuth = Boolean(getSecret('SPOTIFY_SP_DC') || getSecret('SPOTIFY_ACCESS_TOKEN'));
+    const cacheKey = `${artist.toLowerCase().trim()}::${title.toLowerCase().trim()}${spotifyUri ? `::${spotifyUri}` : ''}${hasSpotifyAuth ? '::sp' : '::anon'}`;
     const cached = canvasLookupCache.get(cacheKey);
     if (cached) {
       res.json({ ...cached, cached: true });
@@ -2519,10 +2649,40 @@ async function createApp() {
       return;
     }
 
-    const spotifyCanvasPromise = lookupSpotifyCanvas(spotifyUri, title, artist);
-    const applePromise = lookupAppleMotionArtwork(title, artist, album);
-    const appleVideoPromise = lookupAppleMusicVideoPreview(title, artist);
-    const dailymotionPromise = lookupDailymotionClip(title, artist, durationSec);
+    const withCap = <T,>(promise: Promise<T>, ms: number, fallback: T): Promise<T> =>
+      new Promise<T>((resolve) => {
+        let done = false;
+        const timer = setTimeout(() => {
+          if (!done) {
+            done = true;
+            resolve(fallback);
+          }
+        }, ms);
+        promise.then(
+          (val) => {
+            if (!done) {
+              done = true;
+              clearTimeout(timer);
+              resolve(val);
+            }
+          },
+          () => {
+            if (!done) {
+              done = true;
+              clearTimeout(timer);
+              resolve(fallback);
+            }
+          }
+        );
+      });
+
+    const spotifyCanvasPromise = withCap(lookupSpotifyCanvas(spotifyUri, title, artist), 2600, null);
+    const applePromise = withCap(lookupAppleMotionArtwork(title, artist, album), 3200, {
+      result: null,
+      failed: true,
+    });
+    const appleVideoPromise = withCap(lookupAppleMusicVideoPreview(title, artist), 3000, null);
+    const dailymotionPromise = withCap(lookupDailymotionClip(title, artist, durationSec), 2400, null);
 
     const youtubeWork = (async () => {
       const seen = new Set<string>();
@@ -2731,16 +2891,70 @@ async function createApp() {
         ytTimer = setTimeout(() => {
           ytTimedOut = true;
           resolve(ytFallback());
-        }, 3500);
+        }, 2500);
       }),
     ]);
 
-    const [spotifyCanvas, appleOutcome, appleVideo, dailymotionHlsUrl] = await Promise.all([
-      spotifyCanvasPromise,
-      applePromise,
-      appleVideoPromise,
-      dailymotionPromise,
-    ]);
+    // Track partial resolutions so as soon as a fast studio source hits (Spotify Canvas /
+    // Apple Motion / Apple MV), we give slower providers only a brief 650ms grace window
+    // instead of stalling cold tracks for 3+ seconds.
+    const canvasOutcome: {
+      spotifyCanvas: { url: string; uri?: string } | null;
+      appleOutcome: {
+        result: { url: string; aspect: 'tall' | 'square'; posterUrl?: string } | null;
+        failed: boolean;
+      };
+      appleVideo: { url: string; posterUrl?: string } | null;
+      dailymotionHlsUrl: string | null;
+    } = {
+      spotifyCanvas: null,
+      appleOutcome: { result: null, failed: false },
+      appleVideo: null,
+      dailymotionHlsUrl: null,
+    };
+
+    await new Promise<void>((resolve) => {
+      let finished = 0;
+      let resolved = false;
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+      const done = () => {
+        if (resolved) return;
+        resolved = true;
+        if (graceTimer) clearTimeout(graceTimer);
+        resolve();
+      };
+      const maybeScheduleGrace = () => {
+        if (
+          !graceTimer &&
+          (canvasOutcome.spotifyCanvas || canvasOutcome.appleOutcome.result || canvasOutcome.appleVideo)
+        ) {
+          graceTimer = setTimeout(done, 650);
+        }
+      };
+      const onSettled = () => {
+        finished += 1;
+        if (finished >= 4) done();
+        else maybeScheduleGrace();
+      };
+      spotifyCanvasPromise.then((v) => {
+        canvasOutcome.spotifyCanvas = v;
+        onSettled();
+      });
+      applePromise.then((v) => {
+        canvasOutcome.appleOutcome = v;
+        onSettled();
+      });
+      appleVideoPromise.then((v) => {
+        canvasOutcome.appleVideo = v;
+        onSettled();
+      });
+      dailymotionPromise.then((v) => {
+        canvasOutcome.dailymotionHlsUrl = v;
+        onSettled();
+      });
+    });
+
+    const { spotifyCanvas, appleOutcome, appleVideo, dailymotionHlsUrl } = canvasOutcome;
     const appleMotion = appleOutcome.result;
     let topCandidates: ServerCanvasCandidate[];
     if (spotifyCanvas || appleMotion || appleVideo || dailymotionHlsUrl) {
@@ -3033,7 +3247,7 @@ async function createApp() {
         return;
       }
       const data = (resp.data as { data?: DeezerAlbumRaw[] })?.data ?? [];
-      const albums = data.map(mapDeezerAlbum).filter(Boolean);
+      const albums = data.map((a) => mapDeezerAlbum(a)).filter(Boolean);
       const payload = { albums, online: true };
       if (albums.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
@@ -3099,7 +3313,7 @@ async function createApp() {
         return;
       }
       const data = (resp.data as { data?: DeezerAlbumRaw[] })?.data ?? [];
-      const albums = data.map(mapDeezerAlbum).filter(Boolean);
+      const albums = data.map((a) => mapDeezerAlbum(a)).filter(Boolean);
       const payload = { albums, online: true };
       if (albums.length > 0) deezerCache.set(cacheKey, payload);
       res.json(payload);
@@ -3163,6 +3377,94 @@ async function createApp() {
       res.json(payload);
     } catch {
       res.json({ artists: [], online: false, cached: false });
+    }
+  });
+
+  app.get('/api/deezer/artist/catalog', async (req: Request, res: Response) => {
+    const artist = sanitizeQuery(req.query.artist);
+    if (!artist) {
+      res.json({ tracks: [], albums: [], online: true });
+      return;
+    }
+
+    const cacheKey = `artistCatalog:${artist.toLowerCase()}`;
+    const cached = deezerCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    try {
+      const searchResp = await fetchDeezerJson(
+        `${DEEZER_API_BASE}/search/artist?q=${encodeURIComponent(artist)}&limit=8`
+      );
+      if (!searchResp.ok) {
+        res.json({ tracks: [], albums: [], online: false, cached: false });
+        return;
+      }
+
+      const candidates =
+        (searchResp.data as {
+          data?: Array<{
+            id?: number;
+            name?: string;
+            nb_fan?: number;
+          }>;
+        })?.data ?? [];
+      const exactMatches = candidates
+        .filter((c) => c?.id && c?.name && matchesArtistName(c.name, artist))
+        .sort((a, b) => (b.nb_fan || 0) - (a.nb_fan || 0));
+      const pickedArtist = exactMatches[0];
+      if (!pickedArtist?.id) {
+        res.json({ tracks: [], albums: [], online: true });
+        return;
+      }
+
+      const canonicalName = String(pickedArtist.name || artist).trim();
+      const [topResp, albumsResp] = await Promise.all([
+        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${pickedArtist.id}/top?limit=50`),
+        fetchDeezerJson(`${DEEZER_API_BASE}/artist/${pickedArtist.id}/albums?limit=100`),
+      ]);
+
+      const rawAlbums = albumsResp.ok
+        ? ((albumsResp.data as { data?: DeezerAlbumRaw[] })?.data ?? [])
+        : [];
+      const albums = rawAlbums
+        .map((a) => mapDeezerAlbum(a, canonicalName))
+        .filter((a): a is NonNullable<ReturnType<typeof mapDeezerAlbum>> => Boolean(a));
+
+      // Build release-date lookup from official artist albums so top tracks get real years & dates
+      const albumDateByTitle = new Map<string, { year?: number; releaseDate?: string }>();
+      for (const alb of albums) {
+        const key = alb.title.toLowerCase().trim();
+        if (key && (alb.year || alb.releaseDate) && !albumDateByTitle.has(key)) {
+          albumDateByTitle.set(key, { year: alb.year, releaseDate: alb.releaseDate });
+        }
+      }
+
+      const rawTopTracks = topResp.ok
+        ? ((topResp.data as { data?: DeezerTrackRaw[] })?.data ?? [])
+        : [];
+      const tracks = rawTopTracks
+        .map(mapDeezerTrack)
+        .filter((t): t is NonNullable<ReturnType<typeof mapDeezerTrack>> => Boolean(t))
+        .map((t) => {
+          const albMeta =
+            albumDateByTitle.get(t.album.toLowerCase().trim()) ||
+            albumDateByTitle.get(t.title.toLowerCase().trim());
+          if (!albMeta) return t;
+          return {
+            ...t,
+            year: t.year ?? albMeta.year,
+            releaseDate: t.releaseDate || albMeta.releaseDate,
+          };
+        });
+
+      const payload = { tracks, albums, online: true };
+      if (tracks.length > 0 || albums.length > 0) deezerCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.json({ tracks: [], albums: [], online: false, cached: false });
     }
   });
 

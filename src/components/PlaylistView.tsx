@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -119,7 +119,7 @@ interface PlaylistViewProps {
   onUnpublishCommunity?: () => void;
 }
 
-export function PlaylistView({
+export const PlaylistView = memo(function PlaylistView({
   playlist,
   allTracks,
   playlists,
@@ -233,6 +233,28 @@ export function PlaylistView({
     setMoreMenuOpen(false);
   };
 
+  const playlistIdRef = useRef(playlist.id);
+  playlistIdRef.current = playlist.id;
+  const playlistNameRef = useRef(playlist.name);
+  playlistNameRef.current = playlist.name;
+
+  const handleTablePlayTrack = useCallback(
+    (track: Track, ctx: Track[]) => onPlayTrack(track, ctx, playlistNameRef.current),
+    [onPlayTrack]
+  );
+  const handleTableMoveTrack = useCallback(
+    (idx: number, dir: 'up' | 'down') => onMoveTrack(playlistIdRef.current, idx, dir),
+    [onMoveTrack]
+  );
+  const handleTableReorderTrack = useCallback(
+    (fromIdx: number, toIdx: number) => onReorderTrack?.(playlistIdRef.current, fromIdx, toIdx),
+    [onReorderTrack]
+  );
+  const handleTableRemoveTrack = useCallback(
+    (trackId: string) => onRemoveTrack(playlistIdRef.current, trackId),
+    [onRemoveTrack]
+  );
+
   const trackById = useMemo(() => {
     const map = new Map(allTracks.map((t) => [t.id, t]));
     if (mixTracks) {
@@ -329,22 +351,22 @@ export function PlaylistView({
     Boolean(onLinkPlaylistSourceUrl);
 
   return (
-    <div className="mx-auto max-w-[1220px] space-y-5 px-4 pb-12 sm:px-6">
+    <div className="@container/playlist mx-auto max-w-[1220px] space-y-5 px-4 pb-12 sm:px-6">
       {/* Canvas-integrated Editorial Header */}
       <div className="relative -mx-4 overflow-visible px-4 pt-5 pb-5 sm:-mx-6 sm:px-6 sm:pt-7">
         <div
           className="pointer-events-none absolute inset-0 overflow-hidden"
           style={{
             background:
-              'radial-gradient(ellipse 65% 80% at 15% 20%, rgba(var(--vesper-ambient-rgb, 208, 24, 64), 0.16) 0%, transparent 65%), linear-gradient(180deg, rgba(255,255,255,0.02) 0%, #070709 100%)',
+              'radial-gradient(ellipse 68% 85% at 15% 20%, rgba(var(--vesper-ambient-rgb, 208, 24, 64), 0.18) 0%, transparent 66%), linear-gradient(180deg, rgba(255,255,255,0.025) 0%, #070709 100%)',
           }}
           aria-hidden="true"
         />
-        <div className="relative z-10 flex flex-col items-start gap-4 sm:flex-row sm:items-end sm:gap-6">
+        <div className="relative z-10 flex flex-col items-start gap-4 @[560px]/playlist:flex-row @[560px]/playlist:items-end @[560px]/playlist:gap-6">
           {/* Cover Artwork or 2x2 Mosaic Collage (clickable to change cover when editable) */}
           <div className="group relative shrink-0">
             {collageUrls.length >= 2 ? (
-              <div className="grid h-[124px] w-[124px] shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-xl bg-[#121218] ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)] sm:h-[164px] sm:w-[164px]">
+              <div className="grid h-[128px] w-[128px] shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-xl bg-[#121218] ring-1 ring-white/[0.12] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.92)] @[560px]/playlist:h-[168px] @[560px]/playlist:w-[168px]">
                 {[0, 1, 2, 3].map((slot) => {
                   const url = collageUrls[slot % collageUrls.length];
                   return (
@@ -370,11 +392,11 @@ export function PlaylistView({
               <Artwork
                 artwork={playlist.artwork}
                 alt={playlist.name}
-                sizeClass="w-[124px] h-[124px] sm:w-[164px] sm:h-[164px] shrink-0"
+                sizeClass="w-[128px] h-[128px] @[560px]/playlist:w-[168px] @[560px]/playlist:h-[168px] shrink-0"
                 roundedClass="rounded-xl"
                 priority
                 targetPx={544}
-                className="ring-1 ring-white/[0.1] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.9)]"
+                className="ring-1 ring-white/[0.12] shadow-[0_22px_48px_-14px_rgba(0,0,0,0.92)]"
               />
             )}
             {editableDetails && (
@@ -390,9 +412,9 @@ export function PlaylistView({
             )}
           </div>
 
-          <div className="w-full min-w-0 pb-0.5 sm:flex-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-[#B8B8C0]">
-              <span className="text-[#F06078]">
+          <div className="w-full min-w-0 pb-0.5 @[560px]/playlist:flex-1">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12px] font-medium text-[#B8B8C0]">
+              <span className="inline-flex items-center rounded-md border border-[#F06078]/25 bg-[#D01840]/14 px-2 py-0.5 text-[11px] font-semibold tracking-[0.02em] text-[#F06078]">
                 {isPublicCommunity
                   ? 'Darbe'
                   : isEphemeralMix
@@ -400,56 +422,44 @@ export function PlaylistView({
                   : isCollab
                   ? 'Collaborative Playlist'
                   : playlist.origin === 'exportify'
-                  ? 'Exportify CSV Playlist'
+                  ? 'Exportify CSV'
                   : playlist.origin === 'spotify_link'
-                  ? 'Spotify Link Import'
+                  ? 'Spotify Import'
                   : playlist.origin === 'curated'
                   ? 'Curated Playlist'
                   : 'Personal Playlist'}
               </span>
               {isPublicCommunity && communityGenre && (
-                <>
-                  <span className="text-[#565660]" aria-hidden="true">·</span>
-                  <span className="text-[#a8a8b6]">{communityGenre}</span>
-                </>
+                <span className="text-[#a8a8b6]">{communityGenre}</span>
               )}
               {offlineSummary.status === 'full' && (
-                <>
-                  <span className="text-[#565660]" aria-hidden="true">·</span>
-                  <span
-                    title="All songs in this playlist are downloaded for offline listening"
-                    className="inline-flex items-center gap-1 font-medium text-[#70d69c]"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      Offline{offlineSummary.totalBytes > 0 ? ` · ${formatBytes(offlineSummary.totalBytes)}` : ''}
-                    </span>
+                <span
+                  title="All songs in this playlist are downloaded for offline listening"
+                  className="inline-flex items-center gap-1 font-medium text-[#70d69c]"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    Offline{offlineSummary.totalBytes > 0 ? ` · ${formatBytes(offlineSummary.totalBytes)}` : ''}
                   </span>
-                </>
+                </span>
               )}
               {offlineSummary.status === 'partial' && (
-                <>
-                  <span className="text-[#565660]" aria-hidden="true">·</span>
-                  <span
-                    title="Some songs in this playlist are saved offline"
-                    className="font-medium text-[#70d69c] tabular-nums"
-                  >
-                    {offlineSummary.availableOfflineCount}/{offlineSummary.totalCount} Offline
-                  </span>
-                </>
+                <span
+                  title="Some songs in this playlist are saved offline"
+                  className="font-medium text-[#70d69c] tabular-nums"
+                >
+                  {offlineSummary.availableOfflineCount}/{offlineSummary.totalCount} Offline
+                </span>
               )}
               {isSpotifySyncedPlaylist && (
-                <>
-                  <span className="text-[#565660]" aria-hidden="true">·</span>
-                  <span className="text-[#9898a6]">
-                    {playlist.autoSync !== false ? 'Auto-sync on' : 'Auto-sync paused'} ·{' '}
-                    {formatLastSyncedLabel(playlist.lastSyncedAt)}
-                  </span>
-                </>
+                <span className="text-[#9898a6]">
+                  {playlist.autoSync !== false ? 'Auto-sync on' : 'Auto-sync paused'} ·{' '}
+                  {formatLastSyncedLabel(playlist.lastSyncedAt)}
+                </span>
               )}
             </div>
 
-            <h1 className="mt-1.5 text-balance font-display text-[clamp(1.75rem,3vw,2.5rem)] leading-[1.08] font-bold tracking-[-0.03em] text-[#FCFCFC]">
+            <h1 className="mt-2 text-balance font-display text-[clamp(1.65rem,3vw,2.45rem)] leading-[1.08] font-bold tracking-[-0.03em] text-[#FCFCFC]">
               {playlist.name}
             </h1>
             {(() => {
@@ -485,6 +495,15 @@ export function PlaylistView({
               )}
               <span aria-hidden="true">·</span>
               <span>{formatTotalDuration(orderedTracks)}</span>
+              {isEphemeralMix && mixExpanding && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[#F06078] tabular-nums">
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <span>Updating {orderedTracks.length}/{mixTargetCount ?? 50}</span>
+                  </span>
+                </>
+              )}
               {isPublicCommunity && communityOwnerName && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -531,7 +550,7 @@ export function PlaylistView({
             </div>
 
             {/* Streamlined Single-Row Action Bar */}
-            <div className="mt-5 flex min-w-0 flex-wrap items-center gap-2">
+            <div className="mt-4 flex min-w-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -554,7 +573,7 @@ export function PlaylistView({
                 className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.08] px-3 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-40 whitespace-nowrap"
               >
                 <Shuffle className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                <span className="sm:hidden lg:inline">Shuffle</span>
+                <span className="hidden @[520px]/playlist:inline">Shuffle</span>
               </button>
 
               {!isEphemeralMix && onAddTracksToPlaylist && (
@@ -635,7 +654,7 @@ export function PlaylistView({
               ) : null}
 
               {!isEphemeralMix && (
-                <span className="mx-0.5 hidden h-5 w-px bg-white/[0.1] sm:inline-block" aria-hidden="true" />
+                <span className="mx-0.5 hidden h-5 w-px bg-white/[0.1] @[760px]/playlist:inline-block" aria-hidden="true" />
               )}
 
               {isSpotifySyncedPlaylist && onCheckPlaylistUpdates && (
@@ -724,23 +743,19 @@ export function PlaylistView({
                 </button>
               )}
 
-              {!isEphemeralMix && !isCollab && onOpenPublishCommunity && orderedTracks.length > 0 && (
+              {!isEphemeralMix && !isCollab && onOpenPublishCommunity && orderedTracks.length > 0 && (isSignedIn || isPublishedInCommunity) && (
                 <button
                   type="button"
                   onClick={() => onOpenPublishCommunity(playlist, orderedTracks)}
                   aria-label={
                     isPublishedInCommunity
                       ? 'Edit published community playlist'
-                      : isSignedIn
-                      ? 'Publish playlist to Darbe'
-                      : 'Sign in with Google to publish playlist'
+                      : 'Publish playlist to Darbe'
                   }
                   title={
                     isPublishedInCommunity
                       ? 'Live on Darbe · Changes sync automatically — click to edit or unpublish'
-                      : isSignedIn
-                      ? 'Share a public copy on Darbe'
-                      : 'Sign in with Google to publish this playlist'
+                      : 'Share a public copy on Darbe'
                   }
                   className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
                     isPublishedInCommunity
@@ -750,18 +765,10 @@ export function PlaylistView({
                 >
                   {isPublishedInCommunity ? (
                     <span className="h-2 w-2 rounded-full bg-[#70d69c]" aria-hidden="true" />
-                  ) : isSignedIn ? (
-                    <Globe className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   ) : (
-                    <LogIn className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                    <Globe className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   )}
-                  <span>
-                    {isPublishedInCommunity
-                      ? 'Published'
-                      : isSignedIn
-                      ? 'Publish'
-                      : 'Sign in'}
-                  </span>
+                  <span>{isPublishedInCommunity ? 'Published' : 'Publish'}</span>
                 </button>
               )}
 
@@ -776,13 +783,15 @@ export function PlaylistView({
                 </button>
               )}
 
-              {isEphemeralMix && mixExpanding && (
-                <span className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#221218] px-3.5 text-[12.5px] font-medium text-[#F06078] tabular-nums whitespace-nowrap">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>
-                    Building mix… {orderedTracks.length}/{mixTargetCount ?? 50}
-                  </span>
-                </span>
+              {isEphemeralMix && onSaveMixToLibrary && (
+                <button
+                  type="button"
+                  onClick={() => onSaveMixToLibrary(playlist, orderedTracks)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/[0.08] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                  <span>Save to Playlists</span>
+                </button>
               )}
 
               {isEphemeralMix && onRefreshMix && (
@@ -790,24 +799,13 @@ export function PlaylistView({
                   type="button"
                   disabled={mixExpanding}
                   onClick={onRefreshMix}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-55 whitespace-nowrap"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-55 whitespace-nowrap"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 text-[#F06078] ${mixExpanding ? 'animate-spin' : ''}`}
                     aria-hidden="true"
                   />
-                  <span>Refresh Mix</span>
-                </button>
-              )}
-
-              {isEphemeralMix && onSaveMixToLibrary && (
-                <button
-                  type="button"
-                  onClick={() => onSaveMixToLibrary(playlist, orderedTracks)}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.08] px-4 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
-                >
-                  <Plus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                  <span>Save to Playlists</span>
+                  <span>{mixExpanding ? 'Refreshing…' : 'Refresh Mix'}</span>
                 </button>
               )}
 
@@ -951,6 +949,21 @@ export function PlaylistView({
                         <span>Export CSV</span>
                       </button>
 
+                      {!isCollab && !isSignedIn && !isPublishedInCommunity && onOpenPublishCommunity && orderedTracks.length > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onOpenPublishCommunity(playlist, orderedTracks);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                        >
+                          <LogIn className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
+                          <span>Sign in to publish on Darbe</span>
+                        </button>
+                      )}
+
                       <div className="my-1 border-t border-white/[0.06]" />
 
                       <button
@@ -1093,8 +1106,8 @@ export function PlaylistView({
       {/* Persistent Track Filter & Match Bar */}
       {orderedTracks.length > 0 && (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.06] pb-3.5">
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
-            <div className="relative flex w-full min-w-0 items-center sm:w-auto">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 @[540px]/playlist:w-auto">
+            <div className="relative flex w-full min-w-0 items-center @[540px]/playlist:w-auto">
               <Search
                 className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#70707c]"
                 aria-hidden="true"
@@ -1106,7 +1119,7 @@ export function PlaylistView({
                 onChange={(e) => setTrackFilterQuery(e.target.value)}
                 placeholder="Filter tracks, artists…"
                 aria-label="Filter songs in playlist"
-                className="h-9.5 w-full rounded-lg bg-white/[0.04] pr-8 pl-8.5 text-[16px] text-[#FCFCFC] placeholder-[#70707c] ring-1 ring-white/[0.07] transition-all focus:ring-[#F06078]/60 focus:outline-none sm:h-8.5 sm:w-[220px] sm:text-[12.5px] sm:focus:w-[248px]"
+                className="h-9 w-full rounded-lg bg-white/[0.04] pr-8 pl-8.5 text-[16px] text-[#FCFCFC] placeholder-[#70707c] ring-1 ring-white/[0.07] transition-all focus:ring-[#F06078]/60 focus:outline-none @[540px]/playlist:h-8.5 @[540px]/playlist:w-[220px] @[540px]/playlist:text-[12.5px] @[540px]/playlist:focus:w-[248px]"
               />
               {trackFilterQuery && (
                 <button
@@ -1147,7 +1160,7 @@ export function PlaylistView({
             )}
           </div>
 
-          <p className="shrink-0 whitespace-nowrap text-[12px] text-[#7c7c88] tabular-nums">
+          <p className="hidden shrink-0 whitespace-nowrap text-[12px] text-[#7c7c88] tabular-nums @[600px]/playlist:block">
             {trackFilterQuery.trim()
               ? `Showing ${visibleTracks.length} of ${orderedTracks.length}`
               : !isEphemeralMix
@@ -1195,7 +1208,7 @@ export function PlaylistView({
           isPlaying={isPlaying}
           likedTrackIds={likedTrackIds}
           playlists={playlists}
-          onPlayTrack={(track, ctx) => onPlayTrack(track, ctx, playlist.name)}
+          onPlayTrack={handleTablePlayTrack}
           onTogglePlay={onTogglePlay}
           onToggleLike={onToggleLike}
           onPlayNext={onPlayNext}
@@ -1205,13 +1218,13 @@ export function PlaylistView({
           onOpenSpotify={onOpenSpotify}
           onLinkTrack={onLinkTrack}
           showPlaylistOrderControls={!isEphemeralMix && !isFiltering}
-          onMoveTrack={isEphemeralMix ? undefined : (idx, dir) => onMoveTrack(playlist.id, idx, dir)}
+          onMoveTrack={isEphemeralMix ? undefined : handleTableMoveTrack}
           onReorderTrack={
             !isEphemeralMix && !isFiltering && onReorderTrack
-              ? (fromIdx, toIdx) => onReorderTrack(playlist.id, fromIdx, toIdx)
+              ? handleTableReorderTrack
               : undefined
           }
-          onRemoveTrack={isEphemeralMix ? undefined : (trackId) => onRemoveTrack(playlist.id, trackId)}
+          onRemoveTrack={isEphemeralMix ? undefined : handleTableRemoveTrack}
           onSaveTrackOffline={onSaveTrackOffline}
           onRemoveOfflineTrack={onRemoveOfflineTrack}
           onDownloadTrackFile={onDownloadTrackFile}
@@ -1257,4 +1270,4 @@ export function PlaylistView({
       )}
     </div>
   );
-}
+});
