@@ -1327,6 +1327,61 @@ html[data-window="miniplayer"] #root {
   background-image: none !important;
 }
 
+/* ============================================================================
+   Fullscreen Lyrics & Now Playing Cover-Adaptive Controls
+   ============================================================================ */
+
+[data-fullscreen-lyrics="true"][data-cover-adaptive="true"] .vesper-fs-play-btn {
+  background: var(--vesper-fs-play-bg);
+  color: var(--vesper-fs-play-fg, #070709);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+[data-fullscreen-lyrics="true"][data-cover-adaptive="true"] .vesper-fs-play-btn:hover {
+  background: var(--vesper-fs-play-hover-bg);
+  color: var(--vesper-fs-play-fg, #070709);
+}
+
+[data-fullscreen-lyrics="true"][data-cover-adaptive="false"] .vesper-fs-play-btn:hover {
+  background-color: var(--vesper-accent);
+  color: #fcfcfc;
+}
+
+html [data-fullscreen-lyrics="true"][data-cover-adaptive="true"] button:focus-visible,
+html [data-fullscreen-lyrics="true"][data-cover-adaptive="true"] input:focus-visible {
+  outline-color: rgb(var(--vesper-fs-accent-rgb));
+}
+
+[data-fullscreen-lyrics="true"][data-cover-adaptive="true"] input[type="range"].vesper-range::-webkit-slider-thumb {
+  background: #fcfcfc;
+  box-shadow:
+    0 0 0 3px rgba(var(--vesper-fs-accent-rgb), 0.35),
+    0 1px 6px rgba(0, 0, 0, 0.65);
+}
+
+[data-fullscreen-lyrics="true"][data-cover-adaptive="true"] input[type="range"].vesper-range:hover::-webkit-slider-thumb,
+[data-fullscreen-lyrics="true"][data-cover-adaptive="true"] input[type="range"].vesper-range:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 4px rgba(var(--vesper-fs-accent-rgb), 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.7);
+}
+
+[data-fullscreen-lyrics="true"][data-cover-adaptive="true"] input[type="range"].vesper-range::-moz-range-thumb {
+  background: #fcfcfc;
+  box-shadow:
+    0 0 0 3px rgba(var(--vesper-fs-accent-rgb), 0.35),
+    0 1px 6px rgba(0, 0, 0, 0.65);
+}
+
+html [data-fullscreen-lyrics="true"][data-cover-adaptive="true"] [class~="text-[#F06078]"] {
+  color: var(--vesper-fs-accent);
+}
+
+html [data-fullscreen-lyrics="true"][data-cover-adaptive="true"] [class~="hover:text-[#F06078]"]:hover,
+html [data-fullscreen-lyrics="true"][data-cover-adaptive="true"] [class~="focus-visible:text-[#F06078]"]:focus-visible {
+  color: var(--vesper-fs-accent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .eq-bar-1,
   .eq-bar-2,

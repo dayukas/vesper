@@ -248,7 +248,7 @@ export const RightPanel = memo(function RightPanel({
     const timer = window.setTimeout(() => {
       if (controller.signal.aborted) return;
       void sampleAmbientRgbFromImage(imgUrl, controller.signal).then((rgb) => {
-        if (!controller.signal.aborted && rgb && !isMutedBrownOrGrayRgb(rgb)) {
+        if (!controller.signal.aborted && rgb) {
           setLyricsCardRgb(rgb);
         }
       });
@@ -550,7 +550,7 @@ export const RightPanel = memo(function RightPanel({
               <div
                 className="group relative overflow-hidden rounded-xl transition-transform duration-150 hover:scale-[1.01]"
                 style={{
-                  background: `linear-gradient(155deg, rgba(${lyricsCardRgb}, 0.82) 0%, rgba(${lyricsCardRgb}, 0.5) 100%)`,
+                  background: `linear-gradient(155deg, rgba(${lyricsCardRgb}, 0.66) 0%, rgba(${lyricsCardRgb}, 0.38) 100%)`,
                 }}
               >
                 <button

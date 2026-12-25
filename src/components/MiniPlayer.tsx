@@ -407,7 +407,7 @@ export function MiniPlayer({
     }
     const imageUrl = currentTrack.artwork?.imageUrl;
     const cached = getCachedAmbientPalette(imageUrl);
-    if (cached && !cached.isMonochrome) {
+    if (cached) {
       setAmbientRgb(cached.primaryRgb);
       setAmbientSecondaryRgb(cached.secondaryRgb);
       return;
@@ -418,7 +418,7 @@ export function MiniPlayer({
     if (!imageUrl) return;
     const controller = new AbortController();
     void sampleAmbientPaletteFromImage(imageUrl, controller.signal).then((pal) => {
-      if (!controller.signal.aborted && pal && !pal.isMonochrome) {
+      if (!controller.signal.aborted && pal) {
         setAmbientRgb(pal.primaryRgb);
         setAmbientSecondaryRgb(pal.secondaryRgb);
       }

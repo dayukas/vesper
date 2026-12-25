@@ -35,6 +35,7 @@ import {
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
 import {
+  deriveCoverControlsPalette,
   getAmbientRgbFromArtwork,
   getCachedAmbientPalette,
   sampleAmbientPaletteFromImage,
@@ -145,7 +146,7 @@ function InstrumentalDots({
               transform: `scale(${0.86 + localFill * 0.28})`,
               boxShadow:
                 activeDot && localFill > 0.65
-                  ? '0 0 12px rgba(var(--vesper-accent-rgb), 0.7)'
+                  ? '0 0 12px rgba(var(--vesper-fs-accent-rgb, var(--vesper-accent-rgb)), 0.7)'
                   : undefined,
             }}
             aria-hidden="true"
@@ -268,18 +269,34 @@ export function FullscreenLyricsModal({
     Math.abs(playbackRate - 1) > 0.01 ||
     (loopA !== null && loopB !== null);
 
-  // Extract dual-tone dominant + secondary colors from cover art, harmonized into Vesper's dark obsidian style
+  // Extract dual-tone dominant + secondary colors from cover art (chromatic or silver/slate monochrome)
   useEffect(() => {
     const imgUrl = currentTrack.artwork?.imageUrl;
     const cached = getCachedAmbientPalette(imgUrl);
     if (cached) {
-      setCoverPalette(cached.isMonochrome ? null : cached);
+      setCoverPalette(cached);
       return;
     }
 
     const fallback = getAmbientRgbFromArtwork(currentTrack.artwork);
+    const isGenericCrimson =
+      fallback === '208, 24, 64' || fallback === '240, 96, 120' || isMutedRgb(fallback);
+    if (!imgUrl) {
+      setCoverPalette(
+        isGenericCrimson
+          ? null
+          : {
+              primaryRgb: fallback,
+              secondaryRgb: fallback,
+              glowRgb: fallback,
+              isMonochrome: false,
+            }
+      );
+      return;
+    }
+
     setCoverPalette(
-      isMutedRgb(fallback)
+      isGenericCrimson
         ? null
         : {
             primaryRgb: fallback,
@@ -288,11 +305,11 @@ export function FullscreenLyricsModal({
             isMonochrome: false,
           }
     );
-    if (!imgUrl) return;
+
     const controller = new AbortController();
     void sampleAmbientPaletteFromImage(imgUrl, controller.signal).then((palette) => {
       if (!controller.signal.aborted && palette) {
-        setCoverPalette(palette.isMonochrome ? null : palette);
+        setCoverPalette(palette);
       }
     });
     return () => controller.abort();
@@ -415,24 +432,46 @@ export function FullscreenLyricsModal({
   const primaryWashRgb = coverPalette?.primaryRgb ?? 'var(--vesper-accent-deep-rgb)';
   const secondaryWashRgb = coverPalette?.secondaryRgb ?? 'var(--vesper-accent-rgb)';
   const glowWashRgb = coverPalette?.glowRgb ?? primaryWashRgb;
+  const controlsPalette = useMemo(
+    () => deriveCoverControlsPalette(coverPalette),
+    [coverPalette]
+  );
 
   const swipeDismiss = computeSwipeDismissState(
     dismissOffsetY,
     typeof window !== 'undefined' ? window.innerHeight : 844
   );
 
+  const adaptiveVars: Record<string, string> = controlsPalette
+    ? {
+        '--vesper-fs-accent-rgb': controlsPalette.accentRgb,
+        '--vesper-fs-accent': `rgb(${controlsPalette.accentRgb})`,
+        '--vesper-fs-accent-deep': `rgb(${controlsPalette.accentDeepRgb})`,
+        '--vesper-fs-bar-bg': controlsPalette.barGradient,
+        '--vesper-fs-play-bg': controlsPalette.playButtonBg,
+        '--vesper-fs-play-hover-bg': controlsPalette.playButtonHoverBg,
+        '--vesper-fs-play-fg': controlsPalette.playButtonFg,
+        '--vesper-accent': `rgb(${controlsPalette.accentRgb})`,
+        '--vesper-accent-deep': `rgb(${controlsPalette.accentDeepRgb})`,
+        '--vesper-accent-rgb': controlsPalette.accentRgb,
+      }
+    : {};
+
   return (
     <div
+      data-fullscreen-lyrics="true"
+      data-cover-adaptive={controlsPalette ? 'true' : 'false'}
       onMouseMove={bumpChromeActivity}
       onPointerDown={bumpChromeActivity}
-      style={
-        dismissOffsetY > 0
+      style={{
+        ...adaptiveVars,
+        ...(dismissOffsetY > 0
           ? {
               transform: `translateY(${swipeDismiss.offsetPx}px)`,
               opacity: swipeDismiss.opacity,
             }
-          : undefined
-      }
+          : {}),
+      } as React.CSSProperties}
       className={`vesper-safe-top vesper-safe-bottom fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#070709] ${
         dismissOffsetY > 0 ? 'transition-none' : 'transition-[transform,opacity] duration-200'
       }`}
@@ -460,7 +499,11 @@ export function FullscreenLyricsModal({
               decorative
               priority
               targetPx={180}
-              className="h-full w-full scale-[1.42] object-cover object-center blur-[98px] saturate-[1.52] brightness-[0.86] transform-gpu transition-[filter,opacity] duration-1000"
+              className={`h-full w-full scale-[1.42] object-cover object-center blur-[98px] transform-gpu transition-[filter,opacity] duration-1000 ${
+                coverPalette?.isMonochrome
+                  ? 'saturate-[0.12] contrast-[1.08] brightness-[0.82]'
+                  : 'saturate-[1.52] brightness-[0.86]'
+              }`}
               fallback={
                 <div
                   className="h-full w-full opacity-92 blur-[88px] transform-gpu transition-[background] duration-1000"
@@ -1036,11 +1079,15 @@ export function FullscreenLyricsModal({
               )}
               <div className="h-[4px] w-full overflow-hidden rounded-full bg-white/[0.16] md:h-[3.5px]">
                 <div
-                  className="h-full rounded-full transition-[width] duration-100"
+                  data-testid="fullscreen-progress-fill"
+                  className="h-full rounded-full transition-[width,background] duration-300"
                   style={{
                     width: `${progressPct}%`,
                     background:
-                      'linear-gradient(90deg, var(--vesper-accent-deep), var(--vesper-accent))',
+                      'var(--vesper-fs-bar-bg, linear-gradient(90deg, var(--vesper-accent-deep), var(--vesper-accent)))',
+                    boxShadow: controlsPalette
+                      ? `0 0 12px rgba(${controlsPalette.accentRgb}, 0.45)`
+                      : undefined,
                   }}
                 />
               </div>
@@ -1102,11 +1149,18 @@ export function FullscreenLyricsModal({
 
             <button
               type="button"
+              data-testid="fullscreen-play-btn"
               onClick={onTogglePlay}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="flex h-14 w-14 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 md:h-12 md:w-12"
+              className="vesper-fs-play-btn flex h-14 w-14 items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-[transform,background,color,box-shadow] duration-300 hover:scale-105 active:scale-95 md:h-12 md:w-12"
               style={
-                isPlaying
+                controlsPalette
+                  ? {
+                      boxShadow: isPlaying
+                        ? `inset 0 1px 0 rgba(255,255,255,0.28), 0 10px 30px -6px rgba(${controlsPalette.accentRgb}, 0.62), 0 4px 14px rgba(0,0,0,0.6)`
+                        : `inset 0 1px 0 rgba(255,255,255,0.24), 0 8px 24px -6px rgba(${controlsPalette.accentRgb}, 0.42), 0 4px 14px rgba(0,0,0,0.55)`,
+                    }
+                  : isPlaying
                   ? {
                       boxShadow:
                         '0 10px 30px -6px rgba(var(--vesper-accent-rgb), 0.55), 0 4px 14px rgba(0,0,0,0.6)',

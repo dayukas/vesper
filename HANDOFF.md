@@ -898,3 +898,35 @@ Last updated: 2026-12-22
     - Inspected screenshots visually and deleted `.playwright-cli/`.
   - **Pending manual deploy**: Updated `/firestore.rules` (owner moderation + `ownerBadge` validation) should be published via Firebase Console or an owner-authorized Firebase CLI session.
 
+## 54. Cover-Adaptive Seek Bar & Play/Pause Controls in Fullscreen Now Playing
+- **Pure Cover-Palette Control Derivation (`/src/utils/accentColor.ts`)**:
+  - Added `CoverControlsPalette`, `parseRgbTriplet`, `getRelativeLuminanceFromRgb`, `getContrastInkHexFromRgb` (`luminance > 0.18` -> `#070709`, else `#FCFCFC`), and `deriveCoverControlsPalette(palette)`.
+  - Returns `null` when `palette` is absent or monochrome/grayscale so black-and-white artwork preserves the active Vesper theme fallback (`var(--vesper-accent)` + `#FCFCFC`), and otherwise derives a cover-harmonized `barGradient`, `playButtonBg`, `playButtonHoverBg`, and WCAG-safe `playButtonFg`.
+- **Scoped CSS Overrides & Fullscreen Wiring (`/src/index.css`, `/src/components/FullscreenLyricsModal.tsx`)**:
+  - Scoped `[data-fullscreen-lyrics="true"][data-cover-adaptive="true"]` CSS rules for `.vesper-fs-play-btn` rest/hover gradients and icon color, cover-matched `:focus-visible` rings, `.vesper-range` slider thumb glow, and active lyric/control `#F06078` overrides without leaking outside the fullscreen modal.
+  - Updated `FullscreenLyricsModal.tsx` to set `data-fullscreen-lyrics="true"`, `data-cover-adaptive`, and scoped CSS variables (`--vesper-fs-accent-rgb`, `--vesper-fs-bar-bg`, `--vesper-fs-play-bg`, `--vesper-fs-play-hover-bg`, `--vesper-fs-play-fg`) from `deriveCoverControlsPalette(coverPalette)`, driving `[data-testid="fullscreen-progress-fill"]`, `[data-testid="fullscreen-play-btn"]`, and `InstrumentalDots`.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **241/241 passed** (new test #241 covering `deriveCoverControlsPalette` and `getContrastInkHexFromRgb`).
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `TAURI_ENV_PLATFORM=windows npx vite build`, `TAURI_ENV_PLATFORM=android npx vite build`, and `npm run build:web` all passed.
+  - Live `playwright-cli` (`1440×900`, `pageErrors: []`):
+    - *All The Stars* (Kendrick Lamar, SZA): verified `data-cover-adaptive="true"`, golden cover palette (`--vesper-fs-accent-rgb: 213, 181, 62`), seek progress fill (`linear-gradient(90deg, rgb(176, 147, 38), rgb(213, 181, 62))`), Play/Pause button (`linear-gradient(145deg, rgb(210, 174, 45), rgb(168, 140, 36))` rest / brightened gold hover), and `#070709` ink.
+    - *Midnight City (Orchestral)*: confirmed dynamic re-adaptation to warm amber-orange (`--vesper-fs-accent-rgb: 241, 157, 34`) across both seek bar fill and Play/Pause button.
+    - *As You Are* (The Weeknd, B&W cover): verified `data-cover-adaptive="false"` clean fallback to `#FCFCFC` Play/Pause button and theme progress fill.
+    - Inspected screenshots visually and removed `.playwright-cli/`.
+
+## 55. Enhanced Cover Color Extraction & Greyscale/Monochrome Backdrop + Control Adaptation
+- **Upgraded Color Extraction & Monochrome Silver/Slate Palettes (`/src/utils/accentColor.ts`)**:
+  - Upgraded `extractAmbientPaletteFromPixels` to 36 hue buckets (`10°` resolution) with `±1` neighbor-cluster scoring and averaging so boundary hues stay pure without splitting, plus `harmonizeCoverTone` proportional saturation lift so muted tones stay authentic while rich hues remain luminous.
+  - Replaced the red/crimson fallback on monochrome covers (`isMonochrome: true`) with `buildMonochromeGrayPalette(meanLum, coolShift)` calibrated to the artwork's real brightness and cool/warm slate balance (neutral charcoal, slate-silver, and luminous platinum halo, zero crimson bleed).
+  - Updated `sampleAmbientRgbFromImage` to return `palette.primaryRgb` for monochrome covers too, and updated `deriveCoverControlsPalette` so monochrome covers derive metallic platinum/silver progress bar and Play/Pause button gradients with WCAG-safe `#070709` icon ink.
+- **Backdrop, Controls, MiniPlayer, RightPanel & App Shell Wiring**:
+  - Updated `/src/components/FullscreenLyricsModal.tsx` to preserve monochrome `coverPalette` instead of dropping to `null` (avoiding generic crimson fallback flashes), desaturate the blurred `<ResilientCoverImg>` backdrop (`saturate-[0.12] contrast-[1.08]`) for B&W photography, and add an adaptive glow shadow on `[data-testid="fullscreen-progress-fill"]`.
+  - Updated `/src/components/MiniPlayer.tsx`, `/src/components/RightPanel.tsx`, and `/src/App.tsx` so monochrome/greyscale and softly muted covers adapt cleanly to silver/slate tones across the app shell, RightPanel lyrics preview card (with improved gradient contrast opacity), and detached/floating MiniPlayer.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **241/241 passed** (including updated assertions verifying neutral silver/slate RGB extraction and monochrome controls contrast).
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `TAURI_ENV_PLATFORM=windows npx vite build`, `TAURI_ENV_PLATFORM=android npx vite build`, and `npm run build:web` all passed cleanly.
+  - Live `playwright-cli` (`1440×900`, `pageErrors: []`):
+    - *As You Are* (*Beauty Behind The Madness* B&W cover): verified `data-cover-adaptive="true"`, neutral silver palette (`--vesper-fs-accent-rgb: 214, 214, 214`), silver-slate seek bar + platinum Play button (`#070709` ink), and charcoal-silver ambient backdrop with zero crimson/red bleed.
+    - *Often The Weeknd* (multi-tone indigo/amber cover): verified smooth dual-tone backdrop + sapphire Play button (`#FCFCFC` ink).
+    - *All The Stars* (Black Panther silver claw cover): verified monochrome platinum adaptation matching the cover art.
+    - Inspected screenshots visually and removed `.playwright-cli/`.

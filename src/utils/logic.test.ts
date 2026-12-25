@@ -369,9 +369,12 @@ import {
 } from '../services/unifiedSearchService';
 import {
   clampAmbientRgb,
+  deriveCoverControlsPalette,
   extractAmbientPaletteFromPixels,
   getAmbientRgbFromArtwork,
+  getContrastInkHexFromRgb,
   harmonizeCoverTone,
+  parseRgbTriplet,
 } from './accentColor';
 import {
   buildArtworkProxyUrl,
@@ -7425,12 +7428,18 @@ test('extractAmbientPaletteFromPixels captures dual-tone earthy hues and detects
   assert.ok(earthyPalette);
   assert.equal(earthyPalette.isMonochrome, false);
 
-  // Pure grayscale cover should fall back to monochrome flag
+  // Pure grayscale cover should flag monochrome AND emit neutral silver/slate tones (never red)
   const gray: Array<[number, number, number, number]> = [];
   for (let i = 0; i < 100; i++) gray.push([90, 90, 90, 255]);
   const grayPalette = extractAmbientPaletteFromPixels(fillRgba(gray));
   assert.ok(grayPalette);
   assert.equal(grayPalette.isMonochrome, true);
+  const [gR, gG, gB] = grayPalette.primaryRgb.split(',').map((v) => Number(v.trim()));
+  assert.ok(
+    Math.max(gR, gG, gB) - Math.min(gR, gG, gB) <= 10,
+    `Expected neutral silver/slate RGB for gray cover, got ${grayPalette.primaryRgb}`
+  );
+  assert.notEqual(grayPalette.primaryRgb, '208, 24, 64');
 
   // harmonizeCoverTone keeps hue while bounding extreme lightness
   const harmonized = harmonizeCoverTone(255, 220, 200);
@@ -11992,5 +12001,52 @@ test('community playlist ownerBadge sets "owner" only for verified app owners wi
   assert.ok(cleanInline);
   assert.match(cleanInline, /^https:\/\/vesper\.ds-yukas\.workers\.dev\/#st=/);
 });
+
+test('deriveCoverControlsPalette adapts bar and Play/Pause button gradients for chromatic & monochrome covers with WCAG-safe ink', () => {
+  assert.equal(deriveCoverControlsPalette(null), null);
+
+  // Monochrome/greyscale cover (e.g. Beauty Behind The Madness) derives sleek silver/platinum controls + dark ink
+  const mono = deriveCoverControlsPalette({
+    primaryRgb: '126, 130, 136',
+    secondaryRgb: '74, 78, 84',
+    glowRgb: '176, 180, 188',
+    isMonochrome: true,
+  });
+  assert.ok(mono);
+  assert.equal(mono.playButtonFg, '#070709');
+  const monoRgb = parseRgbTriplet(mono.accentRgb);
+  assert.ok(monoRgb && Math.max(...monoRgb) - Math.min(...monoRgb) <= 18);
+
+  // Warm gold/olive cover (e.g. Black Panther / All The Stars) picks golden tones + dark obsidian ink
+  const gold = deriveCoverControlsPalette({
+    primaryRgb: '164, 140, 36',
+    secondaryRgb: '108, 92, 24',
+    glowRgb: '204, 178, 52',
+    isMonochrome: false,
+  });
+  assert.ok(gold);
+  assert.equal(gold.playButtonFg, '#070709');
+  assert.match(gold.barGradient, /^linear-gradient\(90deg, rgb\(/);
+  assert.match(gold.playButtonBg, /^linear-gradient\(145deg, rgb\(/);
+  assert.match(gold.playButtonHoverBg, /^linear-gradient\(145deg, rgb\(/);
+  const goldRgb = parseRgbTriplet(gold.accentRgb);
+  assert.ok(goldRgb && goldRgb[0] > goldRgb[2] && goldRgb[1] > goldRgb[2]);
+
+  // Deep royal blue cover picks blue tones + crisp white ink
+  const blue = deriveCoverControlsPalette({
+    primaryRgb: '34, 66, 168',
+    secondaryRgb: '22, 40, 122',
+    glowRgb: '48, 86, 206',
+    isMonochrome: false,
+  });
+  assert.ok(blue);
+  assert.equal(blue.playButtonFg, '#FCFCFC');
+  const blueRgb = parseRgbTriplet(blue.accentRgb);
+  assert.ok(blueRgb && blueRgb[2] > blueRgb[0] && blueRgb[2] > blueRgb[1]);
+
+  assert.equal(getContrastInkHexFromRgb(230, 200, 60), '#070709');
+  assert.equal(getContrastInkHexFromRgb(36, 56, 168), '#FCFCFC');
+});
+
 
 

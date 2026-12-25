@@ -1983,7 +1983,7 @@ export default function App() {
   useEffect(() => {
     const imgUrl = currentTrack?.artwork?.imageUrl;
     const cached = getCachedAmbientPalette(imgUrl);
-    if (cached && !cached.isMonochrome) {
+    if (cached) {
       setAmbientRgb(cached.primaryRgb);
       return;
     }
