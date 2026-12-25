@@ -71,6 +71,37 @@ export async function focusMainDesktopWindow(): Promise<void> {
   }
 }
 
+export async function captureMiniPlayerReturnTarget(): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('capture_mini_player_return_target');
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function restoreMiniPlayerReturnTarget(): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('restore_mini_player_return_target');
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function resizeDetachedMiniPlayerWindow(width: number, height: number): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('resize_mini_player_window', { width, height });
+  } catch {
+    // Non-fatal
+  }
+}
+
 export async function setDetachedMiniPlayerAlwaysOnTop(enabled: boolean): Promise<void> {
   if (!isTauriDesktopRuntime()) return;
   try {

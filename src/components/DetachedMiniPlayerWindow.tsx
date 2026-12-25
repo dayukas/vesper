@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MiniPlayer } from './MiniPlayer';
 import {
+  captureMiniPlayerReturnTarget,
   closeDetachedMiniPlayerWindow,
   emitMiniPlayerAction,
   emitMiniPlayerReady,
   focusMainDesktopWindow,
+  resizeDetachedMiniPlayerWindow,
+  restoreMiniPlayerReturnTarget,
   setDetachedMiniPlayerAlwaysOnTop,
   setDetachedMiniPlayerClickThrough,
   startNativeMiniPlayerDrag,
@@ -32,11 +35,40 @@ const INITIAL_STATE: DesktopMiniPlayerStatePayload = {
   miniPlayerTheme: DEFAULT_MINI_PLAYER_THEME,
   alwaysOnTop: true,
   clickThrough: false,
+  isLiked: false,
+  volume: 0.72,
+  muted: false,
 };
 
 export function DetachedMiniPlayerWindow() {
   const [syncState, setSyncState] = useState<DesktopMiniPlayerStatePayload>(INITIAL_STATE);
   const hasStateRef = useRef(false);
+  const returnTimerRef = useRef<number | null>(null);
+  const suppressingReturnRef = useRef(false);
+
+  const scheduleReturnFocus = useCallback(() => {
+    if (suppressingReturnRef.current) return;
+    if (returnTimerRef.current !== null) {
+      window.clearTimeout(returnTimerRef.current);
+      returnTimerRef.current = null;
+    }
+    void restoreMiniPlayerReturnTarget();
+    // WebView2 can complete an async child-HWND focus pass right after click; follow up once cleanly.
+    returnTimerRef.current = window.setTimeout(() => {
+      returnTimerRef.current = null;
+      if (!suppressingReturnRef.current) {
+        void restoreMiniPlayerReturnTarget();
+      }
+    }, 36);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (returnTimerRef.current !== null) {
+        window.clearTimeout(returnTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     document.title = syncState.currentTrack
@@ -113,7 +145,15 @@ export function DetachedMiniPlayerWindow() {
   }, []);
 
   const handleFocusMain = useCallback(() => {
+    suppressingReturnRef.current = true;
+    if (returnTimerRef.current !== null) {
+      window.clearTimeout(returnTimerRef.current);
+      returnTimerRef.current = null;
+    }
     void focusMainDesktopWindow();
+    window.setTimeout(() => {
+      suppressingReturnRef.current = false;
+    }, 250);
   }, []);
 
   const handleToggleAlwaysOnTop = useCallback(() => {
@@ -139,12 +179,55 @@ export function DetachedMiniPlayerWindow() {
     void emitMiniPlayerAction({ type: 'set_theme', theme });
   }, []);
 
-  const handlePlayFromQueue = useCallback((track: Track) => {
-    void emitMiniPlayerAction({ type: 'play_from_queue', trackId: track.id });
+  const handleToggleLike = useCallback(() => {
+    setSyncState((prev) => ({ ...prev, isLiked: !prev.isLiked }));
+    void emitMiniPlayerAction({ type: 'toggle_like' });
   }, []);
+
+  const handleVolumeChange = useCallback((volume: number) => {
+    const clamped = Math.max(0, Math.min(1, volume));
+    setSyncState((prev) => ({ ...prev, volume: clamped, muted: clamped === 0 }));
+    void emitMiniPlayerAction({ type: 'set_volume', volume: clamped });
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setSyncState((prev) => ({ ...prev, muted: !prev.muted }));
+    void emitMiniPlayerAction({ type: 'toggle_mute' });
+  }, []);
+
+  const handlePlayFromQueue = useCallback(
+    (track: Track) => {
+      void emitMiniPlayerAction({ type: 'play_from_queue', trackId: track.id });
+      scheduleReturnFocus();
+    },
+    [scheduleReturnFocus]
+  );
 
   return (
     <div
+      onPointerEnter={() => {
+        if (!syncState.clickThrough) {
+          void captureMiniPlayerReturnTarget();
+        }
+      }}
+      onPointerDownCapture={(e) => {
+        if (syncState.clickThrough) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[aria-label="Show main Vesper window"]')) {
+          suppressingReturnRef.current = true;
+          return;
+        }
+        suppressingReturnRef.current = false;
+        void captureMiniPlayerReturnTarget();
+      }}
+      onPointerUpCapture={(e) => {
+        if (syncState.clickThrough) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[aria-label="Show main Vesper window"]')) {
+          return;
+        }
+        scheduleReturnFocus();
+      }}
       className={`h-screen w-screen overflow-hidden bg-transparent ${
         syncState.clickThrough ? 'pointer-events-none' : ''
       }`}
@@ -157,7 +240,9 @@ export function DetachedMiniPlayerWindow() {
         onToggleClickThrough={handleToggleClickThrough}
         onNativeStartDrag={() => void startNativeMiniPlayerDrag()}
         onNativeStartResize={(edge) => void startNativeMiniPlayerResize(edge)}
+        onNativeResizeWindow={(width, height) => void resizeDetachedMiniPlayerWindow(width, height)}
         onNativeFocusMain={handleFocusMain}
+        onAfterInteract={scheduleReturnFocus}
         currentTrack={syncState.currentTrack}
         isPlaying={syncState.isPlaying}
         currentTimeSec={syncState.currentTimeSec}
@@ -172,24 +257,39 @@ export function DetachedMiniPlayerWindow() {
         miniPlayerTheme={syncState.miniPlayerTheme}
         miniPlayerStyle={syncState.miniPlayerStyle}
         onMiniPlayerThemeChange={handleThemeChange}
-        onAdjustLyricsOffset={(deltaSec) =>
-          void emitMiniPlayerAction({ type: 'adjust_lyrics_offset', deltaSec })
-        }
-        onResetLyricsOffset={() => void emitMiniPlayerAction({ type: 'reset_lyrics_offset' })}
+        isLiked={Boolean(syncState.isLiked)}
+        onToggleLike={handleToggleLike}
+        volume={syncState.volume ?? 0.72}
+        muted={Boolean(syncState.muted)}
+        onVolumeChange={handleVolumeChange}
+        onToggleMute={handleToggleMute}
+        onAdjustLyricsOffset={(deltaSec) => {
+          void emitMiniPlayerAction({ type: 'adjust_lyrics_offset', deltaSec });
+          scheduleReturnFocus();
+        }}
+        onResetLyricsOffset={() => {
+          void emitMiniPlayerAction({ type: 'reset_lyrics_offset' });
+          scheduleReturnFocus();
+        }}
         onTogglePlay={() => void emitMiniPlayerAction({ type: 'toggle_play' })}
         onPrev={() => void emitMiniPlayerAction({ type: 'prev' })}
         onNext={() => void emitMiniPlayerAction({ type: 'next' })}
         onSeek={(sec) => {
           setSyncState((prev) => ({ ...prev, currentTimeSec: sec }));
           void emitMiniPlayerAction({ type: 'seek', sec });
+          scheduleReturnFocus();
         }}
         onToggleSmartShuffle={() => void emitMiniPlayerAction({ type: 'toggle_smart_shuffle' })}
         onCycleRepeat={() => void emitMiniPlayerAction({ type: 'cycle_repeat' })}
         onPlayFromQueue={handlePlayFromQueue}
-        onRemoveQueueItem={(index) =>
-          void emitMiniPlayerAction({ type: 'remove_queue_item', index })
-        }
-        onClearQueue={() => void emitMiniPlayerAction({ type: 'clear_queue' })}
+        onRemoveQueueItem={(index) => {
+          void emitMiniPlayerAction({ type: 'remove_queue_item', index });
+          scheduleReturnFocus();
+        }}
+        onClearQueue={() => {
+          void emitMiniPlayerAction({ type: 'clear_queue' });
+          scheduleReturnFocus();
+        }}
         onClose={handleClose}
       />
     </div>

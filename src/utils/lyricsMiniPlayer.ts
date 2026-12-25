@@ -1,4 +1,4 @@
-export type MiniPlayerTab = 'lyrics' | 'queue';
+export type MiniPlayerTab = 'player' | 'lyrics' | 'queue';
 
 export type MiniPlayerResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
@@ -11,6 +11,7 @@ export interface MiniPlayerRect {
 
 export interface MiniPlayerState extends MiniPlayerRect {
   tab: MiniPlayerTab;
+  savedHeight?: number;
 }
 
 export type MiniPlayerScale = 'compact' | 'regular' | 'expanded';
@@ -18,11 +19,19 @@ export type MiniPlayerScale = 'compact' | 'regular' | 'expanded';
 export const MINI_PLAYER_STORAGE_KEY = 'vesper_mini_player_state_v1';
 export const DEFAULT_MINI_WIDTH = 344;
 export const DEFAULT_MINI_HEIGHT = 540;
+export const COMPACT_MINI_HEIGHT = 176;
 export const MIN_MINI_WIDTH = 264;
 export const MAX_MINI_WIDTH = 620;
-export const MIN_MINI_HEIGHT = 300;
+export const MIN_MINI_HEIGHT = 148;
 export const MAX_MINI_HEIGHT = 820;
 export const MINI_VIEWPORT_MARGIN = 12;
+
+export function normalizeMiniPlayerTab(raw: unknown): MiniPlayerTab {
+  if (raw === 'player' || raw === 'lyrics' || raw === 'queue') {
+    return raw;
+  }
+  return 'lyrics';
+}
 
 export function clampMiniPlayerRect(
   rect: MiniPlayerRect,
@@ -99,6 +108,74 @@ export function computeResizedMiniPlayerRect(
   };
 }
 
+/**
+ * Transitions smoothly between Compact Player HUD (`player`) and tall Lyrics/Queue modes,
+ * preserving the user's preferred tall height across toggles and keeping the rect inside viewport.
+ */
+export function switchMiniPlayerTabWithResize(
+  current: MiniPlayerState,
+  nextTab: MiniPlayerTab,
+  viewportW: number,
+  viewportH: number
+): MiniPlayerState {
+  if (current.tab === nextTab) return current;
+
+  const currentExpandedHeight =
+    typeof current.savedHeight === 'number' &&
+    Number.isFinite(current.savedHeight) &&
+    current.savedHeight >= 280
+      ? current.savedHeight
+      : DEFAULT_MINI_HEIGHT;
+
+  if (nextTab === 'player') {
+    const preservedHeight =
+      current.tab !== 'player' && current.height >= 260
+        ? current.height
+        : currentExpandedHeight;
+    const nextRect = clampMiniPlayerRect(
+      {
+        x: current.x,
+        y: current.y,
+        width: current.width,
+        height: COMPACT_MINI_HEIGHT,
+      },
+      viewportW,
+      viewportH
+    );
+    return {
+      ...nextRect,
+      tab: 'player',
+      savedHeight: preservedHeight,
+    };
+  }
+
+  // Moving from Compact Player HUD back to Lyrics or Queue restores preferred tall height
+  if (current.tab === 'player') {
+    const targetHeight = Math.max(300, currentExpandedHeight);
+    const nextRect = clampMiniPlayerRect(
+      {
+        x: current.x,
+        y: current.y,
+        width: current.width,
+        height: targetHeight,
+      },
+      viewportW,
+      viewportH
+    );
+    return {
+      ...nextRect,
+      tab: nextTab,
+      savedHeight: currentExpandedHeight,
+    };
+  }
+
+  return {
+    ...current,
+    tab: nextTab,
+    savedHeight: current.height >= 260 ? current.height : currentExpandedHeight,
+  };
+}
+
 export function getMiniPlayerLyricScale(width: number, height: number): MiniPlayerScale {
   if (width >= 420 && height >= 500) return 'expanded';
   if (width < 305 || height < 390) return 'compact';
@@ -117,7 +194,7 @@ export function getDefaultMiniPlayerState(viewportW = 1280, viewportH = 800): Mi
     viewportW,
     viewportH
   );
-  return { ...rect, tab: 'lyrics' };
+  return { ...rect, tab: 'lyrics', savedHeight: rect.height };
 }
 
 export function loadMiniPlayerState(
@@ -130,7 +207,14 @@ export function loadMiniPlayerState(
     const raw = localStorage.getItem(MINI_PLAYER_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<MiniPlayerState>;
-    const tab: MiniPlayerTab = parsed.tab === 'queue' ? 'queue' : 'lyrics';
+    const tab = normalizeMiniPlayerTab(parsed.tab);
+    const savedHeight =
+      typeof parsed.savedHeight === 'number' &&
+      Number.isFinite(parsed.savedHeight) &&
+      parsed.savedHeight >= 260 &&
+      parsed.savedHeight <= MAX_MINI_HEIGHT
+        ? Math.round(parsed.savedHeight)
+        : undefined;
     if (
       typeof parsed.x !== 'number' ||
       typeof parsed.y !== 'number' ||
@@ -141,15 +225,17 @@ export function loadMiniPlayerState(
       !Number.isFinite(parsed.width) ||
       !Number.isFinite(parsed.height)
     ) {
-      return { ...fallback, tab };
+      return { ...fallback, tab, ...(savedHeight ? { savedHeight } : {}) };
     }
+    const clamped = clampMiniPlayerRect(
+      { x: parsed.x, y: parsed.y, width: parsed.width, height: parsed.height },
+      viewportW,
+      viewportH
+    );
     return {
-      ...clampMiniPlayerRect(
-        { x: parsed.x, y: parsed.y, width: parsed.width, height: parsed.height },
-        viewportW,
-        viewportH
-      ),
+      ...clamped,
       tab,
+      savedHeight: savedHeight ?? (tab !== 'player' && clamped.height >= 260 ? clamped.height : DEFAULT_MINI_HEIGHT),
     };
   } catch {
     return fallback;
@@ -163,6 +249,15 @@ export function saveMiniPlayerState(state: MiniPlayerState): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function formatRemainingTime(currentTimeSec: number, durationSec: number): string {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return '-0:00';
+  const safeCurrent = Number.isFinite(currentTimeSec) ? Math.max(0, currentTimeSec) : 0;
+  const remaining = Math.max(0, Math.round(durationSec - safeCurrent));
+  const mins = Math.floor(remaining / 60);
+  const secs = remaining % 60;
+  return `-${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 export interface GhostLyricEntry {

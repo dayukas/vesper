@@ -7748,6 +7748,9 @@ export default function App() {
       miniPlayerStyle: customization.miniPlayer,
       alwaysOnTop: miniPlayerAlwaysOnTop,
       clickThrough: miniPlayerClickThrough,
+      isLiked: currentTrack ? likedTrackIds.has(currentTrack.id) : false,
+      volume,
+      muted,
     }),
     [
       currentTrack,
@@ -7764,6 +7767,9 @@ export default function App() {
       customization.miniPlayer,
       miniPlayerAlwaysOnTop,
       miniPlayerClickThrough,
+      likedTrackIds,
+      volume,
+      muted,
     ]
   );
 
@@ -7790,6 +7796,15 @@ export default function App() {
         break;
       case 'cycle_repeat':
         handleCycleRepeat();
+        break;
+      case 'toggle_like':
+        if (currentTrack) handleToggleLike(currentTrack.id);
+        break;
+      case 'set_volume':
+        handleVolumeChange(action.volume);
+        break;
+      case 'toggle_mute':
+        handleToggleMute();
         break;
       case 'play_from_queue': {
         const target = queueTracks.find((t) => t.id === action.trackId);
@@ -7859,7 +7874,7 @@ export default function App() {
     };
   }, [isDesktopRuntime]);
 
-  // Push structural updates (track, lyrics, queue, theme, modes) to detached native Mini Player
+  // Push structural updates (track, lyrics, queue, theme, modes, like, volume) to detached native Mini Player
   useEffect(() => {
     if (!isDesktopRuntime || !detachedMiniPlayerOpen) return;
     void pushMiniPlayerState(miniPlayerStatePayloadRef.current);
@@ -7875,8 +7890,12 @@ export default function App() {
     continuationState.label,
     activeLyricsOffsetSec,
     settings.miniPlayerTheme,
+    customization.miniPlayer,
     miniPlayerAlwaysOnTop,
     miniPlayerClickThrough,
+    likedTrackIds,
+    volume,
+    muted,
   ]);
 
   // Push lightweight playback clock ticks for buttery synced lyrics in the detached native Mini Player
@@ -10842,6 +10861,14 @@ export default function App() {
           }
           onAdjustLyricsOffset={handleAdjustLyricsOffset}
           onResetLyricsOffset={handleResetLyricsOffset}
+          isLiked={currentTrack ? likedTrackIds.has(currentTrack.id) : false}
+          onToggleLike={() => {
+            if (currentTrack) handleToggleLike(currentTrack.id);
+          }}
+          volume={volume}
+          muted={muted}
+          onVolumeChange={handleVolumeChange}
+          onToggleMute={handleToggleMute}
           onTogglePlay={handleTogglePlay}
           onPrev={handlePrev}
           onNext={handleNext}

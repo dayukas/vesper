@@ -504,14 +504,56 @@ html[data-theme="black"] .vesper-card-lift:hover {
   border-color: rgba(255, 255, 255, 0.18);
 }
 
-html[data-theme="black"] header input[type="text"],
+html[data-theme="black"] header form[role="search"] {
+  background-color: #000000;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+html[data-theme="black"] header form[role="search"]:hover {
+  background-color: #09090b;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+html[data-theme="black"] header form[role="search"]:focus-within {
+  background-color: #0c0c0f;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+html[data-theme="black"] header form[role="search"] input[type="text"] {
+  background: transparent;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-theme="black"] header button[aria-label="Home"]:not([aria-current="page"]) {
+  background-color: #000000;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+html[data-theme="black"] header button[aria-label="Home"]:not([aria-current="page"]):hover {
+  background-color: #09090b;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+html[data-theme="black"] input:-webkit-autofill,
+html[data-theme="black"] input:-webkit-autofill:hover,
+html[data-theme="black"] input:-webkit-autofill:focus,
+html[data-theme="black"] input:-webkit-autofill:active,
+html[data-theme="black"] input:autofill {
+  box-shadow: 0 0 0 1000px #000000 inset !important;
+}
+
 html[data-theme="black"] .bg-\[\#09090e\],
 html[data-theme="black"] .bg-\[\#070709\],
 html[data-theme="black"] .bg-\[\#0b0b10\],
+html[data-theme="black"] .bg-\[\#0c0c10\],
 html[data-theme="black"] .bg-\[\#0d0d12\],
 html[data-theme="black"] .bg-\[\#0e0e13\],
 html[data-theme="black"] .bg-\[\#0f0f14\],
 html[data-theme="black"] .bg-\[\#101015\],
+html[data-theme="black"] .bg-\[\#111116\],
+html[data-theme="black"] .bg-\[\#111118\],
 html[data-theme="black"] .bg-\[\#121218\] {
   background-color: #000000;
 }
@@ -722,19 +764,33 @@ html[data-theme="glassy"] .vesper-playlist-builder {
   );
 }
 
-/* Search input & secondary controls get crisp specular glass finish */
-html[data-theme="glassy"] header input[type="text"] {
+/* Search pill & secondary controls get crisp specular glass finish */
+html[data-theme="glassy"] header form[role="search"],
+html[data-theme="glassy"] header button[aria-label="Home"]:not([aria-current="page"]) {
   background: rgba(255, 255, 255, 0.1);
   border-color: rgba(255, 255, 255, 0.18);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
-html[data-theme="glassy"] header input[type="text"]:focus {
+html[data-theme="glassy"] header form[role="search"]:hover,
+html[data-theme="glassy"] header button[aria-label="Home"]:not([aria-current="page"]):hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+html[data-theme="glassy"] header form[role="search"]:focus-within {
   background: rgba(255, 255, 255, 0.15);
   border-color: rgba(var(--vesper-glass-rgb), 0.65);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     0 0 0 3px rgba(var(--vesper-glass-rgb), 0.18);
+}
+
+html[data-theme="glassy"] header form[role="search"] input[type="text"] {
+  background: transparent;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 /* Cards get crystalline rim highlights & subtle hover illumination */

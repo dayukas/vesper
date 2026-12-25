@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlignLeft,
+  Disc3,
   ExternalLink,
   Ghost,
   GripHorizontal,
+  Heart,
   ListMusic,
   Palette,
   Pause,
@@ -13,11 +15,16 @@ import {
   Play,
   Repeat,
   Repeat1,
+  RotateCcw,
+  RotateCw,
   Shuffle,
   SkipBack,
   SkipForward,
   Sparkles,
   Trash2,
+  Volume1,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { LyricLine, MiniPlayerThemeId, RepeatMode, Track } from '../types/music';
@@ -43,11 +50,13 @@ import {
   clampMiniPlayerRect,
   computeKaraokeSweepMask,
   computeResizedMiniPlayerRect,
+  formatRemainingTime,
   getGhostLyricWindow,
   getMiniPlayerLyricScale,
   GHOST_LYRIC_TEXT_SHADOW,
   loadMiniPlayerState,
   saveMiniPlayerState,
+  switchMiniPlayerTabWithResize,
   type MiniPlayerResizeEdge,
   type MiniPlayerState,
   type MiniPlayerTab,
@@ -168,6 +177,12 @@ export interface MiniPlayerProps {
   onMiniPlayerThemeChange?: (theme: MiniPlayerThemeId) => void;
   onAdjustLyricsOffset?: (deltaSec: number) => void;
   onResetLyricsOffset?: () => void;
+  isLiked?: boolean;
+  onToggleLike?: () => void;
+  volume?: number;
+  muted?: boolean;
+  onVolumeChange?: (vol: number) => void;
+  onToggleMute?: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -185,7 +200,9 @@ export interface MiniPlayerProps {
   onToggleClickThrough?: () => void;
   onNativeStartDrag?: () => void;
   onNativeStartResize?: (edge: MiniPlayerResizeEdge) => void;
+  onNativeResizeWindow?: (width: number, height: number) => void;
   onNativeFocusMain?: () => void;
+  onAfterInteract?: () => void;
 }
 
 export function MiniPlayer({
@@ -205,6 +222,12 @@ export function MiniPlayer({
   onMiniPlayerThemeChange,
   onAdjustLyricsOffset,
   onResetLyricsOffset,
+  isLiked = false,
+  onToggleLike,
+  volume = 0.72,
+  muted = false,
+  onVolumeChange,
+  onToggleMute,
   onTogglePlay,
   onPrev,
   onNext,
@@ -222,11 +245,15 @@ export function MiniPlayer({
   onToggleClickThrough,
   onNativeStartDrag,
   onNativeStartResize,
+  onNativeResizeWindow,
   onNativeFocusMain,
+  onAfterInteract,
 }: MiniPlayerProps) {
   const [state, setState] = useState<MiniPlayerState>(() => loadMiniPlayerState());
   const [localTheme, setLocalTheme] = useState<MiniPlayerThemeId>(DEFAULT_MINI_PLAYER_THEME);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [volumeMenuOpen, setVolumeMenuOpen] = useState(false);
+  const [showRemainingTime, setShowRemainingTime] = useState(true);
   const [isInteracting, setIsInteracting] = useState(false);
   const [pipWindow, setPipWindow] = useState<Window | null>(null);
   const [ambientRgb, setAmbientRgb] = useState('158, 18, 44');
@@ -241,13 +268,24 @@ export function MiniPlayer({
     miniPlayerTheme ?? localTheme
   );
 
+  const triggerAfterInteract = useCallback(
+    (e?: { detail?: number; currentTarget?: EventTarget | null }) => {
+      if (e?.detail && e.detail > 0 && e.currentTarget instanceof HTMLElement) {
+        e.currentTarget.blur();
+      }
+      onAfterInteract?.();
+    },
+    [onAfterInteract]
+  );
+
   const handleSelectMiniTheme = useCallback(
     (next: MiniPlayerThemeId) => {
       setLocalTheme(next);
       onMiniPlayerThemeChange?.(next);
       setThemeMenuOpen(false);
+      onAfterInteract?.();
     },
-    [onMiniPlayerThemeChange]
+    [onAfterInteract, onMiniPlayerThemeChange]
   );
 
   const rafRef = useRef<number | null>(null);
@@ -304,12 +342,16 @@ export function MiniPlayer({
     return () => window.removeEventListener('resize', onResize);
   }, [nativeWindow]);
 
-  // Escape closes theme menu first, then in-app floating mini player cleanly
+  // Escape closes open popovers first, then closes floating mini player cleanly
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (volumeMenuOpen) {
+        setVolumeMenuOpen(false);
         return;
       }
       if (themeMenuOpen) {
@@ -320,19 +362,23 @@ export function MiniPlayer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, themeMenuOpen]);
+  }, [onClose, themeMenuOpen, volumeMenuOpen]);
 
-  // Close theme menu on pointerdown outside menu & trigger
+  // Close theme / volume popovers on pointerdown outside
   useEffect(() => {
-    if (!themeMenuOpen) return;
+    if (!themeMenuOpen && !volumeMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-mini-theme-picker="true"]')) return;
-      setThemeMenuOpen(false);
+      if (themeMenuOpen && !target?.closest('[data-mini-theme-picker="true"]')) {
+        setThemeMenuOpen(false);
+      }
+      if (volumeMenuOpen && !target?.closest('[data-mini-volume-picker="true"]')) {
+        setVolumeMenuOpen(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [themeMenuOpen]);
+  }, [themeMenuOpen, volumeMenuOpen]);
 
   const pipWindowRef = useRef<Window | null>(null);
   pipWindowRef.current = pipWindow;
@@ -438,7 +484,8 @@ export function MiniPlayer({
       isInteracting ||
       isFocusWithin ||
       touchControlsOpen ||
-      themeMenuOpen);
+      themeMenuOpen ||
+      volumeMenuOpen);
 
   const mpOpacity = Math.max(0.25, Math.min(1, (miniPlayerStyle?.opacity ?? 82) / 100));
   const mpBlurPx = Math.max(0, Math.min(28, miniPlayerStyle?.blurPx ?? 14));
@@ -540,9 +587,52 @@ export function MiniPlayer({
     nativeWindow ? nativeViewport.h : pipWindow ? pipWindow.innerHeight || state.height : state.height
   );
 
-  const setTab = useCallback((tab: MiniPlayerTab) => {
-    setState((prev) => ({ ...prev, tab }));
-  }, []);
+  const setTab = useCallback(
+    (tab: MiniPlayerTab) => {
+      setVolumeMenuOpen(false);
+      setThemeMenuOpen(false);
+      setState((prev) => {
+        const baseRect: MiniPlayerState = nativeWindow
+          ? {
+              ...prev,
+              width: nativeViewport.w,
+              height: nativeViewport.h,
+            }
+          : prev;
+        const availW = nativeWindow
+          ? window.screen?.availWidth || 1920
+          : pipWindow
+          ? pipWindow.innerWidth || 1280
+          : window.innerWidth;
+        const availH = nativeWindow
+          ? window.screen?.availHeight || 1080
+          : pipWindow
+          ? pipWindow.innerHeight || 800
+          : window.innerHeight;
+        const next = switchMiniPlayerTabWithResize(baseRect, tab, availW, availH);
+        if (nativeWindow && next.height !== baseRect.height) {
+          onNativeResizeWindow?.(next.width, next.height);
+        }
+        return next;
+      });
+    },
+    [nativeViewport.h, nativeViewport.w, nativeWindow, onNativeResizeWindow, pipWindow]
+  );
+
+  const effectiveVolume = muted ? 0 : Math.max(0, Math.min(1, volume));
+  const VolumeIcon =
+    effectiveVolume <= 0.01 ? VolumeX : effectiveVolume < 0.5 ? Volume1 : Volume2;
+
+  const seekByDelta = useCallback(
+    (deltaSec: number) => {
+      if (!currentTrack || isLive) return;
+      const maxTime = effectiveDuration > 0 ? effectiveDuration : Number.MAX_SAFE_INTEGER;
+      const nextPos = Math.max(0, Math.min(maxTime, currentTimeSec + deltaSec));
+      userScrolledUntilRef.current = 0;
+      onSeek(nextPos);
+    },
+    [currentTimeSec, currentTrack, effectiveDuration, isLive, onSeek]
+  );
 
   const endInteraction = useCallback(() => {
     if (rafRef.current !== null) {
@@ -778,7 +868,7 @@ export function MiniPlayer({
               ? 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/60 via-black/30 to-transparent'
               : 'absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-[#070709]/92 via-[#070709]/70 to-transparent'
             : 'relative z-20'
-        } flex h-10 shrink-0 items-center justify-between gap-2 px-3 transition-opacity ${
+        } flex ${state.tab === 'player' ? 'h-8' : 'h-10'} shrink-0 items-center justify-between gap-2 px-3 transition-opacity ${
           chromeVisible
             ? 'opacity-100 duration-150'
             : 'pointer-events-none opacity-0 duration-200'
@@ -798,17 +888,18 @@ export function MiniPlayer({
           style={lyricShadowStyle}
           title={titleLine}
         >
-          {titleLine}
+          {state.tab === 'player' ? 'Vesper' : titleLine}
         </p>
 
         <div data-mini-theme-picker="true" className="relative flex shrink-0 items-center gap-0.5">
-          {onToggleClickThrough && !pipWindow && (
+          {onToggleClickThrough && !pipWindow && state.tab !== 'player' && (
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
                 setTab('lyrics');
                 setThemeMenuOpen(false);
                 onToggleClickThrough();
+                triggerAfterInteract(e);
               }}
               aria-pressed={isGhostMode}
               aria-label="Enable click-through lyrics overlay"
@@ -820,7 +911,11 @@ export function MiniPlayer({
           )}
           <button
             type="button"
-            onClick={() => setThemeMenuOpen((o) => !o)}
+            onClick={(e) => {
+              setVolumeMenuOpen(false);
+              setThemeMenuOpen((o) => !o);
+              triggerAfterInteract(e);
+            }}
             aria-expanded={themeMenuOpen}
             aria-label="Change mini player theme"
             title="Mini player theme"
@@ -835,7 +930,10 @@ export function MiniPlayer({
           {nativeWindow && onToggleAlwaysOnTop && (
             <button
               type="button"
-              onClick={onToggleAlwaysOnTop}
+              onClick={(e) => {
+                onToggleAlwaysOnTop();
+                triggerAfterInteract(e);
+              }}
               aria-pressed={alwaysOnTop}
               aria-label={alwaysOnTop ? 'Disable always on top' : 'Keep mini player on top'}
               title={alwaysOnTop ? 'Pinned on top of other windows' : 'Allow other windows above mini player'}
@@ -898,7 +996,9 @@ export function MiniPlayer({
             <div
               role="menu"
               aria-label="Mini player themes"
-              className="absolute top-8 right-0 z-40 w-44 rounded-xl border border-white/[0.16] bg-[#0d1019]/90 p-1.5 shadow-2xl backdrop-blur-xl"
+              className={`absolute top-8 right-0 z-40 w-44 rounded-xl border border-white/[0.16] bg-[#0d1019]/92 p-1.5 shadow-2xl backdrop-blur-xl ${
+                state.tab === 'player' ? 'vesper-sidebar-scroll max-h-[128px] overflow-y-auto' : ''
+              }`}
             >
               <p className="px-2 py-1 text-[10.5px] font-semibold text-[#9a9aaa]">Mini player look</p>
               {MINI_PLAYER_THEME_OPTIONS.map((opt) => {
@@ -932,7 +1032,7 @@ export function MiniPlayer({
         </div>
       </div>
 
-      {/* Main Content Stage: Ghost Click-Through Lyrics, Synced Lyrics, or Queue */}
+      {/* Main Content Stage: Ghost Click-Through Lyrics, Compact Player HUD, Synced Lyrics, or Queue */}
       <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
         {isGhostMode ? (
           <div
@@ -1056,6 +1156,65 @@ export function MiniPlayer({
                   </div>
                 )}
               </>
+            )}
+          </div>
+        ) : state.tab === 'player' ? (
+          <div
+            data-testid="mini-player-compact-stage"
+            className="flex flex-1 flex-col justify-center px-3.5"
+          >
+            {!currentTrack ? (
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white/[0.06] text-[#8a8a98]">
+                  <Disc3 className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-semibold text-[#ececf4]">Nothing playing yet</p>
+                  <p className="truncate text-[11px] text-[#8a8a98]">Start a song to control it here</p>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2.5">
+                <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg shadow-md">
+                  <Artwork
+                    artwork={currentTrack.artwork}
+                    alt={currentTrack.album}
+                    sizeClass="h-10 w-10"
+                    roundedClass="rounded-lg"
+                    priority
+                    fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
+                    onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+                    onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
+                  />
+                </div>
+                <div className="min-w-0 flex-1" style={lyricShadowStyle}>
+                  <p className="truncate font-display text-[13.5px] font-semibold tracking-tight text-[#FCFCFC]">
+                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
+                  </p>
+                  <p className="truncate text-[11.5px] text-[#a4a4b4]">
+                    {formatDisplayArtist(currentTrack.artist)}
+                  </p>
+                </div>
+                {onToggleLike && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      onToggleLike();
+                      triggerAfterInteract(e);
+                    }}
+                    aria-pressed={isLiked}
+                    aria-label={isLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+                    title={isLiked ? 'Liked' : 'Like song'}
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
+                      isLiked
+                        ? 'text-[#F06078] hover:bg-white/[0.08]'
+                        : 'text-[#b4b4c4] hover:bg-white/[0.08] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    <Heart className={`h-4 w-4 ${isLiked ? 'fill-current' : ''}`} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
         ) : state.tab === 'lyrics' ? (
@@ -1415,7 +1574,7 @@ export function MiniPlayer({
         )}
       </div>
 
-      {/* Bottom Transport Deck (Scrub bar · Controls · Lyrics / Queue switcher) */}
+      {/* Bottom Transport Deck (Scrub bar · Controls · Mode switcher) */}
       <div
         className={`${
           isLyricsOnlyCapable
@@ -1424,15 +1583,17 @@ export function MiniPlayer({
               : isSeeThrough
               ? 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/70 via-black/38 to-transparent pt-6'
               : 'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#070709]/96 via-[#070709]/88 to-transparent pt-6'
+            : state.tab === 'player'
+            ? 'relative z-10 pt-0.5'
             : 'relative z-10 pt-2'
-        } shrink-0 px-4 pb-2.5 transition-opacity ${
+        } shrink-0 px-3.5 ${state.tab === 'player' ? 'pb-1.5' : 'pb-2.5'} transition-opacity ${
           chromeVisible
             ? 'opacity-100 duration-150'
             : 'pointer-events-none opacity-0 duration-200'
         }`}
       >
-        {/* Scrub Bar with crisp visible white thumb */}
-        <div className="flex items-center gap-2.5">
+        {/* Scrub Bar with crisp visible thumb & toggleable remaining/total time */}
+        <div className="flex items-center gap-2">
           <span
             className={`w-8 text-right font-mono text-[10.5px] tabular-nums ${
               isSeeThrough ? 'text-[#d8d8e4]' : 'text-[#8a8a98]'
@@ -1459,106 +1620,334 @@ export function MiniPlayer({
                   userScrolledUntilRef.current = 0;
                   onSeek(Number(e.target.value));
                 }}
+                onPointerUp={(e) => {
+                  e.currentTarget.blur();
+                  onAfterInteract?.();
+                }}
                 aria-label="Seek track position"
                 className="vesper-range vesper-range-visible absolute inset-0 h-full w-full"
               />
             )}
           </div>
-          <span
-            className={`w-8 font-mono text-[10.5px] tabular-nums ${
+          <button
+            type="button"
+            disabled={isLive}
+            onClick={(e) => {
+              setShowRemainingTime((v) => !v);
+              triggerAfterInteract(e);
+            }}
+            aria-label={showRemainingTime ? 'Showing remaining time, click for total duration' : 'Showing total duration, click for remaining time'}
+            className={`w-9 text-left font-mono text-[10.5px] tabular-nums transition-colors ${
               isSeeThrough ? 'text-[#d8d8e4]' : 'text-[#8a8a98]'
-            }`}
+            } ${!isLive ? 'cursor-pointer hover:text-[#FCFCFC]' : ''}`}
             style={lyricShadowStyle}
           >
-            {isLive ? 'LIVE' : formatTime(effectiveDuration)}
-          </span>
+            {isLive
+              ? 'LIVE'
+              : showRemainingTime
+              ? formatRemainingTime(currentTimeSec, effectiveDuration)
+              : formatTime(effectiveDuration)}
+          </button>
         </div>
 
         {/* Transport Buttons */}
-        <div className={`mt-2 flex items-center justify-center ${scale === 'compact' ? 'gap-2.5' : 'gap-4'}`}>
-          <button
-            type="button"
-            onClick={onToggleSmartShuffle}
-            aria-pressed={smartShuffle}
-            aria-label={smartShuffle ? 'Disable shuffle' : 'Enable shuffle'}
-            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-              smartShuffle ? 'text-[#F06078] hover:bg-white/[0.07]' : 'text-[#a2a2b0] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
-            }`}
-          >
-            <Shuffle className="h-4 w-4" aria-hidden="true" />
-          </button>
+        <div
+          className={`${state.tab === 'player' ? 'mt-1' : 'mt-2'} relative flex items-center justify-center ${
+            scale === 'compact' || state.tab === 'player' ? 'gap-1.5' : 'gap-2.5'
+          }`}
+        >
+          {state.tab !== 'player' && onToggleLike ? (
+            <button
+              type="button"
+              disabled={!currentTrack}
+              onClick={(e) => {
+                onToggleLike();
+                triggerAfterInteract(e);
+              }}
+              aria-pressed={isLiked}
+              aria-label={isLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+              title={isLiked ? 'Liked' : 'Like song'}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors disabled:opacity-35 ${
+                isLiked
+                  ? 'text-[#F06078] hover:bg-white/[0.07]'
+                  : 'text-[#a2a2b0] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <Heart className={`h-3.5 w-3.5 ${isLiked ? 'fill-current' : ''}`} aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => {
+                onToggleSmartShuffle();
+                triggerAfterInteract(e);
+              }}
+              aria-pressed={smartShuffle}
+              aria-label={smartShuffle ? 'Disable shuffle' : 'Enable shuffle'}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                smartShuffle ? 'text-[#F06078] hover:bg-white/[0.07]' : 'text-[#a2a2b0] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+
+          {state.tab === 'player' ? (
+            <button
+              type="button"
+              disabled={!currentTrack || isLive}
+              onClick={(e) => {
+                seekByDelta(-10);
+                triggerAfterInteract(e);
+              }}
+              aria-label="Rewind 10 seconds"
+              title="Back 10s"
+              className="flex h-7 items-center justify-center gap-0.5 rounded-full px-1.5 font-mono text-[10px] font-medium tabular-nums text-[#c4c4d2] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:opacity-35"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>10</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => {
+                onToggleSmartShuffle();
+                triggerAfterInteract(e);
+              }}
+              aria-pressed={smartShuffle}
+              aria-label={smartShuffle ? 'Disable shuffle' : 'Enable shuffle'}
+              className={`relative flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                smartShuffle ? 'text-[#F06078] hover:bg-white/[0.07]' : 'text-[#a2a2b0] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={onPrev}
+            onClick={(e) => {
+              onPrev();
+              triggerAfterInteract(e);
+            }}
             disabled={!currentTrack}
             aria-label="Previous track"
             className="flex h-8 w-8 items-center justify-center rounded-full text-[#d4d4de] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC] disabled:opacity-35"
           >
-            <SkipBack className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
+            <SkipBack className="h-[17px] w-[17px] fill-current" aria-hidden="true" />
           </button>
 
           <button
             type="button"
-            onClick={onTogglePlay}
+            onClick={(e) => {
+              onTogglePlay();
+              triggerAfterInteract(e);
+            }}
             disabled={!currentTrack}
             aria-label={isPlaying ? 'Pause' : 'Play'}
             className={`flex items-center justify-center rounded-full bg-[#FCFCFC] text-[#070709] transition-all duration-150 hover:scale-105 hover:bg-[#F06078] hover:text-[#FCFCFC] active:scale-95 disabled:opacity-35 ${
-              scale === 'compact' ? 'h-10 w-10' : 'h-12 w-12'
+              state.tab === 'player'
+                ? 'h-9 w-9'
+                : scale === 'compact'
+                ? 'h-10 w-10'
+                : 'h-11 w-11'
             }`}
           >
             {isPlaying ? (
-              <Pause className={`${scale === 'compact' ? 'h-[18px] w-[18px]' : 'h-5 w-5'} fill-current`} aria-hidden="true" />
+              <Pause className={`${state.tab === 'player' || scale === 'compact' ? 'h-[16px] w-[16px]' : 'h-5 w-5'} fill-current`} aria-hidden="true" />
             ) : (
-              <Play className={`ml-0.5 ${scale === 'compact' ? 'h-[18px] w-[18px]' : 'h-5 w-5'} fill-current`} aria-hidden="true" />
+              <Play className={`ml-0.5 ${state.tab === 'player' || scale === 'compact' ? 'h-[16px] w-[16px]' : 'h-5 w-5'} fill-current`} aria-hidden="true" />
             )}
           </button>
 
           <button
             type="button"
-            onClick={onNext}
+            onClick={(e) => {
+              onNext();
+              triggerAfterInteract(e);
+            }}
             disabled={!currentTrack}
             aria-label="Next track"
             className="flex h-8 w-8 items-center justify-center rounded-full text-[#d4d4de] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC] disabled:opacity-35"
           >
-            <SkipForward className="h-[18px] w-[18px] fill-current" aria-hidden="true" />
+            <SkipForward className="h-[17px] w-[17px] fill-current" aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            onClick={onCycleRepeat}
-            aria-label={`Repeat mode ${repeatMode}`}
-            title={`Repeat: ${repeatMode}`}
-            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-              repeatMode !== 'off'
-                ? 'text-[#F06078] hover:bg-white/[0.07]'
-                : 'text-[#a2a2b0] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
-            }`}
-          >
-            {repeatMode === 'one' ? (
-              <Repeat1 className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <Repeat className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
+          {state.tab === 'player' ? (
+            <button
+              type="button"
+              disabled={!currentTrack || isLive}
+              onClick={(e) => {
+                seekByDelta(10);
+                triggerAfterInteract(e);
+              }}
+              aria-label="Forward 10 seconds"
+              title="Forward 10s"
+              className="flex h-7 items-center justify-center gap-0.5 rounded-full px-1.5 font-mono text-[10px] font-medium tabular-nums text-[#c4c4d2] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC] disabled:opacity-35"
+            >
+              <span>10</span>
+              <RotateCw className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => {
+                onCycleRepeat();
+                triggerAfterInteract(e);
+              }}
+              aria-label={`Repeat mode ${repeatMode}`}
+              title={`Repeat: ${repeatMode}`}
+              className={`relative flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                repeatMode !== 'off'
+                  ? 'text-[#F06078] hover:bg-white/[0.07]'
+                  : 'text-[#a2a2b0] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+              }`}
+            >
+              {repeatMode === 'one' ? (
+                <Repeat1 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          {onVolumeChange ? (
+            <button
+              type="button"
+              data-mini-volume-picker="true"
+              onClick={(e) => {
+                setThemeMenuOpen(false);
+                setVolumeMenuOpen((o) => !o);
+                triggerAfterInteract(e);
+              }}
+              aria-expanded={volumeMenuOpen}
+              aria-label="Adjust volume"
+              title={`Volume ${Math.round(effectiveVolume * 100)}%`}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                volumeMenuOpen || muted
+                  ? 'bg-white/[0.1] text-[#F06078]'
+                  : 'text-[#a2a2b0] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+              }`}
+            >
+              <VolumeIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : state.tab === 'player' ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                onCycleRepeat();
+                triggerAfterInteract(e);
+              }}
+              aria-label={`Repeat mode ${repeatMode}`}
+              title={`Repeat: ${repeatMode}`}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                repeatMode !== 'off'
+                  ? 'text-[#F06078] hover:bg-white/[0.07]'
+                  : 'text-[#a2a2b0] hover:bg-white/[0.07] hover:text-[#FCFCFC]'
+              }`}
+            >
+              {repeatMode === 'one' ? (
+                <Repeat1 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
+
+          {onVolumeChange && volumeMenuOpen && (
+            <div
+              data-mini-volume-picker="true"
+              role="dialog"
+              aria-label="Mini player volume"
+              className="absolute right-0 bottom-10 z-40 flex w-48 items-center gap-2 rounded-xl border border-white/[0.16] bg-[#0d1019]/[0.98] px-2.5 py-2 shadow-2xl backdrop-blur-xl"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  onToggleMute?.();
+                  triggerAfterInteract(e);
+                }}
+                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#d4d4de] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
+              >
+                <VolumeIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <div className="relative flex h-4 flex-1 items-center">
+                <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/[0.18]">
+                  <div
+                    className="h-full rounded-full bg-[#F06078]"
+                    style={{ width: `${Math.round(effectiveVolume * 100)}%` }}
+                  />
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={effectiveVolume}
+                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                  onPointerUp={(e) => {
+                    e.currentTarget.blur();
+                    onAfterInteract?.();
+                  }}
+                  aria-label="Volume slider"
+                  className="vesper-range vesper-range-visible absolute inset-0 h-full w-full"
+                />
+              </div>
+              <span className="w-7 text-right font-mono text-[10px] text-[#b4b4c4] tabular-nums">
+                {Math.round(effectiveVolume * 100)}%
+              </span>
+            </div>
+          )}
         </div>
 
-        {/* Bottom Mode Switcher: Lyrics | Queue */}
-        <div className="mt-2.5 flex items-center justify-center gap-6" role="tablist" aria-label="Mini player views">
+        {/* Bottom Mode Switcher: Compact HUD | Lyrics | Queue */}
+        <div
+          className={`${state.tab === 'player' ? 'mt-1' : 'mt-2'} flex items-center justify-center gap-5`}
+          role="tablist"
+          aria-label="Mini player views"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={state.tab === 'player'}
+            aria-label="Compact player"
+            title="Compact player"
+            onClick={(e) => {
+              setTab('player');
+              triggerAfterInteract(e);
+            }}
+            className={`relative flex ${state.tab === 'player' ? 'h-7 w-9' : 'h-8 w-10'} items-center justify-center rounded-md transition-colors ${
+              state.tab === 'player'
+                ? 'text-[#F06078]'
+                : 'text-[#9a9aa8] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+            }`}
+          >
+            <Disc3 className="h-[17px] w-[17px]" aria-hidden="true" />
+            {state.tab === 'player' && (
+              <span
+                aria-hidden="true"
+                className="absolute bottom-0.5 left-1/2 h-[2px] w-4 -translate-x-1/2 rounded-full bg-[#F06078]"
+              />
+            )}
+          </button>
           <button
             type="button"
             role="tab"
             aria-selected={state.tab === 'lyrics'}
             aria-label="Lyrics"
             title="Synced lyrics"
-            onClick={() => setTab('lyrics')}
-            className={`relative flex h-8 w-10 items-center justify-center rounded-md transition-colors ${
+            onClick={(e) => {
+              setTab('lyrics');
+              triggerAfterInteract(e);
+            }}
+            className={`relative flex ${state.tab === 'player' ? 'h-7 w-9' : 'h-8 w-10'} items-center justify-center rounded-md transition-colors ${
               state.tab === 'lyrics'
                 ? 'text-[#F06078]'
                 : 'text-[#9a9aa8] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
             }`}
           >
-            <AlignLeft className="h-[18px] w-[18px]" aria-hidden="true" />
+            <AlignLeft className="h-[17px] w-[17px]" aria-hidden="true" />
             {state.tab === 'lyrics' && (
               <span
                 aria-hidden="true"
@@ -1572,14 +1961,17 @@ export function MiniPlayer({
             aria-selected={state.tab === 'queue'}
             aria-label="Queue"
             title="Play queue"
-            onClick={() => setTab('queue')}
-            className={`relative flex h-8 w-10 items-center justify-center rounded-md transition-colors ${
+            onClick={(e) => {
+              setTab('queue');
+              triggerAfterInteract(e);
+            }}
+            className={`relative flex ${state.tab === 'player' ? 'h-7 w-9' : 'h-8 w-10'} items-center justify-center rounded-md transition-colors ${
               state.tab === 'queue'
                 ? 'text-[#F06078]'
                 : 'text-[#9a9aa8] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
             }`}
           >
-            <ListMusic className="h-[18px] w-[18px]" aria-hidden="true" />
+            <ListMusic className="h-[17px] w-[17px]" aria-hidden="true" />
             {state.tab === 'queue' && (
               <span
                 aria-hidden="true"

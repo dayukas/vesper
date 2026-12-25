@@ -627,3 +627,31 @@ Last updated: 2026-12-22
   - `npx --yes tsx --test src/utils/logic.test.ts`: **211/211 passed**.
   - `compile_applet`, `lint_applet` (`tsc --noEmit`), `npm run build`, and `TAURI_ENV_PLATFORM=windows npm run build:web` all succeeded cleanly.
   - Live `playwright-cli` verification (`1440×900` & `390×844`) verified the direct 1-click `Import playlist by link` sidebar button opening **Import from Spotify**, `Escape` dismissal, TopBar search + `Clear` + `Explore` button, Profile dropdown (`Import by link`, `Import CSV`, `Labs`, `Settings`), and clean mobile responsiveness; `.playwright-cli/` cleaned up.
+
+## 42. Non-Activating MiniPlayer Focus Guard, Compact HUD, Like & Volume Controls (2026-12-25)
+- **Root Cause**: Clicking controls on the detached always-on-top MiniPlayer (`src-tauri/src/lib.rs`) activated its WebView2/HWND window (`WS_EX_NOACTIVATE` wasn't set and `.focused(false)` wasn't enforced with Win32 `WM_MOUSEACTIVATE`), stealing Windows foreground focus from the user's browser, app, or fullscreen game so they had to click back into their app after every play/pause/skip/like.
+- **Zero-Focus-Steal Windows Overlay Guard (`src-tauri/src/miniplayer_win.rs`, `src-tauri/src/lib.rs`, `src/services/desktopMiniPlayerService.ts`, `src/components/DetachedMiniPlayerWindow.tsx`)**:
+  - Created `src-tauri/src/miniplayer_win.rs` using zero new Cargo dependencies (`user32` / `kernel32` FFI on `#[cfg(all(desktop, target_os = "windows"))]`, no-op stubs on macOS/Linux):
+    - Applies `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` (and clears `WS_EX_APPWINDOW`) with `SWP_FRAMECHANGED | SWP_NOACTIVATE`.
+    - Subclasses `GWLP_WNDPROC` to capture the active root HWND into `LAST_RETURN_HWND` before returning `MA_NOACTIVATE` on `WM_MOUSEACTIVATE`, cleanly restoring the original window procedure on `WM_DESTROY`.
+    - Exposes `capture_mini_player_return_target`, `restore_mini_player_return_target`, and `resize_mini_player_window`, while `WindowEvent::Focused(true)` and pointer enter/down/up hooks immediately return focus to the previous app unless `"Show main Vesper window"` (`mark_allow_main_focus`) is clicked.
+- **Enhanced MiniPlayer Controls & Compact HUD (`src/utils/lyricsMiniPlayer.ts`, `src/utils/desktopMiniPlayer.ts`, `src/components/MiniPlayer.tsx`, `src/App.tsx`)**:
+  - Added a **Compact Player HUD (`player`)** tab alongside `Lyrics` and `Queue` (`COMPACT_MINI_HEIGHT = 176`, `MIN_MINI_HEIGHT = 148`, `switchMiniPlayerTabWithResize` preserving `savedHeight` across mode switches and calling `resize_mini_player_window` on desktop).
+  - Added **Heart (Like)** toggle synced with Vesper's Liked Songs library (`isLiked`, `toggle_like`), **Volume popover + Mute toggle** (`volume`, `muted`, `set_volume`, `toggle_mute`), **`-10` / `+10` second skip buttons**, clickable **remaining vs total time** (`formatRemainingTime`), and scrollable compact-mode Theme dropdown.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **212/212 passed** (including Compact HUD tab-resize preservation, `formatRemainingTime`, and `toggle_like` / `set_volume` / `toggle_mute` IPC validation).
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `npm run build`, and `TAURI_ENV_PLATFORM=windows npm run build:web` all passed cleanly.
+  - Round 1 & Round 2 `playwright-cli` live verification (`1440×900`) caught and resolved volume popover horizontal edge overhang (`right-0 bottom-10` flush alignment) and Compact HUD theme dropdown height (`max-h-[128px] overflow-y-auto`), verified switching across `Lyrics` (`540px`) ↔ `Compact player` (`176px`) ↔ `Queue` (`540px`), Heart/Liked Songs live sync, remaining-time toggle, and zero app console errors; `.playwright-cli/` cleaned up.
+- **Manual Follow-Up**: Rebuild the Windows desktop installer via `.github/workflows/release-windows.yml` to ship the new Rust changes in `src-tauri/src/miniplayer_win.rs` and `src-tauri/src/lib.rs` (`cargo` is unavailable in this Linux container).
+
+## 43. Pure Black & Glassy TopBar Search Pill Fix + MiniPlayer Recheck (2026-12-25)
+- **Root Cause**: `src/index.css` targeted `header input[type="text"]` in both Pure Black (`html[data-theme="black"]`) and Glassy (`html[data-theme="glassy"]`) themes. Because `TopBar.tsx` now wraps the Search icon, `<input>`, `⌘K`, divider, and Explore `"V"` button inside a single rounded pill `<form role="search">`, coloring only the inner `<input>` painted a sharp rectangle across the middle of the pill.
+- **Fixes Applied**:
+  - **`src/index.css`**:
+    - Switched Pure Black and Glassy search overrides from `header input[type="text"]` to `header form[role="search"]` (with `:hover` and `:focus-within` states), matched the inactive TopBar `Home` button surface, and explicitly enforced `background: transparent` / `border-color: transparent` / `box-shadow: none` on `header form[role="search"] input[type="text"]`.
+    - Added Pure Black autofill inset override (`#000000`) and included `#0c0c10`, `#111116`, and `#111118` container classes so Offline/Builder cards stay true OLED black.
+  - **`src/components/MiniPlayer.tsx`**: Included `volumeMenuOpen` in `chromeVisible` so opening the volume popover on the Lyrics tab keeps transport chrome visible.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **212/212 passed**.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), and `TAURI_ENV_PLATFORM=windows npm run build:web` all succeeded cleanly.
+  - Live `playwright-cli` verification (`1440×900`) switched themes through Settings → Appearance (`Pure Black` and `Glassy`), confirmed seamless rounded search pill styling (`rgb(0, 0, 0)` / `rgba(255, 255, 255, 0.1)` parent with `rgba(0, 0, 0, 0)` inner input), verified MiniPlayer Compact HUD (`176px`), Heart/Liked Songs sync, Volume popover, and Theme dropdown, and cleaned up `.playwright-cli/`.

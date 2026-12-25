@@ -222,8 +222,10 @@ import {
 } from './vibeQueue';
 import {
   clampMiniPlayerRect,
+  COMPACT_MINI_HEIGHT,
   computeKaraokeSweepMask,
   computeResizedMiniPlayerRect,
+  formatRemainingTime,
   getDefaultMiniPlayerState,
   getGhostLyricWindow,
   getMiniPlayerLyricScale,
@@ -232,6 +234,8 @@ import {
   MAX_MINI_WIDTH,
   MIN_MINI_HEIGHT,
   MIN_MINI_WIDTH,
+  normalizeMiniPlayerTab,
+  switchMiniPlayerTabWithResize,
 } from './lyricsMiniPlayer';
 import {
   applyThemeToDocument,
@@ -9963,6 +9967,58 @@ test('computeKaraokeSweepMask keeps 0% unlit, feathers mid-line, and leaves 100%
   assert.equal(computeKaraokeSweepMask(99.5), 'none');
   assert.equal(computeKaraokeSweepMask(100), 'none');
   assert.equal(computeKaraokeSweepMask(140), 'none');
+});
+
+test('MiniPlayer Compact HUD switches tabs while preserving preferred tall height, formats remaining time, and validates like/volume actions', () => {
+  assert.equal(normalizeMiniPlayerTab('player'), 'player');
+  assert.equal(normalizeMiniPlayerTab('lyrics'), 'lyrics');
+  assert.equal(normalizeMiniPlayerTab('queue'), 'queue');
+  assert.equal(normalizeMiniPlayerTab('other'), 'lyrics');
+
+  assert.equal(formatRemainingTime(159, 195), '-0:36');
+  assert.equal(formatRemainingTime(210, 195), '-0:00');
+  assert.equal(formatRemainingTime(10, 0), '-0:00');
+  assert.equal(formatRemainingTime(Number.NaN, 120), '-2:00');
+
+  // Lyrics (480px) -> Compact HUD (176px) -> Queue (restores 480px)
+  const initial = { x: 900, y: 120, width: 344, height: 480, tab: 'lyrics' as const };
+  const compact = switchMiniPlayerTabWithResize(initial, 'player', 1440, 900);
+  assert.equal(compact.tab, 'player');
+  assert.equal(compact.height, COMPACT_MINI_HEIGHT);
+  assert.equal(compact.savedHeight, 480);
+
+  // Switching to same tab is a no-op
+  assert.equal(switchMiniPlayerTabWithResize(compact, 'player', 1440, 900), compact);
+
+  // Switching back to Queue restores saved 480px height and keeps position inside viewport
+  const restoredQueue = switchMiniPlayerTabWithResize(compact, 'queue', 1440, 900);
+  assert.equal(restoredQueue.tab, 'queue');
+  assert.equal(restoredQueue.height, 480);
+  assert.equal(restoredQueue.savedHeight, 480);
+
+  // Clamp when restoring in a tight viewport
+  const nearBottomCompact = {
+    x: 900,
+    y: 480,
+    width: 344,
+    height: COMPACT_MINI_HEIGHT,
+    tab: 'player' as const,
+    savedHeight: 540,
+  };
+  const restoredLyrics = switchMiniPlayerTabWithResize(nearBottomCompact, 'lyrics', 1440, 700);
+  assert.equal(restoredLyrics.tab, 'lyrics');
+  assert.equal(restoredLyrics.height, 540);
+  assert.ok(restoredLyrics.y + restoredLyrics.height <= 700 - 12);
+
+  // Like, Mute, and Volume IPC action validation
+  assert.equal(isValidMiniPlayerAction({ type: 'toggle_like' }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'toggle_mute' }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_volume', volume: 0 }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_volume', volume: 0.65 }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_volume', volume: 1 }), true);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_volume', volume: -0.1 }), false);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_volume', volume: 1.25 }), false);
+  assert.equal(isValidMiniPlayerAction({ type: 'set_volume', volume: Number.NaN }), false);
 });
 
 

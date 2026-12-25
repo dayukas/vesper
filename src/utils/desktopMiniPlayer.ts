@@ -43,6 +43,9 @@ export interface DesktopMiniPlayerStatePayload {
   };
   alwaysOnTop: boolean;
   clickThrough?: boolean;
+  isLiked?: boolean;
+  volume?: number;
+  muted?: boolean;
 }
 
 export interface DesktopMiniPlayerTimePayload {
@@ -58,6 +61,9 @@ export type DesktopMiniPlayerAction =
   | { type: 'seek'; sec: number }
   | { type: 'toggle_smart_shuffle' }
   | { type: 'cycle_repeat' }
+  | { type: 'toggle_like' }
+  | { type: 'set_volume'; volume: number }
+  | { type: 'toggle_mute' }
   | { type: 'play_from_queue'; trackId: string }
   | { type: 'remove_queue_item'; index: number }
   | { type: 'clear_queue' }
@@ -153,6 +159,8 @@ export function isValidMiniPlayerAction(raw: unknown): raw is DesktopMiniPlayerA
     case 'next':
     case 'toggle_smart_shuffle':
     case 'cycle_repeat':
+    case 'toggle_like':
+    case 'toggle_mute':
     case 'clear_queue':
     case 'reset_lyrics_offset':
     case 'toggle_always_on_top':
@@ -161,6 +169,13 @@ export function isValidMiniPlayerAction(raw: unknown): raw is DesktopMiniPlayerA
       return true;
     case 'seek':
       return typeof candidate.sec === 'number' && Number.isFinite(candidate.sec) && candidate.sec >= 0;
+    case 'set_volume':
+      return (
+        typeof candidate.volume === 'number' &&
+        Number.isFinite(candidate.volume) &&
+        candidate.volume >= 0 &&
+        candidate.volume <= 1
+      );
     case 'play_from_queue':
       return typeof candidate.trackId === 'string' && candidate.trackId.length > 0 && candidate.trackId.length <= 200;
     case 'remove_queue_item':

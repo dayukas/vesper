@@ -14,8 +14,8 @@ use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, State,
-    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size,
+    State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
 };
 
 #[cfg(desktop)]
@@ -238,6 +238,8 @@ mod desktop_spotify;
 mod desktop_youtube;
 #[cfg(desktop)]
 mod discord_rpc;
+#[cfg(desktop)]
+mod miniplayer_win;
 
 #[cfg(desktop)]
 pub(crate) fn show_main_window(app: &AppHandle) {
@@ -321,12 +323,15 @@ async fn open_mini_player_window(
 ) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window(MINI_PLAYER_LABEL) {
         apply_mini_player_click_through(&app, false);
+        miniplayer_win::capture_return_target(&app);
+        let _ = existing.set_focusable(false);
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_always_on_top(true);
-        let _ = existing.set_focus();
+        miniplayer_win::install_overlay_behavior(&existing);
         return Ok(());
     }
+    miniplayer_win::capture_return_target(&app);
     apply_mini_player_click_through(&app, false);
 
     let safe_w = width
@@ -336,7 +341,7 @@ async fn open_mini_player_window(
     let safe_h = height
         .filter(|v| v.is_finite())
         .unwrap_or(540.0)
-        .clamp(300.0, 820.0);
+        .clamp(148.0, 820.0);
 
     let builder = WebviewWindowBuilder::new(
         &app,
@@ -345,7 +350,7 @@ async fn open_mini_player_window(
     )
     .title("Vesper Mini Player")
     .inner_size(safe_w, safe_h)
-    .min_inner_size(264.0, 300.0)
+    .min_inner_size(264.0, 148.0)
     .max_inner_size(620.0, 820.0)
     .resizable(true)
     .decorations(false)
@@ -353,7 +358,8 @@ async fn open_mini_player_window(
     .always_on_top(true)
     .skip_taskbar(true)
     .shadow(false)
-    .focused(true);
+    .focusable(false)
+    .focused(false);
 
     #[cfg(target_os = "windows")]
     let builder = builder.additional_browser_args(
@@ -365,7 +371,8 @@ async fn open_mini_player_window(
         _ => builder,
     };
 
-    builder.build().map_err(|e| e.to_string())?;
+    let created = builder.build().map_err(|e| e.to_string())?;
+    miniplayer_win::install_overlay_behavior(&created);
     Ok(())
 }
 
@@ -416,7 +423,33 @@ fn close_mini_player_window(app: AppHandle) {
 #[cfg(desktop)]
 #[tauri::command]
 fn focus_main_window(app: AppHandle) {
+    miniplayer_win::mark_allow_main_focus();
     show_main_window(&app);
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn capture_mini_player_return_target(app: AppHandle) {
+    miniplayer_win::capture_return_target(&app);
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn restore_mini_player_return_target(app: AppHandle) {
+    miniplayer_win::restore_return_target(&app);
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn resize_mini_player_window(app: AppHandle, width: f64, height: f64) {
+    if !width.is_finite() || !height.is_finite() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MINI_PLAYER_LABEL) {
+        let clamped_w = width.clamp(264.0, 620.0);
+        let clamped_h = height.clamp(148.0, 820.0);
+        let _ = window.set_size(Size::Logical(LogicalSize::new(clamped_w, clamped_h)));
+    }
 }
 
 #[cfg(desktop)]
@@ -474,6 +507,9 @@ pub fn run() {
             open_mini_player_window,
             close_mini_player_window,
             focus_main_window,
+            capture_mini_player_return_target,
+            restore_mini_player_return_target,
+            resize_mini_player_window,
             set_mini_player_always_on_top,
             set_mini_player_click_through,
             desktop_auth::start_desktop_google_auth,
@@ -623,14 +659,22 @@ pub fn run() {
                     _ => {}
                 }
             } else if label == MINI_PLAYER_LABEL {
-                if let WindowEvent::Destroyed = event {
-                    let app = window.app_handle();
-                    app.state::<MiniPlayerOverlayState>()
-                        .click_through
-                        .store(false, Ordering::Relaxed);
-                    sync_mini_player_click_through_tray_label(app, false);
-                    let _ = app.emit_to("main", MINI_PLAYER_CLICK_THROUGH_EVENT, false);
-                    let _ = app.emit_to("main", MINI_PLAYER_CLOSED_EVENT, ());
+                match event {
+                    WindowEvent::Focused(true) => {
+                        let app = window.app_handle();
+                        miniplayer_win::handle_mini_window_focused(app);
+                    }
+                    WindowEvent::Destroyed => {
+                        let app = window.app_handle();
+                        miniplayer_win::clear_overlay_state();
+                        app.state::<MiniPlayerOverlayState>()
+                            .click_through
+                            .store(false, Ordering::Relaxed);
+                        sync_mini_player_click_through_tray_label(app, false);
+                        let _ = app.emit_to("main", MINI_PLAYER_CLICK_THROUGH_EVENT, false);
+                        let _ = app.emit_to("main", MINI_PLAYER_CLOSED_EVENT, ());
+                    }
+                    _ => {}
                 }
             }
         });
