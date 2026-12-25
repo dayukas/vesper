@@ -233,3 +233,20 @@ export function getGhostLyricWindow(
 export const GHOST_LYRIC_TEXT_SHADOW =
   '0 1px 2px rgba(0, 0, 0, 0.98), 0 0 6px rgba(0, 0, 0, 0.94), 0 2px 14px rgba(0, 0, 0, 0.88), 1px 0 3px rgba(0, 0, 0, 0.9), -1px 0 3px rgba(0, 0, 0, 0.9)';
 
+/**
+ * Computes the CSS mask-image value for the karaoke lyric sweep layer.
+ * Avoids premature glow at 0% and faded trailing characters at 100%.
+ */
+export function computeKaraokeSweepMask(fillPct: number): string {
+  const pct = Number.isFinite(fillPct) ? Math.min(100, Math.max(0, fillPct)) : 0;
+  if (pct <= 0.1) {
+    return 'linear-gradient(to right, transparent 0%, transparent 100%)';
+  }
+  if (pct >= 99.5) {
+    return 'none';
+  }
+  const edgeStart = Math.max(0, Math.round((pct - 3) * 10) / 10);
+  const edgeEnd = Math.min(100, Math.round((pct + 3) * 10) / 10);
+  return `linear-gradient(to right, #000 ${edgeStart}%, transparent ${edgeEnd}%)`;
+}
+

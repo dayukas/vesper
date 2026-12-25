@@ -151,13 +151,16 @@ export async function publishPublicPlaylist(params: {
 
   let existingSnapExists = false;
   let existingCreatedAt: unknown = null;
+  let existingGenre = '';
   const existingTrackIds = new Set<string>();
 
   try {
     const parentSnap = await getDoc(parentRef);
     if (parentSnap.exists()) {
+      const pData = parentSnap.data();
       existingSnapExists = true;
-      existingCreatedAt = parentSnap.data()?.createdAt ?? null;
+      existingCreatedAt = pData?.createdAt ?? null;
+      existingGenre = typeof pData?.genre === 'string' ? pData.genre : '';
       const tracksSnap = await getDocs(
         query(collection(db, COMMUNITY_COLLECTION, publicId, 'tracks'), limit(COMMUNITY_LIMITS.maxTracks))
       );
@@ -179,7 +182,7 @@ export async function publishPublicPlaylist(params: {
     ownerPhotoUrl: user.photoUrl,
     name: params.overrideName ?? playlist.name,
     description: params.overrideDescription ?? playlist.description,
-    genre: params.overrideGenre ?? '',
+    genre: params.overrideGenre !== undefined ? params.overrideGenre : existingGenre,
     artwork: playlist.artwork,
     publishableTracks: filtered.tracks,
   });

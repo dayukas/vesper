@@ -687,3 +687,48 @@ export function rankCommunityPlaylistsForTaste(
   return ranked;
 }
 
+/**
+ * Produces a deterministic digest of a playlist's publishable state (metadata + ordered
+ * online tracks) so background Darbe auto-sync skips no-op writes and respects quota.
+ */
+export function buildPublishedSyncFingerprint(
+  playlist: Pick<Playlist, 'name' | 'description' | 'artwork'>,
+  orderedTracks: Track[]
+): string {
+  const filtered = filterPublishableTracks(orderedTracks);
+  const trackParts = filtered.tracks.map(
+    (t) => `${toSafeFirestoreId(t.id, 'trk')}:${t.title}:${t.artist}:${Math.round(t.durationSec || 0)}`
+  );
+  const artUrl = sanitizeHttpsUrlForCommunity(
+    playlist.artwork?.imageUrl,
+    COMMUNITY_LIMITS.artworkImageUrlMax
+  );
+  const palette = Array.isArray(playlist.artwork?.palette)
+    ? playlist.artwork.palette.slice(0, 3).join(',')
+    : '';
+  return [
+    truncateStr(playlist.name, COMMUNITY_LIMITS.nameMax),
+    truncateStr(playlist.description, COMMUNITY_LIMITS.descriptionMax),
+    artUrl,
+    palette,
+    truncateStr(playlist.artwork?.monogram || '', COMMUNITY_LIMITS.artworkMonogramMax),
+    trackParts.join('|'),
+  ].join('\n');
+}
+
+export function shouldAutoSyncPublishedPlaylist(params: {
+  lastSyncedFingerprint: string | undefined;
+  nextFingerprint: string;
+  publishableTrackCount: number;
+}): { shouldSync: boolean; reason: 'baseline' | 'unchanged' | 'no_tracks' | 'sync' } {
+  if (params.lastSyncedFingerprint === undefined) {
+    return { shouldSync: false, reason: 'baseline' };
+  }
+  if (params.nextFingerprint === params.lastSyncedFingerprint) {
+    return { shouldSync: false, reason: 'unchanged' };
+  }
+  if (params.publishableTrackCount === 0) {
+    return { shouldSync: false, reason: 'no_tracks' };
+  }
+  return { shouldSync: true, reason: 'sync' };
+}

@@ -78,6 +78,8 @@ interface LibraryViewProps {
   failedDownloads?: FailedDownloadItem[];
   upgradingPreviews?: boolean;
   effectiveOffline?: boolean;
+  playlistDownloadProgress?: import('../utils/offline').PlaylistDownloadProgress;
+  onCancelPlaylistDownload?: () => void;
   onRetryFailedDownload?: (item: FailedDownloadItem) => void;
   onRetryAllFailedDownloads?: () => void;
   onDismissFailedDownload?: (trackId: string) => void;
@@ -145,6 +147,8 @@ export const LibraryView = memo(function LibraryView({
   failedDownloads = [],
   upgradingPreviews = false,
   effectiveOffline = false,
+  playlistDownloadProgress,
+  onCancelPlaylistDownload,
   onRetryFailedDownload,
   onRetryAllFailedDownloads,
   onDismissFailedDownload,
@@ -759,6 +763,8 @@ export const LibraryView = memo(function LibraryView({
           failedDownloads={failedDownloads}
           upgradingPreviews={upgradingPreviews}
           effectiveOffline={effectiveOffline}
+          playlistDownloadProgress={playlistDownloadProgress}
+          onCancelPlaylistDownload={onCancelPlaylistDownload}
           onPlayTrack={onPlayTrack}
           onTogglePlay={onTogglePlay}
           onToggleLike={onToggleLike}

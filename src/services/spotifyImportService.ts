@@ -9,7 +9,7 @@ import {
   fetchDesktopSpotifyMetadata,
   resolveDesktopSpotifyShortLink,
 } from './desktopSpotifyService';
-import { diffImportedPlaylistRows } from '../utils/playlistSync';
+import { countCustomTracksPreserved, diffImportedPlaylistRows } from '../utils/playlistSync';
 import { buildImportPreview, matchRowToCatalog } from '../utils/trackMatcher';
 import { onlineStreamingService } from './onlineStreamingService';
 import { internetArchiveService } from './internetArchiveService';
@@ -702,6 +702,8 @@ export interface SpotifyPlaylistUpdateResult {
   matchedNewTracks: Track[];
   preview: ImportPreview | null;
   totalRemoteTracks: number;
+  /** Number of local playlist tracks not present in the remote Spotify playlist (always kept). */
+  preservedLocalCount: number;
   coverUrl?: string;
   remoteName?: string;
   error?: string;
@@ -726,6 +728,7 @@ export async function checkSpotifyPlaylistUpdates(
       matchedNewTracks: [],
       preview: null,
       totalRemoteTracks: 0,
+      preservedLocalCount: 0,
       error: error || 'Could not reach Spotify to check updates.',
     };
   }
@@ -737,6 +740,7 @@ export async function checkSpotifyPlaylistUpdates(
       matchedNewTracks: [],
       preview: null,
       totalRemoteTracks: 0,
+      preservedLocalCount: 0,
       coverUrl: metadata.coverUrl,
       remoteName: metadata.name,
       error:
@@ -745,6 +749,7 @@ export async function checkSpotifyPlaylistUpdates(
     };
   }
 
+  const preservedLocalCount = countCustomTracksPreserved(existingPlaylistTracks, metadata.tracks);
   const addedRows = diffImportedPlaylistRows(metadata.tracks, existingPlaylistTracks);
   if (addedRows.length === 0) {
     return {
@@ -753,6 +758,7 @@ export async function checkSpotifyPlaylistUpdates(
       matchedNewTracks: [],
       preview: null,
       totalRemoteTracks: metadata.totalReportedTracks || metadata.tracks.length,
+      preservedLocalCount,
       coverUrl: metadata.coverUrl,
       remoteName: metadata.name,
     };
@@ -774,6 +780,7 @@ export async function checkSpotifyPlaylistUpdates(
     matchedNewTracks,
     preview,
     totalRemoteTracks: metadata.totalReportedTracks || metadata.tracks.length,
+    preservedLocalCount,
     coverUrl: metadata.coverUrl,
     remoteName: metadata.name,
   };

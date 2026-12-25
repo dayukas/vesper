@@ -24,10 +24,13 @@ import {
   formatBytes,
   getOfflineStats,
   isPreviewOnlyTrack,
+  OFFLINE_PROVIDER_LABELS,
   OFFLINE_PROVIDER_OPTIONS,
   type OfflineSongsFilter,
   type OfflineSortBy,
+  type PlaylistDownloadProgress,
 } from '../utils/offline';
+import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 import { searchDownloadableTracks, type DownloadableSearchResult } from '../services/offlineCacheService';
 import { Artwork } from './Artwork';
 import { TrackTable } from './TrackTable';
@@ -52,6 +55,8 @@ interface OfflineLibrarySectionProps {
   failedDownloads: FailedDownloadItem[];
   upgradingPreviews?: boolean;
   effectiveOffline?: boolean;
+  playlistDownloadProgress?: PlaylistDownloadProgress;
+  onCancelPlaylistDownload?: () => void;
   onPlayTrack: (track: Track, contextTracks: Track[], contextLabel?: string) => void;
   onTogglePlay: () => void;
   onToggleLike: (trackId: string) => void;
@@ -76,17 +81,7 @@ interface OfflineLibrarySectionProps {
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
 }
 
-const PROVIDER_LABELS: Record<string, string> = {
-  audius: 'Audius',
-  hearthis: 'HearThis.at',
-  archive: 'Internet Archive',
-  openverse: 'Openverse',
-  ccmixter: 'ccMixter',
-  wikimedia: 'Wikimedia',
-  phishin: 'Phish.in',
-  itunes: 'iTunes',
-  deezer: 'Deezer',
-};
+const PROVIDER_LABELS: Record<string, string> = OFFLINE_PROVIDER_LABELS;
 
 export function OfflineLibrarySection({
   tracks,
@@ -99,6 +94,8 @@ export function OfflineLibrarySection({
   failedDownloads,
   upgradingPreviews = false,
   effectiveOffline = false,
+  playlistDownloadProgress,
+  onCancelPlaylistDownload,
   onPlayTrack,
   onTogglePlay,
   onToggleLike,
@@ -268,10 +265,10 @@ export function OfflineLibrarySection({
               type="button"
               onClick={() => setOptionsOpen((o) => !o)}
               aria-expanded={optionsOpen}
-              className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]/60 whitespace-nowrap ${
                 optionsOpen
-                  ? 'bg-white/[0.16] text-[#FCFCFC]'
-                  : 'bg-white/[0.06] text-[#C8C8D2] hover:bg-white/[0.12] hover:text-[#FCFCFC]'
+                  ? 'border-white/[0.18] bg-white/[0.13] text-[#FCFCFC]'
+                  : 'border-white/[0.08] bg-white/[0.05] text-[#C8C8D2] hover:border-white/[0.16] hover:bg-white/[0.1] hover:text-[#FCFCFC]'
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -320,6 +317,57 @@ export function OfflineLibrarySection({
           )}
         </div>
       </div>
+
+      {/* Live Active Playlist Download Progress */}
+      {playlistDownloadProgress?.running && (() => {
+        const activePl = playlists.find((p) => p.id === playlistDownloadProgress.playlistId);
+        const pct = Math.min(
+          100,
+          Math.max(
+            4,
+            Math.round((playlistDownloadProgress.done / Math.max(1, playlistDownloadProgress.total)) * 100)
+          )
+        );
+        return (
+          <section
+            role="status"
+            aria-live="polite"
+            aria-label="Active playlist download"
+            className="rounded-xl border border-[#F06078]/25 bg-[#171115] px-4 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+              <div className="flex min-w-0 items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#F06078]" aria-hidden="true" />
+                <span className="truncate font-medium text-[#FCFCFC]">
+                  Saving {activePl ? `"${activePl.name}"` : 'playlist'} · {playlistDownloadProgress.done}/{playlistDownloadProgress.total}
+                  {playlistDownloadProgress.currentTitle ? ` — ${playlistDownloadProgress.currentTitle}` : ''}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-3 tabular-nums">
+                <span className="text-[#70d69c]">{playlistDownloadProgress.savedCount} saved</span>
+                {playlistDownloadProgress.failedCount > 0 && (
+                  <span className="text-[#ff9385]">{playlistDownloadProgress.failedCount} skipped</span>
+                )}
+                {onCancelPlaylistDownload && (
+                  <button
+                    type="button"
+                    onClick={onCancelPlaylistDownload}
+                    className="rounded-full bg-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-[#ffd6de] transition-colors hover:bg-[#D01840] hover:text-white"
+                  >
+                    Stop
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+              <div
+                className="h-full rounded-full bg-[#D01840] transition-[width] duration-300"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Inline Download Options Panel */}
       {optionsOpen && settings && onUpdateSettings && (() => {
@@ -409,68 +457,122 @@ export function OfflineLibrarySection({
                 </div>
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-white/[0.03] px-3 py-2.5 transition-colors hover:bg-white/[0.06]">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2.5 transition-colors hover:bg-white/[0.06]">
                 <input
                   type="checkbox"
                   checked={strictMatch}
                   onChange={(e) => onUpdateSettings({ offlineStrictMatch: e.target.checked })}
-                  className="h-3.5 w-3.5 shrink-0 accent-[#D01840]"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#D01840]"
                 />
                 <span className="min-w-0">
                   <span className="block text-[12.5px] font-medium text-[#FCFCFC]">Strict track match</span>
-                  <span className="block truncate text-[11px] text-[#8e8e98]">
-                    Block remixes &amp; wrong lengths
+                  <span className="mt-0.5 block text-[11.5px] leading-snug text-[#8e8e98]">
+                    Skip remixes &amp; wrong lengths
                   </span>
                 </span>
               </label>
 
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-white/[0.03] px-3 py-2.5 transition-colors hover:bg-white/[0.06]">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2.5 transition-colors hover:bg-white/[0.06]">
                 <input
                   type="checkbox"
                   checked={allowPreviews}
                   onChange={(e) => onUpdateSettings({ offlineAllowPreviewFallback: e.target.checked })}
-                  className="h-3.5 w-3.5 shrink-0 accent-[#D01840]"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#D01840]"
                 />
                 <span className="min-w-0">
                   <span className="block text-[12.5px] font-medium text-[#FCFCFC]">Allow 30s previews</span>
-                  <span className="block truncate text-[11px] text-[#8e8e98]">
-                    Fallback when no full copy exists
+                  <span className="mt-0.5 block text-[11.5px] leading-snug text-[#8e8e98]">
+                    Use only when no full track matches
                   </span>
                 </span>
               </label>
             </div>
 
             <div className="mt-4 border-t border-white/[0.06] pt-3.5">
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11.5px] font-medium text-[#9696a4]">
-                  Enabled download providers
+                  Enabled download providers{' '}
+                  <span className="text-[#6d6d7b] tabular-nums">
+                    ({OFFLINE_PROVIDER_OPTIONS.length - disabled.size}/{OFFLINE_PROVIDER_OPTIONS.length})
+                  </span>
                 </p>
-                {disabled.size > 0 && (
+                <div className="flex items-center gap-3 text-[11.5px]">
                   <button
                     type="button"
-                    onClick={() => onUpdateSettings({ offlineDisabledProviders: [] })}
-                    className="text-[11.5px] text-[#F06078] hover:underline"
+                    onClick={() =>
+                      onUpdateSettings({
+                        offlineDisabledProviders: OFFLINE_PROVIDER_OPTIONS.filter((p) => p.kind === 'preview').map(
+                          (p) => p.id
+                        ),
+                      })
+                    }
+                    className="text-[#9e9eae] transition-colors hover:text-[#FCFCFC]"
                   >
-                    Enable all
+                    Full only
                   </button>
-                )}
+                  {disabled.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ offlineDisabledProviders: [] })}
+                      className="text-[#F06078] hover:underline"
+                    >
+                      Enable all
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-2">
-                {OFFLINE_PROVIDER_OPTIONS.map((prov) => (
-                  <label
-                    key={prov.id}
-                    className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#c8c8d4] whitespace-nowrap"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={!disabled.has(prov.id)}
-                      onChange={() => toggleProvider(prov.id)}
-                      className="h-3.5 w-3.5 accent-[#D01840]"
-                    />
-                    <span>{prov.label}</span>
-                  </label>
-                ))}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                {OFFLINE_PROVIDER_OPTIONS.map((prov) => {
+                  const enabled = !disabled.has(prov.id);
+                  const desktopLimited = isTauriDesktopRuntime() && !prov.directDesktop;
+                  return (
+                    <label
+                      key={prov.id}
+                      title={
+                        desktopLimited
+                          ? `${prov.label} needs a web proxy (CORS restricted on desktop)`
+                          : prov.kind === 'preview'
+                          ? `${prov.label} provides 30-second preview clips`
+                          : `${prov.label} provides full-length audio`
+                      }
+                      className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-[12px] transition-colors ${
+                        enabled
+                          ? 'border-white/[0.1] bg-white/[0.05] text-[#e6e6ee]'
+                          : 'border-white/[0.04] bg-white/[0.015] text-[#6d6d7b]'
+                      } hover:border-white/[0.2]`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          onChange={() => toggleProvider(prov.id)}
+                          className="h-3.5 w-3.5 shrink-0 accent-[#D01840]"
+                        />
+                        <span className="truncate font-medium">
+                          {prov.label.replace(/\s*\(30s\)$/, '')}
+                        </span>
+                      </span>
+                      <span
+                        className={`shrink-0 text-[10px] font-semibold ${
+                          desktopLimited
+                            ? 'text-[#7f7f90]'
+                            : prov.kind === 'preview'
+                            ? 'text-[#F06078]'
+                            : 'text-[#70d69c]'
+                        }`}
+                      >
+                        {desktopLimited ? 'Web' : prov.kind === 'preview' ? '30s' : 'Full'}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
+              {isTauriDesktopRuntime() && (
+                <p className="mt-2.5 text-[11px] text-[#7c7c8c]">
+                  Direct desktop downloads work natively on all <span className="text-[#70d69c]">Full</span> and{' '}
+                  <span className="text-[#F06078]">30s</span> sources; ccMixter requires a web proxy.
+                </p>
+              )}
               {disabled.size >= OFFLINE_PROVIDER_OPTIONS.length && (
                 <p className="mt-2.5 text-[12px] text-[#ff9385]">
                   All providers are turned off — enable at least one source to search or download.
@@ -493,7 +595,7 @@ export function OfflineLibrarySection({
                 Find &amp; Download Music
               </h2>
               <p className="mt-0.5 text-[12.5px] text-[#8e8e98]">
-                Search Audius, HearThis.at, Free Music Archive, Internet Archive, Openverse, ccMixter, Wikimedia Commons, and Phish.in for direct offline downloads.
+                Search Audius, HearThis.at, Free Music Archive, Open Archive, Internet Archive, Phish.in, Openverse, and Wikimedia Commons for direct offline downloads.
               </p>
             </div>
             <button
@@ -910,7 +1012,7 @@ export function OfflineLibrarySection({
             directOfflineRemove
             emptyMessage={
               stats.totalCount === 0
-                ? 'No saved offline music yet. Use "Find & Download" above to save full songs from Audius, Archive, Openverse, ccMixter, or Wikimedia.'
+                ? 'No saved offline music yet. Click "Find & Download" above or open any playlist and select Save Offline.'
                 : 'No offline tracks match this filter.'
             }
           />

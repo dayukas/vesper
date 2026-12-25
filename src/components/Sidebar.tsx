@@ -1,11 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Compass,
   Download,
-  FlaskConical,
   Heart,
-  Maximize2,
-  Minimize2,
+  Link2,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -27,13 +24,29 @@ import {
   parseTrackDragPayload,
   VESPER_TRACK_DRAG_MIME,
 } from '../utils/dragLogic';
+import {
+  extractPlaylistIdFromLibraryKey,
+  LIKED_LIBRARY_KEY,
+  loadLibraryOrder,
+  OFFLINE_LIBRARY_KEY,
+  reconcileLibraryOrder,
+  reorderLibraryOrder,
+  saveLibraryOrder,
+  toPlaylistLibraryKey,
+} from '../utils/libraryOrder';
+import {
+  shouldSuppressClickAfterDrag,
+  startPointerDragCandidate,
+  subscribePointerDragCommit,
+  subscribePointerDragState,
+  type ActivePointerDragState,
+} from '../utils/pointerDrag';
 import { readDroppedDataTransferFiles } from '../utils/musicImport';
 import { Artwork } from './Artwork';
 
 const SIDEBAR_STORAGE_KEY = 'vesper_sidebar_state_v1';
 const COLLAPSED_WIDTH = 72;
 const DEFAULT_WIDTH = 264;
-const WIDE_WIDTH = 380;
 const MIN_EXPANDED_WIDTH = 224;
 const MAX_EXPANDED_WIDTH = 440;
 const SNAP_COLLAPSE_THRESHOLD = 152;
@@ -67,6 +80,7 @@ interface SidebarProps {
   onCloseMobile?: () => void;
   onNavigate: (route: NavRoute) => void;
   onOpenCreatePlaylist: () => void;
+  onOpenImportLink?: () => void;
   onDeletePlaylist?: (playlistId: string) => void;
   onDropTrackToPlaylist?: (trackId: string, playlistId: string) => void;
   onDropTrackToLiked?: (trackId: string) => void;
@@ -96,6 +110,7 @@ export const Sidebar = memo(function Sidebar({
   onCloseMobile,
   onNavigate,
   onOpenCreatePlaylist,
+  onOpenImportLink,
   onDeletePlaylist,
   onDropTrackToPlaylist,
   onDropTrackToLiked,
@@ -116,6 +131,8 @@ export const Sidebar = memo(function Sidebar({
   const [dragging, setDragging] = useState(false);
   const [playlistsScrolled, setPlaylistsScrolled] = useState(false);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const [savedLibraryOrder, setSavedLibraryOrder] = useState<string[]>(() => loadLibraryOrder());
+  const [pointerDrag, setPointerDrag] = useState<ActivePointerDragState | null>(null);
   const lastExpandedWidthRef = useRef<number>(
     sidebarState.width >= MIN_EXPANDED_WIDTH ? sidebarState.width : DEFAULT_WIDTH
   );
@@ -142,6 +159,51 @@ export const Sidebar = memo(function Sidebar({
       window.removeEventListener('drop', clearDrop);
     };
   }, []);
+
+  const playlistIdsKey = useMemo(() => playlists.map((p) => p.id).join('|'), [playlists]);
+  const orderedLibraryKeys = useMemo(
+    () => reconcileLibraryOrder(savedLibraryOrder, playlists.map((p) => p.id)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [savedLibraryOrder, playlistIdsKey]
+  );
+  const orderedLibraryKeysRef = useRef(orderedLibraryKeys);
+  orderedLibraryKeysRef.current = orderedLibraryKeys;
+
+  const playlistById = useMemo(
+    () => new Map(playlists.map((p) => [p.id, p])),
+    [playlists]
+  );
+
+  useEffect(() => subscribePointerDragState(setPointerDrag), []);
+
+  useEffect(() => {
+    return subscribePointerDragCommit(({ payload, target }) => {
+      if (target.zone !== 'library-item') return;
+      if (payload.kind === 'library-item' && target.action === 'reorder') {
+        const nextOrder = reorderLibraryOrder(
+          orderedLibraryKeysRef.current,
+          payload.itemKey,
+          target.key,
+          target.position
+        );
+        if (nextOrder) {
+          setSavedLibraryOrder(nextOrder);
+          saveLibraryOrder(nextOrder);
+        }
+        return;
+      }
+      if (payload.kind === 'track' && target.action === 'assign') {
+        if (target.key === LIKED_LIBRARY_KEY) {
+          onDropTrackToLiked?.(payload.trackId);
+        } else if (target.key === OFFLINE_LIBRARY_KEY) {
+          onDropTrackToOffline?.(payload.trackId);
+        } else {
+          const playlistId = extractPlaylistIdFromLibraryKey(target.key);
+          if (playlistId) onDropTrackToPlaylist?.(payload.trackId, playlistId);
+        }
+      }
+    });
+  }, [onDropTrackToLiked, onDropTrackToOffline, onDropTrackToPlaylist]);
 
   const acceptsTargetDrop = (dt: DataTransfer | null | undefined) =>
     Boolean(
@@ -255,22 +317,6 @@ export const Sidebar = memo(function Sidebar({
     );
   };
 
-  const toggleWide = () => {
-    setSidebarState((prev) => {
-      if (prev.collapsed) return { collapsed: false, width: WIDE_WIDTH };
-      if (prev.width >= 340) {
-        lastExpandedWidthRef.current = DEFAULT_WIDTH;
-        lastSyncedPreferredWidthRef.current = DEFAULT_WIDTH;
-        onWidthChange?.(DEFAULT_WIDTH);
-        return { collapsed: false, width: DEFAULT_WIDTH };
-      }
-      lastExpandedWidthRef.current = WIDE_WIDTH;
-      lastSyncedPreferredWidthRef.current = WIDE_WIDTH;
-      onWidthChange?.(WIDE_WIDTH);
-      return { collapsed: false, width: WIDE_WIDTH };
-    });
-  };
-
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
   const offlineCount = useMemo(
     () => tracks.filter((t) => isTrackAvailableOffline(t)).length,
@@ -283,29 +329,6 @@ export const Sidebar = memo(function Sidebar({
 
   const isFavoritesActive = route.view === 'library' && route.sourceFilter === 'liked';
   const isOfflineActive = route.view === 'library' && route.sourceFilter === 'offline';
-
-  const navItems: Array<{
-    key: string;
-    label: string;
-    icon: typeof Compass;
-    active: boolean;
-    onClick: () => void;
-  }> = [
-    {
-      key: 'explore',
-      label: 'Explore',
-      icon: Compass,
-      active: route.view === 'explore',
-      onClick: () => onNavigate({ view: 'explore' }),
-    },
-    {
-      key: 'labs',
-      label: 'Labs',
-      icon: FlaskConical,
-      active: route.view === 'labs',
-      onClick: () => onNavigate({ view: 'labs' }),
-    },
-  ];
 
   const appliedWidth = collapsed ? COLLAPSED_WIDTH : width;
 
@@ -376,141 +399,115 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
 
-      {/* Primary Navigation */}
-      <div className={`shrink-0 ${collapsed ? 'px-2' : 'px-2.5'}`}>
-        <nav aria-label="Main navigation" className="space-y-0.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={item.onClick}
-                aria-current={item.active ? 'page' : undefined}
-                title={item.label}
-                aria-label={item.label}
-                className={`relative flex w-full items-center rounded-lg py-2 text-[13.5px] font-medium transition-colors duration-150 whitespace-nowrap ${
-                  collapsed ? 'justify-center px-0' : 'gap-3 px-3'
-                } ${
-                  item.active
-                    ? 'bg-white/[0.07] text-[#FCFCFC]'
-                    : 'text-[#9A9AA6] hover:bg-white/[0.04] hover:text-[#FCFCFC]'
-                }`}
-              >
-                {item.active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1/2 left-0 h-4 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
-                  />
-                )}
-                <Icon
-                  className={`h-[18px] w-[18px] shrink-0 transition-colors ${
-                    item.active ? 'text-[#F06078]' : 'text-[#787884]'
-                  }`}
-                  aria-hidden="true"
-                />
-                {!collapsed && <span>{item.label}</span>}
-              </button>
-            );
-          })}
-        </nav>
+        {/* Subtle separator below brand lockup */}
+        <div className={`shrink-0 ${collapsed ? 'px-3 pb-2' : 'px-4 pb-2.5'}`}>
+          <div className="border-t border-white/[0.06]" aria-hidden="true" />
+        </div>
 
-        <div className="mx-2 my-3 border-t border-white/[0.06]" aria-hidden="true" />
-      </div>
-
-      {/* Your Library Section (Spotify-style collapsible/expandable rail) */}
-      <div className={`flex min-h-0 flex-1 flex-col ${collapsed ? 'px-2' : 'px-2.5'}`}>
-        {/* Library Header */}
-        {collapsed ? (
-          <div className="mb-2.5 flex shrink-0 flex-col items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleCollapsed}
-              title="Expand Your Library"
-              aria-label="Expand Your Library"
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#c2c2ce] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
-            >
-              <PanelLeftOpen className="h-[22px] w-[22px]" strokeWidth={1.9} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={onOpenCreatePlaylist}
-              title="Create playlist"
-              aria-label="Create new playlist"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
-            >
-              <Plus className="h-[19px] w-[19px]" aria-hidden="true" />
-            </button>
-            {onOpenJoinCollab && (
-              <button
-                type="button"
-                onClick={onOpenJoinCollab}
-                title="Join shared playlist"
-                aria-label="Join shared playlist"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
-              >
-                <UserPlus className="h-[17px] w-[17px]" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="shrink-0 space-y-2.5 pb-2.5">
-            <div className="flex items-center justify-between gap-1 pl-0.5 pr-0">
+        {/* Your Library Section */}
+        <div className={`flex min-h-0 flex-1 flex-col ${collapsed ? 'px-2' : 'px-2.5'}`}>
+          {/* Library Header */}
+          {collapsed ? (
+            <div className="mb-2.5 flex shrink-0 flex-col items-center gap-1.5">
               <button
                 type="button"
                 onClick={toggleCollapsed}
-                title="Hide Your Library"
-                aria-label="Hide Your Library"
-                className="group flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-white/[0.06]"
+                title="Expand Your Library"
+                aria-label="Expand Your Library"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#c2c2ce] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
               >
-                <PanelLeftClose
-                  className="h-[18px] w-[18px] shrink-0 text-[#b4b4c2] transition-colors group-hover:text-[#FCFCFC]"
-                  strokeWidth={1.9}
-                  aria-hidden="true"
-                />
-                <h2 className="truncate whitespace-nowrap font-display text-[14px] font-semibold tracking-tight text-[#e2e2ea] transition-colors group-hover:text-[#FCFCFC]">
-                  Your Library
-                </h2>
+                <PanelLeftOpen className="h-[20px] w-[20px]" strokeWidth={1.9} aria-hidden="true" />
               </button>
+              {onOpenImportLink && (
+                <button
+                  type="button"
+                  onClick={onOpenImportLink}
+                  title="Import playlist by link"
+                  aria-label="Import playlist by link"
+                  data-testid="sidebar-import-btn"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                >
+                  <Link2 className="h-[17px] w-[17px]" aria-hidden="true" />
+                </button>
+              )}
+              {onOpenJoinCollab && (
+                <button
+                  type="button"
+                  onClick={onOpenJoinCollab}
+                  title="Join shared playlist"
+                  aria-label="Join shared playlist"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                >
+                  <UserPlus className="h-[17px] w-[17px]" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenCreatePlaylist}
+                title="Create playlist"
+                aria-label="Create new playlist"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#9A9AA6] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+              >
+                <Plus className="h-[19px] w-[19px]" aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <div className="shrink-0 pb-2.5">
+              <div className="flex items-center justify-between gap-1 px-0.5">
+                <button
+                  type="button"
+                  onClick={toggleCollapsed}
+                  title="Hide Your Library"
+                  aria-label="Hide Your Library"
+                  className="group flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-white/[0.06]"
+                >
+                  <PanelLeftClose
+                    className="h-[18px] w-[18px] shrink-0 text-[#b4b4c2] transition-colors group-hover:text-[#FCFCFC]"
+                    strokeWidth={1.9}
+                    aria-hidden="true"
+                  />
+                  <h2 className="truncate whitespace-nowrap font-display text-[14.5px] font-semibold tracking-tight text-[#e8e8f0] transition-colors group-hover:text-[#FCFCFC]">
+                    Your Library
+                  </h2>
+                </button>
 
-              <div className="flex shrink-0 items-center gap-0">
-                {onOpenJoinCollab && (
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {onOpenImportLink && (
+                    <button
+                      type="button"
+                      onClick={onOpenImportLink}
+                      title="Import playlist by link"
+                      aria-label="Import playlist by link"
+                      data-testid="sidebar-import-btn"
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[#9696a4] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                    >
+                      <Link2 className="h-[15px] w-[15px]" aria-hidden="true" />
+                    </button>
+                  )}
+                  {onOpenJoinCollab && (
+                    <button
+                      type="button"
+                      onClick={onOpenJoinCollab}
+                      title="Join shared playlist by code or link"
+                      aria-label="Join shared playlist"
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[#9696a4] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                    >
+                      <UserPlus className="h-[15px] w-[15px]" aria-hidden="true" />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={onOpenJoinCollab}
-                    title="Join shared playlist by code or link"
-                    aria-label="Join shared playlist"
-                    className="flex h-6.5 w-6.5 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
+                    onClick={onOpenCreatePlaylist}
+                    title="Create playlist"
+                    aria-label="Create new playlist"
+                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[#9696a4] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
                   >
-                    <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Plus className="h-[17px] w-[17px]" aria-hidden="true" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onOpenCreatePlaylist}
-                  title="Create playlist"
-                  aria-label="Create new playlist"
-                  className="flex h-6.5 w-6.5 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC]"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleWide}
-                  title={isWide ? 'Shrink Library' : 'Expand Library'}
-                  aria-label={isWide ? 'Shrink Library width' : 'Expand Library width'}
-                  className="hidden h-7 w-7 items-center justify-center rounded-full text-[#888894] transition-colors hover:bg-white/[0.07] hover:text-[#FCFCFC] md:flex"
-                >
-                  {isWide ? (
-                    <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
 
         {/* Scrollable Collections + Playlists List */}
         <div
@@ -529,277 +526,383 @@ export const Sidebar = memo(function Sidebar({
           }`}
           aria-label="Playlists"
         >
-          {/* Pinned Liked Songs Tile */}
-          <button
-              type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'liked' })}
-              onDragOver={(e) => handleTargetDragOver(e, 'liked')}
-              onDragLeave={(e) => handleTargetDragLeave(e, 'liked')}
-              onDrop={(e) => void handleTargetDrop(e, { kind: 'liked' })}
-              aria-current={isFavoritesActive ? 'page' : undefined}
-              title={`Liked Songs · ${likedCount} ${likedCount === 1 ? 'song' : 'songs'}`}
-              aria-label={`Liked Songs ${likedCount}`}
-              className={`group/pl relative flex items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] ${
-                collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
-              } ${
-                dropTargetKey === 'liked'
-                  ? 'bg-[#D01840]/20 text-[#FCFCFC] ring-2 ring-[#F06078]/85'
-                  : isFavoritesActive
-                  ? 'bg-white/[0.08] text-[#FCFCFC]'
-                  : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
-              }`}
-            >
-              {isFavoritesActive && !collapsed && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
-                />
-              )}
+          {/* Unified Drag-Reorderable Collections & Playlists List (Spotify-style) */}
+          {orderedLibraryKeys.map((itemKey) => {
+            const isPointerDraggedItem =
+              pointerDrag?.payload.kind === 'library-item' &&
+              pointerDrag.payload.itemKey === itemKey;
+            const isPointerReorderTarget =
+              pointerDrag?.payload.kind === 'library-item' &&
+              pointerDrag.target?.zone === 'library-item' &&
+              pointerDrag.target.action === 'reorder' &&
+              pointerDrag.target.key === itemKey &&
+              pointerDrag.payload.itemKey !== itemKey &&
+              reorderLibraryOrder(
+                orderedLibraryKeys,
+                pointerDrag.payload.itemKey,
+                itemKey,
+                pointerDrag.target.position
+              ) !== null;
+            const showDropBefore = isPointerReorderTarget && pointerDrag?.target?.position === 'before';
+            const showDropAfter = isPointerReorderTarget && pointerDrag?.target?.position === 'after';
+            const isPointerTrackAssign =
+              pointerDrag?.payload.kind === 'track' &&
+              pointerDrag.target?.zone === 'library-item' &&
+              pointerDrag.target.action === 'assign' &&
+              pointerDrag.target.key === itemKey;
+
+            const dropIndicatorLine = (position: 'before' | 'after') => (
               <span
-                className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#b8163a] via-[#7c1738] to-[#280814] ${
-                  isFavoritesActive ? 'ring-1 ring-[#F06078]/60' : ''
-                }`}
                 aria-hidden="true"
-              >
-                <Heart className="h-[17px] w-[17px] fill-[#FCFCFC] text-[#FCFCFC]" />
-              </span>
-              {!collapsed && (
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
-                    Liked Songs
-                  </p>
-                  <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
-                    {likedCount} {likedCount === 1 ? 'song' : 'songs'}
-                  </p>
-                </div>
-              )}
-            </button>
-
-          {/* Pinned Offline Tile */}
-          <button
-              type="button"
-              onClick={() => onNavigate({ view: 'library', sourceFilter: 'offline' })}
-              onDragOver={(e) => handleTargetDragOver(e, 'offline')}
-              onDragLeave={(e) => handleTargetDragLeave(e, 'offline')}
-              onDrop={(e) => void handleTargetDrop(e, { kind: 'offline' })}
-              aria-current={isOfflineActive ? 'page' : undefined}
-              title={`Offline · ${offlineCount} ${offlineCount === 1 ? 'song' : 'songs'}`}
-              aria-label={`Offline ${offlineCount}`}
-              className={`group/pl relative flex items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] ${
-                collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
-              } ${
-                dropTargetKey === 'offline'
-                  ? 'bg-[#2dd4bf]/18 text-[#FCFCFC] ring-2 ring-[#5eead4]/85'
-                  : isOfflineActive
-                  ? 'bg-white/[0.08] text-[#FCFCFC]'
-                  : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
-              }`}
-            >
-              {isOfflineActive && !collapsed && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#2dd4bf]"
-                />
-              )}
-              <span
-                className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0e4f58] via-[#0a3542] to-[#081d28] ${
-                  isOfflineActive ? 'ring-1 ring-[#5eead4]/55' : ''
+                className={`pointer-events-none absolute inset-x-2 z-20 h-[2px] rounded-full bg-[#F06078] shadow-[0_0_8px_rgba(240,96,120,0.9)] ${
+                  position === 'before' ? '-top-[1px]' : '-bottom-[1px]'
                 }`}
-                aria-hidden="true"
               >
-                <Download className="h-[17px] w-[17px] text-[#5eead4]" />
+                <span className="absolute -top-[3px] left-0 h-2 w-2 rounded-full bg-[#F06078]" />
               </span>
-              {!collapsed && (
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
-                    Offline
-                  </p>
-                  <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
-                    {offlineCount} {offlineCount === 1 ? 'song' : 'songs'}
-                    {offlineBytes > 0 ? ` · ${formatBytes(offlineBytes)}` : ''}
-                  </p>
+            );
+
+            if (itemKey === LIKED_LIBRARY_KEY) {
+              const isHighlighted = dropTargetKey === 'liked' || isPointerTrackAssign;
+              return (
+                <div
+                  key={LIKED_LIBRARY_KEY}
+                  data-vesper-drop-zone="library-item"
+                  data-vesper-drop-key={LIKED_LIBRARY_KEY}
+                  className={`relative ${isPointerDraggedItem ? 'opacity-40' : ''}`}
+                >
+                  {showDropBefore && dropIndicatorLine('before')}
+                  {showDropAfter && dropIndicatorLine('after')}
+                  <button
+                    type="button"
+                    onPointerDown={(e) =>
+                      startPointerDragCandidate(e, {
+                        kind: 'library-item',
+                        itemKey: LIKED_LIBRARY_KEY,
+                        label: 'Liked Songs',
+                        sublabel: `${likedCount} ${likedCount === 1 ? 'song' : 'songs'}`,
+                      })
+                    }
+                    onClick={() => {
+                      if (shouldSuppressClickAfterDrag()) return;
+                      onNavigate({ view: 'library', sourceFilter: 'liked' });
+                    }}
+                    onDragOver={(e) => handleTargetDragOver(e, 'liked')}
+                    onDragLeave={(e) => handleTargetDragLeave(e, 'liked')}
+                    onDrop={(e) => void handleTargetDrop(e, { kind: 'liked' })}
+                    aria-current={isFavoritesActive ? 'page' : undefined}
+                    title={`Liked Songs · ${likedCount} ${likedCount === 1 ? 'song' : 'songs'} · Drag to reorder`}
+                    aria-label={`Liked Songs ${likedCount}`}
+                    className={`group/pl relative flex cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
+                      collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
+                    } ${
+                      isHighlighted
+                        ? 'bg-[#D01840]/20 text-[#FCFCFC] ring-2 ring-[#F06078]/85'
+                        : isFavoritesActive
+                        ? 'bg-white/[0.08] text-[#FCFCFC]'
+                        : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {isFavoritesActive && !collapsed && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+                      />
+                    )}
+                    <span
+                      className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#b8163a] via-[#7c1738] to-[#280814] ${
+                        isFavoritesActive ? 'ring-1 ring-[#F06078]/60' : ''
+                      }`}
+                      aria-hidden="true"
+                    >
+                      <Heart className="h-[17px] w-[17px] fill-[#FCFCFC] text-[#FCFCFC]" />
+                    </span>
+                    {!collapsed && (
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
+                          Liked Songs
+                        </p>
+                        <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
+                          {likedCount} {likedCount === 1 ? 'song' : 'songs'}
+                        </p>
+                      </div>
+                    )}
+                  </button>
                 </div>
-              )}
-            </button>
+              );
+            }
 
-          {/* Playlist Rows */}
-          {playlists.length === 0 ? (
-              !collapsed && (
-                <p className="px-3 py-3 text-[12px] text-[#6e6e7a]">
-                  No playlists yet.
-                </p>
-              )
-            ) : (
-              playlists.map((pl) => {
-                const active = route.view === 'playlist' && route.playlistId === pl.id;
-                const missingInPlaylist = pl.trackIds.filter((id) => {
-                  const t = trackById.get(id);
-                  return t && !t.playable;
-                }).length;
-                const offlineSummary = getPlaylistOfflineSummary(pl.trackIds, trackById);
-                const isDownloadingPl = Boolean(
-                  playlistDownloadProgress?.running && playlistDownloadProgress.playlistId === pl.id
-                );
+            if (itemKey === OFFLINE_LIBRARY_KEY) {
+              const isHighlighted = dropTargetKey === 'offline' || isPointerTrackAssign;
+              return (
+                <div
+                  key={OFFLINE_LIBRARY_KEY}
+                  data-vesper-drop-zone="library-item"
+                  data-vesper-drop-key={OFFLINE_LIBRARY_KEY}
+                  className={`relative ${isPointerDraggedItem ? 'opacity-40' : ''}`}
+                >
+                  {showDropBefore && dropIndicatorLine('before')}
+                  {showDropAfter && dropIndicatorLine('after')}
+                  <button
+                    type="button"
+                    onPointerDown={(e) =>
+                      startPointerDragCandidate(e, {
+                        kind: 'library-item',
+                        itemKey: OFFLINE_LIBRARY_KEY,
+                        label: 'Offline',
+                        sublabel: `${offlineCount} ${offlineCount === 1 ? 'song' : 'songs'}`,
+                      })
+                    }
+                    onClick={() => {
+                      if (shouldSuppressClickAfterDrag()) return;
+                      onNavigate({ view: 'library', sourceFilter: 'offline' });
+                    }}
+                    onDragOver={(e) => handleTargetDragOver(e, 'offline')}
+                    onDragLeave={(e) => handleTargetDragLeave(e, 'offline')}
+                    onDrop={(e) => void handleTargetDrop(e, { kind: 'offline' })}
+                    aria-current={isOfflineActive ? 'page' : undefined}
+                    title={`Offline · ${offlineCount} ${offlineCount === 1 ? 'song' : 'songs'} · Drag to reorder`}
+                    aria-label={`Offline ${offlineCount}`}
+                    className={`group/pl relative flex cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
+                      collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
+                    } ${
+                      isHighlighted
+                        ? 'bg-[#2dd4bf]/18 text-[#FCFCFC] ring-2 ring-[#5eead4]/85'
+                        : isOfflineActive
+                        ? 'bg-white/[0.08] text-[#FCFCFC]'
+                        : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
+                    }`}
+                  >
+                    {isOfflineActive && !collapsed && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#2dd4bf]"
+                      />
+                    )}
+                    <span
+                      className={`flex h-10.5 w-10.5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#0e4f58] via-[#0a3542] to-[#081d28] ${
+                        isOfflineActive ? 'ring-1 ring-[#5eead4]/55' : ''
+                      }`}
+                      aria-hidden="true"
+                    >
+                      <Download className="h-[17px] w-[17px] text-[#5eead4]" />
+                    </span>
+                    {!collapsed && (
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13.5px] font-medium leading-tight text-[#FCFCFC]">
+                          Offline
+                        </p>
+                        <p className="mt-0.5 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
+                          {offlineCount} {offlineCount === 1 ? 'song' : 'songs'}
+                          {offlineBytes > 0 ? ` · ${formatBytes(offlineBytes)}` : ''}
+                        </p>
+                      </div>
+                    )}
+                  </button>
+                </div>
+              );
+            }
 
-                const collabCount = collabMemberCounts?.[pl.id] ?? 0;
-                const isCollab = collabCount > 0;
-                const originLabel = isCollab
-                  ? 'Shared'
-                  : pl.origin === 'exportify'
-                  ? 'CSV'
-                  : pl.origin === 'spotify_link'
-                  ? 'Spotify'
-                  : 'Playlist';
+            const playlistId = extractPlaylistIdFromLibraryKey(itemKey);
+            const pl = playlistId ? playlistById.get(playlistId) : undefined;
+            if (!pl) return null;
 
-                return (
-                  <div key={pl.id} className={collapsed ? 'relative' : 'group/pl relative'}>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ view: 'playlist', playlistId: pl.id })}
-                      onDragOver={(e) => handleTargetDragOver(e, `pl:${pl.id}`)}
-                      onDragLeave={(e) => handleTargetDragLeave(e, `pl:${pl.id}`)}
-                      onDrop={(e) => void handleTargetDrop(e, { kind: 'playlist', playlistId: pl.id })}
-                      aria-current={active ? 'page' : undefined}
-                      title={`${pl.name} · ${pl.trackIds.length} tracks${
-                        offlineSummary.status === 'full'
-                          ? ' · Offline'
-                          : offlineSummary.status === 'previews'
-                          ? ` · ${offlineSummary.fullOfflineCount} full, ${offlineSummary.previewOfflineCount} 30s preview`
+            const active = route.view === 'playlist' && route.playlistId === pl.id;
+            const missingInPlaylist = pl.trackIds.filter((id) => {
+              const t = trackById.get(id);
+              return t && !t.playable;
+            }).length;
+            const offlineSummary = getPlaylistOfflineSummary(pl.trackIds, trackById);
+            const isDownloadingPl = Boolean(
+              playlistDownloadProgress?.running && playlistDownloadProgress.playlistId === pl.id
+            );
+
+            const collabCount = collabMemberCounts?.[pl.id] ?? 0;
+            const isCollab = collabCount > 0;
+            const originLabel = isCollab
+              ? 'Shared'
+              : pl.origin === 'exportify'
+              ? 'CSV'
+              : pl.origin === 'spotify_link'
+              ? 'Spotify'
+              : 'Playlist';
+            const plKey = toPlaylistLibraryKey(pl.id);
+            const isHighlighted = dropTargetKey === plKey || isPointerTrackAssign;
+
+            return (
+              <div
+                key={pl.id}
+                data-vesper-drop-zone="library-item"
+                data-vesper-drop-key={plKey}
+                className={`${collapsed ? 'relative' : 'group/pl relative'} ${
+                  isPointerDraggedItem ? 'opacity-40' : ''
+                }`}
+              >
+                {showDropBefore && dropIndicatorLine('before')}
+                {showDropAfter && dropIndicatorLine('after')}
+                <button
+                  type="button"
+                  onPointerDown={(e) =>
+                    startPointerDragCandidate(e, {
+                      kind: 'library-item',
+                      itemKey: plKey,
+                      label: pl.name,
+                      sublabel: `${originLabel} · ${pl.trackIds.length} tracks`,
+                      imageUrl: pl.artwork?.imageUrl,
+                    })
+                  }
+                  onClick={() => {
+                    if (shouldSuppressClickAfterDrag()) return;
+                    onNavigate({ view: 'playlist', playlistId: pl.id });
+                  }}
+                  onDragOver={(e) => handleTargetDragOver(e, plKey)}
+                  onDragLeave={(e) => handleTargetDragLeave(e, plKey)}
+                  onDrop={(e) => void handleTargetDrop(e, { kind: 'playlist', playlistId: pl.id })}
+                  aria-current={active ? 'page' : undefined}
+                  title={`${pl.name} · ${pl.trackIds.length} tracks${
+                    offlineSummary.status === 'full'
+                      ? ' · Offline'
+                      : offlineSummary.status === 'previews'
+                      ? ` · ${offlineSummary.fullOfflineCount} full, ${offlineSummary.previewOfflineCount} 30s preview`
+                      : ''
+                  } · Drag to reorder`}
+                  aria-label={pl.name}
+                  className={`relative flex cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
+                    collapsed
+                      ? 'justify-center p-1'
+                      : `w-full gap-3 py-1.5 pl-2 text-left ${
+                          onDeletePlaylist && !pointerDrag
+                            ? 'pr-9 md:pr-2 md:group-hover/pl:pr-8 md:group-focus-within/pl:pr-8'
+                            : 'pr-2'
+                        }`
+                  } ${
+                    isHighlighted
+                      ? 'bg-[#D01840]/20 text-[#FCFCFC] ring-2 ring-[#F06078]/85'
+                      : active
+                      ? 'bg-white/[0.08] text-[#FCFCFC]'
+                      : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
+                  }`}
+                >
+                  {active && !collapsed && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
+                    />
+                  )}
+                  <div className="relative shrink-0">
+                    <Artwork
+                      artwork={pl.artwork}
+                      alt={pl.name}
+                      sizeClass="h-10.5 w-10.5 shrink-0"
+                      roundedClass="rounded-md"
+                      targetPx={140}
+                      className={`transition-shadow duration-150 ${
+                        active
+                          ? collapsed
+                            ? 'ring-2 ring-[#F06078]/70'
+                            : 'ring-1 ring-[#F06078]/40'
                           : ''
                       }`}
-                      aria-label={pl.name}
-                      className={`relative flex items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] ${
-                        collapsed
-                          ? 'justify-center p-1'
-                          : `w-full gap-3 py-1.5 pl-2 text-left ${
-                              onDeletePlaylist
-                                ? 'pr-9 md:pr-2 md:group-hover/pl:pr-8 md:group-focus-within/pl:pr-8'
-                                : 'pr-2'
-                            }`
-                      } ${
-                        dropTargetKey === `pl:${pl.id}`
-                          ? 'bg-[#D01840]/20 text-[#FCFCFC] ring-2 ring-[#F06078]/85'
-                          : active
-                          ? 'bg-white/[0.08] text-[#FCFCFC]'
-                          : 'text-[#B8B8C0] hover:bg-white/[0.045] hover:text-[#FCFCFC]'
-                      }`}
-                    >
-                      {active && !collapsed && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute top-1/2 left-0 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[#D01840]"
-                        />
-                      )}
-                      <div className="relative shrink-0">
-                        <Artwork
-                          artwork={pl.artwork}
-                          alt={pl.name}
-                          sizeClass="h-10.5 w-10.5 shrink-0"
-                          roundedClass="rounded-md"
-                          targetPx={140}
-                          className={`transition-shadow duration-150 ${
-                            active
-                              ? collapsed
-                                ? 'ring-2 ring-[#F06078]/70'
-                                : 'ring-1 ring-[#F06078]/40'
-                              : ''
-                          }`}
-                        />
-                      </div>
-                      {!collapsed && (
-                        <div className="min-w-0 flex-1">
-                          <p
-                            className={`truncate text-[13.5px] font-medium leading-tight ${
-                              active ? 'text-[#FCFCFC]' : 'text-[#E0E0E6] group-hover/pl:text-[#FCFCFC]'
-                            }`}
-                          >
-                            {pl.name}
-                          </p>
-                          <p className="mt-0.5 flex items-center gap-1 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
-                            {isCollab && (
-                              <Users className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
-                            )}
-                            <span>{originLabel}</span>
-                            {isCollab && collabCount > 1 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>{collabCount}</span>
-                              </>
-                            )}
-                            <span aria-hidden="true">·</span>
-                            <span>{pl.trackIds.length} tracks</span>
-                            {isDownloadingPl ? (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="truncate font-medium text-[#F06078]">
-                                  Saving {playlistDownloadProgress?.done}/{playlistDownloadProgress?.total}
-                                </span>
-                              </>
-                            ) : offlineSummary.status === 'full' ? (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="truncate font-medium text-[#70d69c]">
-                                  Offline
-                                </span>
-                              </>
-                            ) : offlineSummary.status === 'previews' ? (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="truncate font-medium text-[#f0b35e]">
-                                  {offlineSummary.fullOfflineCount}/{offlineSummary.totalCount} · {offlineSummary.previewOfflineCount} 30s
-                                </span>
-                              </>
-                            ) : offlineSummary.status === 'partial' ? (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="truncate font-medium text-[#70d69c]/85">
-                                  {offlineSummary.availableOfflineCount}/{offlineSummary.totalCount} offline
-                                </span>
-                              </>
-                            ) : null}
-                            {isWide && missingInPlaylist > 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="truncate font-medium text-[#F85038]">
-                                  {missingInPlaylist} unmatched
-                                </span>
-                              </>
-                            )}
-                            {!isWide && missingInPlaylist > 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="truncate font-medium text-[#F85038]">
-                                  {missingInPlaylist} left
-                                </span>
-                              </>
-                            )}
-                          </p>
-                        </div>
-                      )}
-                    </button>
-
-                    {!collapsed && onDeletePlaylist && (() => {
-                      const isCollaborator = collabRoleById?.[pl.id] === 'collaborator';
-                      const actionVerb = isCollaborator ? 'Leave' : 'Remove';
-                      return (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeletePlaylist(pl.id);
-                          }}
-                          title={`${actionVerb} ${pl.name}`}
-                          aria-label={`${actionVerb} playlist ${pl.name}`}
-                          className="absolute top-1/2 right-1 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[#787884] opacity-75 transition-all duration-150 hover:bg-[#F85038]/15 hover:text-[#F85038] focus-visible:opacity-100 md:right-1.5 md:h-6 md:w-6 md:opacity-0 md:group-hover/pl:opacity-100 md:group-focus-within/pl:opacity-100"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      );
-                    })()}
+                    />
                   </div>
-                );
-              })
-            )}
+                  {!collapsed && (
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`truncate text-[13.5px] font-medium leading-tight ${
+                          active ? 'text-[#FCFCFC]' : 'text-[#E0E0E6] group-hover/pl:text-[#FCFCFC]'
+                        }`}
+                      >
+                        {pl.name}
+                      </p>
+                      <p className="mt-0.5 flex items-center gap-1 truncate text-[11.5px] leading-tight text-[#7c7c88] tabular-nums">
+                        {isCollab && (
+                          <Users className="h-3 w-3 shrink-0 text-[#F06078]" aria-hidden="true" />
+                        )}
+                        <span>{originLabel}</span>
+                        {isCollab && collabCount > 1 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{collabCount}</span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span>{pl.trackIds.length} tracks</span>
+                        {isDownloadingPl ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate font-medium text-[#F06078]">
+                              Saving {playlistDownloadProgress?.done}/{playlistDownloadProgress?.total}
+                            </span>
+                          </>
+                        ) : offlineSummary.status === 'full' ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate font-medium text-[#70d69c]">
+                              Offline
+                            </span>
+                          </>
+                        ) : offlineSummary.status === 'previews' ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate font-medium text-[#f0b35e]">
+                              {offlineSummary.fullOfflineCount}/{offlineSummary.totalCount} · {offlineSummary.previewOfflineCount} 30s
+                            </span>
+                          </>
+                        ) : offlineSummary.status === 'partial' ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate font-medium text-[#70d69c]/85">
+                              {offlineSummary.availableOfflineCount}/{offlineSummary.totalCount} offline
+                            </span>
+                          </>
+                        ) : null}
+                        {isWide && missingInPlaylist > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate font-medium text-[#F85038]">
+                              {missingInPlaylist} unmatched
+                            </span>
+                          </>
+                        )}
+                        {!isWide && missingInPlaylist > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate font-medium text-[#F85038]">
+                              {missingInPlaylist} left
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  )}
+                </button>
+
+                {!collapsed && onDeletePlaylist && !pointerDrag && (() => {
+                  const isCollaborator = collabRoleById?.[pl.id] === 'collaborator';
+                  const actionVerb = isCollaborator ? 'Leave' : 'Remove';
+                  return (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeletePlaylist(pl.id);
+                      }}
+                      title={`${actionVerb} ${pl.name}`}
+                      aria-label={`${actionVerb} playlist ${pl.name}`}
+                      className="absolute top-1/2 right-1 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[#787884] opacity-75 transition-all duration-150 hover:bg-[#F85038]/15 hover:text-[#F85038] focus-visible:opacity-100 md:right-1.5 md:h-6 md:w-6 md:opacity-0 md:group-hover/pl:opacity-100 md:group-focus-within/pl:opacity-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  );
+                })()}
+              </div>
+            );
+          })}
+          {playlists.length === 0 && !collapsed && (
+            <p className="px-3 py-3 text-[12px] text-[#6e6e7a]">
+              No playlists yet.
+            </p>
+          )}
         </div>
       </div>
 

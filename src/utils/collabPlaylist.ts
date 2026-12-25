@@ -358,12 +358,25 @@ export function buildCollabTrackPayload(params: {
   };
 }
 
+/**
+ * Returns true if a track can safely be shared in a collaborative cloud playlist
+ * (excludes local files, blob:/data: URLs, and unmatched/unplayable entries).
+ */
+export function isCollabShareableTrack(track: Track | null | undefined): boolean {
+  if (!track || !track.id || !track.playable) return false;
+  if (track.source === 'local') return false;
+  const streamUrl = typeof track.streamUrl === 'string' ? track.streamUrl.trim() : '';
+  if (streamUrl.startsWith('blob:') || streamUrl.startsWith('data:')) return false;
+  return Boolean(track.youtubeVideoId || sanitizeHttpUrlForCloud(streamUrl, BLUEPRINT_LIMITS.streamUrlMax));
+}
+
 export function collabTrackToTrack(doc: CollabTrackDoc): Track {
   const motif = VALID_ARTWORK_MOTIFS.has(doc.artworkMotif as Track['artwork']['motif'])
     ? (doc.artworkMotif as Track['artwork']['motif'])
     : 'waves';
   const source = (doc.source || 'youtube') as Track['source'];
-  const isPlayableSource = source !== 'local' && Boolean(doc.youtubeVideoId || doc.streamUrl);
+  const isRemoteSource = source !== 'local';
+  const hasRemoteMedia = Boolean(doc.youtubeVideoId || doc.streamUrl);
 
   return {
     id: doc.trackId,
@@ -372,7 +385,7 @@ export function collabTrackToTrack(doc: CollabTrackDoc): Track {
     album: doc.album || 'Collaborative Playlist',
     durationSec: doc.durationSec,
     source,
-    playable: doc.playable && (isPlayableSource || source !== 'local'),
+    playable: Boolean(doc.playable) && isRemoteSource && hasRemoteMedia,
     youtubeVideoId: doc.youtubeVideoId || undefined,
     spotifyUri: doc.spotifyUri || undefined,
     isrc: doc.isrc || undefined,

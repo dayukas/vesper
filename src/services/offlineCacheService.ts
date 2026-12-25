@@ -8,10 +8,13 @@ import {
   inferAudioExtension,
   isAudioDurationAcceptable,
   isDirectDownloadableTrack,
+  isJamendoHostedUrl,
   isPreviewOnlyTrack,
   isValidAudioContentType,
   looksLikeNonAudioPayloadStart,
+  pickBestArchiveAudioFileClient,
   rankOfflineAudioCandidates,
+  type ArchiveFileCandidate,
 } from '../utils/offline';
 import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 import { buildCleanResolverQuery, getCleanTitleOnly } from './fullTrackResolverService';
@@ -134,7 +137,7 @@ async function measureAudioBlobDurationSec(blob: Blob): Promise<number | null> {
         audio.src = '';
         resolve(val);
       };
-      const timer = window.setTimeout(() => finish(null), 2000);
+      const timer = window.setTimeout(() => finish(null), 3200);
       audio.preload = 'metadata';
       audio.onloadedmetadata = () => {
         window.clearTimeout(timer);
@@ -152,12 +155,22 @@ async function measureAudioBlobDurationSec(blob: Blob): Promise<number | null> {
   }
 }
 
-async function searchAudiusViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+function combineAbortSignal(external: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!external) return timeout;
+  return typeof AbortSignal.any === 'function' ? AbortSignal.any([external, timeout]) : external;
+}
+
+async function searchAudiusViaServer(
+  query: string,
+  limit: number,
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
   if (!shouldPreferDirectKeylessApi()) {
     try {
       const res = await fetch(
         resolveApiUrl(`/api/audius/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
-        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+        { headers: { Accept: 'application/json' }, signal: combineAbortSignal(signal, 7000) }
       );
       if (isJsonApiResponse(res)) {
         const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
@@ -165,7 +178,8 @@ async function searchAudiusViaServer(query: string, limit: number): Promise<{ tr
           return { tracks: data.tracks, online: data.online !== false };
         }
       }
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       // Fall back to direct browser Audius request below
     }
   }
@@ -184,12 +198,16 @@ interface HearThisRawTrack {
   user?: { username?: string };
 }
 
-async function searchHearThisDirect(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+async function searchHearThisDirect(
+  query: string,
+  limit: number,
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
   try {
     const count = Math.min(Math.max(limit, 4), 20);
     const res = await fetch(
       `https://api-v2.hearthis.at/search/?t=${encodeURIComponent(query)}&count=${count}`,
-      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6500) }
+      { headers: { Accept: 'application/json' }, signal: combineAbortSignal(signal, 6500) }
     );
     if (!res.ok) return { tracks: [], online: false };
     const items = (await res.json()) as HearThisRawTrack[];
@@ -231,58 +249,283 @@ async function searchHearThisDirect(query: string, limit: number): Promise<{ tra
       });
     }
     return { tracks, online: true };
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) throw err;
     return { tracks: [], online: false };
   }
 }
 
-async function searchHearThisViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
+async function searchHearThisViaServer(
+  query: string,
+  limit: number,
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
   if (!shouldPreferDirectKeylessApi()) {
     try {
       const res = await fetch(
         resolveApiUrl(`/api/hearthis/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
-        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+        { headers: { Accept: 'application/json' }, signal: combineAbortSignal(signal, 7000) }
       );
       if (isJsonApiResponse(res)) {
         const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
         const tracks = Array.isArray(data.tracks) ? data.tracks : [];
         if (tracks.length > 0) return { tracks, online: data.online !== false };
       }
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       // Fall through to direct CORS request below
     }
   }
-  return searchHearThisDirect(query, limit);
+  return searchHearThisDirect(query, limit, signal);
 }
 
-async function searchFmaViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
-  if (shouldPreferDirectKeylessApi()) return { tracks: [], online: true };
+async function searchArchiveCollectionDirect(
+  query: string,
+  limit: number,
+  opts: {
+    collectionExpr: string;
+    idPrefix: 'fma' | 'nl';
+    albumLabel: string;
+    formatPrefix: string;
+    source: 'fma' | 'archive';
+  },
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
   try {
-    const res = await fetch(
-      resolveApiUrl(`/api/fma/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
-      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+    const safeToken = query.replace(/["\\():\[\]{}^~*?!&|]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!safeToken) return { tracks: [], online: true };
+
+    const fq = `mediatype:audio AND collection:(${opts.collectionExpr}) AND (${safeToken})`;
+    const rows = Math.min(Math.max(limit, 4), 8);
+    const searchUrl =
+      `https://archive.org/advancedsearch.php?q=${encodeURIComponent(fq)}` +
+      `&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=downloads&fl[]=year&sort[]=downloads+desc&rows=${rows}&output=json`;
+    const resp = await fetch(searchUrl, {
+      headers: { Accept: 'application/json' },
+      signal: combineAbortSignal(signal, 6000),
+    });
+    if (!resp.ok) return { tracks: [], online: false };
+    const json = (await resp.json()) as {
+      response?: {
+        docs?: Array<{
+          identifier?: string;
+          title?: string;
+          creator?: string | string[];
+          downloads?: number;
+          year?: string | number;
+        }>;
+      };
+    };
+    const docs = (json?.response?.docs ?? []).slice(0, Math.min(limit, 6));
+    const today = new Date().toISOString().slice(0, 10);
+
+    const settled = await Promise.allSettled(
+      docs.map(async (doc): Promise<Track | null> => {
+        const id = typeof doc.identifier === 'string' ? doc.identifier.trim() : '';
+        if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) return null;
+        const mResp = await fetch(`https://archive.org/metadata/${encodeURIComponent(id)}/files`, {
+          headers: { Accept: 'application/json' },
+          signal: combineAbortSignal(signal, 4800),
+        });
+        if (!mResp.ok) return null;
+        const meta = (await mResp.json()) as { result?: ArchiveFileCandidate[] };
+        const files = Array.isArray(meta.result) ? meta.result : [];
+        const picked = pickBestArchiveAudioFileClient(files, safeToken);
+        if (!picked?.file.name) return null;
+        const encodedFile = picked.file.name
+          .split('/')
+          .map((seg) => encodeURIComponent(seg))
+          .join('/');
+        const streamUrl = `https://archive.org/download/${encodeURIComponent(id)}/${encodedFile}`;
+        const creator = Array.isArray(doc.creator) ? doc.creator.join(', ') : doc.creator || opts.albumLabel;
+        const cleanTitle = String(picked.file.title || doc.title || picked.file.name).trim();
+        const yearNum = Number(doc.year);
+        const suffix = picked.file.name.replace(/[^a-z0-9]/gi, '').slice(-8);
+
+        return {
+          id: `${opts.idPrefix}-${id}-${suffix}`,
+          title: cleanTitle.slice(0, 120),
+          artist: String(creator).trim().slice(0, 100),
+          album: opts.albumLabel,
+          durationSec: picked.durationSec || 210,
+          source: opts.source,
+          playable: true,
+          streamUrl,
+          formatLabel: `${opts.formatPrefix} · ${picked.ext}`,
+          genre: 'Creative Commons',
+          year: Number.isFinite(yearNum) && yearNum > 1880 ? yearNum : undefined,
+          plays: Number(doc.downloads || 0),
+          addedAt: today,
+          artwork: {
+            imageUrl: `https://archive.org/services/img/${encodeURIComponent(id)}`,
+            palette: opts.idPrefix === 'fma' ? ['#101818', '#1d3c36', '#70d69c'] : ['#14121b', '#2b2442', '#7dd3fc'],
+            motif: 'bars',
+            monogram: cleanTitle.slice(0, 2).toUpperCase(),
+          },
+        };
+      })
     );
-    if (!isJsonApiResponse(res)) return { tracks: [], online: false };
-    const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
-    return { tracks: Array.isArray(data.tracks) ? data.tracks : [], online: data.online !== false };
-  } catch {
+
+    const tracks = settled
+      .map((r) => (r.status === 'fulfilled' ? r.value : null))
+      .filter((t): t is Track => Boolean(t));
+    return { tracks, online: true };
+  } catch (err) {
+    if (signal?.aborted) throw err;
     return { tracks: [], online: false };
   }
 }
 
-async function searchPhishinViaServer(query: string, limit: number): Promise<{ tracks: Track[]; online: boolean }> {
-  if (shouldPreferDirectKeylessApi()) return { tracks: [], online: true };
+async function searchFmaViaServer(
+  query: string,
+  limit: number,
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
+  if (!shouldPreferDirectKeylessApi()) {
+    try {
+      const res = await fetch(
+        resolveApiUrl(`/api/fma/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
+        { headers: { Accept: 'application/json' }, signal: combineAbortSignal(signal, 7000) }
+      );
+      if (isJsonApiResponse(res)) {
+        const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
+        const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+        if (tracks.length > 0) return { tracks, online: data.online !== false };
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      // Fall through to direct Archive.org FMA query below (ACAO: *)
+    }
+  }
+  return searchArchiveCollectionDirect(
+    query,
+    limit,
+    {
+      collectionExpr: 'freemusicarchive OR netlabels',
+      idPrefix: 'fma',
+      albumLabel: 'Free Music Archive',
+      formatPrefix: 'FMA',
+      source: 'fma',
+    },
+    signal
+  );
+}
+
+async function searchNetlabelsDirect(
+  query: string,
+  limit: number,
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
+  return searchArchiveCollectionDirect(
+    query,
+    limit,
+    {
+      collectionExpr: 'opensource_audio OR audio_music',
+      idPrefix: 'nl',
+      albumLabel: 'Open Archive',
+      formatPrefix: 'Open Audio',
+      source: 'archive',
+    },
+    signal
+  );
+}
+
+interface PhishinRawTrack {
+  id?: number | string;
+  title?: string;
+  duration?: number;
+  mp3_url?: string;
+  likes_count?: number;
+  show_date?: string;
+  venue_name?: string;
+}
+
+async function searchPhishinDirect(
+  query: string,
+  limit: number,
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
   try {
-    const res = await fetch(
-      resolveApiUrl(`/api/phishin/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
-      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(7000) }
+    const clean = query.trim();
+    if (!clean) return { tracks: [], online: true };
+    const perPage = Math.min(Math.max(limit, 2), 8);
+    // Phish.in v2 search returns tracks matching songs/shows directly (keyless + CORS `*`)
+    const searchResp = await fetch(
+      `https://phish.in/api/v2/search/${encodeURIComponent(clean)}`,
+      { headers: { Accept: 'application/json' }, signal: combineAbortSignal(signal, 6000) }
     );
-    if (!isJsonApiResponse(res)) return { tracks: [], online: false };
-    const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
-    return { tracks: Array.isArray(data.tracks) ? data.tracks : [], online: data.online !== false };
-  } catch {
+    let rawTracks: PhishinRawTrack[] = [];
+    if (searchResp.ok) {
+      const data = (await searchResp.json()) as { tracks?: PhishinRawTrack[] };
+      if (Array.isArray(data?.tracks)) rawTracks = data.tracks;
+    }
+    if (rawTracks.length === 0 && /\bphish\b/i.test(clean)) {
+      const listResp = await fetch(
+        `https://phish.in/api/v2/tracks?per_page=${perPage}&sort=likes_count:desc`,
+        { headers: { Accept: 'application/json' }, signal: combineAbortSignal(signal, 6000) }
+      );
+      if (listResp.ok) {
+        const listData = (await listResp.json()) as { tracks?: PhishinRawTrack[] };
+        if (Array.isArray(listData?.tracks)) rawTracks = listData.tracks;
+      }
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const tracks: Track[] = [];
+    for (const t of rawTracks.slice(0, perPage)) {
+      const id = String(t?.id || '').trim();
+      const title = String(t?.title || '').trim();
+      const mp3Url = String(t?.mp3_url || '').trim();
+      if (!id || !title || !/^https:\/\//i.test(mp3Url)) continue;
+      const durationMs = Number(t?.duration || 0);
+      tracks.push({
+        id: `arc-phish-${id}`,
+        title,
+        artist: 'Phish',
+        album: t?.show_date ? `Live ${t.show_date}` : 'Phish Live Archive',
+        durationSec: durationMs > 0 ? Math.round(durationMs / 1000) : 240,
+        source: 'archive',
+        playable: true,
+        streamUrl: mp3Url,
+        formatLabel: 'Phish.in · MP3',
+        genre: 'Jam Band',
+        plays: Number(t?.likes_count || 0),
+        addedAt: today,
+        artwork: {
+          palette: ['#101820', '#243c52', '#F06078'],
+          motif: 'waves',
+          monogram: 'PH',
+        },
+      });
+    }
+    return { tracks, online: true };
+  } catch (err) {
+    if (signal?.aborted) throw err;
     return { tracks: [], online: false };
   }
+}
+
+async function searchPhishinViaServer(
+  query: string,
+  limit: number,
+  signal?: AbortSignal
+): Promise<{ tracks: Track[]; online: boolean }> {
+  if (!shouldPreferDirectKeylessApi()) {
+    try {
+      const res = await fetch(
+        resolveApiUrl(`/api/phishin/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
+        { headers: { Accept: 'application/json' }, signal: combineAbortSignal(signal, 7000) }
+      );
+      if (isJsonApiResponse(res)) {
+        const data = (await res.json()) as { tracks?: Track[]; online?: boolean };
+        const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+        if (tracks.length > 0) return { tracks, online: data.online !== false };
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      // Fall through to direct Phish.in v2 API below (ACAO: *)
+    }
+  }
+  return searchPhishinDirect(query, limit, signal);
 }
 
 export interface DownloadableSearchResult {
@@ -294,9 +537,9 @@ export interface DownloadableSearchResult {
 
 /**
  * Searches all legal, direct-downloadable audio providers (Audius, HearThis.at,
- * Internet Archive, Free Music Archive, Openverse, ccMixter, Wikimedia Commons, Phish.in,
- * iTunes/Deezer previews) via the unified server resolver, with direct client-side fallback.
- * Jamendo is strictly stream-only and excluded.
+ * Free Music Archive, Open Archive, Internet Archive, Phish.in, Openverse, Wikimedia Commons,
+ * ccMixter on backend, and optional iTunes/Deezer previews).
+ * Jamendo (including Jamendo-hosted Openverse links) is strictly stream-only and excluded.
  */
 export async function searchDownloadableTracks(
   query: string,
@@ -323,15 +566,17 @@ export async function searchDownloadableTracks(
         };
         if (Array.isArray(data.tracks) && data.tracks.length > 0) {
           const filtered = data.tracks.filter((t) => {
-            if (t.source === 'jamendo') return false;
+            if (t.source === 'jamendo' || isJamendoHostedUrl(t.streamUrl)) return false;
             const pk = getTrackProviderKey(t);
             return !disabledSet.has(pk) && !disabledSet.has(t.source);
           });
-          return {
-            tracks: filtered,
-            providers: data.providers ?? {},
-            online: data.online !== false,
-          };
+          if (filtered.length > 0) {
+            return {
+              tracks: filtered,
+              providers: data.providers ?? {},
+              online: data.online !== false,
+            };
+          }
         }
       }
     } catch (err) {
@@ -339,7 +584,7 @@ export async function searchDownloadableTracks(
     }
   }
 
-  // Fallback fan-out if unified endpoint failed or returned empty (Best First -> Fallbacks -> Previews)
+  // Direct client-side fan-out (works natively on Tauri desktop with CORS `*` providers).
   // Jamendo is strictly stream-only and never included in offline downloads/caching.
   const searchDeezerPreviews = () => {
     if (!includePreviews || disabledSet.has('deezer')) {
@@ -350,20 +595,28 @@ export async function searchDownloadableTracks(
       : deezerService.searchTracks(clean, 8, signal);
   };
 
-  const [aud, ht, fma, arc, phish, ov, ccm, wiki, itv, dzr] = await Promise.allSettled([
-    searchAudiusViaServer(clean, 8),
-    searchHearThisViaServer(clean, 8),
-    searchFmaViaServer(clean, 6),
-    internetArchiveService.searchTracks(clean, 6),
-    searchPhishinViaServer(clean, 4),
-    openverseService.searchTracks(clean, 6),
-    ccmixterService.searchTracks(clean, 6),
-    wikimediaService.searchTracks(clean, 6),
+  const maybe = (id: string, fn: () => Promise<{ tracks: Track[] }>) =>
+    disabledSet.has(id) ? Promise.resolve({ tracks: [] as Track[] }) : fn();
+
+  const [aud, ht, fma, nl, arc, phish, ov, ccm, wiki, itv, dzr] = await Promise.allSettled([
+    maybe('audius', () => searchAudiusViaServer(clean, 8, signal)),
+    maybe('hearthis', () => searchHearThisViaServer(clean, 8, signal)),
+    maybe('fma', () => searchFmaViaServer(clean, 6, signal)),
+    maybe('netlabels', () => searchNetlabelsDirect(clean, 6, signal)),
+    maybe('archive', () => internetArchiveService.searchTracks(clean, 6, signal)),
+    maybe('phishin', () => searchPhishinViaServer(clean, 4, signal)),
+    maybe('openverse', () => openverseService.searchTracks(clean, 6, signal, { excludeJamendo: true })),
+    maybe('ccmixter', () => ccmixterService.searchTracks(clean, 6, signal)),
+    maybe('wikimedia', () => wikimediaService.searchTracks(clean, 6, signal)),
     includePreviews && !disabledSet.has('itunes')
       ? catalogSearchService.searchTracks(clean, 6)
       : Promise.resolve({ tracks: [] as Track[] }),
     searchDeezerPreviews(),
   ]);
+
+  if (signal?.aborted) {
+    throw new DOMException('Download cancelled.', 'AbortError');
+  }
 
   const pull = (r: PromiseSettledResult<{ tracks: Track[] }>) =>
     r.status === 'fulfilled' ? r.value.tracks : [];
@@ -372,9 +625,10 @@ export async function searchDownloadableTracks(
     audius: pull(aud),
     hearthis: pull(ht),
     fma: pull(fma),
+    netlabels: pull(nl),
     archive: pull(arc),
     phishin: pull(phish),
-    openverse: pull(ov),
+    openverse: pull(ov).filter((t) => !isJamendoHostedUrl(t.streamUrl)),
     ccmixter: pull(ccm),
     wikimedia: pull(wiki),
     itunes: pull(itv),
@@ -387,17 +641,18 @@ export async function searchDownloadableTracks(
     'audius',
     'hearthis',
     'fma',
+    'netlabels',
     'archive',
     'phishin',
     'openverse',
-    'ccmixter',
     'wikimedia',
+    'ccmixter',
     'itunes',
     'deezer',
   ] as const) {
     if (disabledSet.has(key)) continue;
     for (const t of buckets[key]) {
-      if (!t.streamUrl || seen.has(t.streamUrl)) continue;
+      if (!t.streamUrl || seen.has(t.streamUrl) || isJamendoHostedUrl(t.streamUrl)) continue;
       if (!includePreviews && isPreviewOnlyTrack(t)) continue;
       seen.add(t.streamUrl);
       tracks.push(t);
@@ -648,7 +903,7 @@ async function resolveAudioBlobForTrack(
 
   // Also check Phish.in when artist matches jam band catalog
   if (!disabledSet.has('phishin') && /\bphish\b|\btrey anastasio\b/i.test(`${track.artist} ${track.title}`)) {
-    const phishRes = await searchPhishinViaServer(primaryQ, 4);
+    const phishRes = await searchPhishinViaServer(primaryQ, 4, options.signal);
     pushPool(phishRes.tracks);
   }
 
@@ -664,10 +919,10 @@ async function resolveAudioBlobForTrack(
   // Secondary query retry if primary query yielded no full-length candidate
   const hasFullRanked = ranked.some((c) => !isPreviewOnlyTrack(c));
   if (!hasFullRanked && searchQueries.length > 1 && !options.signal?.aborted) {
-    const extraQueries = searchQueries.slice(1, 4);
+    const extraQueries = searchQueries.slice(1, 3);
     const extraRes = await Promise.allSettled(
       extraQueries.map((altQ) =>
-        searchDownloadableTracks(altQ, 36, options.signal, {
+        searchDownloadableTracks(altQ, 32, options.signal, {
           includePreviews: allowPreview,
           disabledProviders: options.disabledProviders,
         })
@@ -679,8 +934,8 @@ async function resolveAudioBlobForTrack(
     ranked = rankOfflineAudioCandidates(track, pool, rankOpts);
   }
 
-  for (const cand of ranked.slice(0, 14)) {
-    if (!cand.streamUrl) continue;
+  for (const cand of ranked.slice(0, 12)) {
+    if (!cand.streamUrl || isJamendoHostedUrl(cand.streamUrl)) continue;
     const ext = inferAudioExtension(cand.streamUrl);
     const fetchUrls = buildAudioDownloadAttemptUrls(
       cand.streamUrl,
@@ -696,8 +951,11 @@ async function resolveAudioBlobForTrack(
     else fullAttempts.push(entry);
   }
 
-  // Always exhaust ALL full-length open stream candidates before touching 30s previews
-  const attempts = allowPreview ? [...fullAttempts, ...previewAttempts] : fullAttempts;
+  // Always exhaust full-length open stream candidates before touching 30s previews,
+  // capped cleanly so dead mirrors never stall a playlist download for minutes.
+  const attempts = allowPreview
+    ? [...fullAttempts.slice(0, 8), ...previewAttempts.slice(0, 4)]
+    : fullAttempts.slice(0, 8);
   if (attempts.length === 0) {
     if (pool.length > 0) {
       throw new Error(
@@ -788,7 +1046,7 @@ async function fetchAudioBlob(url: string, externalSignal?: AbortSignal): Promis
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-    const timer = typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 30000) : null;
+    const timer = typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 15000) : null;
     try {
       const resp = await fetch(url, { signal: controller.signal });
       if (!resp.ok) {
@@ -800,7 +1058,7 @@ async function fetchAudioBlob(url: string, externalSignal?: AbortSignal): Promis
         // Retry once on transient 5xx server errors
         if (resp.status >= 500 && attempt + 1 < maxAttempts) {
           lastErr = err;
-          await new Promise((r) => setTimeout(r, 450));
+          await new Promise((r) => setTimeout(r, 350));
           continue;
         }
         throw err;
@@ -836,10 +1094,18 @@ async function fetchAudioBlob(url: string, externalSignal?: AbortSignal): Promis
       }
       if (attempt + 1 < maxAttempts) {
         const msg = lastErr.message.toLowerCase();
-        if (msg.includes('non-audio') || msg.includes('error page') || msg.includes('valid audio')) {
+        // Skip retrying unrecoverable CORS, MIME, or error-page failures
+        if (
+          msg.includes('non-audio') ||
+          msg.includes('error page') ||
+          msg.includes('valid audio') ||
+          msg.includes('failed to fetch') ||
+          msg.includes('networkerror') ||
+          msg.includes('timed out')
+        ) {
           throw lastErr;
         }
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, 350));
         continue;
       }
       throw lastErr;

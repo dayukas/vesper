@@ -82,6 +82,7 @@ interface PlaylistViewProps {
   onSavePlaylistOffline?: (tracks: Track[], playlist: Playlist) => void;
   onRemovePlaylistOffline?: (playlist: Playlist) => void;
   playlistDownloadProgress?: PlaylistDownloadProgress;
+  onCancelPlaylistDownload?: () => void;
   downloadingTrackId?: string | null;
   isEphemeralMix?: boolean;
   mixTracks?: Track[];
@@ -151,6 +152,7 @@ export function PlaylistView({
   onSavePlaylistOffline,
   onRemovePlaylistOffline,
   playlistDownloadProgress,
+  onCancelPlaylistDownload,
   downloadingTrackId = null,
   isEphemeralMix = false,
   mixTracks,
@@ -338,7 +340,7 @@ export function PlaylistView({
           }}
           aria-hidden="true"
         />
-        <div className="relative z-10 flex flex-wrap items-end gap-4 sm:gap-6">
+        <div className="relative z-10 flex flex-col items-start gap-4 sm:flex-row sm:items-end sm:gap-6">
           {/* Cover Artwork or 2x2 Mosaic Collage (clickable to change cover when editable) */}
           <div className="group relative shrink-0">
             {collageUrls.length >= 2 ? (
@@ -388,7 +390,7 @@ export function PlaylistView({
             )}
           </div>
 
-          <div className="min-w-0 flex-1 pb-0.5">
+          <div className="w-full min-w-0 pb-0.5 sm:flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-[#B8B8C0]">
               <span className="text-[#F06078]">
                 {isPublicCommunity
@@ -528,7 +530,7 @@ export function PlaylistView({
               )}
             </div>
 
-            {/* Streamlined Action Bar */}
+            {/* Streamlined Single-Row Action Bar */}
             <div className="mt-5 flex min-w-0 flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -537,7 +539,7 @@ export function PlaylistView({
                   if (first) onPlayTrack(first, playableTracks.length > 0 ? playableTracks : orderedTracks, playlist.name);
                 }}
                 disabled={orderedTracks.length === 0}
-                className="vesper-crimson-glow inline-flex h-9 items-center gap-2 rounded-full bg-[#D01840] px-4.5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 disabled:shadow-none whitespace-nowrap"
+                className="vesper-crimson-glow inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-[#D01840] px-4.5 text-[13px] font-semibold text-[#FCFCFC] transition-colors hover:bg-[#F06078] hover:text-[#070709] disabled:opacity-40 disabled:shadow-none whitespace-nowrap"
               >
                 <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                 <span>Play</span>
@@ -547,17 +549,19 @@ export function PlaylistView({
                 type="button"
                 onClick={() => onSmartShufflePlay(playableTracks, playlist.name)}
                 disabled={playableTracks.length < 2}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-40 whitespace-nowrap"
+                title="Smart shuffle"
+                aria-label="Shuffle playlist"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.08] px-3 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-40 whitespace-nowrap"
               >
                 <Shuffle className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                <span>Shuffle</span>
+                <span className="sm:hidden lg:inline">Shuffle</span>
               </button>
 
               {!isEphemeralMix && onAddTracksToPlaylist && (
                 <button
                   type="button"
                   onClick={() => setAddTracksModalTab('search')}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
                 >
                   <Plus className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   <span>Add songs</span>
@@ -569,7 +573,7 @@ export function PlaylistView({
                   type="button"
                   disabled={Boolean(autoMatchProgress?.running)}
                   onClick={() => onAutoMatchTracks(unmatchedTracks)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-55 whitespace-nowrap"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] disabled:opacity-55 whitespace-nowrap"
                 >
                   {autoMatchProgress?.running ? (
                     <>
@@ -585,18 +589,26 @@ export function PlaylistView({
                 </button>
               ) : onSavePlaylistOffline && orderedTracks.length > 0 ? (
                 isDownloadingThisPlaylist ? (
-                  <button
-                    type="button"
-                    disabled
-                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#221218] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] opacity-90 whitespace-nowrap"
-                  >
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F06078]" aria-hidden="true" />
-                    <span>
-                      Downloading {playlistDownloadProgress?.done ?? 0}/{playlistDownloadProgress?.total ?? orderedTracks.length}…
+                  <div className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[#F06078]/35 bg-[#221218] pr-1 pl-3 text-[12.5px] font-medium text-[#FCFCFC] whitespace-nowrap">
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#F06078]" aria-hidden="true" />
+                    <span className="tabular-nums">
+                      {playlistDownloadProgress?.done ?? 0}/{playlistDownloadProgress?.total ?? orderedTracks.length}
                     </span>
-                  </button>
+                    {onCancelPlaylistDownload && (
+                      <button
+                        type="button"
+                        onClick={onCancelPlaylistDownload}
+                        aria-label="Cancel playlist offline download"
+                        title="Stop saving offline"
+                        className="ml-0.5 flex h-7 items-center gap-1 rounded-full bg-white/[0.1] px-2 text-[11.5px] font-medium text-[#ffd6de] transition-colors hover:bg-[#D01840] hover:text-white"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                        <span>Stop</span>
+                      </button>
+                    )}
+                  </div>
                 ) : offlineSummary.status === 'full' ? (
-                  <span className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#15211a] px-3.5 text-[12.5px] font-semibold text-[#70d69c] whitespace-nowrap">
+                  <span className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#15211a] px-3.5 text-[12.5px] font-semibold text-[#70d69c] whitespace-nowrap">
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Saved Offline</span>
                   </span>
@@ -604,18 +616,27 @@ export function PlaylistView({
                   <button
                     type="button"
                     disabled={Boolean(playlistDownloadProgress?.running)}
+                    title={
+                      playlistDownloadProgress?.running
+                        ? 'Another playlist download is currently in progress'
+                        : 'Save available songs for offline playback'
+                    }
                     onClick={() => onSavePlaylistOffline(orderedTracks, playlist)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] disabled:opacity-45 whitespace-nowrap"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#D8D8E0] transition-colors hover:bg-white/[0.12] hover:text-[#FCFCFC] disabled:opacity-45 whitespace-nowrap"
                   >
                     <HardDriveDownload className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                     <span>
                       {offlineSummary.status === 'partial'
-                        ? `Save Remaining (${remainingOfflineCount})`
+                        ? `Save (${remainingOfflineCount})`
                         : `Save Offline (${orderedTracks.length})`}
                     </span>
                   </button>
                 )
               ) : null}
+
+              {!isEphemeralMix && (
+                <span className="mx-0.5 hidden h-5 w-px bg-white/[0.1] sm:inline-block" aria-hidden="true" />
+              )}
 
               {isSpotifySyncedPlaylist && onCheckPlaylistUpdates && (
                 <button
@@ -623,8 +644,8 @@ export function PlaylistView({
                   disabled={syncingPlaylistId === playlist.id}
                   onClick={() => onCheckPlaylistUpdates(playlist.id)}
                   aria-label={syncingPlaylistId === playlist.id ? 'Checking Spotify for new tracks' : 'Check Spotify for new tracks'}
-                  title={`Last checked: ${formatLastSyncedLabel(playlist.lastSyncedAt)}`}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/[0.12] bg-white/[0.06] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:border-white/[0.22] hover:bg-white/[0.12] disabled:opacity-55 whitespace-nowrap"
+                  title={`Last checked: ${formatLastSyncedLabel(playlist.lastSyncedAt)} · Your added songs always stay`}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-3 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:border-white/[0.2] hover:bg-white/[0.12] disabled:opacity-55 whitespace-nowrap"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 text-[#F06078] ${syncingPlaylistId === playlist.id ? 'animate-spin' : ''}`}
@@ -642,8 +663,8 @@ export function PlaylistView({
                     setLinkUrlError(null);
                   }}
                   aria-expanded={linkUrlOpen}
-                  title="Connect this playlist's Spotify link to sync newly added tracks"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#F06078]/35 bg-[#221218]/90 px-3.5 text-[12.5px] font-medium text-[#ffd6de] transition-colors hover:border-[#F06078]/55 hover:bg-[#2c1620] whitespace-nowrap"
+                  title="Connect this playlist's Spotify link to sync newly added tracks (your added songs stay)"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[#F06078]/35 bg-[#221218]/90 px-3 text-[12.5px] font-medium text-[#ffd6de] transition-colors hover:border-[#F06078]/55 hover:bg-[#2c1620] whitespace-nowrap"
                 >
                   <Link2 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   <span>Link to sync</span>
@@ -654,10 +675,11 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={() => onSharePlaylist(playlist, orderedTracks)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#FCFCFC] transition-colors hover:bg-white/[0.14] whitespace-nowrap"
+                  aria-label="Share playlist"
+                  title="Share playlist"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/[0.1] bg-white/[0.05] text-[#D8D8E0] transition-colors hover:border-white/[0.2] hover:bg-white/[0.12] hover:text-[#FCFCFC]"
                 >
                   <Share2 className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
-                  <span>Share</span>
                 </button>
               )}
 
@@ -670,20 +692,17 @@ export function PlaylistView({
                       ? `Manage collaborators (${collabMembers.length} member${collabMembers.length === 1 ? '' : 's'})`
                       : 'Invite collaborators to this playlist'
                   }
-                  title={isCollab ? 'Manage collaborators & invite link' : 'Turn into a shared playlist'}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                  title={isCollab ? 'Manage collaborators & invite link' : 'Collaborate'}
+                  className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border text-[12.5px] font-medium transition-colors whitespace-nowrap ${
                     isCollab
-                      ? 'border-[#F06078]/35 bg-[#221218]/90 text-[#ffd6de] hover:border-[#F06078]/55 hover:bg-[#2c1620]'
-                      : 'border-white/[0.12] bg-white/[0.06] text-[#f2f2f7] hover:border-white/[0.22] hover:bg-white/[0.12]'
+                      ? 'border-[#F06078]/35 bg-[#221218]/90 px-2.5 text-[#ffd6de] hover:border-[#F06078]/55 hover:bg-[#2c1620]'
+                      : 'w-9 border-white/[0.1] bg-white/[0.05] text-[#f2f2f7] hover:border-white/[0.2] hover:bg-white/[0.12]'
                   }`}
                 >
                   {isCollab && collabMembers.length > 0 ? (
                     <span className="flex -space-x-1.5" aria-hidden="true">
                       {collabMembers.slice(0, 3).map((m) => (
-                        <span
-                          key={m.uid}
-                          className="rounded-full ring-1 ring-[#221218]"
-                        >
+                        <span key={m.uid} className="rounded-full ring-1 ring-[#221218]">
                           <UserAvatar
                             photoUrl={m.photoUrl}
                             displayName={m.displayName}
@@ -697,7 +716,6 @@ export function PlaylistView({
                   ) : (
                     <Users className="h-3.5 w-3.5 text-[#F06078]" aria-hidden="true" />
                   )}
-                  <span>{isCollab ? 'Collaborators' : 'Collaborate'}</span>
                   {isCollab && collabMembers.length > 0 && (
                     <span className="text-[11.5px] font-semibold text-[#F06078] tabular-nums">
                       {collabMembers.length}
@@ -719,15 +737,15 @@ export function PlaylistView({
                   }
                   title={
                     isPublishedInCommunity
-                      ? 'Live on Darbe — click to edit or unpublish'
+                      ? 'Live on Darbe · Changes sync automatically — click to edit or unpublish'
                       : isSignedIn
                       ? 'Share a public copy on Darbe'
                       : 'Sign in with Google to publish this playlist'
                   }
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                  className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
                     isPublishedInCommunity
                       ? 'border-[#70d69c]/35 bg-[#13221a] text-[#8be3b2] hover:border-[#70d69c]/55 hover:bg-[#192e23]'
-                      : 'border-white/[0.12] bg-white/[0.06] text-[#f2f2f7] hover:border-white/[0.22] hover:bg-white/[0.12]'
+                      : 'border-white/[0.1] bg-white/[0.05] text-[#f2f2f7] hover:border-white/[0.2] hover:bg-white/[0.12]'
                   }`}
                 >
                   {isPublishedInCommunity ? (
@@ -742,7 +760,7 @@ export function PlaylistView({
                       ? 'Published'
                       : isSignedIn
                       ? 'Publish'
-                      : 'Sign in to publish'}
+                      : 'Sign in'}
                   </span>
                 </button>
               )}
@@ -751,7 +769,7 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={onUnpublishCommunity}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-white/[0.07] px-4 text-[12.5px] font-medium text-[#f2a6b3] transition-colors hover:bg-[#F06078]/15 whitespace-nowrap"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.07] px-3.5 text-[12.5px] font-medium text-[#f2a6b3] transition-colors hover:bg-[#F06078]/15 whitespace-nowrap"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Unpublish</span>
@@ -960,6 +978,60 @@ export function PlaylistView({
           </div>
         </div>
       </div>
+
+      {/* Live Playlist Offline Download Progress Strip */}
+      {isDownloadingThisPlaylist && playlistDownloadProgress && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-[#F06078]/25 bg-[#171115] px-4 py-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+            <div className="flex min-w-0 items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#F06078]" aria-hidden="true" />
+              <span className="truncate font-medium text-[#FCFCFC]">
+                Saving offline {playlistDownloadProgress.done}/{playlistDownloadProgress.total}
+                {playlistDownloadProgress.currentTitle ? ` · ${playlistDownloadProgress.currentTitle}` : '…'}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-3 tabular-nums">
+              <span className="text-[#70d69c]">
+                {playlistDownloadProgress.savedCount} saved
+              </span>
+              {playlistDownloadProgress.failedCount > 0 && (
+                <span className="text-[#ff9385]">
+                  {playlistDownloadProgress.failedCount} skipped
+                </span>
+              )}
+              {onCancelPlaylistDownload && (
+                <button
+                  type="button"
+                  onClick={onCancelPlaylistDownload}
+                  className="rounded-full bg-white/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-[#ffd6de] transition-colors hover:bg-[#D01840] hover:text-white"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <div
+              className="h-full rounded-full bg-[#D01840] transition-[width] duration-300"
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.max(
+                    4,
+                    Math.round(
+                      (playlistDownloadProgress.done / Math.max(1, playlistDownloadProgress.total)) * 100
+                    )
+                  )
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Inline Spotify Link Connector for Legacy Imports Missing sourceUrl */}
       {isSpotifyLinkMissingSource && linkUrlOpen && onLinkPlaylistSourceUrl && (

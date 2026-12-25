@@ -41,6 +41,7 @@ import {
 } from '../utils/theme';
 import {
   clampMiniPlayerRect,
+  computeKaraokeSweepMask,
   computeResizedMiniPlayerRect,
   getGhostLyricWindow,
   getMiniPlayerLyricScale,
@@ -1005,14 +1006,26 @@ export function MiniPlayer({
                     >
                       {showKaraokeSweep ? (
                         <span className="relative inline-block max-w-full align-top">
-                          <span className="block text-white/62">{entry.text}</span>
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none block select-none text-transparent"
+                            style={{ textShadow: GHOST_LYRIC_TEXT_SHADOW }}
+                          >
+                            {entry.text}
+                          </span>
+                          <span
+                            className="absolute inset-0 block text-white/58"
+                            style={{ textShadow: 'none' }}
+                          >
+                            {entry.text}
+                          </span>
                           <span
                             aria-hidden="true"
                             className="pointer-events-none absolute inset-0 block text-[#FCFCFC]"
                             style={{
-                              clipPath: `inset(0 ${100 - fillPct}% 0 0)`,
-                              WebkitClipPath: `inset(0 ${100 - fillPct}% 0 0)`,
-                              textShadow: GHOST_LYRIC_TEXT_SHADOW,
+                              textShadow: 'none',
+                              WebkitMaskImage: computeKaraokeSweepMask(fillPct),
+                              maskImage: computeKaraokeSweepMask(fillPct),
                             }}
                           >
                             {entry.text}
@@ -1220,14 +1233,28 @@ export function MiniPlayer({
                       >
                         {showKaraokeSweep ? (
                           <span className="relative inline-block max-w-full align-top">
-                            <span className="block text-white/55">{line.text}</span>
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none block select-none text-transparent"
+                              style={{
+                                textShadow: isSeeThrough ? GHOST_LYRIC_TEXT_SHADOW : 'none',
+                              }}
+                            >
+                              {line.text}
+                            </span>
+                            <span
+                              className="absolute inset-0 block text-white/55"
+                              style={{ textShadow: 'none' }}
+                            >
+                              {line.text}
+                            </span>
                             <span
                               aria-hidden="true"
                               className="pointer-events-none absolute inset-0 block text-[#FCFCFC]"
                               style={{
-                                clipPath: `inset(0 ${100 - clampedFillPct}% 0 0)`,
-                                WebkitClipPath: `inset(0 ${100 - clampedFillPct}% 0 0)`,
-                                textShadow: isSeeThrough ? GHOST_LYRIC_TEXT_SHADOW : 'none',
+                                textShadow: 'none',
+                                WebkitMaskImage: computeKaraokeSweepMask(clampedFillPct),
+                                maskImage: computeKaraokeSweepMask(clampedFillPct),
                               }}
                             >
                               {line.text}

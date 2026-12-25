@@ -51,23 +51,127 @@ export interface OfflineProviderOption {
   label: string;
   kind: 'full' | 'preview';
   tier: 1 | 2 | 3;
+  /** True when the provider's API and audio CDN respond with CORS headers directly on desktop. */
+  directDesktop: boolean;
 }
 
 /**
  * Strictly ordered best-first -> fallbacks -> optional 30s official previews.
+ * Jamendo is strictly stream-only and never included here.
  */
 export const OFFLINE_PROVIDER_OPTIONS: OfflineProviderOption[] = [
-  { id: 'audius', label: 'Audius', kind: 'full', tier: 1 },
-  { id: 'hearthis', label: 'HearThis.at', kind: 'full', tier: 1 },
-  { id: 'fma', label: 'Free Music Archive', kind: 'full', tier: 2 },
-  { id: 'archive', label: 'Internet Archive', kind: 'full', tier: 2 },
-  { id: 'phishin', label: 'Phish.in', kind: 'full', tier: 2 },
-  { id: 'openverse', label: 'Openverse', kind: 'full', tier: 2 },
-  { id: 'ccmixter', label: 'ccMixter', kind: 'full', tier: 2 },
-  { id: 'wikimedia', label: 'Wikimedia', kind: 'full', tier: 2 },
-  { id: 'itunes', label: 'iTunes (30s)', kind: 'preview', tier: 3 },
-  { id: 'deezer', label: 'Deezer (30s)', kind: 'preview', tier: 3 },
+  { id: 'audius', label: 'Audius', kind: 'full', tier: 1, directDesktop: true },
+  { id: 'hearthis', label: 'HearThis.at', kind: 'full', tier: 1, directDesktop: true },
+  { id: 'fma', label: 'Free Music Archive', kind: 'full', tier: 2, directDesktop: true },
+  { id: 'netlabels', label: 'Open Archive', kind: 'full', tier: 2, directDesktop: true },
+  { id: 'archive', label: 'Internet Archive', kind: 'full', tier: 2, directDesktop: true },
+  { id: 'phishin', label: 'Phish.in', kind: 'full', tier: 2, directDesktop: true },
+  { id: 'openverse', label: 'Openverse', kind: 'full', tier: 2, directDesktop: true },
+  { id: 'wikimedia', label: 'Wikimedia', kind: 'full', tier: 2, directDesktop: true },
+  { id: 'ccmixter', label: 'ccMixter', kind: 'full', tier: 2, directDesktop: false },
+  { id: 'itunes', label: 'iTunes (30s)', kind: 'preview', tier: 3, directDesktop: true },
+  { id: 'deezer', label: 'Deezer (30s)', kind: 'preview', tier: 3, directDesktop: true },
 ];
+
+export const OFFLINE_PROVIDER_LABELS: Record<string, string> = Object.fromEntries(
+  OFFLINE_PROVIDER_OPTIONS.map((p) => [p.id, p.label.replace(/\s*\(30s\)$/, '')])
+);
+
+/**
+ * Returns true if a URL points to a Jamendo-hosted audio CDN (stream-only, never offline).
+ */
+export function isJamendoHostedUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const host = new URL(String(raw)).hostname.toLowerCase();
+    return host === 'jamendo.com' || host.endsWith('.jamendo.com');
+  } catch {
+    return /(?:^|\/)[^/]*\.?jamendo\.com(?:\/|\?|$)/i.test(String(raw));
+  }
+}
+
+export interface ArchiveFileCandidate {
+  name?: string;
+  title?: string;
+  length?: string | number;
+  size?: string | number;
+  format?: string;
+}
+
+const ARCHIVE_AUDIO_EXT_RE = /\.(mp3|ogg|oga|flac|m4a|wav)$/i;
+
+function parseArchiveDurationSec(raw?: string | number): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.round(raw);
+  const str = String(raw || '').trim();
+  if (!str) return 0;
+  const num = Number(str);
+  if (Number.isFinite(num) && num > 0) return Math.round(num);
+  const parts = str.split(':').map((p) => Number(p));
+  if (parts.length === 2 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+    return Math.round(parts[0] * 60 + parts[1]);
+  }
+  if (parts.length === 3 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+    return Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+  }
+  return 0;
+}
+
+/**
+ * Picks the best matching playable audio file inside a multi-track Internet Archive item.
+ * Favors query-token matches, standard track lengths (25s-12m), and MP3/OGG/FLAC formats
+ * while avoiding tiny previews, duplicate VBR/64kbps derivatives, and hour-long dumps.
+ */
+export function pickBestArchiveAudioFileClient(
+  files: ArchiveFileCandidate[],
+  query: string
+): { file: ArchiveFileCandidate; durationSec: number; ext: string } | null {
+  const tokens = normalizeText(query)
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+
+  let best: { file: ArchiveFileCandidate; durationSec: number; ext: string; score: number } | null = null;
+
+  for (const file of files) {
+    const name = String(file?.name || '').trim();
+    if (!name || !ARCHIVE_AUDIO_EXT_RE.test(name)) continue;
+    const lowerName = name.toLowerCase();
+    if (lowerName.includes('sample') || lowerName.includes('preview') || lowerName.includes('_64kb')) continue;
+
+    const extMatch = name.match(ARCHIVE_AUDIO_EXT_RE);
+    const ext = (extMatch?.[1] || 'MP3').toUpperCase().replace('OGA', 'OGG');
+    const durationSec = parseArchiveDurationSec(file.length);
+    if (durationSec > 0 && durationSec < 25) continue;
+
+    const label = normalizeText(`${file.title || ''} ${name.replace(/[._-]+/g, ' ')}`);
+    let score = 0;
+    for (const tok of tokens) {
+      if (label.includes(tok)) score += 12;
+    }
+
+    // Prefer reasonable single-song durations over giant multi-hour recordings
+    if (durationSec >= 90 && durationSec <= 540) score += 8;
+    else if (durationSec > 540 && durationSec <= 780) score += 3;
+    else if (durationSec > 1800) score -= 10;
+
+    // Prefer widely supported MP3 / M4A / OGG for instant browser & desktop playback
+    if (ext === 'MP3') score += 5;
+    else if (ext === 'M4A' || ext === 'OGG') score += 3;
+    else if (ext === 'FLAC') score += 2;
+
+    // Penalize overly large lossless dumps unless matched
+    const sizeBytes = Number(file.size || 0);
+    if (sizeBytes > 120 * 1024 * 1024) score -= 6;
+    if (lowerName.includes('vbr mp3') || String(file.format || '').toLowerCase().includes('vbr mp3')) {
+      score += 2;
+    }
+
+    if (!best || score > best.score) {
+      best = { file, durationSec, ext, score };
+    }
+  }
+
+  return best ? { file: best.file, durationSec: best.durationSec, ext: best.ext } : null;
+}
 
 const PROVIDER_TIER_MAP = new Map<string, 1 | 2 | 3>(
   OFFLINE_PROVIDER_OPTIONS.map((p) => [p.id, p.tier])
@@ -87,6 +191,8 @@ export function getProviderTierLabel(providerKey: string): string {
 export function getTrackProviderKey(track: Pick<Track, 'id' | 'source'>): string {
   if (track.id.startsWith('wiki-')) return 'wikimedia';
   if (track.id.startsWith('arc-phish-')) return 'phishin';
+  if (track.id.startsWith('nl-')) return 'netlabels';
+  if (track.id.startsWith('fma-')) return 'fma';
   if (track.id.startsWith('itv-')) return 'itunes';
   return track.source;
 }
@@ -214,7 +320,7 @@ export function isDirectDownloadableTrack(
 ): boolean {
   if (track.blobUrl || track.offlineCached) return true;
   if (!track.playable || !track.streamUrl) return false;
-  if (track.source === 'jamendo') return false;
+  if (track.source === 'jamendo' || isJamendoHostedUrl(track.streamUrl)) return false;
   if (track.source === 'local') {
     return /^https:\/\//i.test(track.streamUrl.trim());
   }

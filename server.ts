@@ -3566,6 +3566,13 @@ async function createApp() {
           const title = String(item.title || '').trim();
           const durSec = Math.round(Math.max(0, Number(item.duration || 0)) / 1000);
           if (!url || !id || !title || (durSec > 0 && durSec < 25)) return null;
+          // Keep Jamendo strictly stream-only (never offered for offline downloads)
+          try {
+            const host = new URL(url).hostname.toLowerCase();
+            if (host === 'jamendo.com' || host.endsWith('.jamendo.com')) return null;
+          } catch {
+            return null;
+          }
           const ft = String(item.filetype || 'MP3').toUpperCase();
           return {
             id: `ov-${id}`,

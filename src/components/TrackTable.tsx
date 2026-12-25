@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -8,6 +8,7 @@ import {
   Check,
   Download,
   ExternalLink,
+  GripVertical,
   HardDriveDownload,
   Heart,
   Link2,
@@ -25,18 +26,14 @@ import type { Playlist, SortDirection, SortField, Track } from '../types/music';
 import { formatDisplayArtist, formatDisplayTitle, formatTime } from '../utils/formatters';
 import { formatBytes, isPreviewOnlyTrack, isSavedTrackDurationMismatch } from '../utils/offline';
 import { getTrackFallbackArtworkUrl, reportBrokenTrackArtwork } from '../utils/artworkCandidates';
+import { computeReorderedIndex } from '../utils/dragLogic';
 import {
-  computeAutoScrollDelta,
-  computeDropPosition,
-  computeReorderedIndex,
-  findScrollableAncestor,
-  hasDraggedFiles,
-  hasDraggedVesperTrack,
-  parseTrackDragPayload,
-  serializeTrackDragPayload,
-  VESPER_TRACK_DRAG_MIME,
-  type DropPosition,
-} from '../utils/dragLogic';
+  shouldSuppressClickAfterDrag,
+  startPointerDragCandidate,
+  subscribePointerDragCommit,
+  subscribePointerDragState,
+  type ActivePointerDragState,
+} from '../utils/pointerDrag';
 import type { CollabTrackContributor } from '../utils/collabPlaylist';
 import { formatUserHandle } from '../utils/userProfile';
 import { ArtistLinks } from './ArtistLinks';
@@ -118,27 +115,52 @@ export function TrackTable({
 }: TrackTableProps) {
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
   const [downloadMenuTrackId, setDownloadMenuTrackId] = useState<string | null>(null);
-  const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
-  const [dropState, setDropState] = useState<{ index: number; position: DropPosition } | null>(null);
+  const [pointerDrag, setPointerDrag] = useState<ActivePointerDragState | null>(null);
+  const tableListId = useId();
   const canDragReorder = Boolean(showPlaylistOrderControls && onReorderTrack);
+  const tracksLengthRef = useRef(tracks.length);
+  tracksLengthRef.current = tracks.length;
+  const onReorderTrackRef = useRef(onReorderTrack);
+  onReorderTrackRef.current = onReorderTrack;
   const hasDownloadHandlers = Boolean(
     onSaveTrackOffline || onDownloadTrackFile || onRemoveOfflineTrack || onChooseDownloadSource
   );
   const isTrackDownloading = (id: string) => Boolean(activeDownloadIds?.has(id) || downloadingTrackId === id);
 
+  useEffect(() => subscribePointerDragState(setPointerDrag), []);
+
   useEffect(() => {
-    if (draggedIdx === null && !dropState) return;
-    const clearDrag = () => {
-      setDraggedIdx(null);
-      setDropState(null);
-    };
-    window.addEventListener('dragend', clearDrag);
-    window.addEventListener('drop', clearDrag);
-    return () => {
-      window.removeEventListener('dragend', clearDrag);
-      window.removeEventListener('drop', clearDrag);
-    };
-  }, [draggedIdx, dropState]);
+    if (!canDragReorder) return;
+    return subscribePointerDragCommit(({ payload, target }) => {
+      if (
+        payload.kind !== 'track' ||
+        payload.source !== 'table' ||
+        payload.listId !== tableListId ||
+        target.zone !== 'table-row' ||
+        target.action !== 'reorder' ||
+        target.listId !== tableListId ||
+        typeof target.index !== 'number'
+      ) {
+        return;
+      }
+      const finalIdx = computeReorderedIndex(
+        payload.index,
+        target.index,
+        target.position,
+        tracksLengthRef.current
+      );
+      if (finalIdx !== null) {
+        onReorderTrackRef.current?.(payload.index, finalIdx);
+      }
+    });
+  }, [canDragReorder, tableListId]);
+
+  const activeTableDragIdx =
+    pointerDrag?.payload.kind === 'track' &&
+    pointerDrag.payload.source === 'table' &&
+    pointerDrag.payload.listId === tableListId
+      ? pointerDrag.payload.index
+      : null;
 
   if (tracks.length === 0) {
     return (
@@ -199,85 +221,47 @@ export function TrackTable({
           const rowCanRemove = Boolean(onRemoveTrack && (canRemoveTrack ? canRemoveTrack(track.id) : true));
           const hasPlaylistOrderBar = Boolean(showPlaylistOrderControls && onMoveTrack);
 
-          const isDragging = draggedIdx === index;
+          const isDragging = activeTableDragIdx === index;
+          const isDropTargetHere =
+            activeTableDragIdx !== null &&
+            pointerDrag?.target?.zone === 'table-row' &&
+            pointerDrag.target.listId === tableListId &&
+            pointerDrag.target.index === index;
           const isDropBefore =
-            dropState?.index === index &&
-            dropState.position === 'before' &&
-            draggedIdx !== null &&
-            computeReorderedIndex(draggedIdx, index, 'before', tracks.length) !== null;
+            isDropTargetHere &&
+            pointerDrag?.target?.position === 'before' &&
+            activeTableDragIdx !== null &&
+            computeReorderedIndex(activeTableDragIdx, index, 'before', tracks.length) !== null;
           const isDropAfter =
-            dropState?.index === index &&
-            dropState.position === 'after' &&
-            draggedIdx !== null &&
-            computeReorderedIndex(draggedIdx, index, 'after', tracks.length) !== null;
+            isDropTargetHere &&
+            pointerDrag?.target?.position === 'after' &&
+            activeTableDragIdx !== null &&
+            computeReorderedIndex(activeTableDragIdx, index, 'after', tracks.length) !== null;
 
           return (
             <div
               key={`${track.id}-${index}`}
               role="row"
-              draggable={track.playable || canDragReorder}
-              onDragStart={(e) => {
-                setDraggedIdx(canDragReorder ? index : null);
-                e.dataTransfer.effectAllowed = canDragReorder ? 'copyMove' : 'copy';
-                e.dataTransfer.setData(
-                  VESPER_TRACK_DRAG_MIME,
-                  serializeTrackDragPayload({
-                    trackId: track.id,
-                    source: 'table',
-                    index,
-                  })
-                );
-                // Keep text/plain readable if dragged out to an external app
-                e.dataTransfer.setData('text/plain', `${track.artist} - ${track.title}`);
-              }}
-              onDragOver={
-                canDragReorder
-                  ? (e) => {
-                      // Never swallow external OS file drops — let global/sidebar dropzones handle them
-                      if (hasDraggedFiles(e.dataTransfer)) return;
-                      if (!hasDraggedVesperTrack(e.dataTransfer) && draggedIdx === null) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const pos = computeDropPosition(e.clientY, rect.top, rect.height);
-                      if (!dropState || dropState.index !== index || dropState.position !== pos) {
-                        setDropState({ index, position: pos });
-                      }
-                      const scroller = findScrollableAncestor(e.currentTarget);
-                      if (scroller) {
-                        const sRect = scroller.getBoundingClientRect();
-                        const delta = computeAutoScrollDelta(e.clientY, sRect.top, sRect.bottom);
-                        if (delta !== 0) scroller.scrollTop += delta;
-                      }
-                    }
-                  : undefined
-              }
-              onDrop={
-                canDragReorder
-                  ? (e) => {
-                      if (hasDraggedFiles(e.dataTransfer)) return;
-                      e.preventDefault();
-                      const payload = parseTrackDragPayload(e.dataTransfer.getData(VESPER_TRACK_DRAG_MIME));
-                      const sourceIdx =
-                        draggedIdx ?? (payload?.source === 'table' ? payload.index : NaN);
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const pos = computeDropPosition(e.clientY, rect.top, rect.height);
-                      const finalIdx = Number.isInteger(sourceIdx)
-                        ? computeReorderedIndex(sourceIdx, index, pos, tracks.length)
-                        : null;
-                      if (finalIdx !== null) {
-                        onReorderTrack?.(sourceIdx, finalIdx);
-                      }
-                      setDraggedIdx(null);
-                      setDropState(null);
-                    }
-                  : undefined
-              }
-              onDragEnd={() => {
-                setDraggedIdx(null);
-                setDropState(null);
+              data-vesper-drop-zone={canDragReorder ? 'table-row' : undefined}
+              data-vesper-drop-list={canDragReorder ? tableListId : undefined}
+              data-vesper-drop-index={canDragReorder ? String(index) : undefined}
+              data-vesper-drop-key={canDragReorder ? `${track.id}-${index}` : undefined}
+              onPointerDown={(e) => {
+                if (!track.playable && !canDragReorder) return;
+                startPointerDragCandidate(e, {
+                  kind: 'track',
+                  trackId: track.id,
+                  source: 'table',
+                  index,
+                  listId: tableListId,
+                  label: formatDisplayTitle(track.title, track.artist),
+                  sublabel: formatDisplayArtist(track.artist),
+                  imageUrl: track.artwork?.imageUrl,
+                });
               }}
               className={`group relative grid min-h-[54px] ${gridColsClass} items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors duration-150 @xl:gap-2.5 ${
+                canDragReorder ? 'cursor-grab active:cursor-grabbing' : ''
+              } ${
                 isDragging
                   ? 'bg-[#1a1418] opacity-40 ring-1 ring-[#F06078]/35'
                   : isCurrent
@@ -304,9 +288,20 @@ export function TrackTable({
               {/* Index / Play control */}
               <div role="cell" className="flex min-w-0 items-center justify-center">
                 {isUnmatched ? (
-                  <span className={`font-mono text-[12px] text-[#707070] tabular-nums ${canDragReorder ? 'cursor-grab' : ''}`}>
-                    {index + 1}
-                  </span>
+                  canDragReorder ? (
+                    <span
+                      data-drag-handle="true"
+                      className="inline-flex cursor-grab items-center justify-center text-[#707070] active:cursor-grabbing"
+                      title="Drag to reorder"
+                    >
+                      <GripVertical className="hidden h-3.5 w-3.5 text-[#8a8a98] group-hover:block" aria-hidden="true" />
+                      <span className="font-mono text-[12px] tabular-nums group-hover:hidden">{index + 1}</span>
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[12px] text-[#707070] tabular-nums">
+                      {index + 1}
+                    </span>
+                  )
                 ) : isActivePlaying ? (
                   <>
                     <div className="flex h-4 items-end gap-[2.5px] group-hover:hidden" aria-label="Playing">
@@ -366,7 +361,12 @@ export function TrackTable({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => (isCurrent ? onTogglePlay() : onPlayTrack(track, tracks))}
+                        data-drag-handle="true"
+                        onClick={() => {
+                          if (shouldSuppressClickAfterDrag()) return;
+                          if (isCurrent) onTogglePlay();
+                          else onPlayTrack(track, tracks);
+                        }}
                         className={`min-w-0 truncate text-left text-[13.5px] font-medium transition-colors hover:underline ${
                           isCurrent ? 'text-[#F06078]' : 'text-[#FCFCFC]'
                         }`}
@@ -451,7 +451,9 @@ export function TrackTable({
               {/* Actions */}
               <div role="cell" className="relative flex h-8 min-w-0 items-center justify-end gap-0.5">
                 <div
-                  className={
+                  className={`${
+                    activeTableDragIdx !== null ? 'pointer-events-none opacity-0 ' : ''
+                  }${
                     hasPlaylistOrderBar
                       ? `absolute right-0 top-1/2 z-10 flex -translate-y-1/2 items-center gap-1 rounded-full border border-transparent transition-colors duration-150 @xl:group-hover:z-20 @xl:group-hover:border-white/[0.08] @xl:group-hover:px-1.5 @xl:group-hover:py-0.5 @xl:group-hover:shadow-xl @xl:group-focus-within:z-20 @xl:group-focus-within:border-white/[0.08] @xl:group-focus-within:px-1.5 @xl:group-focus-within:py-0.5 @xl:group-focus-within:shadow-xl ${
                           isCurrent
@@ -459,7 +461,7 @@ export function TrackTable({
                             : '@xl:group-hover:bg-[#17171e] @xl:group-focus-within:bg-[#17171e]'
                         }`
                       : 'flex shrink-0 items-center gap-1'
-                  }
+                  }`}
                 >
                   {hasPlaylistOrderBar && onMoveTrack && (
                     <div className="mr-0.5 hidden items-center gap-0.5 border-r border-white/[0.1] pr-1 @xl:group-hover:flex @xl:group-focus-within:flex">

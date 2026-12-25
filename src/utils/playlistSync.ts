@@ -164,6 +164,65 @@ export function mergeSyncedPlaylistTracks(existingIds: string[], addedIds: strin
   return merged;
 }
 
+/**
+ * Counts tracks in a local playlist that are NOT present in the remote Spotify playlist
+ * (e.g., songs the user manually added after importing). Sync never removes these tracks.
+ */
+export function countCustomTracksPreserved(
+  existingTracks: Track[],
+  remoteRows: ExportifyRow[]
+): number {
+  if (existingTracks.length === 0 || remoteRows.length === 0) return 0;
+  const remoteUris = new Set<string>();
+  const remoteIsrcs = new Set<string>();
+  const remoteKeys = new Set<string>();
+  const remoteTitleArtists: Array<{ title: string; artists: Set<string> }> = [];
+
+  for (const row of remoteRows) {
+    const uri = row.trackUri?.trim().toLowerCase();
+    if (uri) remoteUris.add(uri);
+    const isrc = row.isrc?.trim().toUpperCase();
+    if (isrc) remoteIsrcs.add(isrc);
+    const key = normalizeSyncRowKey(row.trackName, row.artistNames);
+    if (key !== '::') remoteKeys.add(key);
+    const cleanTitle = stripDiacritics(normalizeMatchKey(row.trackName))
+      .replace(/\b(feat|ft|featuring)\b.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const artists = new Set(splitRowArtistSet(row.artistNames));
+    if (cleanTitle && artists.size > 0) {
+      remoteTitleArtists.push({ title: cleanTitle, artists });
+    }
+  }
+
+  let preserved = 0;
+  for (const t of existingTracks) {
+    const uri = t.spotifyUri?.trim().toLowerCase();
+    if (uri && remoteUris.has(uri)) continue;
+    const isrc = t.isrc?.trim().toUpperCase();
+    if (isrc && remoteIsrcs.has(isrc)) continue;
+    const key = normalizeSyncRowKey(t.title, t.artist);
+    if (key !== '::' && remoteKeys.has(key)) continue;
+
+    const cleanTitle = stripDiacritics(normalizeMatchKey(t.title))
+      .replace(/\b(feat|ft|featuring)\b.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const artists = splitRowArtistSet(t.artist);
+    const overlap =
+      cleanTitle.length >= 2 &&
+      artists.length > 0 &&
+      remoteTitleArtists.some(
+        (entry) => entry.title === cleanTitle && artists.some((a) => entry.artists.has(a))
+      );
+    if (overlap) continue;
+
+    preserved += 1;
+  }
+
+  return preserved;
+}
+
 export function isPlaylistDueForSync(
   playlist: Pick<Playlist, 'sourceUrl' | 'autoSync' | 'lastSyncedAt'>,
   nowMs: number,

@@ -31,6 +31,7 @@ import {
   buildCollabPlaylistPayload,
   buildCollabTrackPayload,
   generateCollabInviteCode,
+  isCollabShareableTrack,
   normalizeCollabInviteCode,
   type CollabInviteDoc,
   type CollabMemberDoc,
@@ -188,7 +189,7 @@ export async function createCollabPlaylist(params: {
     const seenTrackIds = new Set<string>();
     for (let i = 0; i < Math.min(params.seedTracks.length, 100); i++) {
       const t = params.seedTracks[i];
-      if (!t || !t.playable) continue;
+      if (!isCollabShareableTrack(t)) continue;
       const trackPayload = buildCollabTrackPayload({
         collabId,
         track: t,
@@ -236,6 +237,10 @@ export async function joinCollabPlaylist(params: {
   const collabId = toSafeFirestoreId(params.invite.collabId, 'collab');
   const path = `collabPlaylists/${collabId}`;
 
+  if (!params.user.emailVerified) {
+    throw new Error('Verify your Google email address before joining a collaborative playlist.');
+  }
+
   const memberDoc: Omit<CollabMemberDoc, 'joinedAt'> = {
     uid,
     displayName: truncateStr(params.user.displayName, BLUEPRINT_LIMITS.displayNameMax) || 'Vesper Listener',
@@ -245,6 +250,19 @@ export async function joinCollabPlaylist(params: {
   };
 
   try {
+    // If already a member (or owner), return straight away instead of failing permission check
+    if (params.invite.ownerId === uid) {
+      return collabId;
+    }
+    try {
+      const existingMemberSnap = await getDoc(doc(db, 'collabPlaylists', collabId, 'members', uid));
+      if (existingMemberSnap.exists()) {
+        return collabId;
+      }
+    } catch {
+      // Proceed to join batch if member probe isn't readable yet
+    }
+
     const batch = writeBatch(db);
     batch.update(doc(db, 'collabPlaylists', collabId), {
       memberIds: arrayUnion(uid),
@@ -269,6 +287,10 @@ export async function leaveCollabPlaylist(params: {
   const collabId = toSafeFirestoreId(params.collabId, 'collab');
   const path = `collabPlaylists/${collabId}`;
   try {
+    const parentSnap = await getDoc(doc(db, 'collabPlaylists', collabId));
+    if (parentSnap.exists() && parentSnap.data()?.ownerId === uid) {
+      throw new Error('As the owner, delete the shared playlist instead of leaving.');
+    }
     const batch = writeBatch(db);
     batch.update(doc(db, 'collabPlaylists', collabId), {
       memberIds: arrayRemove(uid),
@@ -311,14 +333,18 @@ export async function updateCollabInviteEnabled(params: {
   if (!code) return;
   const path = `collabPlaylists/${collabId}`;
   try {
+    const inviteRef = doc(db, 'collabInvites', code);
+    const inviteSnap = await getDoc(inviteRef);
     const batch = writeBatch(db);
     batch.update(doc(db, 'collabPlaylists', collabId), {
       invitesEnabled: params.enabled,
       updatedAt: serverTimestamp(),
     });
-    batch.update(doc(db, 'collabInvites', code), {
-      enabled: params.enabled,
-    });
+    if (inviteSnap.exists()) {
+      batch.update(inviteRef, {
+        enabled: params.enabled,
+      });
+    }
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -378,6 +404,9 @@ export async function addTrackToCollabPlaylist(params: {
   track: Track;
   order?: number;
 }): Promise<void> {
+  if (!isCollabShareableTrack(params.track)) {
+    throw new Error('Only playable online songs can be added to a shared playlist.');
+  }
   const collabId = toSafeFirestoreId(params.collabId, 'collab');
   const payload = buildCollabTrackPayload({
     collabId,
@@ -422,19 +451,34 @@ export async function deleteCollabPlaylistCompletely(params: {
   const collabId = toSafeFirestoreId(params.collab.collabId, 'collab');
   const path = `collabPlaylists/${collabId}`;
   try {
-    const batch = writeBatch(db);
-    let ops = 0;
-    for (const rawTid of params.trackIds) {
-      if (ops >= 400) break;
-      const tid = toSafeFirestoreId(rawTid, 'trk');
-      batch.delete(doc(db, 'collabPlaylists', collabId, 'tracks', tid));
-      ops += 1;
+    // Query actual subcollection docs so deleting from Sidebar without opening never leaves orphans
+    const trackIdSet = new Set<string>(params.trackIds.map((t) => toSafeFirestoreId(t, 'trk')));
+    const memberIdSet = new Set<string>(params.collab.memberIds.map((m) => toSafeFirestoreId(m, 'user')));
+    try {
+      const [tracksSnap, membersSnap] = await Promise.all([
+        getDocs(query(collection(db, 'collabPlaylists', collabId, 'tracks'), limit(200))),
+        getDocs(query(collection(db, 'collabPlaylists', collabId, 'members'), limit(COLLAB_MAX_MEMBERS))),
+      ]);
+      tracksSnap.forEach((s) => trackIdSet.add(s.id));
+      membersSnap.forEach((s) => memberIdSet.add(s.id));
+    } catch {
+      // Fall back to caller-provided lists
     }
-    for (const rawUid of params.collab.memberIds) {
-      if (ops >= 460) break;
-      const mid = toSafeFirestoreId(rawUid, 'user');
+
+    const allTrackIds = Array.from(trackIdSet);
+    for (let i = 0; i < allTrackIds.length; i += 400) {
+      const chunk = allTrackIds.slice(i, i + 400);
+      if (chunk.length === 0) break;
+      const trackBatch = writeBatch(db);
+      for (const tid of chunk) {
+        trackBatch.delete(doc(db, 'collabPlaylists', collabId, 'tracks', tid));
+      }
+      await trackBatch.commit();
+    }
+
+    const batch = writeBatch(db);
+    for (const mid of memberIdSet) {
       batch.delete(doc(db, 'collabPlaylists', collabId, 'members', mid));
-      ops += 1;
     }
     const code = normalizeCollabInviteCode(params.collab.inviteCode);
     if (code) {
@@ -470,10 +514,10 @@ export async function updateCollabPlaylistDetails(params: {
           truncateStr(params.artwork.palette[2], 32) || '#D01840',
         ]
       : params.collab.artworkPalette;
-  const fallbackMotif = decodeArtworkMotifFromCloud(params.collab.artworkMotif).motif;
+  const decodedFallback = decodeArtworkMotifFromCloud(params.collab.artworkMotif);
   const nextArtworkMotif = encodeArtworkMotifForCloud(
-    params.artwork?.motif ?? fallbackMotif,
-    params.useAutoCollage
+    params.artwork?.motif ?? decodedFallback.motif,
+    params.useAutoCollage ?? decodedFallback.useAutoCollage
   );
   const nextMonogram =
     truncateStr(
@@ -482,6 +526,16 @@ export async function updateCollabPlaylistDetails(params: {
     ) || 'SP';
 
   try {
+    const code = normalizeCollabInviteCode(params.collab.inviteCode);
+    let inviteExists = false;
+    if (code) {
+      try {
+        const inviteSnap = await getDoc(doc(db, 'collabInvites', code));
+        inviteExists = inviteSnap.exists();
+      } catch {
+        inviteExists = false;
+      }
+    }
     const batch = writeBatch(db);
     batch.update(doc(db, 'collabPlaylists', collabId), {
       name: cleanName,
@@ -492,8 +546,7 @@ export async function updateCollabPlaylistDetails(params: {
       artworkMonogram: nextMonogram,
       updatedAt: serverTimestamp(),
     });
-    const code = normalizeCollabInviteCode(params.collab.inviteCode);
-    if (code) {
+    if (code && inviteExists) {
       batch.update(doc(db, 'collabInvites', code), {
         name: cleanName,
         description: cleanDescription,

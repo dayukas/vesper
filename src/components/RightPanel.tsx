@@ -28,18 +28,14 @@ import { splitArtistCredits } from '../utils/artistMatch';
 import { getAmbientRgbFromArtwork, sampleAmbientRgbFromImage } from '../utils/accentColor';
 import { fetchArtistPortrait } from '../utils/officialArtwork';
 import { theAudioDbService } from '../services/theAudioDbService';
+import { computeReorderedIndex } from '../utils/dragLogic';
 import {
-  computeAutoScrollDelta,
-  computeDropPosition,
-  computeReorderedIndex,
-  findScrollableAncestor,
-  hasDraggedFiles,
-  hasDraggedVesperTrack,
-  parseTrackDragPayload,
-  serializeTrackDragPayload,
-  VESPER_TRACK_DRAG_MIME,
-  type DropPosition,
-} from '../utils/dragLogic';
+  shouldSuppressClickAfterDrag,
+  startPointerDragCandidate,
+  subscribePointerDragCommit,
+  subscribePointerDragState,
+  type ActivePointerDragState,
+} from '../utils/pointerDrag';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { ResilientCoverImg } from './ResilientCoverImg';
@@ -168,8 +164,7 @@ export function RightPanel({
   const lyricsUserScrollUntilRef = useRef(0);
 
   const [queueSubTab, setQueueSubTab] = useState<'upnext' | 'recent'>('upnext');
-  const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
-  const [dropState, setDropState] = useState<{ index: number; position: DropPosition } | null>(null);
+  const [pointerDrag, setPointerDrag] = useState<ActivePointerDragState | null>(null);
   const [lyricsCardRgb, setLyricsCardRgb] = useState<string>('158, 18, 44');
   const [artistProfile, setArtistProfile] = useState<ArtistProfile | null>(null);
   const [artistPhotoUrl, setArtistPhotoUrl] = useState<string | null>(null);
@@ -303,73 +298,40 @@ export function RightPanel({
   const upNext = currentIdx >= 0 ? queueTracks.slice(currentIdx + 1) : queueTracks;
   const realOffset = currentIdx >= 0 ? currentIdx + 1 : 0;
 
+  const queueLenRef = useRef(queueTracks.length);
+  queueLenRef.current = queueTracks.length;
+  const onReorderQueueItemRef = useRef(onReorderQueueItem);
+  onReorderQueueItemRef.current = onReorderQueueItem;
+
+  useEffect(() => subscribePointerDragState(setPointerDrag), []);
+
   useEffect(() => {
-    if (draggedIdx === null && !dropState) return;
-    const clearDrag = () => {
-      setDraggedIdx(null);
-      setDropState(null);
-    };
-    window.addEventListener('dragend', clearDrag);
-    window.addEventListener('drop', clearDrag);
-    return () => {
-      window.removeEventListener('dragend', clearDrag);
-      window.removeEventListener('drop', clearDrag);
-    };
-  }, [draggedIdx, dropState]);
+    return subscribePointerDragCommit(({ payload, target }) => {
+      if (
+        payload.kind !== 'track' ||
+        payload.source !== 'queue' ||
+        target.zone !== 'queue-row' ||
+        target.action !== 'reorder' ||
+        typeof target.index !== 'number'
+      ) {
+        return;
+      }
+      const finalIdx = computeReorderedIndex(
+        payload.index,
+        target.index,
+        target.position,
+        queueLenRef.current
+      );
+      if (finalIdx !== null) {
+        onReorderQueueItemRef.current(payload.index, finalIdx);
+      }
+    });
+  }, []);
 
-  const handleDragStart = (e: React.DragEvent, track: Track, realIndex: number) => {
-    setDraggedIdx(realIndex);
-    e.dataTransfer.effectAllowed = 'copyMove';
-    e.dataTransfer.setData(
-      VESPER_TRACK_DRAG_MIME,
-      serializeTrackDragPayload({
-        trackId: track.id,
-        source: 'queue',
-        index: realIndex,
-      })
-    );
-    e.dataTransfer.setData('text/plain', `${track.artist} - ${track.title}`);
-  };
-
-  const handleDragOver = (e: React.DragEvent, realIndex: number) => {
-    if (hasDraggedFiles(e.dataTransfer)) return;
-    if (!hasDraggedVesperTrack(e.dataTransfer) && draggedIdx === null) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    const rect = e.currentTarget.getBoundingClientRect();
-    const pos = computeDropPosition(e.clientY, rect.top, rect.height);
-    if (!dropState || dropState.index !== realIndex || dropState.position !== pos) {
-      setDropState({ index: realIndex, position: pos });
-    }
-    const scroller = findScrollableAncestor(e.currentTarget as HTMLElement);
-    if (scroller) {
-      const sRect = scroller.getBoundingClientRect();
-      const delta = computeAutoScrollDelta(e.clientY, sRect.top, sRect.bottom);
-      if (delta !== 0) scroller.scrollTop += delta;
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent, targetRealIndex: number) => {
-    if (hasDraggedFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    const payload = parseTrackDragPayload(e.dataTransfer.getData(VESPER_TRACK_DRAG_MIME));
-    const sourceRealIndex = draggedIdx ?? (payload?.source === 'queue' ? payload.index : NaN);
-    const rect = e.currentTarget.getBoundingClientRect();
-    const pos = computeDropPosition(e.clientY, rect.top, rect.height);
-    const finalIdx = Number.isInteger(sourceRealIndex)
-      ? computeReorderedIndex(sourceRealIndex, targetRealIndex, pos, queueTracks.length)
+  const activeQueueDragIdx =
+    pointerDrag?.payload.kind === 'track' && pointerDrag.payload.source === 'queue'
+      ? pointerDrag.payload.index
       : null;
-    if (finalIdx !== null) {
-      onReorderQueueItem(sourceRealIndex, finalIdx);
-    }
-    setDraggedIdx(null);
-    setDropState(null);
-  };
-
-  const handleDragEnd = () => {
-    setDraggedIdx(null);
-    setDropState(null);
-  };
 
   const asideStyle = {
     '--right-panel-w': `${layout.width}px`,
@@ -1078,17 +1040,21 @@ export function RightPanel({
             <div className="space-y-0.5">
               {upNext.map((track, idx) => {
                 const realIndex = idx + realOffset;
-                const isDragging = draggedIdx === realIndex;
+                const isDragging = activeQueueDragIdx === realIndex;
+                const isDropHere =
+                  activeQueueDragIdx !== null &&
+                  pointerDrag?.target?.zone === 'queue-row' &&
+                  pointerDrag.target.index === realIndex;
                 const isDropBefore =
-                  dropState?.index === realIndex &&
-                  dropState.position === 'before' &&
-                  draggedIdx !== null &&
-                  computeReorderedIndex(draggedIdx, realIndex, 'before', queueTracks.length) !== null;
+                  isDropHere &&
+                  pointerDrag?.target?.position === 'before' &&
+                  activeQueueDragIdx !== null &&
+                  computeReorderedIndex(activeQueueDragIdx, realIndex, 'before', queueTracks.length) !== null;
                 const isDropAfter =
-                  dropState?.index === realIndex &&
-                  dropState.position === 'after' &&
-                  draggedIdx !== null &&
-                  computeReorderedIndex(draggedIdx, realIndex, 'after', queueTracks.length) !== null;
+                  isDropHere &&
+                  pointerDrag?.target?.position === 'after' &&
+                  activeQueueDragIdx !== null &&
+                  computeReorderedIndex(activeQueueDragIdx, realIndex, 'after', queueTracks.length) !== null;
                 const showContinuationHeader =
                   continuationStartIndex !== null &&
                   continuationStartIndex >= 0 &&
@@ -1104,12 +1070,21 @@ export function RightPanel({
                       </div>
                     )}
                     <div
-                      draggable
-                      onDragStart={(e) => handleDragStart(e, track, realIndex)}
-                      onDragOver={(e) => handleDragOver(e, realIndex)}
-                      onDrop={(e) => handleDrop(e, realIndex)}
-                      onDragEnd={handleDragEnd}
-                      className={`group relative flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors ${
+                      data-vesper-drop-zone="queue-row"
+                      data-vesper-drop-index={String(realIndex)}
+                      data-vesper-drop-key={`${track.id}-${realIndex}`}
+                      onPointerDown={(e) =>
+                        startPointerDragCandidate(e, {
+                          kind: 'track',
+                          trackId: track.id,
+                          source: 'queue',
+                          index: realIndex,
+                          label: formatDisplayTitle(track.title, track.artist),
+                          sublabel: formatDisplayArtist(track.artist),
+                          imageUrl: track.artwork?.imageUrl,
+                        })
+                      }
+                      className={`group relative flex cursor-grab items-center gap-2.5 rounded-lg px-1.5 py-1.5 transition-colors active:cursor-grabbing ${
                         isDragging
                           ? 'bg-[#1a1418] opacity-40 ring-1 ring-[#F06078]/35'
                           : 'hover:bg-[#17171f]'
@@ -1154,7 +1129,11 @@ export function RightPanel({
                     <div className="min-w-0 flex-1">
                       <button
                         type="button"
-                        onClick={() => onPlayFromQueue(track)}
+                        data-drag-handle="true"
+                        onClick={() => {
+                          if (shouldSuppressClickAfterDrag()) return;
+                          onPlayFromQueue(track);
+                        }}
                         className="block max-w-full cursor-pointer truncate text-left text-[13.5px] font-medium text-[#FCFCFC] transition-colors hover:text-[#F06078] hover:underline"
                       >
                         {track.title}
@@ -1168,8 +1147,15 @@ export function RightPanel({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-90 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
+                    <div
+                      className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+                        activeQueueDragIdx !== null
+                          ? 'pointer-events-none opacity-0'
+                          : 'opacity-90 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100'
+                      }`}
+                    >
                       <span
+                        data-drag-handle="true"
                         className="hidden cursor-grab p-0.5 text-[#707070] active:cursor-grabbing md:inline-flex"
                         title="Drag to reorder"
                         aria-hidden="true"

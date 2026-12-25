@@ -232,6 +232,8 @@ export function CommunityPublishModal({
             <p className="mt-0.5 text-[12.5px] text-[#90909e]">
               {!isSignedIn
                 ? 'Connect your Google account so listeners see who shared this playlist and you can manage or unpublish it.'
+                : existingDoc
+                ? 'Future songs, reorders, and edits you make to this playlist sync automatically to Darbe.'
                 : 'Share a public copy on Darbe so other Vesper listeners can play and save it.'}
             </p>
           </div>

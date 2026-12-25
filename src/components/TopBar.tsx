@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileUp,
+  FlaskConical,
   Home,
   Link2,
   Loader2,
@@ -26,9 +27,13 @@ interface TopBarProps {
   canGoBack: boolean;
   canGoForward: boolean;
   isHomeActive?: boolean;
+  isExploreActive?: boolean;
+  isLabsActive?: boolean;
   onGoBack: () => void;
   onGoForward: () => void;
   onGoHome?: () => void;
+  onGoExplore?: () => void;
+  onOpenLabs?: () => void;
   onSearchChange: (q: string) => void;
   onSearchSubmit: (q: string) => void;
   onSearchFocus?: () => void;
@@ -63,9 +68,13 @@ export const TopBar = memo(function TopBar({
   canGoBack,
   canGoForward,
   isHomeActive = false,
+  isExploreActive = false,
+  isLabsActive = false,
   onGoBack,
   onGoForward,
   onGoHome,
+  onGoExplore,
+  onOpenLabs,
   onSearchChange,
   onSearchSubmit,
   onSearchFocus,
@@ -103,6 +112,7 @@ export const TopBar = memo(function TopBar({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setAccountMenuOpen(false);
         inputRef.current?.focus();
       } else if (e.key === 'Escape' && accountMenuOpen) {
         setAccountMenuOpen(false);
@@ -139,8 +149,8 @@ export const TopBar = memo(function TopBar({
     <header
       data-topbar-position={position}
       data-topbar-align={searchAlign}
-      className={`${isBelow ? 'border-t border-white/[0.06]' : 'vesper-safe-top border-b border-white/[0.04]'} relative z-20 flex shrink-0 items-center justify-between gap-1.5 bg-[#070709]/88 px-2.5 backdrop-blur-md sm:gap-3 sm:px-4 lg:gap-4 lg:px-5 ${
-        compact ? 'min-h-[48px] sm:h-[50px] md:min-h-[50px]' : 'min-h-[58px] sm:h-[64px] md:min-h-[64px]'
+      className={`${isBelow ? 'border-t border-white/[0.06]' : 'vesper-safe-top border-b border-white/[0.05]'} relative z-20 flex shrink-0 items-center justify-between gap-1.5 bg-[#07070b]/90 px-2.5 backdrop-blur-xl sm:gap-3 sm:px-4 lg:gap-4 lg:px-5 ${
+        compact ? 'min-h-[50px] sm:h-[52px] md:min-h-[52px]' : 'min-h-[60px] sm:h-[64px] md:min-h-[64px]'
       }`}
     >
       {/* Left: Mobile Menu + History Navigation */}
@@ -201,24 +211,27 @@ export const TopBar = memo(function TopBar({
         )}
       </div>
 
-      {/* Center: Home Button (Desktop) + Sleek Pill Search Bar */}
+      {/* Center: Home Button (Desktop) + Unified Search & Vesper Explore Pill */}
       <div className={`flex min-w-0 flex-1 items-center ${alignClass} gap-2 sm:px-2`}>
         {onGoHome && (
           <button
             type="button"
-            onClick={onGoHome}
+            onClick={() => {
+              setAccountMenuOpen(false);
+              onGoHome();
+            }}
             aria-label="Home"
             aria-current={isHomeActive ? 'page' : undefined}
             title="Home"
-            className={`hidden h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150 md:flex ${
+            className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-all duration-150 md:flex ${
               isHomeActive
-                ? 'bg-white/[0.12] text-[#FCFCFC]'
-                : 'bg-white/[0.05] text-[#9e9eac] hover:bg-white/[0.1] hover:text-[#FCFCFC]'
+                ? 'border-white/[0.14] bg-white/[0.12] text-[#FCFCFC] shadow-[0_2px_10px_rgba(0,0,0,0.35)]'
+                : 'border-white/[0.06] bg-[#14141b] text-[#9e9eac] hover:border-white/[0.12] hover:bg-[#1b1b24] hover:text-[#FCFCFC]'
             }`}
           >
             <Home
               className={`h-[18px] w-[18px] transition-colors sm:h-[19px] sm:w-[19px] ${isHomeActive ? 'text-[#FCFCFC]' : ''}`}
-              strokeWidth={isHomeActive ? 2.3 : 1.9}
+              strokeWidth={isHomeActive ? 2.25 : 1.85}
               aria-hidden="true"
             />
           </button>
@@ -229,14 +242,14 @@ export const TopBar = memo(function TopBar({
             e.preventDefault();
             onSearchSubmit(searchQuery);
           }}
-          className="relative min-w-0 w-full max-w-[460px] flex-1"
+          className="group/search relative flex h-10 w-full min-w-0 max-w-[492px] flex-1 items-center rounded-full border border-white/[0.07] bg-[#14141b] transition-all duration-150 hover:border-white/[0.14] hover:bg-[#191922] focus-within:border-white/[0.24] focus-within:bg-[#1c1c26] focus-within:shadow-[0_0_0_3px_rgba(255,255,255,0.04)]"
           role="search"
         >
           <label htmlFor="vesper-global-search" className="sr-only">
             What do you want to play?
           </label>
           <Search
-            className="pointer-events-none absolute top-1/2 left-3 h-[17px] w-[17px] -translate-y-1/2 text-[#8a8a98] transition-colors sm:left-3.5 sm:h-[18px] sm:w-[18px]"
+            className="pointer-events-none ml-3.5 h-[17px] w-[17px] shrink-0 text-[#8a8a98] transition-colors group-focus-within/search:text-[#d8d8e4] sm:ml-4 sm:h-[18px] sm:w-[18px]"
             aria-hidden="true"
           />
           <input
@@ -250,29 +263,65 @@ export const TopBar = memo(function TopBar({
             autoCapitalize="none"
             spellCheck={false}
             value={searchQuery}
-            onFocus={() => onSearchFocus?.()}
+            onFocus={() => {
+              setAccountMenuOpen(false);
+              onSearchFocus?.();
+            }}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={effectivelyOffline ? 'Search offline...' : 'Search music...'}
-            className={`h-10 w-full min-w-0 rounded-full border border-white/[0.06] bg-[#14141a] pl-9 text-[16px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] transition-colors duration-150 hover:border-white/[0.12] hover:bg-[#1a1a22] focus:border-white/[0.22] focus:bg-[#1c1c24] focus:text-[#FCFCFC] focus:outline-none sm:h-9 sm:pl-10 sm:text-[13.5px] ${
-              searchQuery ? 'pr-9 lg:pr-14' : 'pr-3 lg:pr-14'
-            }`}
+            className="h-full min-w-0 flex-1 bg-transparent pl-2.5 pr-2 text-[16px] text-[#FCFCFC] caret-[#FCFCFC] placeholder-[#7e7e8c] focus:outline-none sm:text-[13.5px]"
           />
+
           {searchQuery ? (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Clear search"
-              className="absolute top-1/2 right-1.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-[#828290] hover:bg-white/[0.1] hover:text-[#FCFCFC] sm:right-2"
+              className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#8e8e9c] transition-colors hover:bg-white/[0.1] hover:text-[#FCFCFC]"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           ) : (
             <kbd
-              className="pointer-events-none absolute top-1/2 right-3.5 hidden -translate-y-1/2 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#8c8c9a] lg:inline-block"
+              className="pointer-events-none mr-2 hidden shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#8e8e9c] lg:inline-block"
               aria-hidden="true"
             >
               ⌘K
             </kbd>
+          )}
+
+          {onGoExplore && (
+            <>
+              <span
+                aria-hidden="true"
+                className="hidden h-5 w-px shrink-0 bg-white/[0.1] sm:block"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  onGoExplore();
+                }}
+                aria-label="Explore"
+                aria-current={isExploreActive ? 'page' : undefined}
+                title="Explore music"
+                data-testid="topbar-explore-btn"
+                className={`group/exp mr-1 hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full transition-all duration-150 sm:ml-1 sm:flex ${
+                  isExploreActive
+                    ? 'bg-[#D01840]/20 ring-1 ring-[#F06078]/65'
+                    : 'hover:bg-white/[0.08]'
+                }`}
+              >
+                <img
+                  src="/assets/aistudio/image_4f65ae0c.png"
+                  alt=""
+                  draggable={false}
+                  className={`h-6 w-6 scale-[1.45] object-cover mix-blend-lighten transition-transform duration-150 group-hover/exp:scale-[1.58] ${
+                    isExploreActive ? 'brightness-115' : 'opacity-90 group-hover/exp:opacity-100'
+                  }`}
+                />
+              </button>
+            </>
           )}
         </form>
       </div>
@@ -487,10 +536,42 @@ export const TopBar = memo(function TopBar({
                 </>
               )}
 
+              {/* Labs */}
+              {onOpenLabs && (
+                <>
+                  <div className="my-1 border-t border-white/[0.07]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="profile-menu-labs"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onOpenLabs();
+                    }}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] font-medium transition-colors ${
+                      isLabsActive
+                        ? 'bg-[#D01840]/16 text-[#FCFCFC]'
+                        : 'text-[#FCFCFC] hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <FlaskConical
+                        className={`h-4 w-4 shrink-0 ${isLabsActive ? 'text-[#F06078]' : 'text-[#B8B8C0]'}`}
+                        aria-hidden="true"
+                      />
+                      <span>Labs</span>
+                    </span>
+                    {isLabsActive && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#F06078]" aria-hidden="true" />
+                    )}
+                  </button>
+                </>
+              )}
+
               {/* Settings */}
               {onOpenAccount && (
                 <>
-                  <div className="my-1 border-t border-white/[0.07]" />
+                  {!onOpenLabs && <div className="my-1 border-t border-white/[0.07]" />}
                   <button
                     type="button"
                     role="menuitem"

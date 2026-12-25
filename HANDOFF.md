@@ -552,4 +552,78 @@ Last updated: 2026-12-22
   - Sequential builds passed for Windows, Android, and Web PWA (`dist/` + `sw.js`).
   - Live `playwright-cli` verification on `http://localhost:3000` confirmed clicking **Next track** onto a queued 30s Deezer preview (`Ailleurs (feat. Lefa)` by `ElGrandeToto`, `0:30`) automatically resolved and switched to the full `4:01` track with toast `Playing full version of "Ailleurs (feat. Lefa)"`. `.playwright-cli/` cleaned up.
 
+## 38. Desktop Offline Downloads, Sync Preservation, New Open Archive Provider & Playlist/Offline UI Polish (2026-12-24)
+- **Root Causes Found (Live CORS & Code Audit)**:
+  1. **3 Working Desktop Full-Audio Providers Were Disabled**: `openverseService.ts`, `searchFmaViaServer` (`offlineCacheService.ts`), and `searchPhishinViaServer` (`offlineCacheService.ts`) all returned `[]` when `shouldPreferDirectKeylessApi()` was `true` (Tauri desktop), even though `api.openverse.org`, `archive.org` (FMA/Netlabels/Open Audio collections), and `phish.in` API v2 + audio CDNs all return `200/206` with `Access-Control-Allow-Origin: *`.
+  2. **Slow/Sequential Archive.org Lookups**: `internetArchiveService.ts` queried `metadata/<id>` sequentially in a loop (`rows=4`) and picked the first `.mp3` even on multi-track items.
+  3. **Jamendo Links Leaking via Openverse**: Openverse returns `prod-1.storage.jamendo.com` URLs; added `isJamendoHostedUrl()` guard across `src/utils/offline.ts`, `src/services/openverseService.ts`, `src/services/offlineCacheService.ts`, and `server.ts` `/api/audio/resolve` so Jamendo remains strictly stream-only.
+  4. **Stuck `"Already saving a playlist for offline playback…"` Glitch**: `handleSavePlaylistOffline` (`src/App.tsx`) relied on React state closure (`playlistDownloadProgress.running`) without a ref lock, lacked `try/finally` reset, had no `AbortController`/Cancel button, and waited up to `30s × 2 × 14` attempts per track on unreachable mirrors.
+- **Key Fixes**:
+  - **Direct Desktop Providers & New Open Archive Source (`src/utils/offline.ts`, `src/services/openverseService.ts`, `src/services/internetArchiveService.ts`, `src/services/offlineCacheService.ts`)**:
+    - Enabled Openverse (`excludeJamendo: true`), Free Music Archive (`collection: freemusicarchive OR netlabels`), and Phish.in (`phish.in/api/v2/search/...`) directly on Tauri desktop with full `AbortSignal` support.
+    - Added **Open Archive** (`id: 'netlabels'`, querying Archive.org `opensource_audio OR audio_music`, `200 ACAO: *`, `source: 'archive'`) as a new legal full-length desktop+web download provider (`directDesktop: true`).
+    - Marked `ccmixter` as `directDesktop: false` (returns no CORS header directly; works via server proxy on web).
+    - Added `pickBestArchiveAudioFileClient()` and parallelized `metadata/<id>/files` lookups via `Promise.allSettled`.
+    - Tightened `fetchAudioBlob` timeout to `15s`, skipped wasted retries on CORS/network/MIME/error-page failures, capped fallback attempts (`8` full / `4` preview), and wired `AbortSignal` cancellation everywhere.
+  - **Playlist Sync Keeps User-Added Songs (`src/utils/playlistSync.ts`, `src/services/spotifyImportService.ts`, `src/App.tsx`)**:
+    - Verified `mergeSyncedPlaylistTracks()` always preserves existing user-added track IDs without removing or reordering them.
+    - Added `countCustomTracksPreserved(existingTracks, remoteRows)` and surfaced `preservedLocalCount` in `checkSpotifyPlaylistUpdates` so sync toasts explicitly confirm kept user songs (e.g. `"Deaduo" is up to date · kept 2 of your added songs.`).
+  - **Cancelable Offline Downloads (`src/App.tsx`, `src/components/PlaylistView.tsx`, `src/components/LibraryView.tsx`, `src/components/OfflineLibrarySection.tsx`)**:
+    - Replaced stale state guard with `playlistDownloadRunningRef` + `playlistDownloadAbortRef`, wrapped `handleSavePlaylistOffline` in `try/finally`, tracked `previewCount`, and added **Stop / Cancel** buttons + live progress bars in both `PlaylistView` and `OfflineLibrarySection`.
+  - **Playlist & Offline UI Enhancements**:
+    - Streamlined `PlaylistView` action bar onto **one crisp desktop row** with subtle divider, compact icon buttons (`Share`, `Collaborate`), `Stop` pill during downloads, and sync tooltip clarifying user-added songs stay.
+    - Upgraded `OfflineLibrarySection` `Download Options`: removed truncated `"Fallback when no full copy exi..."` copy, removed harsh double outline ring on `Download Options`, replaced awkward `flex-wrap` provider list with a balanced **responsive grid** (`grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5`) showing `Full` / `30s` / `Web` labels, **`Full only`** / **`Enable all`** shortcuts, desktop proxy note for ccMixter, and improved empty state.
 
+## 39. Collaborative Playlist Hardening, Auto-Syncing Published Playlists (Darbe) & Pointer-Event Drag-and-Drop (2026-12-24)
+- **Root Cause of Broken Desktop Drag-and-Drop**:
+  - Tauri v2 enables `dragDropEnabled: true` by default in `src-tauri/tauri.conf.json`. On Windows WebView2, that intercepts HTML5 `dragstart`/`dragover`/`drop` events and shows a forbidden cursor. Keeping `dragDropEnabled: true` preserves native OS audio-file drop into Vesper while replacing internal dragging with a zero-dependency **pointer-event drag manager**.
+- **Pointer-Event Drag Manager & Persistent Library Ordering**:
+  - Added `/src/utils/pointerDrag.ts` (`startPointerDragCandidate`, `subscribePointerDragState`, `subscribePointerDragCommit`, `shouldSuppressClickAfterDrag`, `hasCrossedDragThreshold`, `cancelActivePointerDrag`) with 5px drag threshold, Escape cancellation, `requestAnimationFrame` auto-scroll, and `document.elementsFromPoint` hit-testing (`data-vesper-drop-zone`, `data-vesper-drop-key`, `data-vesper-drop-index`, `data-vesper-drop-list`).
+  - Added `/src/utils/libraryOrder.ts` (`vesper_library_order_v1` in `localStorage`) supporting unified persistent reordering across **`Liked Songs`**, **`Offline`**, and all playlists (`pl:<id>`).
+  - Added `/src/components/DragGhost.tsx` floating obsidian preview pill with contextual hints (`Add to Liked Songs`, `Save offline`, `Add to playlist`).
+  - Updated `Sidebar.tsx`, `TrackTable.tsx`, and `RightPanel.tsx` to use pointer-event dragging with glowing `#F06078` drop indicators, direct title-button dragging (`data-drag-handle="true"`), and post-drag click suppression; mounted `<DragGhost />` in `App.tsx`.
+- **Collaborative Playlist Fixes (`src/utils/collabPlaylist.ts`, `src/services/collabPlaylistService.ts`, `src/App.tsx`)**:
+  - Added `isCollabShareableTrack()` rejecting `local`, `!playable`, `blob:`, and `data:` URLs; tightened `collabTrackToTrack()` playability checks; filtered seed tracks and guarded add/bulk-add flows with email-verification checks and clear skip/duplicate toast counts.
+  - Guarded `joinCollabPlaylist()` against unverified emails, owner self-joins, and already-member joins; blocked owner from leaving via `leaveCollabPlaylist()`.
+  - Checked `getDoc(inviteRef)` before `batch.update` in `updateCollabInviteEnabled()` and `updateCollabPlaylistDetails()` so missing invite docs no longer crash updates.
+  - Fetched actual `tracks` and `members` subcollection docs before deleting in `deleteCollabPlaylistCompletely()` (chunked at 400 tracks) to avoid orphan docs.
+  - Added optimistic `collabTracksById` rollback in `handleMovePlaylistTrack` / `handleReorderPlaylistTrack` if `reorderCollabTracks()` fails.
+- **Published Playlists (Darbe) Automatic Sync (`src/utils/communityPlaylist.ts`, `src/services/communityPlaylistService.ts`, `src/App.tsx`, `CommunityPublishModal.tsx`, `PlaylistView.tsx`)**:
+  - Fixed `publishPublicPlaylist()` wiping existing `genre` to `''` when `overrideGenre` was omitted.
+  - Added `buildPublishedSyncFingerprint()` and `shouldAutoSyncPublishedPlaylist()` plus a debounced (1.5s) auto-sync effect in `App.tsx` that tracks a baseline fingerprint on load (no spurious writes), syncs regular and owned collaborative playlists when songs/order/details/Spotify sync change, preserves custom Darbe metadata/genre when unchanged, updates `communityPlaylists` state immediately, and warns once if all online tracks are removed.
+- **Verification**:
+  - Unit tests (`src/utils/logic.test.ts`): **210/210 passed**.
+  - TypeScript lint (`lint_applet`), `compile_applet`, `npm run build`, and `TAURI_ENV_PLATFORM=windows npm run build:web` all passed cleanly.
+  - Live browser verification (`playwright-cli`, desktop `1440×900` + mobile `390×844`, 0 console errors/warnings): verified dragging `Deaduo` above `Liked Songs` (persisted across reload via `vesper_library_order_v1`), reordering `After Dark` above `IMITADORA FUNK (Slowed)` (persisted + collage updated), dragging `After Dark` onto `Liked Songs` (highlighted ring + `Add to Liked Songs` ghost hint + persisted count `1`), dragging `Last Christmas` onto `Night Drive` (`2 tracks` → `3 tracks`), `Join shared playlist` modal, and zero mobile horizontal overflow (`390 === 390`).
+
+## 40. MiniPlayer Glitch Fix, TopBar Explore with Vesper Logo, Labs in Profile Menu & Library Header Upgrade (2026-12-24)
+- **MiniPlayer Click-Through & Karaoke Sweep Fixes (`src/components/MiniPlayer.tsx`, `src/App.tsx`)**:
+  - Replaced the double-shadow `clipPath` karaoke sweep in both Ghost Mode and synced lyrics rows with a single-shadow **3-layer feathered `maskImage` sweep** (`text-transparent` shadow base + un-shadowed muted base + soft-edge white reveal), eliminating harsh vertical mid-letter slices and doubled outlines.
+  - Moved the `Click-through lyrics · Ctrl+Shift+L · Unlock` pill from `top-[68px]` (which overlapped the Hero banner title) to `bottom-[94px]` cleanly above `PlayerBar`, and removed the redundant overlapping toast on enable.
+  - Updated the global `Ctrl+Shift+L` handler so on desktop (`isDesktopRuntime`) it opens the detached transparent OS mini player window instead of the in-app overlay on top of `Your Library` (falling back to in-app only if window creation fails).
+- **TopBar Upgrade (`src/components/TopBar.tsx`, `src/App.tsx`)**:
+  - Integrated **Explore** directly into the right edge of the unified search bar behind a subtle vertical hairline divider using the **Vesper `"V"` logo** (`/assets/aistudio/image_4f65ae0c.png`), with active crimson ring highlight when on Explore.
+  - Moved **Labs** into the circular **Profile dropdown menu** alongside Import and Settings.
+  - Elevated TopBar polish (`backdrop-blur-xl`, refined Home & search focus surfaces, balanced spacing).
+- **Sidebar / Your Library Upgrade (`src/components/Sidebar.tsx`, `src/App.tsx`)**:
+  - Removed the `Explore` and `Labs` sidebar navigation block so `Your Library` sits cleanly directly under the Vesper brand header.
+  - Removed the **Expand Library width** (`Maximize2`/`Minimize2`) button.
+  - Added an **Import** shortcut icon button (`FileUp`) with a crisp popover (`Import by link` / `Import CSV file`, centered cleanly inside the sidebar via `-right-12`) in both the expanded `Your Library` header and the collapsed rail.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **210/210 passed**.
+  - `compile_applet`, `lint_applet`, `npm run build`, and `TAURI_ENV_PLATFORM=windows npm run build:web` all succeeded with 0 errors.
+  - Live browser verification (`playwright-cli`, `1440×900` + `390×844`, 0 console errors/warnings): caught and fixed two visual issues during inspection (Import popover left-edge clipping → `-right-12`; click-through toast colliding with the `Unlock` pill at `bottom-[94px]` → removed redundant enable toast). Verified Home, Import popover, Profile menu with `Labs`, active `Explore` button, clean `Unlock` pill, and zero mobile horizontal overflow (`390 === 390`).
+
+## 41. Sidebar Import Cleanup, Karaoke Edge Polish & Recent Feature Recheck (2026-12-25)
+- **Removed `Import CSV file` Popover from `Your Library` Header (`src/components/Sidebar.tsx`, `src/App.tsx`)**:
+  - Replaced the sidebar header import dropdown/popover (`FileUp` + `Import CSV file`) with a direct 1-click **`Link2`** button (`Import playlist by link`) in both the expanded `Your Library` header and the collapsed rail, keeping `Import CSV` available inside the TopBar Profile dropdown and Import dialog.
+- **Audit Fixes & Edge-Case Hardening**:
+  - **MiniPlayer Karaoke Sweep (`src/utils/lyricsMiniPlayer.ts`, `src/components/MiniPlayer.tsx`)**: Extracted `computeKaraokeSweepMask(fillPct)` so `fillPct <= 0.1` stays completely unlit (no premature 5% leading glow) and `fillPct >= 99.5` switches to `'none'` (crisp solid white through the final character).
+  - **Import Modal (`src/components/Modals.tsx`)**: Added `Escape` key and backdrop click dismissal to `ImportCsvModal` (`Import from Spotify`) and updated its subtitle to list active providers (`YouTube, Audius, and Open Archive`).
+  - **Drag Polish (`src/components/Sidebar.tsx`, `src/components/TrackTable.tsx`, `src/components/RightPanel.tsx`, `src/components/DragGhost.tsx`)**: Hid row delete buttons and floating hover action bars while actively dragging items, and added image-load `onError` fallback on `DragGhost` so broken artwork falls back to an icon.
+  - **TopBar Menu Hygiene (`src/components/TopBar.tsx`)**: Closed `accountMenuOpen` on **Home**, **Explore**, `Cmd/Ctrl+K`, and search focus.
+  - **Collab, Darbe Auto-Sync & Desktop Shortcut Guards (`src/services/collabPlaylistService.ts`, `src/App.tsx`)**: Preserved `useAutoCollage` in `updateCollabPlaylistDetails` when omitted, cleared pending Darbe auto-sync timers on `baseline`/`unchanged`/`no_tracks` transitions, and added a `detachedMiniPlayerOpeningRef` guard against rapid `Ctrl+Shift+L` double-presses on desktop.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **211/211 passed**.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `npm run build`, and `TAURI_ENV_PLATFORM=windows npm run build:web` all succeeded cleanly.
+  - Live `playwright-cli` verification (`1440×900` & `390×844`) verified the direct 1-click `Import playlist by link` sidebar button opening **Import from Spotify**, `Escape` dismissal, TopBar search + `Clear` + `Explore` button, Profile dropdown (`Import by link`, `Import CSV`, `Labs`, `Settings`), and clean mobile responsiveness; `.playwright-cli/` cleaned up.

@@ -12,6 +12,7 @@ import {
   buildPublicPlaylistId,
   buildPublicPlaylistPayload,
   buildPublicPlaylistTrackPayload,
+  buildPublishedSyncFingerprint,
   COMMUNITY_LIMITS,
   extractCommunityCoverUrls,
   extractCommunityGenres,
@@ -24,8 +25,18 @@ import {
   publicPlaylistTrackDocToTrack,
   rankCommunityPlaylistsForTaste,
   sanitizeHttpsUrlForCommunity,
+  shouldAutoSyncPublishedPlaylist,
   sortCommunityPlaylists,
 } from './communityPlaylist';
+import {
+  LIKED_LIBRARY_KEY,
+  OFFLINE_LIBRARY_KEY,
+  reconcileLibraryOrder,
+  reorderLibraryOrder,
+  toPlaylistLibraryKey,
+} from './libraryOrder';
+import { hasCrossedDragThreshold } from './pointerDrag';
+import { isCollabShareableTrack } from './collabPlaylist';
 import {
   MOBILE_NAV_DESTINATIONS,
   isMobileNavItemActive,
@@ -211,6 +222,7 @@ import {
 } from './vibeQueue';
 import {
   clampMiniPlayerRect,
+  computeKaraokeSweepMask,
   computeResizedMiniPlayerRect,
   getDefaultMiniPlayerState,
   getGhostLyricWindow,
@@ -500,6 +512,7 @@ import {
   isPlaylistDueForOpenRecheck,
   isPlaylistDueForSync,
   isSpotifyPlaylistSourceUrl,
+  countCustomTracksPreserved,
   mergeSyncedPlaylistTracks,
   normalizePlaylistSyncInterval,
   shouldBackoffPlaylistSync,
@@ -533,9 +546,11 @@ import {
   getAllowedDurationDeltaSec,
   getOfflineStats,
   getPlaylistOfflineSummary,
+  getTrackProviderKey,
   inferAudioExtension,
   isAudioDurationAcceptable,
   isDirectDownloadableTrack,
+  isJamendoHostedUrl,
   isOfflinePlayableTrack,
   isPreviewOnlyTrack,
   isSavedTrackDurationMismatch,
@@ -544,6 +559,7 @@ import {
   looksLikeNonAudioPayloadStart,
   OFFLINE_PROVIDER_OPTIONS,
   pickAdjacentOfflinePlayableTrack,
+  pickBestArchiveAudioFileClient,
   rankOfflineAudioCandidates,
   shouldPlayOfflineBlob,
   usesExternalYouTubePlayer,
@@ -9739,6 +9755,214 @@ test('rerankWithMMRAndDiversity and enforceDiversityOrder always place full trac
     seedKey: 'daily-preview-order-check',
   });
   assert.equal(mixOrdered.slice(0, 2).every((t) => !t.isPreview), true);
+});
+
+test('isJamendoHostedUrl blocks Jamendo CDN links even when returned by Openverse', () => {
+  assert.equal(isJamendoHostedUrl('https://prod-1.storage.jamendo.com/?trackid=1121470&format=mp32'), true);
+  assert.equal(isJamendoHostedUrl('https://jamendo.com/track/123'), true);
+  assert.equal(isJamendoHostedUrl('https://archive.org/download/item/song.mp3'), false);
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'openverse',
+      playable: true,
+      streamUrl: 'https://prod-1.storage.jamendo.com/?trackid=1121470&format=mp32',
+    }),
+    false
+  );
+  assert.equal(
+    isDirectDownloadableTrack({
+      source: 'openverse',
+      playable: true,
+      streamUrl: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/piece.ogg',
+    }),
+    true
+  );
+});
+
+test('OFFLINE_PROVIDER_OPTIONS includes Open Archive and marks desktop-direct CORS providers', () => {
+  const netlabels = OFFLINE_PROVIDER_OPTIONS.find((p) => p.id === 'netlabels');
+  assert.ok(netlabels);
+  assert.equal(netlabels.kind, 'full');
+  assert.equal(netlabels.directDesktop, true);
+
+  const ccm = OFFLINE_PROVIDER_OPTIONS.find((p) => p.id === 'ccmixter');
+  assert.ok(ccm);
+  assert.equal(ccm.directDesktop, false);
+
+  assert.equal(getTrackProviderKey({ id: 'nl-abc-1234', source: 'archive' }), 'netlabels');
+  assert.equal(getTrackProviderKey({ id: 'fma-abc-1234', source: 'fma' }), 'fma');
+  assert.equal(getTrackProviderKey({ id: 'arc-phish-123', source: 'archive' }), 'phishin');
+});
+
+test('pickBestArchiveAudioFileClient selects the matching song inside multi-track Archive items', () => {
+  const picked = pickBestArchiveAudioFileClient(
+    [
+      { name: '01_intro_sample.mp3', title: 'Intro', length: '15' },
+      { name: '02_other_track.mp3', title: 'Other Track', length: '215' },
+      { name: '03_midnight_rain.mp3', title: 'Midnight Rain', length: '242', format: 'VBR MP3' },
+      { name: 'full_album_mix.mp3', title: 'Full Album', length: '3900' },
+      { name: '03_midnight_rain_64kb.mp3', title: 'Midnight Rain', length: '242' },
+    ],
+    'midnight rain'
+  );
+  assert.ok(picked);
+  assert.equal(picked.file.name, '03_midnight_rain.mp3');
+  assert.equal(picked.durationSec, 242);
+  assert.equal(picked.ext, 'MP3');
+});
+
+test('countCustomTracksPreserved accurately counts manually added songs kept during playlist sync', () => {
+  const existing: Track[] = [
+    makeTrack({ id: 'sp-1', title: 'Last Christmas', artist: 'Wham!', spotifyUri: 'spotify:track:aaa' }),
+    makeTrack({ id: 'sp-2', title: 'Habibi', artist: 'Ricky Rich', isrc: 'SE1234567890' }),
+    makeTrack({ id: 'custom-1', title: 'My Custom Song', artist: 'Local Artist' }),
+    makeTrack({ id: 'custom-2', title: 'Late Night Drive', artist: 'Indie Band' }),
+  ];
+  const remoteRows = [
+    { trackName: 'Last Christmas', artistNames: 'Wham!', albumName: 'Single', durationMs: 263000, trackUri: 'spotify:track:aaa' },
+    { trackName: 'Habibi (Extended)', artistNames: 'Ricky Rich', albumName: 'Single', durationMs: 180000, isrc: 'SE1234567890' },
+    { trackName: 'Brand New Track', artistNames: 'New Artist', albumName: 'New Album', durationMs: 200000, trackUri: 'spotify:track:bbb' },
+  ];
+  assert.equal(countCustomTracksPreserved(existing, remoteRows), 2);
+  assert.deepEqual(mergeSyncedPlaylistTracks(existing.map((t) => t.id), ['sp-new']), [
+    'sp-1',
+    'sp-2',
+    'custom-1',
+    'custom-2',
+    'sp-new',
+  ]);
+});
+
+test('reconcileLibraryOrder preserves custom order across Liked Songs, Offline, and playlists', () => {
+  const reconciled = reconcileLibraryOrder(
+    ['pl:deaduo', OFFLINE_LIBRARY_KEY, 'pl:deleted', LIKED_LIBRARY_KEY, 'pl:deaduo'],
+    ['deaduo', 'gym']
+  );
+  assert.deepEqual(reconciled, [
+    'pl:deaduo',
+    OFFLINE_LIBRARY_KEY,
+    LIKED_LIBRARY_KEY,
+    toPlaylistLibraryKey('gym'),
+  ]);
+
+  // Empty saved order defaults to Liked Songs, Offline, then playlists
+  assert.deepEqual(reconcileLibraryOrder([], ['p1', 'p2']), [
+    LIKED_LIBRARY_KEY,
+    OFFLINE_LIBRARY_KEY,
+    'pl:p1',
+    'pl:p2',
+  ]);
+});
+
+test('reorderLibraryOrder moves playlists, Liked Songs, and Offline into any slot', () => {
+  const base = [LIKED_LIBRARY_KEY, OFFLINE_LIBRARY_KEY, 'pl:deaduo', 'pl:gym'];
+  assert.deepEqual(reorderLibraryOrder(base, 'pl:deaduo', LIKED_LIBRARY_KEY, 'before'), [
+    'pl:deaduo',
+    LIKED_LIBRARY_KEY,
+    OFFLINE_LIBRARY_KEY,
+    'pl:gym',
+  ]);
+  assert.deepEqual(reorderLibraryOrder(base, OFFLINE_LIBRARY_KEY, 'pl:gym', 'after'), [
+    LIKED_LIBRARY_KEY,
+    'pl:deaduo',
+    'pl:gym',
+    OFFLINE_LIBRARY_KEY,
+  ]);
+  // No-op moves return null
+  assert.equal(reorderLibraryOrder(base, LIKED_LIBRARY_KEY, OFFLINE_LIBRARY_KEY, 'before'), null);
+  assert.equal(reorderLibraryOrder(base, 'pl:deaduo', 'pl:deaduo', 'after'), null);
+});
+
+test('hasCrossedDragThreshold keeps short clicks from triggering drags', () => {
+  assert.equal(hasCrossedDragThreshold(100, 100, 102, 103), false);
+  assert.equal(hasCrossedDragThreshold(100, 100, 106, 100), true);
+  assert.equal(hasCrossedDragThreshold(100, 100, 100, 105), true);
+});
+
+test('isCollabShareableTrack excludes local, blob, data, and unplayable tracks', () => {
+  assert.equal(
+    isCollabShareableTrack(makeTrack({ id: 'yt-1', source: 'youtube', playable: true, youtubeVideoId: 'abc12345678' })),
+    true
+  );
+  assert.equal(
+    isCollabShareableTrack(makeTrack({ id: 'au-1', source: 'audius', playable: true, streamUrl: 'https://cdn.example.com/song.mp3' })),
+    true
+  );
+  assert.equal(
+    isCollabShareableTrack(makeTrack({ id: 'loc-1', source: 'local', playable: true, streamUrl: 'blob:http://localhost:3000/123' })),
+    false
+  );
+  assert.equal(
+    isCollabShareableTrack(makeTrack({ id: 'blob-1', source: 'audius', playable: true, streamUrl: 'blob:https://vesper.app/xyz' })),
+    false
+  );
+  assert.equal(
+    isCollabShareableTrack(makeTrack({ id: 'unm-1', source: 'youtube', playable: false, youtubeVideoId: 'abc12345678' })),
+    false
+  );
+});
+
+test('published playlist auto-sync fingerprint skips baseline/no-op writes and catches track or metadata changes', () => {
+  const trackA = makeTrack({ id: 'yt-a', title: 'Track A', artist: 'Artist 1', source: 'youtube', playable: true, youtubeVideoId: 'vidA1234567', durationSec: 180 });
+  const trackB = makeTrack({ id: 'yt-b', title: 'Track B', artist: 'Artist 2', source: 'youtube', playable: true, youtubeVideoId: 'vidB1234567', durationSec: 200 });
+  const basePl = {
+    name: 'Deaduo',
+    description: 'Night vibes',
+    artwork: { imageUrl: 'https://example.com/cover.jpg', palette: ['#111', '#222', '#333'] as [string, string, string], motif: 'waves' as const, monogram: 'DD' },
+  };
+  const fpAB = buildPublishedSyncFingerprint(basePl, [trackA, trackB]);
+  const fpBA = buildPublishedSyncFingerprint(basePl, [trackB, trackA]);
+  const fpRenamed = buildPublishedSyncFingerprint({ ...basePl, name: 'Deaduo v2' }, [trackA, trackB]);
+  const fpEmpty = buildPublishedSyncFingerprint(basePl, []);
+
+  assert.notEqual(fpAB, fpBA);
+  assert.notEqual(fpAB, fpRenamed);
+  assert.deepEqual(
+    shouldAutoSyncPublishedPlaylist({ lastSyncedFingerprint: undefined, nextFingerprint: fpAB, publishableTrackCount: 2 }),
+    { shouldSync: false, reason: 'baseline' }
+  );
+  assert.deepEqual(
+    shouldAutoSyncPublishedPlaylist({ lastSyncedFingerprint: fpAB, nextFingerprint: fpAB, publishableTrackCount: 2 }),
+    { shouldSync: false, reason: 'unchanged' }
+  );
+  assert.deepEqual(
+    shouldAutoSyncPublishedPlaylist({ lastSyncedFingerprint: fpAB, nextFingerprint: fpBA, publishableTrackCount: 2 }),
+    { shouldSync: true, reason: 'sync' }
+  );
+  assert.deepEqual(
+    shouldAutoSyncPublishedPlaylist({ lastSyncedFingerprint: fpAB, nextFingerprint: fpEmpty, publishableTrackCount: 0 }),
+    { shouldSync: false, reason: 'no_tracks' }
+  );
+});
+
+test('computeKaraokeSweepMask keeps 0% unlit, feathers mid-line, and leaves 100% crisp white', () => {
+  assert.equal(
+    computeKaraokeSweepMask(0),
+    'linear-gradient(to right, transparent 0%, transparent 100%)'
+  );
+  assert.equal(
+    computeKaraokeSweepMask(0.05),
+    'linear-gradient(to right, transparent 0%, transparent 100%)'
+  );
+  assert.equal(
+    computeKaraokeSweepMask(-12),
+    'linear-gradient(to right, transparent 0%, transparent 100%)'
+  );
+  assert.equal(
+    computeKaraokeSweepMask(Number.NaN),
+    'linear-gradient(to right, transparent 0%, transparent 100%)'
+  );
+  assert.equal(
+    computeKaraokeSweepMask(50),
+    'linear-gradient(to right, #000 47%, transparent 53%)'
+  );
+  assert.equal(
+    computeKaraokeSweepMask(1.5),
+    'linear-gradient(to right, #000 0%, transparent 4.5%)'
+  );
+  assert.equal(computeKaraokeSweepMask(99.5), 'none');
+  assert.equal(computeKaraokeSweepMask(100), 'none');
+  assert.equal(computeKaraokeSweepMask(140), 'none');
 });
 
 

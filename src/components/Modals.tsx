@@ -121,6 +121,14 @@ export function ImportCsvModal({
     };
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const detectedSpotify = useMemo(() => {
     const cleaned = spotifyUrl.trim();
     if (!cleaned) return null;
@@ -362,6 +370,9 @@ export function ImportCsvModal({
 
   return (
     <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !linkLoading && !csvMatching) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
@@ -375,7 +386,7 @@ export function ImportCsvModal({
               Import from Spotify
             </h2>
             <p className="mt-1 text-[13px] text-[#8E8E98]">
-              Matches Spotify links to full playable tracks across YouTube, Audius, Jamendo, and Archive — with Deezer &amp; iTunes previews as fallback.
+              Matches Spotify links to full playable tracks across YouTube, Audius, and Open Archive — with Deezer &amp; iTunes previews as fallback.
             </p>
           </div>
           <button
