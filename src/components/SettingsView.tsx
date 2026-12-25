@@ -766,7 +766,7 @@ export function SettingsView({
   const rawAppearanceSurfaceCard = isSearching
     ? matchesSettingsQuery(
         query,
-        'typography font size scale modern editorial system mono corner radius sharp rounded soft pill surface depth flat layered elevated album artwork blur glow reduce animations motion'
+        'typography font size scale modern editorial system mono corner radius sharp rounded soft pill surface depth flat layered elevated album artwork blur glow reduce animations motion canvas clips video looping now playing'
       )
     : activeSection === 'appearance' && appearanceSubTab === 'look';
 
@@ -1780,6 +1780,10 @@ export function SettingsView({
                   clearActivePresetSelection();
                   onResetAppearance?.();
                 }}
+                canvasClipsEnabled={settings.canvasClipsEnabled !== false}
+                onToggleCanvasClips={(canvasClipsEnabled) =>
+                  onUpdateSettings({ canvasClipsEnabled })
+                }
               />
             )}
 

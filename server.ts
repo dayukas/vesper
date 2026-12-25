@@ -35,6 +35,31 @@ import {
   isSlopEditVariant,
 } from './src/utils/trackQuality.ts';
 import { MAX_CURATED_TRACK_SEC } from './src/utils/officialArtwork.ts';
+import {
+  ALLOWED_AMBIENT_LOOP_FILES,
+  cleanAppleSearchTitle,
+  decodeSpotifyCanvasResponse,
+  encodeSpotifyCanvasRequest,
+  extractAppleMotionFromEditorialVideo,
+  extractAppleMotionFromHtml,
+  extractAppleMusicVideoPageUrlsFromSearchHtml,
+  extractAppleMusicVideoPreviewFromHtml,
+  extractSpotifyTrackUri,
+  generateSpotifyTotp,
+  isAllowedDailymotionHostUrl,
+  isAllowedSpotifyCanvasUrl,
+  matchSpotifyCanvasArchive,
+  parseSpotifyCanvasArchive,
+  pickAppleMusicVideoPreview,
+  pickDailymotionVideoId,
+  pickKeylessMoodLoopClip,
+  pickMatchingSpotifyTrackUris,
+  rankAppleAlbumUrls,
+  rankAppleMusicVideoPageUrls,
+  rewriteHlsPlaylistUrls,
+  shouldCacheCanvasLookup,
+  type SpotifyCanvasArchiveIndex,
+} from './src/utils/canvasClip.ts';
 
 function sanitizeCleanAlbum(raw: string | undefined | null): string {
   const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
@@ -1518,6 +1543,1339 @@ async function createApp() {
     } catch {
       res.status(502).json({ tracks: [], configured: true, online: false, error: 'YouTube trending unreachable.' });
     }
+  });
+
+  // 3b. Spotify Canvas-style short visual clip lookup
+  // Tier 1: Official Spotify Canvas (spclient protobuf via SPOTIFY_SP_DC / Pathfinder / archived canvas)
+  // Tier 2: Apple Music Motion Artwork (.m3u8 via amp-api editorialVideo + album HTML fallback)
+  // Tier 3: Official iTunes Music Video H.264 preview (.m4v)
+  // Tier 4: Keyless Dailymotion Official MV HLS stream (via same-origin /api/canvas/hls-proxy)
+  // Tier 5: Quota-free Innertube MV / visualizer loop
+  // Tier 6: Pexels / Pixabay / keyless Archive.org VJ mood loop fallback
+  const canvasLookupCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 12, 400);
+  const canvasMissCache = new TtlCache<Record<string, unknown>>(1000 * 60 * 60 * 1, 300);
+  const appleMotionAlbumCache = new TtlCache<{ url?: string; aspect?: 'tall' | 'square'; posterUrl?: string }>(
+    1000 * 60 * 60 * 24,
+    300
+  );
+  const dailymotionClipCache = new TtlCache<{ hlsUrl?: string }>(1000 * 60 * 60 * 6, 300);
+  const ambientLoopCache = new TtlCache<Buffer>(1000 * 60 * 60 * 12, 20);
+  const ambientLoopInFlight = new Map<string, Promise<Buffer | null>>();
+
+  async function fetchAmbientLoopBuffer(file: string): Promise<Buffer | null> {
+    if (!ALLOWED_AMBIENT_LOOP_FILES.has(file)) return null;
+    const cached = ambientLoopCache.get(file);
+    if (cached) return cached;
+
+    let pending = ambientLoopInFlight.get(file);
+    if (!pending) {
+      pending = (async (): Promise<Buffer | null> => {
+        const upstreamUrl = `https://archive.org/download/4_SLOWBEATS/${file}`;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 8000);
+          try {
+            const resp = await fetch(upstreamUrl, {
+              headers: {
+                'User-Agent': VESPER_USER_AGENT,
+                Accept: 'video/mp4,*/*',
+              },
+              redirect: 'follow',
+              signal: ctrl.signal,
+            });
+            if (!resp.ok) continue;
+            const cl = Number(resp.headers.get('content-length') || 0);
+            if (cl > 4_000_000) return null;
+            const buf = Buffer.from(await resp.arrayBuffer());
+            if (buf.length < 1024 || buf.length > 4_000_000) continue;
+            ambientLoopCache.set(file, buf);
+            return buf;
+          } catch {
+            // Retry once on transient archive.org stall
+          } finally {
+            clearTimeout(tid);
+          }
+        }
+        // Last resort if archive.org stalls on this specific file: serve any warm cached VJ loop
+        for (const candidateFile of ALLOWED_AMBIENT_LOOP_FILES) {
+          const warm = ambientLoopCache.get(candidateFile);
+          if (warm) return warm;
+        }
+        return null;
+      })().finally(() => {
+        ambientLoopInFlight.delete(file);
+      });
+      ambientLoopInFlight.set(file, pending);
+    }
+    return pending;
+  }
+
+  // Gently pre-warm a few tiny (~230KB) ambient VJ loops sequentially so archive.org never throttles parallel startup fetches
+  setTimeout(() => {
+    void (async () => {
+      for (const f of ['011_512kb.mp4', '007_512kb.mp4', '013_512kb.mp4']) {
+        await fetchAmbientLoopBuffer(f);
+      }
+    })();
+  }, 500).unref();
+
+  app.get('/api/canvas/ambient-loop/:file', async (req: Request, res: Response) => {
+    const file = String(req.params.file || '').trim();
+    if (!ALLOWED_AMBIENT_LOOP_FILES.has(file)) {
+      res.status(404).end();
+      return;
+    }
+
+    const buf = await fetchAmbientLoopBuffer(file);
+    if (!buf) {
+      res.status(502).end();
+      return;
+    }
+
+    const total = buf.length;
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    const range = req.headers.range;
+    if (typeof range === 'string') {
+      const m = range.match(/^bytes=(\d+)-(\d*)$/);
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(total - 1, Number(m[2])) : total - 1;
+        if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && start < total) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          res.end(buf.subarray(start, end + 1));
+          return;
+        }
+      }
+      res.status(416);
+      res.setHeader('Content-Range', `bytes */${total}`);
+      res.end();
+      return;
+    }
+
+    res.setHeader('Content-Length', String(total));
+    res.end(buf);
+  });
+
+  let cachedAppleDevToken: { token: string; expiresAt: number } | null = null;
+  let cachedSpotifyCanvasArchive: { index: SpotifyCanvasArchiveIndex; expiresAt: number } | null = null;
+  let cachedSpotifyTotpSecret: { ver: string; bytes: number[]; expiresAt: number } | null = null;
+  let cachedSpotifyUserToken: { token: string; expiresAt: number } | null = null;
+
+  const MAX_APPLE_HTML_BYTES = 1_600_000;
+
+  async function getAppleMusicDeveloperToken(): Promise<string | null> {
+    if (cachedAppleDevToken && Date.now() < cachedAppleDevToken.expiresAt) {
+      return cachedAppleDevToken.token;
+    }
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const browseResp = await fetch('https://music.apple.com/us/browse', {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html',
+        },
+        signal: ctrl.signal,
+      });
+      if (!browseResp.ok) return null;
+      const html = (await browseResp.text()).slice(0, MAX_APPLE_HTML_BYTES);
+      const jsMatch = html.match(/\/assets\/index~[A-Za-z0-9_-]+\.js/);
+      if (!jsMatch) return null;
+      const jsResp = await fetch(`https://music.apple.com${jsMatch[0]}`, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: ctrl.signal,
+      });
+      if (!jsResp.ok) return null;
+      const jsText = await jsResp.text();
+      const jwtMatch = jsText.match(/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/);
+      if (!jwtMatch) return null;
+      cachedAppleDevToken = {
+        token: jwtMatch[0],
+        expiresAt: Date.now() + 1000 * 60 * 60 * 6,
+      };
+      return jwtMatch[0];
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  async function fetchAppleMotionByAlbumId(
+    albumId: string,
+    country = 'us'
+  ): Promise<{ url: string; aspect: 'tall' | 'square'; posterUrl?: string } | null> {
+    if (!/^\d{4,16}$/.test(albumId)) return null;
+    const cacheKey = `amp:${country}:${albumId}`;
+    const cached = appleMotionAlbumCache.get(cacheKey);
+    if (cached) {
+      return cached.url
+        ? { url: cached.url, aspect: cached.aspect || 'tall', posterUrl: cached.posterUrl }
+        : null;
+    }
+    const token = await getAppleMusicDeveloperToken();
+    if (!token) return null;
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 2600);
+    try {
+      const resp = await fetch(
+        `https://amp-api.music.apple.com/v1/catalog/${country}/albums/${albumId}?extend=editorialVideo`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Origin: 'https://music.apple.com',
+            Referer: 'https://music.apple.com/',
+            Accept: 'application/json',
+          },
+          signal: ctrl.signal,
+        }
+      );
+      if (!resp.ok) {
+        if (resp.status === 404 || resp.status === 410) appleMotionAlbumCache.set(cacheKey, {});
+        return null;
+      }
+      const data = (await resp.json()) as {
+        data?: Array<{ attributes?: { editorialVideo?: unknown } }>;
+      };
+      const extracted = extractAppleMotionFromEditorialVideo(data?.data?.[0]?.attributes?.editorialVideo);
+      if (extracted) {
+        appleMotionAlbumCache.set(cacheKey, extracted);
+        return extracted;
+      }
+      appleMotionAlbumCache.set(cacheKey, {});
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  async function fetchAppleAlbumMotion(
+    albumUrl: string
+  ): Promise<{ url: string; aspect: 'tall' | 'square'; posterUrl?: string } | null> {
+    const idMatch = albumUrl.match(/\/([a-z]{2})\/album\/(?:[^/]+\/)?(\d+)/i);
+    if (idMatch) {
+      const ampHit = await fetchAppleMotionByAlbumId(idMatch[2], idMatch[1].toLowerCase());
+      if (ampHit) return ampHit;
+    }
+
+    const cachedAlb = appleMotionAlbumCache.get(albumUrl);
+    if (cachedAlb) {
+      return cachedAlb.url
+        ? { url: cachedAlb.url, aspect: cachedAlb.aspect || 'tall', posterUrl: cachedAlb.posterUrl }
+        : null;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2800);
+    try {
+      const resp = await fetch(albumUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html',
+        },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      // Defense-in-depth: ensure redirects stay on music.apple.com
+      if (resp.url && !resp.url.startsWith('https://music.apple.com/')) {
+        return null;
+      }
+      if (!resp.ok) {
+        if (resp.status === 404 || resp.status === 410) {
+          appleMotionAlbumCache.set(albumUrl, {});
+        }
+        return null;
+      }
+      const contentLen = Number(resp.headers.get('content-length') || 0);
+      if (contentLen > MAX_APPLE_HTML_BYTES) {
+        return null;
+      }
+      const html = (await resp.text()).slice(0, MAX_APPLE_HTML_BYTES);
+      const extracted = extractAppleMotionFromHtml(html);
+      if (extracted) {
+        appleMotionAlbumCache.set(albumUrl, extracted);
+        return extracted;
+      }
+      appleMotionAlbumCache.set(albumUrl, {});
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function lookupAppleMotionArtwork(
+    trackTitle: string,
+    trackArtist: string,
+    trackAlbum: string
+  ): Promise<{ result: { url: string; aspect: 'tall' | 'square'; posterUrl?: string } | null; failed: boolean }> {
+    const cleanTitle = cleanAppleSearchTitle(trackTitle);
+    const cleanArtist = trackArtist.split(/[,&]/)[0]?.trim() || '';
+    if (!cleanTitle && !cleanArtist) return { result: null, failed: false };
+
+    const pickFromUrls = async (urls: string[]) => {
+      if (urls.length === 0) return null;
+      const checks = await Promise.all(urls.slice(0, 3).map((u) => fetchAppleAlbumMotion(u)));
+      const hits = checks.filter(
+        (c): c is { url: string; aspect: 'tall' | 'square'; posterUrl?: string } => c !== null
+      );
+      return hits.find((h) => h.aspect === 'tall') || hits[0] || null;
+    };
+
+    let failed = false;
+    let songUrls: string[] = [];
+    try {
+      const term = [cleanArtist, cleanTitle].filter(Boolean).join(' ').slice(0, 100);
+      const songResp = await fetchJsonWithTimeout(
+        `${ITUNES_API_BASE}?term=${encodeURIComponent(term)}&entity=song&limit=8&country=US`,
+        2800
+      );
+      if (songResp.ok) {
+        const list = ((songResp.data as { results?: Array<{ collectionViewUrl?: string; artistName?: string; trackName?: string; collectionName?: string }> })?.results) ?? [];
+        songUrls = rankAppleAlbumUrls(list, cleanArtist, cleanTitle, false, 3, trackAlbum);
+      } else {
+        failed = true;
+      }
+    } catch {
+      failed = true;
+    }
+
+    const songHit = await pickFromUrls(songUrls);
+    if (songHit) return { result: songHit, failed: false };
+
+    // Fallback: search album entity directly ONLY when album matches target album or title
+    if (trackAlbum) {
+      try {
+        const albTerm = [cleanArtist, trackAlbum].filter(Boolean).join(' ').slice(0, 100);
+        const albResp = await fetchJsonWithTimeout(
+          `${ITUNES_API_BASE}?term=${encodeURIComponent(albTerm)}&entity=album&limit=5&country=US`,
+          2800
+        );
+        if (albResp.ok) {
+          const list = ((albResp.data as { results?: Array<{ collectionViewUrl?: string; artistName?: string; collectionName?: string }> })?.results) ?? [];
+          const albUrls = rankAppleAlbumUrls(list, cleanArtist, cleanTitle, true, 2, trackAlbum).filter(
+            (u) => !songUrls.includes(u)
+          );
+          const albHit = await pickFromUrls(albUrls);
+          if (albHit) return { result: albHit, failed: false };
+        } else {
+          failed = true;
+        }
+      } catch {
+        failed = true;
+      }
+    }
+
+    return { result: null, failed };
+  }
+
+  const SPOTIFY_WEB_PLAYER_CLIENT_ID = 'd8a5ed958d274c2e8ee717e6a4b0971d';
+  const SPOTIFY_PATHFINDER_URL = 'https://api-partner.spotify.com/pathfinder/v2/query';
+  const SPOTIFY_SPCLIENT_CANVAS_URL = 'https://spclient.wg.spotify.com/canvaz-cache/v0/canvases';
+  const SPOTIFY_CANVAS_QUERY_HASH = '575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f';
+  const SPOTIFY_SEARCH_TRACKS_HASH = 'bc1ca2fcd0ba1013a0fc88e6cc4f190af501851e3dafd3e1ef85840297694428';
+  const spotifyTrackUriCache = new TtlCache<string[]>(1000 * 60 * 60 * 12, 400);
+  let cachedSpotifyClientToken: { token: string; expiresAt: number } | null = null;
+
+  async function getSpotifyClientToken(): Promise<string | null> {
+    if (cachedSpotifyClientToken && Date.now() < cachedSpotifyClientToken.expiresAt) {
+      return cachedSpotifyClientToken.token;
+    }
+    const timer = new AbortController();
+    const tid = setTimeout(() => timer.abort(), 3500);
+    try {
+      const resp = await fetch('https://clienttoken.spotify.com/v1/clienttoken', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          client_data: {
+            client_version: '1.2.52.442.g0e0e9e9c',
+            client_id: SPOTIFY_WEB_PLAYER_CLIENT_ID,
+            js_sdk_data: {
+              device_brand: 'unknown',
+              device_model: 'unknown',
+              os: 'windows',
+              os_version: 'NT 10.0',
+              device_id: crypto.randomUUID(),
+              device_type: 'computer',
+            },
+          },
+        }),
+        signal: timer.signal,
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        granted_token?: { token?: string; expires_after_seconds?: number };
+      };
+      const token = data?.granted_token?.token;
+      if (!token || typeof token !== 'string') return null;
+      const ttlMs = Math.max(60, (data.granted_token?.expires_after_seconds ?? 3600) - 60) * 1000;
+      cachedSpotifyClientToken = { token, expiresAt: Date.now() + ttlMs };
+      return token;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  async function getSpotifyTotpSecret(): Promise<{ ver: string; bytes: number[] } | null> {
+    if (cachedSpotifyTotpSecret && Date.now() < cachedSpotifyTotpSecret.expiresAt) {
+      return cachedSpotifyTotpSecret;
+    }
+    try {
+      const resp = await fetchJsonWithTimeout(
+        'https://raw.githubusercontent.com/CycloneAddons/spotify-token-generator/main/secrets/secretDict.json',
+        3200
+      );
+      if (!resp.ok || !resp.data || typeof resp.data !== 'object') return null;
+      const dict = resp.data as Record<string, unknown>;
+      const entries = Object.entries(dict)
+        .filter(([, v]) => Array.isArray(v) && v.every((n) => typeof n === 'number'))
+        .sort((a, b) => Number(b[0]) - Number(a[0]));
+      if (entries.length === 0) return null;
+      const [ver, bytes] = entries[0] as [string, number[]];
+      cachedSpotifyTotpSecret = { ver, bytes, expiresAt: Date.now() + 1000 * 60 * 60 * 6 };
+      return cachedSpotifyTotpSecret;
+    } catch {
+      return null;
+    }
+  }
+
+  async function getSpotifyUserAccessTokenFromSpDc(spDc: string): Promise<string | null> {
+    if (cachedSpotifyUserToken && Date.now() < cachedSpotifyUserToken.expiresAt) {
+      return cachedSpotifyUserToken.token;
+    }
+    const secret = await getSpotifyTotpSecret();
+    if (!secret) return null;
+    try {
+      let serverTimeMs = Date.now();
+      const timeResp = await fetchJsonWithTimeout('https://open.spotify.com/api/server-time', 2500);
+      if (timeResp.ok && typeof (timeResp.data as { serverTime?: unknown })?.serverTime === 'number') {
+        serverTimeMs = ((timeResp.data as { serverTime: number }).serverTime) * 1000;
+      }
+      const totp = generateSpotifyTotp(secret.bytes, serverTimeMs);
+      const tokenUrl =
+        `https://open.spotify.com/api/token?reason=init&productType=web-player&totp=${totp}&totpVer=${encodeURIComponent(secret.ver)}&ts=${Math.floor(serverTimeMs / 1000)}`;
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 3500);
+      try {
+        const resp = await fetch(tokenUrl, {
+          headers: {
+            Cookie: `sp_dc=${spDc}`,
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'application/json',
+          },
+          signal: ctrl.signal,
+        });
+        if (!resp.ok) return null;
+        const json = (await resp.json()) as {
+          accessToken?: string;
+          accessTokenExpirationTimestampMs?: number;
+          isAnonymous?: boolean;
+        };
+        if (!json?.accessToken || json.isAnonymous) return null;
+        cachedSpotifyUserToken = {
+          token: json.accessToken,
+          expiresAt: Math.min(
+            json.accessTokenExpirationTimestampMs ? json.accessTokenExpirationTimestampMs - 30_000 : Date.now() + 1800_000,
+            Date.now() + 1800_000
+          ),
+        };
+        return json.accessToken;
+      } finally {
+        clearTimeout(tid);
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  async function getSpotifyCanvasArchive(): Promise<SpotifyCanvasArchiveIndex | null> {
+    if (cachedSpotifyCanvasArchive && Date.now() < cachedSpotifyCanvasArchive.expiresAt) {
+      return cachedSpotifyCanvasArchive.index;
+    }
+    try {
+      const resp = await fetchJsonWithTimeout(
+        'https://raw.githubusercontent.com/kywagaha/spotify-canvases/main/canvases.json',
+        3000
+      );
+      if (!resp.ok) return null;
+      const index = parseSpotifyCanvasArchive(resp.data);
+      cachedSpotifyCanvasArchive = { index, expiresAt: Date.now() + 1000 * 60 * 60 * 24 };
+      return index;
+    } catch {
+      return null;
+    }
+  }
+
+  async function searchSpotifyTrackUrisPathfinder(
+    accessToken: string,
+    clientToken: string,
+    title: string,
+    artist: string
+  ): Promise<string[]> {
+    const cleanTitle = cleanAppleSearchTitle(title) || title;
+    const cleanArtist = artist.split(/[,&]/)[0]?.trim() || artist;
+    if (!cleanTitle) return [];
+    const cacheKey = `${cleanArtist.toLowerCase()}::${title.toLowerCase().trim()}`;
+    const cached = spotifyTrackUriCache.get(cacheKey);
+    if (cached) return cached;
+
+    const searchTerm = [cleanArtist, cleanTitle].filter(Boolean).join(' ').slice(0, 100);
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 2800);
+    try {
+      const resp = await fetch(SPOTIFY_PATHFINDER_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          'client-token': clientToken,
+        },
+        body: JSON.stringify({
+          operationName: 'searchTracks',
+          variables: {
+            searchTerm,
+            offset: 0,
+            limit: 5,
+            numberOfTopResults: 3,
+            includeAudiobooks: false,
+          },
+          extensions: {
+            persistedQuery: {
+              version: 1,
+              sha256Hash: SPOTIFY_SEARCH_TRACKS_HASH,
+            },
+          },
+        }),
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) return [];
+      const json = (await resp.json()) as {
+        data?: { searchV2?: { tracksV2?: { items?: unknown[] } } };
+      };
+      const items = json?.data?.searchV2?.tracksV2?.items ?? [];
+      const uris = pickMatchingSpotifyTrackUris(items, artist, title, 2);
+      if (uris.length > 0) spotifyTrackUriCache.set(cacheKey, uris);
+      return uris;
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  async function fetchSpotifyCanvasForUri(
+    accessToken: string,
+    clientToken: string | null,
+    trackUri: string
+  ): Promise<{ url: string; uri?: string } | null> {
+    // Try official spclient canvaz-cache protobuf first
+    const spCtrl = new AbortController();
+    const spTid = setTimeout(() => spCtrl.abort(), 3000);
+    try {
+      const bodyBytes = encodeSpotifyCanvasRequest([trackUri]);
+      const spResp = await fetch(SPOTIFY_SPCLIENT_CANVAS_URL, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/protobuf',
+          'Content-Type': 'application/x-protobuf',
+          Authorization: `Bearer ${accessToken}`,
+          'User-Agent': 'Spotify/8.9.76 iOS/17.5 (iPhone15,2)',
+        },
+        body: Buffer.from(bodyBytes),
+        signal: spCtrl.signal,
+      });
+      if (spResp.ok) {
+        const buf = new Uint8Array(await spResp.arrayBuffer());
+        const decoded = decodeSpotifyCanvasResponse(buf);
+        if (decoded) return decoded;
+      }
+    } catch {
+      // Fall through to Pathfinder
+    } finally {
+      clearTimeout(spTid);
+    }
+
+    if (clientToken) {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 2800);
+      try {
+        const resp = await fetch(SPOTIFY_PATHFINDER_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+            'client-token': clientToken,
+          },
+          body: JSON.stringify({
+            operationName: 'canvas',
+            variables: { trackUri },
+            extensions: {
+              persistedQuery: {
+                version: 1,
+                sha256Hash: SPOTIFY_CANVAS_QUERY_HASH,
+              },
+            },
+          }),
+          signal: controller.signal,
+        });
+        if (resp.ok) {
+          const json = (await resp.json()) as {
+            data?: { trackUnion?: { canvas?: { url?: string; uri?: string } } };
+          };
+          const canvas = json?.data?.trackUnion?.canvas;
+          if (canvas?.url && isAllowedSpotifyCanvasUrl(canvas.url)) {
+            return {
+              url: canvas.url.trim(),
+              uri: typeof canvas.uri === 'string' && canvas.uri.startsWith('spotify:canvas:')
+                ? canvas.uri.trim()
+                : undefined,
+            };
+          }
+        }
+      } catch {
+        // Optional fallback below
+      } finally {
+        clearTimeout(tid);
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Fetch an official Spotify Canvas looping .mp4 via:
+   * 1) spclient protobuf / Pathfinder GraphQL (using SPOTIFY_SP_DC TOTP exchange or SPOTIFY_ACCESS_TOKEN)
+   *    — automatically resolves spotify:track:<id> via Pathfinder searchTracks when no URI is supplied.
+   * 2) Keyless community Canvas archive fallback for archived tracks
+   */
+  async function lookupSpotifyCanvas(
+    trackUri: string,
+    title: string,
+    artist: string
+  ): Promise<{ url: string; uri?: string } | null> {
+    const spDc = getSecret('SPOTIFY_SP_DC');
+    const explicitToken = getSecret('SPOTIFY_ACCESS_TOKEN');
+    const [accessToken, clientToken] = await Promise.all([
+      explicitToken ? Promise.resolve(explicitToken) : spDc ? getSpotifyUserAccessTokenFromSpDc(spDc) : Promise.resolve(null),
+      spDc || explicitToken ? getSpotifyClientToken() : Promise.resolve(null),
+    ]);
+
+    if (accessToken) {
+      const candidateUris: string[] = [];
+      if (trackUri) candidateUris.push(trackUri);
+      if (candidateUris.length === 0 && clientToken && title) {
+        const searched = await searchSpotifyTrackUrisPathfinder(accessToken, clientToken, title, artist);
+        candidateUris.push(...searched);
+      }
+      for (const uri of candidateUris.slice(0, 2)) {
+        const hit = await fetchSpotifyCanvasForUri(accessToken, clientToken, uri);
+        if (hit) return hit;
+      }
+    }
+
+    // Keyless archive fallback for known Spotify Canvas tracks
+    const archive = await getSpotifyCanvasArchive();
+    return matchSpotifyCanvasArchive(archive, { spotifyUri: trackUri, title, artist });
+  }
+
+  async function lookupDailymotionClip(
+    trackTitle: string,
+    trackArtist: string,
+    durationSec: number
+  ): Promise<string | null> {
+    const cleanTitle = cleanAppleSearchTitle(trackTitle);
+    const cleanArtist = trackArtist.split(/[,&]/)[0]?.trim() || '';
+    if (!cleanTitle || !cleanArtist) return null;
+
+    const cacheKey = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}`;
+    const cached = dailymotionClipCache.get(cacheKey);
+    if (cached) return cached.hlsUrl || null;
+
+    try {
+      const q = `${cleanArtist} ${cleanTitle}`.slice(0, 90);
+      const searchResp = await fetchJsonWithTimeout(
+        `https://api.dailymotion.com/videos?search=${encodeURIComponent(q)}&fields=id,title,duration,owner.screenname,verified&limit=8`,
+        2200
+      );
+      if (!searchResp.ok) return null;
+      const list = ((searchResp.data as { list?: Array<Record<string, unknown>> })?.list) ?? [];
+      const dmId = pickDailymotionVideoId(list, cleanArtist, cleanTitle, durationSec);
+      if (!dmId) {
+        dailymotionClipCache.set(cacheKey, {});
+        return null;
+      }
+
+      const metaResp = await fetchJsonWithTimeout(
+        `https://www.dailymotion.com/player/metadata/video/${encodeURIComponent(dmId)}`,
+        2200
+      );
+      if (!metaResp.ok) return null;
+      const autoList = (metaResp.data as { qualities?: { auto?: Array<{ url?: string }> } })?.qualities?.auto;
+      const rawM3u8 = autoList?.[0]?.url;
+      if (!isAllowedDailymotionHostUrl(rawM3u8)) {
+        dailymotionClipCache.set(cacheKey, {});
+        return null;
+      }
+      const proxyUrl = `/api/canvas/hls-proxy?url=${encodeURIComponent(rawM3u8.trim())}`;
+      dailymotionClipCache.set(cacheKey, { hlsUrl: proxyUrl });
+      return proxyUrl;
+    } catch {
+      return null;
+    }
+  }
+
+  app.get('/api/canvas/hls-proxy', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!isAllowedDailymotionHostUrl(rawUrl)) {
+      res.status(400).end();
+      return;
+    }
+
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 7000);
+    try {
+      const upstream = await fetch(rawUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
+          Referer: 'https://www.dailymotion.com/',
+        },
+        redirect: 'follow',
+        signal: ctrl.signal,
+      });
+      if (upstream.url && !isAllowedDailymotionHostUrl(upstream.url)) {
+        res.status(502).end();
+        return;
+      }
+      if (!upstream.ok) {
+        res.status(upstream.status === 404 ? 404 : 502).end();
+        return;
+      }
+
+      const finalUrl = upstream.url || rawUrl;
+      const pathname = new URL(finalUrl).pathname.toLowerCase();
+      const rawCt = (upstream.headers.get('content-type') || '').toLowerCase();
+      const isPlaylist = pathname.endsWith('.m3u8') || rawCt.includes('mpegurl');
+
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      if (isPlaylist) {
+        const text = (await upstream.text()).slice(0, 512_000);
+        const rewritten = rewriteHlsPlaylistUrls(text, finalUrl, '/api/canvas/hls-proxy?url=');
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=180');
+        res.send(rewritten);
+        return;
+      }
+
+      const contentLen = Number(upstream.headers.get('content-length') || 0);
+      if (contentLen > 12_000_000) {
+        res.status(413).end();
+        return;
+      }
+
+      const ct = sanitizeMimeHeader(rawCt || 'video/mp2t', 'video/mp2t');
+      res.setHeader('Content-Type', ct);
+      if (contentLen > 0) res.setHeader('Content-Length', String(contentLen));
+      res.setHeader('Cache-Control', 'public, max-age=300');
+
+      const arr = new Uint8Array(await upstream.arrayBuffer());
+      res.end(Buffer.from(arr));
+    } catch {
+      if (!res.headersSent) res.status(502).end();
+      else res.end();
+    } finally {
+      clearTimeout(tid);
+    }
+  });
+
+  async function fetchAppleMusicVideoPagePreview(
+    pageUrl: string
+  ): Promise<{ url: string; posterUrl?: string } | null> {
+    if (!/^https:\/\/music\.apple\.com\/[a-z]{2}\/music-video\//.test(pageUrl)) return null;
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 3500);
+    try {
+      const resp = await fetch(pageUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Vesper/1.0)' },
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const html = await resp.text();
+      return extractAppleMusicVideoPreviewFromHtml(html);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  async function lookupAppleMusicVideoPreview(
+    trackTitle: string,
+    trackArtist: string
+  ): Promise<{ url: string; posterUrl?: string } | null> {
+    const cleanTitle = cleanAppleSearchTitle(trackTitle);
+    const cleanArtist = trackArtist.split(/[,&]/)[0]?.trim() || '';
+    if (!cleanTitle) return null;
+    const term = [cleanArtist, cleanTitle].filter(Boolean).join(' ').slice(0, 100);
+    const wantsLive = /\b(live|acoustic|remix)\b/i.test(cleanTitle);
+
+    let list: Array<{
+      artistName?: string;
+      trackName?: string;
+      previewUrl?: string;
+      trackViewUrl?: string;
+      artworkUrl100?: string;
+    }> = [];
+    for (const country of ['US', 'GB', 'FR'] as const) {
+      try {
+        const resp = await fetchJsonWithTimeout(
+          `${ITUNES_API_BASE}?term=${encodeURIComponent(term)}&entity=musicVideo&limit=10&country=${country}`,
+          country === 'US' ? 3200 : 2200
+        );
+        if (resp.ok) {
+          const next =
+            ((resp.data as {
+              results?: typeof list;
+            })?.results) ?? [];
+          if (next.length > 0) {
+            list = next;
+            break;
+          }
+        }
+      } catch {
+        // Try next storefront
+      }
+    }
+
+    // 1. Prefer official studio MV page URLs (fixes Starboy, Die For You, I Feel It Coming, Timeless
+    //    where iTunes Search omits previewUrl or ranks a live TV performance above the official MV).
+    const studioPageUrls = rankAppleMusicVideoPageUrls(list, cleanArtist, cleanTitle, 2);
+    if (studioPageUrls.length > 0) {
+      const hits = await Promise.all(studioPageUrls.map((u) => fetchAppleMusicVideoPagePreview(u)));
+      const studioHit = hits.find((h) => h !== null);
+      if (studioHit) return studioHit;
+    }
+
+    // 2. Direct previewUrl returned by iTunes Search API
+    const directHit = pickAppleMusicVideoPreview(list, cleanArtist, cleanTitle);
+    if (directHit) return directHit;
+
+    // 3. Fallback: scrape music.apple.com/us/search HTML for music-video links (finds international/new MVs)
+    const searchController = new AbortController();
+    const searchTid = setTimeout(() => searchController.abort(), 3200);
+    try {
+      const searchResp = await fetch(
+        `https://music.apple.com/us/search?term=${encodeURIComponent(term)}`,
+        {
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Vesper/1.0)' },
+          signal: searchController.signal,
+        }
+      );
+      if (searchResp.ok) {
+        const html = await searchResp.text();
+        const webMvUrls = extractAppleMusicVideoPageUrlsFromSearchHtml(html, cleanTitle, 2).filter(
+          (u) => wantsLive || !/victorias-secret|live-at|live-from/i.test(u)
+        );
+        if (webMvUrls.length > 0) {
+          const hits = await Promise.all(webMvUrls.map((u) => fetchAppleMusicVideoPagePreview(u)));
+          const hit = hits.find((h) => h !== null);
+          if (hit) return hit;
+        }
+      }
+    } catch {
+      // Optional web fallback
+    } finally {
+      clearTimeout(searchTid);
+    }
+
+    return null;
+  }
+
+  function scoreCanvasCandidateServer(
+    trackTitle: string,
+    trackArtist: string,
+    targetDurationSec: number,
+    cand: { videoId: string; title: string; channel: string; durationSec: number }
+  ): { score: number; kind: 'music_video' | 'visualizer' | 'canvas' | 'live' | 'video' } {
+    if (!/^[a-zA-Z0-9_-]{6,20}$/.test(cand.videoId)) return { score: -999, kind: 'video' };
+    const dur = Number.isFinite(cand.durationSec) ? cand.durationSec : 0;
+    if (dur > 0 && (dur < 20 || dur > 540)) return { score: -500, kind: 'video' };
+
+    const rawTitle = cand.title.toLowerCase();
+    const rawChannel = cand.channel.toLowerCase();
+    let score = 0;
+    let kind: 'music_video' | 'visualizer' | 'canvas' | 'live' | 'video' = 'video';
+
+    if (/\b(official\s*canvas|canvas\s*loop|spotify\s*canvas)\b/.test(rawTitle)) {
+      score += 70;
+      kind = 'canvas';
+    } else if (
+      /\b(official\s*(?:music\s*)?video|music\s*video|clip\s*officiel|clip\s*vid[eé]o|vid[eé]o\s*officielle|video\s*oficial|videoclip\s*oficial|clipe\s*oficial|offizielles\s*video|video\s*ufficiale|\bmv\b|\bm\/v\b)\b/.test(
+        rawTitle
+      )
+    ) {
+      score += 56;
+      kind = 'music_video';
+    } else if (/\b(official\s*visuali[sz]er|visuali[sz]er|visual\s*video|loop(?:ing)?\s*visual)\b/.test(rawTitle)) {
+      score += 52;
+      kind = 'visualizer';
+    } else if (/\b(live\s*session|live\s*performance|colors\s*show|tiny\s*desk|vevo\s*live)\b/.test(rawTitle)) {
+      score += 24;
+      kind = 'live';
+    }
+
+    if (/vevo|official/.test(rawChannel)) score += 18;
+    if (/\s*-\s*topic$/.test(rawChannel)) score -= 48;
+    if (/\b(official\s*audio|audio\s*only|static\s*audio)\b/.test(rawTitle) && kind === 'video') score -= 36;
+    if (/\b(lyric(?:s)?\s*video|official\s*lyric|with\s*lyrics|lyrics\s*on\s*screen|on\s*screen\s*lyrics|lyrics|karaoke|instrumental|tutorial|reaction|review|behind\s*the\s*scenes|interview|podcast|piano\s*cover|guitar\s*cover|drum\s*cover|nightcore|8d\s*audio|bass\s*boosted|1\s*hour|loop\s*1\s*hour|sub\s*espa[nñ]ol|subtitulad[oa]|legendado|tradu[cç][aã]o|traducida|letra|paroles|version\s*skyrock|eng\s*sub)\b/.test(rawTitle)) {
+      score -= 48;
+    }
+    const wantsAltVariant = /\b(remix|slowed|reverb|sped\s*up|mashup|bootleg)\b/i.test(trackTitle);
+    if (!wantsAltVariant && /\b(remix|slowed|reverb|sped\s*up|mashup|bootleg)\b/.test(rawTitle)) {
+      score -= 72;
+    }
+
+    const tok = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 2 && !['feat', 'ft', 'the', 'and', 'with', 'slowed', 'reverb', 'sped', 'up'].includes(w));
+
+    const tTokens = tok(trackTitle);
+    const aTokens = tok(trackArtist);
+    const hayTitle = rawTitle.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const hayBoth = `${hayTitle} ${rawChannel.normalize('NFD').replace(/[\u0300-\u036f]/g, '')}`;
+
+    if (tTokens.length > 0) {
+      const ratio = tTokens.filter((t) => hayTitle.includes(t)).length / tTokens.length;
+      if (ratio >= 0.99) score += 32;
+      else if (ratio >= 0.6) score += 18;
+      else if (ratio === 0) score -= 60;
+    }
+    if (aTokens.length > 0) {
+      const ratio = aTokens.filter((a) => hayBoth.includes(a)).length / aTokens.length;
+      if (ratio >= 0.6) score += 26;
+      else if (ratio > 0) score += 12;
+      else score -= 35;
+    }
+    if (dur > 0 && targetDurationSec >= 45) {
+      const diff = Math.abs(dur - targetDurationSec);
+      if (diff <= 15) score += 12;
+      else if (diff <= 45) score += 6;
+      else if (diff > 150) score -= 18;
+    }
+    return { score, kind };
+  }
+
+  app.get('/api/canvas/lookup', async (req: Request, res: Response) => {
+    const title = sanitizeQuery(req.query.title);
+    const artist = sanitizeQuery(req.query.artist);
+    const rawAlbum = sanitizeQuery(req.query.album);
+    const album = /^(single|unknown|unknown\s*album|youtube|youtube\s*music|va|various\s*artists)$/i.test(rawAlbum.trim())
+      ? ''
+      : rawAlbum;
+    const q = sanitizeQuery(req.query.q) || [artist, title, 'official video'].filter(Boolean).join(' ');
+    const mood = sanitizeQuery(req.query.mood) || 'abstract dark moody light waves';
+    const rawDuration = Number(req.query.durationSec);
+    const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.min(900, Math.round(rawDuration)) : 180;
+    const hintVideoId = typeof req.query.hintVideoId === 'string' && /^[a-zA-Z0-9_-]{6,20}$/.test(req.query.hintVideoId.trim())
+      ? req.query.hintVideoId.trim()
+      : '';
+    const spotifyUri = extractSpotifyTrackUri(req.query.spotifyUri) || '';
+
+    if (!title && !q) {
+      res.json({ candidates: [] });
+      return;
+    }
+
+    const cacheKey = `${artist.toLowerCase().trim()}::${title.toLowerCase().trim()}${spotifyUri ? `::${spotifyUri}` : ''}`;
+    const cached = canvasLookupCache.get(cacheKey);
+    if (cached) {
+      res.json({ ...cached, cached: true });
+      return;
+    }
+    const cachedMiss = canvasMissCache.get(cacheKey);
+    if (cachedMiss) {
+      res.json({ ...cachedMiss, cached: true });
+      return;
+    }
+
+    const spotifyCanvasPromise = lookupSpotifyCanvas(spotifyUri, title, artist);
+    const applePromise = lookupAppleMotionArtwork(title, artist, album);
+    const appleVideoPromise = lookupAppleMusicVideoPreview(title, artist);
+    const dailymotionPromise = lookupDailymotionClip(title, artist, durationSec);
+
+    const youtubeWork = (async () => {
+      const seen = new Set<string>();
+      const candidates: Array<{
+        videoId: string;
+        title: string;
+        channel: string;
+        durationSec: number;
+        thumbnailUrl?: string;
+        score: number;
+        kind: 'music_video' | 'visualizer' | 'canvas' | 'live' | 'video';
+      }> = [];
+
+      const addCandidate = (
+        videoId: string,
+        candTitle: string,
+        channel: string,
+        candDur: number,
+        thumb?: string
+      ) => {
+        if (!videoId || seen.has(videoId) || !/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) return;
+        seen.add(videoId);
+        const scored = scoreCanvasCandidateServer(title, artist, durationSec, {
+          videoId,
+          title: candTitle,
+          channel,
+          durationSec: candDur,
+        });
+        if (scored.score < -20) return;
+        candidates.push({
+          videoId,
+          title: candTitle.slice(0, 140),
+          channel: channel.slice(0, 90),
+          durationSec: candDur,
+          thumbnailUrl: safeHttpsUrl(thumb) || `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`,
+          score: scored.score,
+          kind: scored.kind,
+        });
+      };
+
+      if (Date.now() >= innertubeCooldownUntil) {
+        try {
+          const yt = await getInnertube();
+          const searches = [
+            () => yt.music.search(q, { type: 'video' }),
+            () => yt.search(q, { type: 'video' }),
+          ];
+
+          for (const run of searches) {
+            if (candidates.length >= 6 && candidates.some((c) => c.kind === 'music_video' || c.kind === 'visualizer')) {
+              break;
+            }
+            try {
+              const result = await run();
+              const ytMusicShelves = (result as { contents?: unknown[] }).contents;
+              if (Array.isArray(ytMusicShelves)) {
+                for (const shelf of ytMusicShelves) {
+                  const contents = (shelf as { contents?: unknown[] })?.contents;
+                  if (!Array.isArray(contents)) continue;
+                  for (const raw of contents.slice(0, 8)) {
+                    const entry = raw as {
+                      id?: string;
+                      title?: string;
+                      artists?: Array<{ name?: string }>;
+                      author?: { name?: string };
+                      duration?: { seconds?: number; text?: string };
+                      thumbnail?: { contents?: Array<{ url?: string; width?: number }> };
+                    };
+                    const vid = String(entry?.id || '').trim();
+                    const vTitle = String(entry?.title || '').trim();
+                    const vChannel =
+                      entry.artists?.map((a) => String(a?.name || '').trim()).filter(Boolean).join(', ') ||
+                      String(entry.author?.name || '').trim();
+                    const vDur = Math.round(Number(entry.duration?.seconds || parseMmSsDuration(entry.duration?.text) || 0));
+                    const thumbs = Array.isArray(entry.thumbnail?.contents) ? entry.thumbnail.contents : [];
+                    const bestThumb = [...thumbs].sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url;
+                    addCandidate(vid, vTitle, vChannel, vDur, upgradeYouTubeMusicThumb(bestThumb));
+                  }
+                }
+              }
+              const ytVideos = (result as { videos?: unknown[] }).videos;
+              if (Array.isArray(ytVideos)) {
+                for (const raw of ytVideos.slice(0, 8)) {
+                  const entry = raw as {
+                    id?: string;
+                    title?: { toString(): string } | string;
+                    author?: { name?: string };
+                    duration?: { seconds?: number; text?: string };
+                    thumbnails?: Array<{ url?: string; width?: number }>;
+                  };
+                  const vid = String(entry?.id || '').trim();
+                  const vTitle = typeof entry?.title === 'string' ? entry.title : String(entry?.title?.toString?.() || '').trim();
+                  const vChannel = String(entry?.author?.name || '').trim();
+                  const vDur = Math.round(Number(entry.duration?.seconds || parseMmSsDuration(entry.duration?.text) || 0));
+                  const thumbs = Array.isArray(entry.thumbnails) ? entry.thumbnails : [];
+                  const bestThumb = [...thumbs].sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url;
+                  addCandidate(vid, vTitle, vChannel, vDur, upgradeYouTubeMusicThumb(bestThumb));
+                }
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err || '');
+              if (/\b(403|429|consent|bot)\b/i.test(msg)) {
+                innertubeCooldownUntil = Date.now() + INNERTUBE_COOLDOWN_MS;
+                break;
+              }
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err || '');
+          if (/\b(403|429|consent|bot)\b/i.test(msg)) {
+            innertubeCooldownUntil = Date.now() + INNERTUBE_COOLDOWN_MS;
+          }
+        }
+      }
+
+      // Piped fallback when Innertube is in cooldown or returned no video candidates
+      if (candidates.length === 0) {
+        try {
+          const pipedResp = await fetchJsonWithTimeout(
+            `https://api.piped.private.coffee/search?q=${encodeURIComponent(q)}&filter=videos`,
+            2600
+          );
+          if (pipedResp.ok) {
+            const items = ((pipedResp.data as {
+              items?: Array<{
+                url?: string;
+                title?: string;
+                uploaderName?: string;
+                duration?: number;
+                thumbnail?: string;
+              }>;
+            })?.items) ?? [];
+            for (const it of items.slice(0, 8)) {
+              const idMatch = typeof it?.url === 'string' ? it.url.match(/[?&]v=([a-zA-Z0-9_-]{6,20})/) : null;
+              const vid = idMatch?.[1] || '';
+              if (!vid) continue;
+              addCandidate(
+                vid,
+                String(it.title || '').trim(),
+                String(it.uploaderName || '').trim(),
+                Math.max(0, Math.round(Number(it.duration || 0))),
+                safeHttpsUrl(it.thumbnail)
+              );
+            }
+          }
+        } catch {
+          // Optional fallback
+        }
+      }
+
+      if (hintVideoId && !seen.has(hintVideoId)) {
+        candidates.push({
+          videoId: hintVideoId,
+          title: title || 'Track video',
+          channel: artist || 'YouTube',
+          durationSec,
+          thumbnailUrl: `https://i.ytimg.com/vi/${encodeURIComponent(hintVideoId)}/hqdefault.jpg`,
+          score: 8,
+          kind: 'video',
+        });
+      }
+
+      candidates.sort((a, b) => b.score - a.score);
+      return candidates.slice(0, 6);
+    })();
+
+    let ytTimedOut = false;
+    let ytTimer: ReturnType<typeof setTimeout> | null = null;
+    const ytDone = youtubeWork.finally(() => {
+      if (ytTimer) {
+        clearTimeout(ytTimer);
+        ytTimer = null;
+      }
+    });
+
+    type ServerCanvasCandidate = {
+      videoId: string;
+      title: string;
+      channel: string;
+      durationSec: number;
+      thumbnailUrl?: string;
+      score: number;
+      kind: 'music_video' | 'visualizer' | 'canvas' | 'live' | 'video';
+    };
+
+    const ytFallback = (): ServerCanvasCandidate[] =>
+      hintVideoId
+        ? [
+            {
+              videoId: hintVideoId,
+              title: title || 'Track video',
+              channel: artist || 'YouTube',
+              durationSec,
+              thumbnailUrl: `https://i.ytimg.com/vi/${encodeURIComponent(hintVideoId)}/hqdefault.jpg`,
+              score: 8,
+              kind: 'video',
+            },
+          ]
+        : [];
+
+    // Wait for direct video providers first; if any hit, give YouTube only a brief 450ms grace
+    // window for an optional MV alternative instead of stalling every track for 3.5s.
+    const ytHardCap = Promise.race<ServerCanvasCandidate[]>([
+      ytDone,
+      new Promise<ServerCanvasCandidate[]>((resolve) => {
+        ytTimer = setTimeout(() => {
+          ytTimedOut = true;
+          resolve(ytFallback());
+        }, 3500);
+      }),
+    ]);
+
+    const [spotifyCanvas, appleOutcome, appleVideo, dailymotionHlsUrl] = await Promise.all([
+      spotifyCanvasPromise,
+      applePromise,
+      appleVideoPromise,
+      dailymotionPromise,
+    ]);
+    const appleMotion = appleOutcome.result;
+    let topCandidates: ServerCanvasCandidate[];
+    if (spotifyCanvas || appleMotion || appleVideo || dailymotionHlsUrl) {
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+      topCandidates = await Promise.race<ServerCanvasCandidate[]>([
+        ytDone.finally(() => {
+          if (graceTimer) {
+            clearTimeout(graceTimer);
+            graceTimer = null;
+          }
+        }),
+        new Promise<ServerCanvasCandidate[]>((resolve) => {
+          graceTimer = setTimeout(() => {
+            if (ytTimer) {
+              clearTimeout(ytTimer);
+              ytTimer = null;
+            }
+            resolve(ytFallback());
+          }, 450);
+        }),
+      ]);
+    } else {
+      topCandidates = await ytHardCap;
+    }
+
+    const degraded = Boolean(
+      !spotifyCanvas && !appleMotion && !appleVideo && !dailymotionHlsUrl && (appleOutcome.failed || ytTimedOut)
+    );
+
+    // Stock / ambient VJ MP4 loop backup (runs whenever direct studio clips are missing,
+    // ensuring instant smooth <video> fallback even if YouTube iframes are unavailable/blocked)
+    let stockMp4Url: string | undefined;
+    let stockProvider: 'pexels' | 'pixabay' | 'archive' | undefined;
+    let stockAttribution: string | undefined;
+
+    const pexelsKey = getSecret('PEXELS_API_KEY');
+    const pixabayKey = getSecret('PIXABAY_API_KEY');
+
+    if (!spotifyCanvas && !appleMotion && !appleVideo && !dailymotionHlsUrl) {
+      if (pexelsKey) {
+        try {
+          const pexelsUrl = `https://api.pexels.com/videos/search?query=${encodeURIComponent(mood)}&orientation=portrait&size=medium&per_page=5`;
+          const resp = await fetchJsonWithTimeout(pexelsUrl, 5000, { Authorization: pexelsKey });
+          if (resp.ok) {
+            const videos = ((resp.data as { videos?: Array<{ video_files?: Array<{ file_type?: string; width?: number; height?: number; link?: string }>; user?: { name?: string } }> })?.videos) ?? [];
+            for (const v of videos) {
+              const mp4 = (v.video_files ?? [])
+                .filter((f) => f.file_type === 'video/mp4' && (f.width || 0) >= 480 && (f.width || 0) <= 1080)
+                .sort((a, b) => Math.abs((a.width || 0) - 720) - Math.abs((b.width || 0) - 720))[0];
+              const safe = safeHttpsUrl(mp4?.link);
+              if (safe) {
+                stockMp4Url = safe;
+                stockProvider = 'pexels';
+                stockAttribution = v.user?.name ? `Pexels · ${v.user.name}` : 'Pexels loop';
+                break;
+              }
+            }
+          }
+        } catch {
+          // Optional fallback
+        }
+      } else if (pixabayKey) {
+        try {
+          const pixUrl = `https://pixabay.com/api/videos/?key=${encodeURIComponent(pixabayKey)}&q=${encodeURIComponent(mood)}&per_page=5&safesearch=true`;
+          const resp = await fetchJsonWithTimeout(pixUrl, 5000);
+          if (resp.ok) {
+            const hits = ((resp.data as { hits?: Array<{ videos?: { medium?: { url?: string }; small?: { url?: string } }; user?: string }> })?.hits) ?? [];
+            for (const h of hits) {
+              const safe = safeHttpsUrl(h.videos?.medium?.url || h.videos?.small?.url);
+              if (safe) {
+                stockMp4Url = safe;
+                stockProvider = 'pixabay';
+                stockAttribution = h.user ? `Pixabay · ${h.user}` : 'Pixabay loop';
+                break;
+              }
+            }
+          }
+        } catch {
+          // Optional fallback
+        }
+      }
+    }
+
+    if (!stockMp4Url) {
+      const picked = pickKeylessMoodLoopClip(cacheKey, mood);
+      stockMp4Url = picked.url;
+      stockProvider = 'archive';
+      stockAttribution = picked.attribution;
+      const pickedFile = picked.url.split('/').pop();
+      if (pickedFile && ALLOWED_AMBIENT_LOOP_FILES.has(pickedFile)) {
+        void fetchAmbientLoopBuffer(pickedFile);
+      }
+    }
+
+    const payload: Record<string, unknown> = {
+      candidates: topCandidates,
+      ...(spotifyCanvas
+        ? {
+            spotifyCanvasUrl: spotifyCanvas.url,
+            ...(spotifyCanvas.uri ? { spotifyCanvasUri: spotifyCanvas.uri } : {}),
+          }
+        : {}),
+      ...(appleMotion
+        ? {
+            appleMotionUrl: appleMotion.url,
+            appleMotionAspect: appleMotion.aspect,
+            ...(appleMotion.posterUrl ? { appleMotionPosterUrl: appleMotion.posterUrl } : {}),
+          }
+        : {}),
+      ...(appleVideo
+        ? {
+            appleVideoUrl: appleVideo.url,
+            ...(appleVideo.posterUrl ? { appleVideoPosterUrl: appleVideo.posterUrl } : {}),
+          }
+        : {}),
+      ...(dailymotionHlsUrl ? { dailymotionHlsUrl } : {}),
+      ...(stockMp4Url ? { stockMp4Url, stockProvider, stockAttribution } : {}),
+      ...(degraded ? { degraded: true } : {}),
+    };
+    if (
+      shouldCacheCanvasLookup({
+        spotifyCanvasUrl: spotifyCanvas?.url,
+        appleMotionUrl: appleMotion?.url,
+        appleVideoUrl: appleVideo?.url,
+        dailymotionHlsUrl: dailymotionHlsUrl ?? undefined,
+        candidates: topCandidates,
+        stockMp4Url,
+        degraded,
+      })
+    ) {
+      canvasLookupCache.set(cacheKey, payload);
+    } else if (!degraded) {
+      canvasMissCache.set(cacheKey, payload);
+    }
+    res.json(payload);
   });
 
   // 4. Jamendo API v3 Track Search / Popular (server-side secret only)

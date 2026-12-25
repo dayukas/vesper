@@ -81,6 +81,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   glassAccent: DEFAULT_GLASS_ACCENT,
   miniPlayerTheme: DEFAULT_MINI_PLAYER_THEME,
   backgroundPlayback: true,
+  canvasClipsEnabled: true,
 };
 
 /**
@@ -198,6 +199,10 @@ function mergeSettings(saved?: Partial<AppSettings>): AppSettings {
       typeof saved?.backgroundPlayback === 'boolean'
         ? saved.backgroundPlayback
         : DEFAULT_SETTINGS.backgroundPlayback,
+    canvasClipsEnabled:
+      typeof saved?.canvasClipsEnabled === 'boolean'
+        ? saved.canvasClipsEnabled
+        : DEFAULT_SETTINGS.canvasClipsEnabled,
   };
 }
 

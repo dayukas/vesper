@@ -12,6 +12,7 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  PlaySquare,
   Repeat,
   Repeat1,
   Settings2,
@@ -609,6 +610,27 @@ export function PlayerBar({
       {/* Group 1: View Panels & Mini Player */}
       {hasPanelGroup && (
         <div className="flex items-center gap-0 lg:gap-0.5" role="group" aria-label="Player panels">
+          <button
+            type="button"
+            onClick={() => onToggleRightPanel('now_playing')}
+            aria-label="Show Now Playing view"
+            aria-pressed={rightPanelOpen && rightPanelTab === 'now_playing'}
+            title="Now Playing"
+            className={`relative inline-flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-full transition-colors lg:h-8 lg:w-8 ${
+              rightPanelOpen && rightPanelTab === 'now_playing'
+                ? 'text-[#F06078] hover:bg-white/[0.06]'
+                : 'text-[#9e9eae] hover:bg-white/[0.06] hover:text-[#FCFCFC]'
+            }`}
+          >
+            <PlaySquare className="h-[16px] w-[16px] lg:h-[17px] lg:w-[17px]" aria-hidden="true" />
+            {rightPanelOpen && rightPanelTab === 'now_playing' && (
+              <span
+                aria-hidden="true"
+                className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[#F06078]"
+              />
+            )}
+          </button>
+
           {showLyrics && (
             <button
               type="button"

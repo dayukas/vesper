@@ -569,6 +569,8 @@ export default function App() {
   const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>(
     () => initialWorkspaceRef.current?.rightPanelTab ?? 'now_playing'
   );
+  const autoOpenedNowPlayingRef = useRef(false);
+  const userClosedRightPanelRef = useRef(false);
   const [miniPlayerOpen, setMiniPlayerOpen] = useState(false);
   const [detachedMiniPlayerOpen, setDetachedMiniPlayerOpen] = useState(false);
   const [miniPlayerAlwaysOnTop, setMiniPlayerAlwaysOnTop] = useState(true);
@@ -2375,7 +2377,13 @@ export default function App() {
         : 0;
 
     hasUserInteractedPlaybackRef.current = true;
-    setTracks((prev) => (prev.some((t) => t.id === trackToPlay.id) ? prev : [trackToPlay, ...prev]));
+    setTracks((prev) =>
+      prev.some((t) => t.id === trackToPlay.id)
+        ? upgradedFromPreview
+          ? prev.map((t) => (t.id === trackToPlay.id ? trackToPlay : t))
+          : prev
+        : [trackToPlay, ...prev]
+    );
     setCurrentTrackId(trackToPlay.id);
     setCurrentTimeSec(startSec);
     setIsPlaying(true);
@@ -2488,7 +2496,11 @@ export default function App() {
   }, [startEngineForTrack, showToast, recordTrackPlay, effectiveOffline, recordCollection, clearActiveCollection, openSettingsSection]);
 
   const swapPreviewTrackInState = useCallback((previewTrackId: string, fullTrack: Track) => {
-    setTracks((prev) => (prev.some((t) => t.id === fullTrack.id) ? prev : [...prev, fullTrack]));
+    setTracks((prev) =>
+      prev.some((t) => t.id === fullTrack.id)
+        ? prev.map((t) => (t.id === fullTrack.id ? fullTrack : t))
+        : [...prev, fullTrack]
+    );
     setQueueIds((prev) => {
       if (!prev.includes(previewTrackId)) return prev;
       const seen = new Set<string>();
@@ -5823,12 +5835,28 @@ export default function App() {
 
   const handleToggleRightPanel = (tab: RightPanelTab) => {
     if (rightPanelOpen && rightPanelTab === tab) {
+      userClosedRightPanelRef.current = true;
       setRightPanelOpen(false);
     } else {
+      userClosedRightPanelRef.current = false;
       setRightPanelTab(tab);
       setRightPanelOpen(true);
     }
   };
+
+  // Gently auto-open the Now Playing clip panel once on desktop when playback starts
+  // so users immediately see clips without hunting for the collapsed edge handle.
+  useEffect(() => {
+    if (!currentTrackId || autoOpenedNowPlayingRef.current) return;
+    if (typeof window === 'undefined' || window.innerWidth < 1024) return;
+    if (rightPanelOpen || userClosedRightPanelRef.current) {
+      autoOpenedNowPlayingRef.current = true;
+      return;
+    }
+    autoOpenedNowPlayingRef.current = true;
+    setRightPanelTab('now_playing');
+    setRightPanelOpen(true);
+  }, [currentTrackId, rightPanelOpen]);
 
   // Playlist operations
   const handleCreatePlaylist = (payload: PlaylistBuilderSubmitPayload) => {
@@ -9840,7 +9868,10 @@ export default function App() {
             onOpenArtist={(artistName) => navigate({ view: 'artist', artistName })}
             onShareTrack={handleOpenShareTrack}
             onTabChange={setRightPanelTab}
-            onClose={() => setRightPanelOpen(false)}
+            onClose={() => {
+              userClosedRightPanelRef.current = true;
+              setRightPanelOpen(false);
+            }}
             onSeek={handleSeek}
             onPlayFromQueue={(t) => playTrack(t)}
             onPlayRecent={(t) => playTrack(t, recentTracks, 'Recently played')}
@@ -9854,6 +9885,9 @@ export default function App() {
             onResetLyricsOffset={handleResetLyricsOffset}
             onToggleSmartShuffle={handleToggleSmartShuffle}
             onOpenFullscreenLyrics={() => setFullscreenLyricsOpen(true)}
+            isPlaying={isPlaying}
+            canvasClipsEnabled={settings.canvasClipsEnabled !== false}
+            onToggleCanvasClips={(canvasClipsEnabled) => handleUpdateSettings({ canvasClipsEnabled })}
           />
         </>
       )}
@@ -10643,12 +10677,7 @@ export default function App() {
                         currentTrackIdRef.current === pausedTrack.id &&
                         isPlayingRef.current
                       ) {
-                        const mergedFallback: Track = {
-                          ...fallbackTrack,
-                          artwork: pausedTrack.artwork?.imageUrl
-                            ? pausedTrack.artwork
-                            : fallbackTrack.artwork,
-                        };
+                        const mergedFallback = mergeResolvedFullTrack(pausedTrack, fallbackTrack);
                         const resumePos = Math.max(
                           0,
                           Math.min(
@@ -10657,7 +10686,9 @@ export default function App() {
                           )
                         );
                         setTracks((prev) =>
-                          prev.some((t) => t.id === mergedFallback.id) ? prev : [...prev, mergedFallback]
+                          prev.some((t) => t.id === mergedFallback.id)
+                            ? prev.map((t) => (t.id === mergedFallback.id ? mergedFallback : t))
+                            : [...prev, mergedFallback]
                         );
                         setQueueIds((prev) =>
                           prev.map((id) => (id === pausedTrack.id ? mergedFallback.id : id))
@@ -10752,23 +10783,11 @@ export default function App() {
                     currentTrackIdRef.current === targetId &&
                     isPlayingRef.current
                   ) {
-                    const mergedAlt: Track = {
-                      ...altMatch,
-                      artist:
-                        altMatch.artist && altMatch.artist !== 'YouTube Music'
-                          ? altMatch.artist
-                          : failedTrack.artist,
-                      album:
-                        altMatch.album && altMatch.album !== 'YouTube Music'
-                          ? altMatch.album
-                          : failedTrack.album,
-                      isrc: altMatch.isrc || failedTrack.isrc,
-                      artwork: failedTrack.artwork?.imageUrl
-                        ? failedTrack.artwork
-                        : altMatch.artwork,
-                    };
+                    const mergedAlt = mergeResolvedFullTrack(failedTrack, altMatch);
                     setTracks((prev) =>
-                      prev.some((t) => t.id === mergedAlt.id) ? prev : [...prev, mergedAlt]
+                      prev.some((t) => t.id === mergedAlt.id)
+                        ? prev.map((t) => (t.id === mergedAlt.id ? mergedAlt : t))
+                        : [...prev, mergedAlt]
                     );
                     setQueueIds((prev) =>
                       prev.map((id) => (id === targetId ? mergedAlt.id : id))

@@ -189,14 +189,24 @@ export function needsFullTrackUpgrade(track: Partial<Track> | null | undefined):
   return false;
 }
 
+const GENERIC_STREAM_ARTIST_RE =
+  /^(?:internet\s*archive|archive|audius|audius\s*stream|jamendo|openverse|ccmixter|youtube|youtube\s*music|unknown(?:\s*artist)?|various\s*artists)$/i;
+const GENERIC_STREAM_ALBUM_RE =
+  /^(?:youtube\s*music|single|internet\s*archive|archive|audius|audius\s*stream|jamendo|openverse|ccmixter|unknown(?:\s*album)?)$/i;
+
 export function mergeResolvedFullTrack(previewTrack: Track, fullTrack: Track): Track {
+  const previewArtist = (previewTrack.artist || '').trim();
+  const keepPreviewArtist = Boolean(previewArtist) && !GENERIC_STREAM_ARTIST_RE.test(previewArtist);
+  const previewTitle = (previewTrack.title || '').trim();
+  const keepPreviewTitle = Boolean(previewTitle);
   const keepPreviewAlbum =
     Boolean(previewTrack.album) &&
-    (!fullTrack.album ||
-      fullTrack.album === 'YouTube Music' ||
-      fullTrack.album === 'Single');
+    (!fullTrack.album || GENERIC_STREAM_ALBUM_RE.test(fullTrack.album.trim()));
   return {
     ...fullTrack,
+    title: keepPreviewTitle ? previewTrack.title : fullTrack.title,
+    artist: keepPreviewArtist ? previewTrack.artist : fullTrack.artist,
+    spotifyUri: previewTrack.spotifyUri || fullTrack.spotifyUri,
     isPreview: false,
     isrc: fullTrack.isrc || previewTrack.isrc,
     album: keepPreviewAlbum ? previewTrack.album : fullTrack.album,

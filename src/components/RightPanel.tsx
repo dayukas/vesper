@@ -2,14 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  Check,
   GripVertical,
   ListPlus,
   Maximize2,
-  PanelRightClose,
   Play,
-  Plus,
-  Share2,
   Shuffle,
   Sparkles,
   Trash2,
@@ -38,6 +34,7 @@ import {
 } from '../utils/pointerDrag';
 import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
+import { NowPlayingCanvasCard } from './NowPlayingCanvasCard';
 import { ResilientCoverImg } from './ResilientCoverImg';
 
 const RIGHT_PANEL_STORAGE_KEY = 'vesper_right_panel_state_v1';
@@ -111,6 +108,9 @@ interface RightPanelProps {
   side?: 'left' | 'right';
   preferredWidth?: number;
   onWidthChange?: (width: number) => void;
+  isPlaying?: boolean;
+  canvasClipsEnabled?: boolean;
+  onToggleCanvasClips?: (enabled: boolean) => void;
 }
 
 export function RightPanel({
@@ -147,6 +147,9 @@ export function RightPanel({
   side = 'right',
   preferredWidth,
   onWidthChange,
+  isPlaying = false,
+  canvasClipsEnabled = true,
+  onToggleCanvasClips,
 }: RightPanelProps) {
   const safeLyrics = useMemo(
     () => sanitizeLyricsForDuration(lyrics, currentTrack?.durationSec),
@@ -502,95 +505,20 @@ export function RightPanel({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Playing from context label with Hide Now Playing view toggle */}
-              <div className="flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Hide Now Playing view"
-                  title="Hide Now Playing view"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#a2a2b0] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
-                >
-                  <PanelRightClose className="h-[18px] w-[18px]" aria-hidden="true" />
-                </button>
-                <p className="min-w-0 truncate font-display text-[14.5px] font-bold tracking-tight text-[#FCFCFC]">
-                  {queueContextLabel || 'Now playing'}
-                </p>
-              </div>
-
-              {/* Large Square Cover Artwork */}
-              <div className="aspect-square w-full overflow-hidden rounded-xl bg-[#111116] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.85)]">
-                <Artwork
-                  artwork={currentTrack.artwork}
-                  alt={formatDisplayTitle(currentTrack.title, currentTrack.artist)}
-                  sizeClass="h-full w-full"
-                  roundedClass="rounded-xl"
-                  fallbackImageUrl={getTrackFallbackArtworkUrl(currentTrack)}
-                  onPrimaryFailed={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
-                  onImageExhausted={(failedUrl) => reportBrokenTrackArtwork(currentTrack.id, failedUrl)}
-                />
-              </div>
-
-              {/* Track Title, Artist & Favorite Toggle */}
-              <div className="flex items-start justify-between gap-3 pt-0.5">
-                <div className="min-w-0 flex-1">
-                  <h2 className="line-clamp-2 font-display text-[20px] leading-[1.15] font-bold tracking-tight text-[#FCFCFC]">
-                    {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
-                  </h2>
-                  <div className="mt-1 truncate text-[13.5px] font-medium text-[#A8A8B2]">
-                    {onOpenArtist && !currentTrack.isLive ? (
-                      <ArtistLinks artist={currentTrack.artist} onOpenArtist={onOpenArtist} />
-                    ) : (
-                      formatDisplayArtist(currentTrack.artist)
-                    )}
-                  </div>
-                </div>
-
-                <div className="mt-1 flex shrink-0 items-center gap-1.5">
-                  {onShareTrack && (
-                    <button
-                      type="button"
-                      onClick={() => onShareTrack(currentTrack)}
-                      aria-label={`Share ${currentTrack.title}`}
-                      title="Share song link"
-                      className="flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.06] text-[#B8B8C0] transition-colors hover:bg-[#D01840]/20 hover:text-[#F06078]"
-                    >
-                      <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                  {onMoreLikeThis && (
-                    <button
-                      type="button"
-                      onClick={onMoreLikeThis}
-                      aria-label="Queue more like this vibe"
-                      title="More like this vibe"
-                      className="flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.06] text-[#B8B8C0] transition-colors hover:bg-[#D01840]/20 hover:text-[#F06078]"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                  {onToggleLike && (
-                    <button
-                      type="button"
-                      onClick={onToggleLike}
-                      aria-pressed={isLiked}
-                      aria-label={isLiked ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
-                      title={isLiked ? 'Saved to Liked Songs' : 'Add to Liked Songs'}
-                      className={`flex h-7 w-7 items-center justify-center rounded-full border transition-all duration-150 ${
-                        isLiked
-                          ? 'border-[#D01840] bg-[#D01840] text-[#FCFCFC] hover:bg-[#F06078] hover:border-[#F06078] hover:text-[#070709]'
-                          : 'border-[#80808a] text-[#B8B8C0] hover:border-[#FCFCFC] hover:text-[#FCFCFC]'
-                      }`}
-                    >
-                      {isLiked ? (
-                        <Check className="h-3.5 w-3.5 stroke-[2.75]" aria-hidden="true" />
-                      ) : (
-                        <Plus className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  )}
-                </div>
-              </div>
+              {/* Spotify Canvas-style Looping Clip Card (with Motion Artwork & Classic Cover modes) */}
+              <NowPlayingCanvasCard
+                track={currentTrack}
+                queueContextLabel={queueContextLabel}
+                isPlaying={isPlaying}
+                isLiked={isLiked}
+                canvasEnabled={canvasClipsEnabled}
+                onToggleCanvasEnabled={onToggleCanvasClips}
+                onClosePanel={onClose}
+                onToggleLike={onToggleLike}
+                onMoreLikeThis={onMoreLikeThis}
+                onOpenArtist={onOpenArtist}
+                onShareTrack={onShareTrack}
+              />
 
               {/* Dynamic Dominant-Color Lyrics Preview Card */}
               <div

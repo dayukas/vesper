@@ -36,6 +36,8 @@ interface AppearanceSettingsProps {
   onUpdateCustomization: (patch: Partial<UiCustomization>) => void;
   onUpdateMiniPlayerStyle: (patch: Partial<UiCustomization['miniPlayer']>) => void;
   onResetAppearance: () => void;
+  canvasClipsEnabled?: boolean;
+  onToggleCanvasClips?: (enabled: boolean) => void;
 }
 
 function formatDuration(sec?: number): string {
@@ -224,6 +226,8 @@ export function AppearanceSettings({
   onUpdateCustomization,
   onUpdateMiniPlayerStyle,
   onResetAppearance,
+  canvasClipsEnabled = true,
+  onToggleCanvasClips,
 }: AppearanceSettingsProps) {
   const glassMeta = getGlassAccentOption(activeGlassAccent);
   const miniThemeMeta = getMiniPlayerThemeOption(activeMiniPlayerTheme);
@@ -894,6 +898,14 @@ export function AppearanceSettings({
               />
             </div>
 
+            {onToggleCanvasClips && (
+              <SwitchRow
+                title="Now Playing clips"
+                description="Show looping motion artwork or short music clips behind the current track."
+                checked={canvasClipsEnabled}
+                onToggle={() => onToggleCanvasClips(!canvasClipsEnabled)}
+              />
+            )}
             <SwitchRow
               title="Ambient player edge line"
               description="Subtle color-matched glow line along the player bar edge while playing."

@@ -142,6 +142,7 @@ export interface AppSettings {
   glassAccent?: GlassAccentId;
   miniPlayerTheme?: MiniPlayerThemeId;
   backgroundPlayback?: boolean;
+  canvasClipsEnabled?: boolean;
 }
 
 export type UnmatchedLinkPayload =

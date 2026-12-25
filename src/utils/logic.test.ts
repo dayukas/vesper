@@ -9705,6 +9705,32 @@ test('needsFullTrackUpgrade, mergeResolvedFullTrack, and filterFullLengthFallbac
   assert.equal(merged.year, 2021);
   assert.equal(merged.artwork.imageUrl, 'https://cdn-images.dzcdn.net/images/cover/cameleon/500x500.jpg');
 
+  const archiveStarboy = makeTrack({
+    id: 'arc-starboy-1',
+    title: 'Starboy',
+    artist: 'Internet Archive',
+    album: 'Internet Archive',
+    durationSec: 232,
+    source: 'archive',
+    isPreview: false,
+    playable: true,
+    streamUrl: 'https://archive.org/download/starboy/starboy.mp3',
+  });
+  const previewStarboy = makeTrack({
+    ...previewAilleurs,
+    id: 'dzr-starboy',
+    title: 'Starboy (feat. Daft Punk)',
+    artist: 'The Weeknd',
+    album: 'Starboy',
+    spotifyUri: 'spotify:track:7MXVkk9YMctZqd1Srtv4MB',
+  });
+  const mergedArchive = mergeResolvedFullTrack(previewStarboy, archiveStarboy);
+  assert.equal(mergedArchive.id, 'arc-starboy-1');
+  assert.equal(mergedArchive.title, 'Starboy (feat. Daft Punk)');
+  assert.equal(mergedArchive.artist, 'The Weeknd');
+  assert.equal(mergedArchive.album, 'Starboy');
+  assert.equal(mergedArchive.spotifyUri, 'spotify:track:7MXVkk9YMctZqd1Srtv4MB');
+
   // Background-pause fallback filter must NEVER select Deezer 30s previews, YouTube tracks, or <45s clips
   const fallbackPool = filterFullLengthFallbackCandidates(
     [previewAilleurs, ytFullAilleurs, shortClip, audiusFull],
@@ -10020,6 +10046,818 @@ test('MiniPlayer Compact HUD switches tabs while preserving preferred tall heigh
   assert.equal(isValidMiniPlayerAction({ type: 'set_volume', volume: 1.25 }), false);
   assert.equal(isValidMiniPlayerAction({ type: 'set_volume', volume: Number.NaN }), false);
 });
+
+import {
+  buildCanvasVideoQuery,
+  buildMoodLoopQuery,
+  buildYouTubeCanvasPlayerVars,
+  clampCanvasClipDuration,
+  cleanAppleSearchTitle,
+  computeCanvasLoopWindow,
+  decodeSpotifyCanvasResponse,
+  encodeSpotifyCanvasRequest,
+  extractAppleMotionFromEditorialVideo,
+  extractAppleMotionFromHtml,
+  extractAppleMusicVideoPageUrlsFromSearchHtml,
+  extractAppleMusicVideoPreviewFromHtml,
+  extractSpotifyTrackUri,
+  generateSpotifyTotp,
+  getCanvasMotionVariant,
+  getTrackCanvasKey,
+  isAllowedAmbientLoopProxyUrl,
+  isAllowedAppleMotionUrl,
+  isAllowedAppleVideoUrl,
+  isAllowedDailymotionHostUrl,
+  isAllowedDailymotionProxyUrl,
+  isAllowedSpotifyCanvasUrl,
+  isSafeCanvasVideoUrl,
+  isValidYouTubeVideoId,
+  matchSpotifyCanvasArchive,
+  normalizeCanvasPreferences,
+  parseSpotifyCanvasArchive,
+  pickAppleMusicVideoPreview,
+  pickDailymotionVideoId,
+  pickKeylessMoodLoopClip,
+  pickMatchingSpotifyTrackUris,
+  rankAppleAlbumUrls,
+  rankAppleMusicVideoPageUrls,
+  resolveActiveCanvasSource,
+  rewriteHlsPlaylistUrls,
+  scoreCanvasVideoCandidate,
+  shouldCacheCanvasLookup,
+  validateCachedCanvasLookup,
+} from './canvasClip';
+
+test('canvasClip clamps duration strictly into Spotify Canvas 3-8s spec', () => {
+  assert.equal(clampCanvasClipDuration(1.2), 3);
+  assert.equal(clampCanvasClipDuration(7.8), 7.8);
+  assert.equal(clampCanvasClipDuration(15), 8);
+  assert.equal(clampCanvasClipDuration(Number.NaN), 7.8);
+  assert.deepEqual(normalizeCanvasPreferences({ defaultMode: 'weird', clipDurationSec: 40 }), {
+    defaultMode: 'clip',
+    clipDurationSec: 8,
+    pauseWhenTrackPaused: false,
+  });
+});
+
+test('canvasClip validates video URLs and YouTube IDs safely', () => {
+  assert.equal(isSafeCanvasVideoUrl('https://cdn.example.com/loop.mp4'), true);
+  assert.equal(isSafeCanvasVideoUrl('http://localhost:8080/clip.webm'), true);
+  assert.equal(isSafeCanvasVideoUrl('blob:http://localhost:3000/abc-123'), true);
+  assert.equal(isSafeCanvasVideoUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeCanvasVideoUrl('data:video/mp4;base64,AAAA'), false);
+  assert.equal(isSafeCanvasVideoUrl(''), false);
+
+  assert.equal(isValidYouTubeVideoId('dQw4w9WgXcQ'), true);
+  assert.equal(isValidYouTubeVideoId('short'), false);
+  assert.equal(isValidYouTubeVideoId('bad<script>id'), false);
+});
+
+test('computeCanvasLoopWindow picks clean 3-8s segments and avoids intros/outros', () => {
+  const hook = computeCanvasLoopWindow(210, { preset: 'hook', clipDurationSec: 7.8 });
+  assert.equal(hook.durationSec, 7.8);
+  assert.ok(hook.startSec >= 24 && hook.endSec < 210);
+
+  const intro = computeCanvasLoopWindow(180, { preset: 'intro', clipDurationSec: 6 });
+  assert.equal(intro.startSec, 10);
+  assert.equal(intro.endSec, 16);
+
+  const chorus = computeCanvasLoopWindow(200, { preset: 'chorus', clipDurationSec: 8 });
+  assert.equal(chorus.startSec, 72);
+  assert.equal(chorus.endSec, 80);
+
+  const bridge = computeCanvasLoopWindow(200, { preset: 'bridge', clipDurationSec: 5 });
+  assert.equal(bridge.startSec, 132);
+  assert.equal(bridge.endSec, 137);
+
+  // Custom start clamped away from video end
+  const customClamped = computeCanvasLoopWindow(100, {
+    preset: 'custom',
+    customStartSec: 99,
+    clipDurationSec: 7,
+  });
+  assert.ok(customClamped.endSec <= 100);
+  assert.equal(customClamped.durationSec, 7);
+
+  // Tiny video gracefully clamps to >= 3s
+  const tiny = computeCanvasLoopWindow(2.5);
+  assert.equal(tiny.startSec, 0);
+  assert.ok(tiny.endSec >= 3);
+});
+
+test('scoreCanvasVideoCandidate prefers official MVs and visualizers over Topic stills and slop', () => {
+  const track = { title: 'Starboy', artist: 'The Weeknd', durationSec: 230 };
+  const mv = scoreCanvasVideoCandidate(track, {
+    videoId: '34Na4j8AVgA',
+    title: 'The Weeknd - Starboy ft. Daft Punk (Official Video)',
+    channel: 'TheWeekndVEVO',
+    durationSec: 273,
+  });
+  const vis = scoreCanvasVideoCandidate(track, {
+    videoId: 'abc123XYZ99',
+    title: 'The Weeknd - Starboy (Official Visualizer)',
+    channel: 'The Weeknd Official',
+    durationSec: 231,
+  });
+  const topic = scoreCanvasVideoCandidate(track, {
+    videoId: 'topic123456',
+    title: 'Starboy',
+    channel: 'The Weeknd - Topic',
+    durationSec: 230,
+  });
+  const lyric = scoreCanvasVideoCandidate(track, {
+    videoId: 'lyric123456',
+    title: 'The Weeknd - Starboy (Lyrics Video)',
+    channel: 'Lyrics Hub',
+    durationSec: 230,
+  });
+  const subEspanol = scoreCanvasVideoCandidate(track, {
+    videoId: 'subesp12345',
+    title: 'The Weeknd - Starboy sub español',
+    channel: 'Subs',
+    durationSec: 230,
+  });
+  const onScreenLyrics = scoreCanvasVideoCandidate(track, {
+    videoId: 'screen12345',
+    title: 'The Weeknd Starboy with lyrics on screen',
+    channel: 'Lyrics Fan',
+    durationSec: 230,
+  });
+  const hourMix = scoreCanvasVideoCandidate(track, {
+    videoId: 'mix12345678',
+    title: 'The Weeknd - Starboy 1 Hour Loop',
+    channel: 'Chill Channel',
+    durationSec: 3600,
+  });
+
+  assert.equal(mv.kind, 'music_video');
+  assert.equal(vis.kind, 'visualizer');
+  assert.ok(mv.score > topic.score + 50);
+  assert.ok(vis.score > lyric.score + 50);
+  assert.ok(vis.score > subEspanol.score + 50);
+  assert.ok(vis.score > onScreenLyrics.score + 50);
+  assert.equal(hourMix.score, -500);
+});
+
+test('canvasClip builds queries, embed vars, deterministic motion variants, and resolves source priority', () => {
+  assert.equal(
+    buildCanvasVideoQuery({ title: 'Blinding Lights (Official Audio)', artist: 'The Weeknd, Metro' }),
+    'The Weeknd Blinding Lights official video'
+  );
+  assert.ok(buildMoodLoopQuery({ genre: 'Drift Phonk', energy: 0.9 }).includes('neon'));
+  assert.equal(getTrackCanvasKey({ id: 'tr-1', title: 'Song', artist: 'Artist' }), 'tr-1');
+
+  const vars = buildYouTubeCanvasPlayerVars({ startSec: 42.6, endSec: 50.4, durationSec: 7.8, preset: 'hook' });
+  assert.equal(vars.mute, 1);
+  assert.equal(vars.controls, 0);
+  assert.equal(vars.start, 42);
+  assert.equal(vars.loop, 0);
+
+  const v1 = getCanvasMotionVariant('track-alpha');
+  assert.equal(v1, getCanvasMotionVariant('track-alpha'));
+  assert.ok(['drift', 'zoom', 'pan'].includes(v1));
+
+  // Source precedence: local blob > custom URL > override videoId > ranked lookup MV > stock MP4 > track YT ID > artwork
+  const baseTrack = { id: 'yt-1', youtubeVideoId: 'orig1234567', isLive: false };
+  const lookup = {
+    trackKey: 'yt-1',
+    youtubeCandidates: [
+      { videoId: 'mv987654321', title: 'Official Video', channel: 'ArtistVEVO', durationSec: 200, score: 95, kind: 'music_video' as const },
+    ],
+    stockMp4Url: 'https://videos.pexels.com/loop.mp4',
+    stockProvider: 'pexels' as const,
+    fetchedAt: Date.now(),
+  };
+
+  assert.equal(
+    resolveActiveCanvasSource({ mode: 'motion', reduceMotion: false, track: baseTrack, override: null, lookup }).sourceKind,
+    'artwork'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({ mode: 'clip', reduceMotion: true, track: baseTrack, override: null, lookup }).sourceKind,
+    'artwork'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({ mode: 'clip', reduceMotion: false, track: { ...baseTrack, isLive: true }, override: null, lookup }).sourceKind,
+    'artwork'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({
+      mode: 'clip',
+      reduceMotion: false,
+      track: baseTrack,
+      override: { customVideoUrl: 'https://example.com/a.mp4' },
+      localBlobUrl: 'blob:http://localhost:3000/local-1',
+      lookup,
+    }).sourceKind,
+    'local_file'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({
+      mode: 'clip',
+      reduceMotion: false,
+      track: baseTrack,
+      override: { customVideoUrl: 'https://example.com/a.mp4', videoId: 'ovr12345678' },
+      lookup,
+    }).sourceKind,
+    'custom_url'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({
+      mode: 'clip',
+      reduceMotion: false,
+      track: baseTrack,
+      override: { videoId: 'ovr12345678' },
+      lookup,
+    }).youtubeVideoId,
+    'ovr12345678'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({ mode: 'clip', reduceMotion: false, track: baseTrack, override: null, lookup }).youtubeVideoId,
+    'mv987654321'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({
+      mode: 'clip',
+      reduceMotion: false,
+      track: { id: 'dz-1', isLive: false },
+      override: null,
+      lookup: { ...lookup, youtubeCandidates: [] },
+    }).sourceKind,
+    'stock_mp4'
+  );
+});
+
+test('canvasClip validates and extracts Apple Music Motion Artwork preferring tall portrait', () => {
+  const tallUrl = 'https://mvod.itunes.apple.com/itunes-assets/HLSMusic122/v4/aa/bb/cc/abc-123/P111_default.m3u8';
+  const sqUrl = 'https://mvod.itunes.apple.com/itunes-assets/HLSMusic112/v4/dd/ee/ff/def-456/P222_default.m3u8';
+
+  assert.equal(isAllowedAppleMotionUrl(tallUrl), true);
+  assert.equal(isAllowedAppleMotionUrl('https://evil.example.com/fake.m3u8'), false);
+  assert.equal(isAllowedAppleMotionUrl('http://mvod.itunes.apple.com/itunes-assets/a.m3u8'), false);
+
+  const htmlBoth = `{"motionDetailSquare":{"previewFrame":{"url":"https://is1-ssl.mzstatic.com/image/thumb/Video1/a/{w}x{h}bb.{f}"},"video":"${sqUrl}"},"motionDetailTall":{"previewFrame":{"url":"https://is1-ssl.mzstatic.com/image/thumb/Video2/b/{w}x{h}bb.{f}"},"video":"${tallUrl}"}}`;
+  const extracted = extractAppleMotionFromHtml(htmlBoth);
+  assert.deepEqual(extracted, {
+    url: tallUrl,
+    aspect: 'tall',
+    posterUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Video2/b/720x960bb.jpg',
+  });
+
+  const htmlSquareOnly = `{"motionDetailSquare":{"previewFrame":{"url":"https://is1-ssl.mzstatic.com/image/thumb/Video1/a/{w}x{h}bb.{f}"},"video":"${sqUrl}"}}`;
+  assert.equal(extractAppleMotionFromHtml(htmlSquareOnly)?.aspect, 'square');
+  assert.equal(extractAppleMotionFromHtml('<html>no motion</html>'), null);
+
+  // Precedence: Apple Motion beats YouTube MV automatically, unless user picks Music video
+  const baseTrack = { id: 'am-1', youtubeVideoId: 'orig1234567', isLive: false };
+  const lookupBoth = {
+    trackKey: 'am-1',
+    appleMotionUrl: tallUrl,
+    appleMotionAspect: 'tall' as const,
+    youtubeCandidates: [
+      { videoId: 'mv987654321', title: 'Official Video', channel: 'ArtistVEVO', durationSec: 200, score: 110, kind: 'music_video' as const },
+    ],
+    fetchedAt: Date.now(),
+  };
+  assert.equal(
+    resolveActiveCanvasSource({ mode: 'clip', reduceMotion: false, track: baseTrack, override: null, lookup: lookupBoth }).sourceKind,
+    'apple_motion'
+  );
+  assert.equal(
+    resolveActiveCanvasSource({
+      mode: 'clip',
+      reduceMotion: false,
+      track: baseTrack,
+      override: { preferSource: 'youtube_clip' },
+      lookup: lookupBoth,
+    }).sourceKind,
+    'youtube_clip'
+  );
+});
+
+test('canvasClip ranks parent albums above singles, gates degraded caches, and validates cached entries', () => {
+  const ranked = rankAppleAlbumUrls(
+    [
+      {
+        collectionViewUrl: 'https://music.apple.com/us/album/blinding-lights-single/111?uo=4',
+        artistName: 'The Weeknd',
+        trackName: 'Blinding Lights',
+        collectionName: 'Blinding Lights - Single',
+      },
+      {
+        collectionViewUrl: 'https://music.apple.com/us/album/after-hours/222?uo=4',
+        artistName: 'The Weeknd',
+        trackName: 'Blinding Lights',
+        collectionName: 'After Hours',
+      },
+      {
+        collectionViewUrl: 'https://evil.example.com/album/333',
+        artistName: 'The Weeknd',
+        trackName: 'Blinding Lights',
+        collectionName: 'After Hours',
+      },
+      {
+        collectionViewUrl: 'https://music.apple.com/us/album/blinding-lights-karaoke/444',
+        artistName: 'The Weeknd',
+        trackName: 'Blinding Lights (Karaoke)',
+        collectionName: 'Karaoke Hits',
+      },
+    ],
+    'The Weeknd',
+    'Blinding Lights',
+    false,
+    3
+  );
+  assert.deepEqual(ranked, [
+    'https://music.apple.com/us/album/after-hours/222',
+    'https://music.apple.com/us/album/blinding-lights-single/111',
+  ]);
+
+  const goodAppleUrl =
+    'https://mvod.itunes.apple.com/itunes-assets/HLSMusic122/v4/aa/bb/cc/abc-123/P111_default.m3u8';
+  assert.equal(shouldCacheCanvasLookup({ degraded: true, candidates: [{ videoId: 'abc12345' }] }), false);
+  assert.equal(shouldCacheCanvasLookup({ degraded: true, appleMotionUrl: goodAppleUrl }), true);
+  assert.equal(shouldCacheCanvasLookup({ candidates: [] }), false);
+  assert.equal(shouldCacheCanvasLookup({ candidates: [{ videoId: 'abc12345' }] }), true);
+
+  const now = Date.now();
+  const sanitized = validateCachedCanvasLookup(
+    {
+      trackKey: 'wk-1',
+      appleMotionUrl: 'https://evil.example.com/fake.m3u8',
+      youtubeCandidates: [
+        { videoId: 'bad', title: 'x', channel: 'y', durationSec: 100, score: 50, kind: 'music_video' },
+        { videoId: 'valid123456', title: 'MV', channel: 'VEVO', durationSec: 200, score: 90, kind: 'music_video' },
+      ],
+      stockMp4Url: 'javascript:alert(1)',
+      fetchedAt: now - 1000,
+    },
+    1000 * 60 * 60
+  );
+  assert.ok(sanitized);
+  assert.equal(sanitized.appleMotionUrl, undefined);
+  assert.equal(sanitized.stockMp4Url, undefined);
+  assert.equal(sanitized.youtubeCandidates.length, 1);
+  assert.equal(sanitized.youtubeCandidates[0].videoId, 'valid123456');
+
+  assert.equal(
+    validateCachedCanvasLookup({ trackKey: 'wk-2', degraded: true, appleMotionUrl: goodAppleUrl, fetchedAt: now }, 60_000),
+    null
+  );
+  assert.equal(
+    validateCachedCanvasLookup({ trackKey: 'wk-3', appleMotionUrl: goodAppleUrl, fetchedAt: now - 120_000 }, 60_000),
+    null
+  );
+
+  assert.equal(cleanAppleSearchTitle('Starboy ft. Daft Punk'), 'Starboy');
+  assert.equal(cleanAppleSearchTitle('Save Your Tears (Official Video)'), 'Save Your Tears');
+  assert.equal(cleanAppleSearchTitle('After Hours - Radio Edit'), 'After Hours');
+  assert.equal(cleanAppleSearchTitle('Blinding Lights feat. Rosalía'), 'Blinding Lights');
+});
+
+test('canvasClip blocks wrong-artist/wrong-album matches and selects official iTunes music video previews', () => {
+  // Wrong artist with identical title must NEVER pass
+  assert.deepEqual(
+    rankAppleAlbumUrls(
+      [
+        {
+          collectionViewUrl: 'https://music.apple.com/us/album/come-through/1669338729',
+          artistName: 'Fridayy',
+          trackName: 'Come Through',
+          collectionName: 'Lost In Melody',
+        },
+      ],
+      'Voluptuöus',
+      'Come Through',
+      false,
+      3
+    ),
+    []
+  );
+
+  // Same artist with wrong song title must NEVER pass (e.g. The Town vs Call Out My Name)
+  assert.deepEqual(
+    rankAppleAlbumUrls(
+      [
+        {
+          collectionViewUrl: 'https://music.apple.com/us/album/call-out-my-name/1363309866',
+          artistName: 'The Weeknd',
+          trackName: 'Call Out My Name',
+          collectionName: 'My Dear Melancholy,',
+        },
+        {
+          collectionViewUrl: 'https://music.apple.com/us/album/the-town/1444221395',
+          artistName: 'The Weeknd',
+          trackName: 'The Town',
+          collectionName: 'Kiss Land',
+        },
+      ],
+      'The Weeknd',
+      'The Town',
+      false,
+      3
+    ),
+    ['https://music.apple.com/us/album/the-town/1444221395']
+  );
+
+  // Album search strictly requires matching album tokens
+  assert.deepEqual(
+    rankAppleAlbumUrls(
+      [
+        {
+          collectionViewUrl: 'https://music.apple.com/us/album/awaken-my-love/1771719334',
+          artistName: 'Childish Gambino',
+          collectionName: '"Awaken, My Love!"',
+        },
+        {
+          collectionViewUrl: 'https://music.apple.com/us/album/camp/1771705793',
+          artistName: 'Childish Gambino',
+          collectionName: 'Camp',
+        },
+      ],
+      'Childish Gambino',
+      'Les',
+      true,
+      2,
+      'Camp'
+    ),
+    ['https://music.apple.com/us/album/camp/1771705793']
+  );
+
+  const mvUrl =
+    'https://video-ssl.itunes.apple.com/itunes-assets/Video115/v4/22/30/43/223043a0-c469-ad47-b83d-bb93389be497/mzvf_8096871557793256750.1920w.h264lc.U.p.m4v';
+  assert.equal(isAllowedAppleVideoUrl(mvUrl), true);
+  assert.equal(isAllowedAppleVideoUrl('https://evil.example.com/video.m4v'), false);
+
+  const picked = pickAppleMusicVideoPreview(
+    [
+      {
+        artistName: 'Other Artist',
+        trackName: 'Starboy',
+        previewUrl:
+          'https://video-ssl.itunes.apple.com/itunes-assets/Video1/v4/aa/bb/cc/other.1920w.h264lc.U.p.m4v',
+      },
+      {
+        artistName: 'The Weeknd',
+        trackName: 'Blinding Lights',
+        previewUrl:
+          'https://video-ssl.itunes.apple.com/itunes-assets/Video1/v4/aa/bb/cc/blinding.1920w.h264lc.U.p.m4v',
+      },
+      {
+        artistName: 'The Weeknd',
+        trackName: 'Starboy (feat. Daft Punk)',
+        previewUrl: mvUrl,
+        artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/Video1/a/100x100bb.jpg',
+      },
+    ],
+    'The Weeknd',
+    'Starboy'
+  );
+  assert.deepEqual(picked, {
+    url: mvUrl,
+    posterUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Video1/a/600x600bb.jpg',
+  });
+
+  // Caching & precedence for apple_video
+  assert.equal(shouldCacheCanvasLookup({ appleVideoUrl: mvUrl, degraded: true }), true);
+  const now = Date.now();
+  const cached = validateCachedCanvasLookup(
+    {
+      trackKey: 'sb-1',
+      appleVideoUrl: mvUrl,
+      youtubeCandidates: [],
+      fetchedAt: now - 500,
+    },
+    60_000
+  );
+  assert.equal(cached?.appleVideoUrl, mvUrl);
+
+  const resolvedFallback = resolveActiveCanvasSource({
+    mode: 'clip',
+    reduceMotion: false,
+    track: { id: 'sb-1', isLive: false },
+    override: null,
+    lookup: { trackKey: 'sb-1', appleVideoUrl: mvUrl, youtubeCandidates: [], fetchedAt: now },
+  });
+  assert.equal(resolvedFallback.sourceKind, 'apple_video');
+  assert.equal(resolvedFallback.videoUrl, mvUrl);
+});
+
+test('canvasClip supports Spotify Canvas URL/URI validation, Apple MV HTML scraping, and multilingual scoring', () => {
+  const spUrl =
+    'https://canvaz.scdn.co/upload/artist/6i1GVNJCyyssRwXmnaeEFH/video/ef3bc2ac86ba4a39b2cddff19dca884a.cnvs.mp4';
+  assert.equal(isAllowedSpotifyCanvasUrl(spUrl), true);
+  assert.equal(isAllowedSpotifyCanvasUrl('https://evil.example.com/fake.cnvs.mp4'), false);
+  assert.equal(extractSpotifyTrackUri('spotify:track:0VjIjW4GlUZAMYd2vXMi3b'), 'spotify:track:0VjIjW4GlUZAMYd2vXMi3b');
+  assert.equal(
+    extractSpotifyTrackUri('https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b?si=abc'),
+    'spotify:track:0VjIjW4GlUZAMYd2vXMi3b'
+  );
+  assert.equal(extractSpotifyTrackUri('spotify:playlist:0VjIjW4GlUZAMYd2vXMi3b'), null);
+
+  assert.equal(shouldCacheCanvasLookup({ spotifyCanvasUrl: spUrl }), true);
+  const resolvedSp = resolveActiveCanvasSource({
+    mode: 'clip',
+    reduceMotion: false,
+    track: { id: 'sp-1', isLive: false },
+    override: null,
+    lookup: {
+      trackKey: 'sp-1',
+      spotifyCanvasUrl: spUrl,
+      appleMotionUrl: 'https://mvod.itunes.apple.com/itunes-assets/Video1/v4/aa/bb/cc/a.m3u8',
+      youtubeCandidates: [],
+      fetchedAt: Date.now(),
+    },
+  });
+  assert.equal(resolvedSp.sourceKind, 'spotify_canvas');
+  assert.equal(resolvedSp.videoUrl, spUrl);
+
+  const mvPageHtml =
+    '<html><script>{"video":"https://video-ssl.itunes.apple.com/itunes-assets/Video116/v4/9d/77/c2/9d77c213-bc09-33c6-7430-497e203aac04/mzvf_7412274508606535675.720w.h264lc.U.p.m4v","url":"https://is1-ssl.mzstatic.com/image/thumb/Video1/a/{w}x{h}bb.{f}"}</script></html>';
+  assert.deepEqual(extractAppleMusicVideoPreviewFromHtml(mvPageHtml), {
+    url: 'https://video-ssl.itunes.apple.com/itunes-assets/Video116/v4/9d/77/c2/9d77c213-bc09-33c6-7430-497e203aac04/mzvf_7412274508606535675.720w.h264lc.U.p.m4v',
+    posterUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Video1/a/600x600bb.jpg',
+  });
+
+  const searchHtml =
+    '<a href="https://music.apple.com/us/music-video/starboy-feat-daft-punk-live-from-the-victorias-secret/1444603294">Live</a>' +
+    '<a href="https://music.apple.com/us/music-video/starboy-feat-daft-punk/1677049834">Official</a>' +
+    '<a href="https://music.apple.com/us/music-video/unrelated-song/999999999">Other</a>';
+  assert.deepEqual(extractAppleMusicVideoPageUrlsFromSearchHtml(searchHtml, 'Starboy', 2), [
+    'https://music.apple.com/us/music-video/starboy-feat-daft-punk/1677049834',
+  ]);
+
+  assert.deepEqual(
+    rankAppleMusicVideoPageUrls(
+      [
+        {
+          artistName: 'The Weeknd',
+          trackName: 'Starboy (feat. Daft Punk)',
+          previewUrl: 'https://video-ssl.itunes.apple.com/itunes-assets/Video1/v4/aa/bb/live.m4v',
+          trackViewUrl: 'https://music.apple.com/us/music-video/starboy-feat-daft-punk-live-from-the-victorias-secret/1444603294?uo=4',
+        },
+        {
+          artistName: 'The Weeknd',
+          trackName: 'Starboy (feat. Daft Punk)',
+          trackViewUrl: 'https://music.apple.com/us/music-video/starboy-feat-daft-punk/1677049834?uo=4',
+        },
+      ],
+      'The Weeknd',
+      'Starboy'
+    ),
+    [
+      'https://music.apple.com/us/music-video/starboy-feat-daft-punk/1677049834',
+    ]
+  );
+  assert.equal(
+    pickAppleMusicVideoPreview(
+      [
+        {
+          artistName: 'The Weeknd',
+          trackName: 'Starboy (feat. Daft Punk)',
+          previewUrl: 'https://video-ssl.itunes.apple.com/itunes-assets/Video1/v4/aa/bb/live.m4v',
+          trackViewUrl: 'https://music.apple.com/us/music-video/starboy-feat-daft-punk-live-from-the-victorias-secret/1444603294?uo=4',
+        },
+      ],
+      'The Weeknd',
+      'Starboy'
+    ),
+    null
+  );
+
+  // Multilingual official video beats lyrics / paroles uploads
+  const clipOfficiel = scoreCanvasVideoCandidate(
+    { title: 'Habiba', artist: 'Theodora', durationSec: 187 },
+    { videoId: 'I-wKFa1XUVI', title: 'Theodora - Habiba (Clip Officiel)', channel: 'Theodora', durationSec: 185 }
+  );
+  const lyricsUpload = scoreCanvasVideoCandidate(
+    { title: 'Habiba', artist: 'Theodora', durationSec: 187 },
+    { videoId: 'tF7NZUqoGMs', title: 'Theodora - Habiba (Lyrics)', channel: 'Matt P', durationSec: 194 }
+  );
+  const parolesUpload = scoreCanvasVideoCandidate(
+    { title: 'Habiba', artist: 'Theodora', durationSec: 187 },
+    { videoId: 'u4Q4z_y2HCc', title: 'Theodora - Habiba (Paroles)', channel: 'Fan', durationSec: 194 }
+  );
+  assert.equal(clipOfficiel.kind, 'music_video');
+  assert.ok(clipOfficiel.score > lyricsUpload.score);
+  assert.ok(clipOfficiel.score > parolesUpload.score);
+
+  const vars = buildYouTubeCanvasPlayerVars({ startSec: 25, endSec: 32.8, durationSec: 7.8, preset: 'hook' });
+  assert.equal(vars.enablejsapi, 1);
+  assert.equal(vars.mute, 1);
+});
+
+test('canvasClip extracts Apple editorialVideo, parses Spotify Canvas archive & protobuf/TOTP, gates Dailymotion HLS, and picks keyless ambient loops', () => {
+  const sqUrl = 'https://mvod.itunes.apple.com/itunes-assets/HLSMusic122/v4/aa/bb/cc/afterhours/P1_default.m3u8';
+  const tallUrl = 'https://mvod.itunes.apple.com/itunes-assets/HLSMusic122/v4/aa/bb/cc/afterhours/P2_tall.m3u8';
+  assert.deepEqual(
+    extractAppleMotionFromEditorialVideo({
+      motionSquareVideo1x1: {
+        video: sqUrl,
+        previewFrame: { url: 'https://is1-ssl.mzstatic.com/image/thumb/Video1/a/{w}x{h}bb.{f}' },
+      },
+      motionDetailTall: {
+        video: tallUrl,
+        previewFrame: { url: 'https://is1-ssl.mzstatic.com/image/thumb/Video2/b/{w}x{h}bb.{f}' },
+      },
+    }),
+    {
+      url: tallUrl,
+      aspect: 'tall',
+      posterUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Video2/b/720x960bb.jpg',
+    }
+  );
+  assert.equal(extractAppleMotionFromEditorialVideo({ motionDetailSquare: { video: 'https://evil.example.com/bad.m3u8' } }), null);
+
+  // Spotify Canvas community archive parsing + URI/artist-title lookup
+  const cnvsUrl = 'https://canvaz.scdn.co/upload/artist/2kxP07DLgs4xlWz8YHlvfh/video/930c89682c2a42d78221286170462a20.cnvs.mp4';
+  const archive = parseSpotifyCanvasArchive({
+    canvases: [
+      { title: 'Wide Open (Foreword)', artist: 'NIKI', uri: 'spotify:track:0WQ3Tia6vwHjbWuMGTsQU4', canvas: cnvsUrl },
+      { title: 'Bad', artist: 'Bad', uri: 'spotify:track:123', canvas: 'https://evil.example.com/bad.mp4' },
+    ],
+  });
+  assert.equal(
+    matchSpotifyCanvasArchive(archive, { spotifyUri: 'spotify:track:0WQ3Tia6vwHjbWuMGTsQU4', title: 'X', artist: 'Y' })?.url,
+    cnvsUrl
+  );
+  assert.equal(
+    matchSpotifyCanvasArchive(archive, { title: 'Wide Open', artist: 'NIKI' })?.url,
+    cnvsUrl
+  );
+
+  // Spotify TOTP deterministic output + EntityCanvases protobuf request/response roundtrip
+  const totp = generateSpotifyTotp([12, 34, 56, 78, 90, 11], 1_750_000_000_000);
+  assert.match(totp, /^\d{6}$/);
+  assert.equal(totp, generateSpotifyTotp([12, 34, 56, 78, 90, 11], 1_750_000_000_000));
+
+  const reqBytes = encodeSpotifyCanvasRequest(['spotify:track:0WQ3Tia6vwHjbWuMGTsQU4']);
+  assert.ok(Buffer.from(reqBytes).toString('utf8').includes('spotify:track:0WQ3Tia6vwHjbWuMGTsQU4'));
+  const encodePbField = (fieldNum: number, payload: Buffer) => {
+    const out: number[] = [(fieldNum << 3) | 2];
+    let v = payload.length;
+    while (v >= 0x80) {
+      out.push((v & 0x7f) | 0x80);
+      v >>>= 7;
+    }
+    out.push(v);
+    return Buffer.concat([Buffer.from(out), payload]);
+  };
+  const innerMsg = Buffer.concat([
+    encodePbField(2, Buffer.from(cnvsUrl, 'utf8')),
+    encodePbField(1, Buffer.from('spotify:canvas:abc123456', 'utf8')),
+  ]);
+  const outerResp = encodePbField(1, innerMsg);
+  assert.deepEqual(decodeSpotifyCanvasResponse(outerResp), {
+    url: cnvsUrl,
+    uri: 'spotify:canvas:abc123456',
+  });
+
+  // Dailymotion SSRF allowlist + strict artist/title matcher + M3U8 playlist rewriter
+  const dmMaster = 'https://cdndirector.dailymotion.com/cdn/manifest/video/x7xvpl9.m3u8?sec=abc';
+  assert.equal(isAllowedDailymotionHostUrl(dmMaster), true);
+  assert.equal(isAllowedDailymotionHostUrl('https://vod2.cf.dmcdn.net/sec2/test/seg.m3u8'), true);
+  assert.equal(isAllowedDailymotionHostUrl('https://169.254.169.254/latest/meta-data/'), false);
+  assert.equal(isAllowedDailymotionHostUrl('http://cdndirector.dailymotion.com/a.m3u8'), false);
+
+  const proxyUrl = `/api/canvas/hls-proxy?url=${encodeURIComponent(dmMaster)}`;
+  assert.equal(isAllowedDailymotionProxyUrl(proxyUrl), true);
+  assert.equal(isAllowedDailymotionProxyUrl('/api/canvas/hls-proxy?url=https%3A%2F%2Fevil.example.com%2Fa.m3u8'), false);
+  assert.equal(shouldCacheCanvasLookup({ dailymotionHlsUrl: proxyUrl, degraded: true }), true);
+
+  const rawManifest = [
+    '#EXTM3U',
+    '#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8"',
+    'https://vod2.cf.dmcdn.net/sec2/abc/video.m3u8#cell=cf2',
+    'seg-1.ts',
+    'https://evil.example.com/blocked.ts',
+  ].join('\n');
+  const rewritten = rewriteHlsPlaylistUrls(
+    rawManifest,
+    'https://vod2.cf.dmcdn.net/sec2/abc/master.m3u8'
+  );
+  assert.ok(rewritten.includes('URI="/api/canvas/hls-proxy?url=https%3A%2F%2Fvod2.cf.dmcdn.net%2Fsec2%2Fabc%2Faudio.m3u8"'));
+  assert.ok(rewritten.includes('/api/canvas/hls-proxy?url=https%3A%2F%2Fvod2.cf.dmcdn.net%2Fsec2%2Fabc%2Fseg-1.ts'));
+  assert.ok(rewritten.includes('https://evil.example.com/blocked.ts')); // un-allowlisted host is never proxied
+
+  assert.equal(
+    pickDailymotionVideoId(
+      [
+        { id: 'x111111', title: 'Blinding Lights Karaoke Piano', duration: 200, verified: true, 'owner.screenname': 'Karaoke' },
+        { id: 'x222222', title: 'NAPS - Blinding Lights', duration: 200, verified: true, 'owner.screenname': 'Naps' },
+        { id: 'x7xvpl9', title: 'The Weeknd - Blinding Lights (Clip)', duration: 263, verified: true, 'owner.screenname': 'Purecharts' },
+      ],
+      'The Weeknd',
+      'Blinding Lights',
+      200
+    ),
+    'x7xvpl9'
+  );
+
+  // Precedence: Apple Video beats Dailymotion HLS, Dailymotion HLS beats YouTube & archive fallback
+  const dmResolved = resolveActiveCanvasSource({
+    mode: 'clip',
+    reduceMotion: false,
+    track: { id: 'dm-1', youtubeVideoId: 'orig123', isLive: false },
+    override: null,
+    lookup: {
+      trackKey: 'dm-1',
+      dailymotionHlsUrl: proxyUrl,
+      youtubeCandidates: [{ videoId: 'yt999999', title: 'YT', channel: 'V', durationSec: 200, score: 80, kind: 'music_video' }],
+      stockMp4Url: 'https://archive.org/download/4_SLOWBEATS/001_512kb.mp4',
+      stockProvider: 'archive',
+      fetchedAt: Date.now(),
+    },
+  });
+  assert.equal(dmResolved.sourceKind, 'dailymotion_hls');
+  assert.equal(dmResolved.videoUrl, proxyUrl);
+
+  // Keyless ambient loop picker is deterministic and uses allowlisted same-origin proxy paths
+  const loopA = pickKeylessMoodLoopClip('hinatax::n#22', 'dark neon car night city');
+  const loopB = pickKeylessMoodLoopClip('hinatax::n#22', 'dark neon car night city');
+  assert.deepEqual(loopA, loopB);
+  assert.match(loopA.url, /^\/api\/canvas\/ambient-loop\/\d{3}_512kb\.mp4$/);
+  assert.equal(isAllowedAmbientLoopProxyUrl(loopA.url), true);
+  assert.equal(isAllowedAmbientLoopProxyUrl('/api/canvas/ambient-loop/../../etc/passwd'), false);
+  assert.equal(isAllowedAmbientLoopProxyUrl('/api/canvas/ambient-loop/999_evil.mp4'), false);
+  assert.equal(shouldCacheCanvasLookup({ stockMp4Url: loopA.url, degraded: true }), false);
+  assert.equal(shouldCacheCanvasLookup({ stockMp4Url: loopA.url, degraded: false }), true);
+  const cachedLoop = validateCachedCanvasLookup(
+    {
+      trackKey: 'loop-1',
+      youtubeCandidates: [],
+      stockMp4Url: loopA.url,
+      stockProvider: 'archive',
+      fetchedAt: Date.now(),
+    },
+    60_000
+  );
+  assert.equal(cachedLoop?.stockMp4Url, loopA.url);
+  assert.equal(
+    resolveActiveCanvasSource({
+      mode: 'clip',
+      reduceMotion: false,
+      track: { id: 'loop-1', isLive: false },
+      override: null,
+      lookup: cachedLoop,
+    }).sourceKind,
+    'stock_mp4'
+  );
+
+  // Spotify Pathfinder searchTracks URI matching prefers exact studio tracks over unrequested remixes/wrong artists
+  const pfItems = [
+    {
+      item: {
+        data: {
+          uri: 'spotify:track:2sHYMLUd4nVLxHPKY05Ein',
+          name: 'Habibi - Albanian Remix',
+          artists: { items: [{ profile: { name: 'Ricky Rich' } }] },
+        },
+      },
+    },
+    {
+      item: {
+        data: {
+          uri: 'spotify:track:9aAbCdEfGhIjKlMnOpQrSt',
+          name: 'Habibi',
+          artists: { items: [{ profile: { name: 'Other Singer' } }] },
+        },
+      },
+    },
+    {
+      item: {
+        data: {
+          uri: 'spotify:track:1xYzAbCdEfGhIjKlMnOpQr',
+          name: 'Habibi',
+          artists: { items: [{ profile: { name: 'Ricky Rich' } }, { profile: { name: 'ARAM Mafia' } }] },
+        },
+      },
+    },
+  ];
+  assert.deepEqual(pickMatchingSpotifyTrackUris(pfItems, 'Ricky Rich, ARAM Mafia', 'Habibi'), [
+    'spotify:track:1xYzAbCdEfGhIjKlMnOpQr',
+  ]);
+  assert.deepEqual(
+    pickMatchingSpotifyTrackUris(
+      [
+        {
+          item: {
+            data: {
+              uri: 'spotify:track:2MSj7Gd561Ja8Bb6tumTAk',
+              name: 'IMITADORA FUNK - Slowed',
+              artists: { items: [{ profile: { name: 'wither' } }, { profile: { name: 'zhyar' } }] },
+            },
+          },
+        },
+      ],
+      'wither',
+      'IMITADORA FUNK (Slowed)'
+    ),
+    ['spotify:track:2MSj7Gd561Ja8Bb6tumTAk']
+  );
+});
+
+
 
 
 
