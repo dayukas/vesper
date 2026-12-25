@@ -23,6 +23,7 @@ import {
   type PublicPlaylistDoc,
   type PublicPlaylistTrackDoc,
 } from '../utils/communityPlaylist';
+import { isVerifiedAppOwner } from '../utils/ownerAccess';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseService';
 
 const COMMUNITY_COLLECTION = 'publicPlaylists';
@@ -173,13 +174,15 @@ export async function publishPublicPlaylist(params: {
     throw new Error('Community publishing rules are not active yet on the database.');
   }
 
-  const parentPayload = buildPublicPlaylistPayload({
+  const ownerIsVerifiedAppOwner = isVerifiedAppOwner(user);
+  const fullParentPayload = buildPublicPlaylistPayload({
     publicId,
     sourcePlaylistId: playlist.id,
     ownerId: user.uid,
     ownerName: user.displayName,
     ownerUsername: user.username,
     ownerPhotoUrl: user.photoUrl,
+    isAppOwner: ownerIsVerifiedAppOwner,
     name: params.overrideName ?? playlist.name,
     description: params.overrideDescription ?? playlist.description,
     genre: params.overrideGenre !== undefined ? params.overrideGenre : existingGenre,
@@ -187,69 +190,102 @@ export async function publishPublicPlaylist(params: {
     publishableTracks: filtered.tracks,
   });
 
-  const batch = writeBatch(db);
-  if (existingSnapExists) {
-    const {
-      publicId: _pid,
-      sourcePlaylistId: _sid,
-      ownerId: _oid,
-      ...updatableFields
-    } = parentPayload;
-    void _pid;
-    void _sid;
-    void _oid;
-    batch.update(parentRef, {
-      ...updatableFields,
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    batch.set(parentRef, {
-      ...parentPayload,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  const nextTrackDocs: PublicPlaylistTrackDoc[] = [];
-  const nextTrackIdSet = new Set<string>();
-
-  filtered.tracks.forEach((track, index) => {
-    const trackPayload = buildPublicPlaylistTrackPayload({
-      publicId,
-      track,
-      order: index,
-    });
-    nextTrackIdSet.add(trackPayload.trackId);
-    const trackRef = doc(db, COMMUNITY_COLLECTION, publicId, 'tracks', trackPayload.trackId);
-    batch.set(trackRef, {
-      ...trackPayload,
-      addedAt: serverTimestamp(),
-    });
-    nextTrackDocs.push({
-      ...trackPayload,
-      addedAt: Date.now(),
-    });
-  });
-
-  existingTrackIds.forEach((oldId) => {
-    if (!nextTrackIdSet.has(oldId)) {
-      batch.delete(doc(db, COMMUNITY_COLLECTION, publicId, 'tracks', oldId));
+  // Only include ownerBadge field when publishing as a verified owner so standard users remain compatible with older rules too.
+  const buildCommitPayload = (includeOwnerBadge: boolean) => {
+    const { ownerBadge, ...rest } = fullParentPayload;
+    if (includeOwnerBadge && ownerBadge === 'owner') {
+      return { ...rest, ownerBadge: 'owner' as const };
     }
-  });
+    return rest;
+  };
 
-  try {
+  const commitBatch = async (includeOwnerBadge: boolean) => {
+    const payload = buildCommitPayload(includeOwnerBadge);
+    const batch = writeBatch(db);
+    if (existingSnapExists) {
+      const {
+        publicId: _pid,
+        sourcePlaylistId: _sid,
+        ownerId: _oid,
+        ...updatableFields
+      } = payload;
+      void _pid;
+      void _sid;
+      void _oid;
+      batch.update(parentRef, {
+        ...updatableFields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(parentRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const nextTrackDocsLocal: PublicPlaylistTrackDoc[] = [];
+    const nextTrackIdSet = new Set<string>();
+
+    filtered.tracks.forEach((track, index) => {
+      const trackPayload = buildPublicPlaylistTrackPayload({
+        publicId,
+        track,
+        order: index,
+      });
+      nextTrackIdSet.add(trackPayload.trackId);
+      const trackRef = doc(db, COMMUNITY_COLLECTION, publicId, 'tracks', trackPayload.trackId);
+      batch.set(trackRef, {
+        ...trackPayload,
+        addedAt: serverTimestamp(),
+      });
+      nextTrackDocsLocal.push({
+        ...trackPayload,
+        addedAt: Date.now(),
+      });
+    });
+
+    existingTrackIds.forEach((oldId) => {
+      if (!nextTrackIdSet.has(oldId)) {
+        batch.delete(doc(db, COMMUNITY_COLLECTION, publicId, 'tracks', oldId));
+      }
+    });
+
     await batch.commit();
+    return { payload, nextTrackDocsLocal };
+  };
+
+  let committedPayload: ReturnType<typeof buildCommitPayload>;
+  let nextTrackDocs: PublicPlaylistTrackDoc[];
+  try {
+    const res = await commitBatch(ownerIsVerifiedAppOwner);
+    committedPayload = res.payload;
+    nextTrackDocs = res.nextTrackDocsLocal;
   } catch (err) {
-    if (isPermissionDeniedError(err)) {
+    if (ownerIsVerifiedAppOwner && isPermissionDeniedError(err)) {
+      // Fallback cleanly if updated firestore.rules with ownerBadge haven't been deployed yet.
+      try {
+        const retryRes = await commitBatch(false);
+        committedPayload = retryRes.payload;
+        nextTrackDocs = retryRes.nextTrackDocsLocal;
+      } catch (retryErr) {
+        if (isPermissionDeniedError(retryErr)) {
+          throw new Error('Could not publish right now — check Firestore rules and your verified account.');
+        }
+        handleFirestoreError(retryErr, OperationType.WRITE, docPath);
+        throw retryErr;
+      }
+    } else if (isPermissionDeniedError(err)) {
       throw new Error('Could not publish right now — check Firestore rules and your verified account.');
+    } else {
+      handleFirestoreError(err, OperationType.WRITE, docPath);
+      throw err;
     }
-    handleFirestoreError(err, OperationType.WRITE, docPath);
-    throw err;
   }
 
   const nowMs = Date.now();
   const savedDoc: PublicPlaylistDoc = {
-    ...parentPayload,
+    ...committedPayload,
     createdAt: existingCreatedAt ?? nowMs,
     updatedAt: nowMs,
   };

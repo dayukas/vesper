@@ -501,7 +501,7 @@ export function buildDiscordPartyUrl(partyCode?: string | null): string | null {
     .replace(/[^A-Z0-9]/g, '')
     .slice(0, 8);
   if (!/^[A-Z0-9]{4,8}$/.test(cleaned)) return null;
-  return sanitizeDiscordButtonUrl(`${VESPER_DISCORD_WEB_URL}/?party=${encodeURIComponent(cleaned)}`);
+  return sanitizeDiscordButtonUrl(`${VESPER_DISCORD_WEB_URL}/j/${encodeURIComponent(cleaned)}`);
 }
 
 export function buildDiscordArtistUrl(artistName?: string | null): string | null {

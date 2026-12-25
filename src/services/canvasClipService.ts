@@ -39,12 +39,13 @@ import { isTauriDesktopRuntime } from '../utils/desktopUpdater';
 import {
   fetchDesktopAppleMotionForAlbumUrl,
   fetchDesktopAppleMusicVideoPreview,
+  warmDesktopAppleMotionToken,
 } from './desktopCanvasService';
 
-const CANVAS_CACHE_KEY = 'vesper_canvas_lookup_cache_v8';
+const CANVAS_CACHE_KEY = 'vesper_canvas_lookup_cache_v9';
 const CANVAS_CACHE_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const MAX_CACHE_ENTRIES = 80;
-const CANVAS_FETCH_TIMEOUT_MS = 3_500;
+const CANVAS_FETCH_TIMEOUT_MS = 5_000;
 const SERVER_HEDGE_DELAY_MS = 1_100;
 const DIRECT_PROVIDER_TIMEOUT_MS = 2_400;
 const DIRECT_LOOKUP_CAP_MS = 2_800;
@@ -63,6 +64,18 @@ const inFlightPartialListeners = new Map<string, Set<(partial: CanvasLookupResul
 
 let cachedSpotifyArchive: { index: SpotifyCanvasArchiveIndex; expiresAt: number } | null = null;
 let spotifyArchiveInFlight: Promise<SpotifyCanvasArchiveIndex | null> | null = null;
+let knownServerSpotifyAuthActive: boolean | null = null;
+
+/**
+ * Returns true when the backend has confirmed live Spotify Canvas auth (`sp_dc` / token)
+ * and a cached lookup predates that auth without a Spotify Canvas URL.
+ */
+export function shouldRefreshCachedCanvasForSpotifyAuth(
+  cached: CanvasLookupResult | null | undefined
+): boolean {
+  if (!cached || knownServerSpotifyAuthActive !== true) return false;
+  return !cached.spotifyCanvasUrl && cached.spotifyAuthActive !== true;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
@@ -188,8 +201,15 @@ function normalizeCandidate(raw: unknown, track: Track): CanvasVideoCandidate | 
   };
 }
 
-async function fetchJsonDirect<T>(url: string, timeoutMs = DIRECT_PROVIDER_TIMEOUT_MS): Promise<T | null> {
+async function fetchJsonDirect<T>(
+  url: string,
+  timeoutMs = DIRECT_PROVIDER_TIMEOUT_MS,
+  parentSignal?: AbortSignal
+): Promise<T | null> {
+  if (parentSignal?.aborted) return null;
   const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(url, { signal: controller.signal });
@@ -199,6 +219,7 @@ async function fetchJsonDirect<T>(url: string, timeoutMs = DIRECT_PROVIDER_TIMEO
     return null;
   } finally {
     clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -226,8 +247,9 @@ async function getSpotifyCanvasArchiveDirect(): Promise<SpotifyCanvasArchiveInde
   return spotifyArchiveInFlight;
 }
 
-/** Preload the tiny community Spotify Canvas index in the background so archive hits take ~0ms. */
+/** Preload the tiny community Spotify Canvas index (and desktop Apple Motion JWT) in the background so lookups feel instant. */
 export function warmSpotifyCanvasArchive(): void {
+  warmDesktopAppleMotionToken();
   if (cachedSpotifyArchive && Date.now() < cachedSpotifyArchive.expiresAt) return;
   void getSpotifyCanvasArchiveDirect();
 }
@@ -246,7 +268,8 @@ async function lookupSpotifyArchiveHitDirect(
 }
 
 async function lookupAppleMusicVideoDirect(
-  track: Track
+  track: Track,
+  parentSignal?: AbortSignal
 ): Promise<{ url: string; posterUrl?: string } | null> {
   const cleanTitle = cleanAppleSearchTitle(track.title);
   const cleanArtist = (track.artist || '').split(/[,&]/)[0]?.trim() || '';
@@ -256,7 +279,8 @@ async function lookupAppleMusicVideoDirect(
   const fetchStorefront = async (country: string): Promise<AppleMusicVideoItem[]> => {
     const data = await fetchJsonDirect<{ results?: AppleMusicVideoItem[] }>(
       `${ITUNES_SEARCH_BASE_URL}?term=${encodeURIComponent(term)}&entity=musicVideo&limit=10&country=${country}`,
-      ITUNES_STOREFRONT_TIMEOUT_MS
+      ITUNES_STOREFRONT_TIMEOUT_MS,
+      parentSignal
     );
     return Array.isArray(data?.results) ? data.results : [];
   };
@@ -265,7 +289,7 @@ async function lookupAppleMusicVideoDirect(
   const [usItems, gbItems] = await Promise.all([fetchStorefront('US'), fetchStorefront('GB')]);
   let combined = [...usItems, ...gbItems];
 
-  if (combined.length === 0) {
+  if (combined.length === 0 && !parentSignal?.aborted) {
     const [frItems, deItems] = await Promise.all([fetchStorefront('FR'), fetchStorefront('DE')]);
     combined = [...frItems, ...deItems];
   }
@@ -276,7 +300,7 @@ async function lookupAppleMusicVideoDirect(
   if (directHit) return directHit;
 
   // On Tauri desktop, scrape official studio MV pages if iTunes omitted previewUrl
-  if (isTauriDesktopRuntime()) {
+  if (isTauriDesktopRuntime() && !parentSignal?.aborted) {
     const pageUrls = rankAppleMusicVideoPageUrls(combined, cleanArtist, cleanTitle, 2);
     if (pageUrls.length > 0) {
       const hits = await Promise.all(
@@ -289,7 +313,8 @@ async function lookupAppleMusicVideoDirect(
 }
 
 async function lookupAppleMotionDirectDesktop(
-  track: Track
+  track: Track,
+  parentSignal?: AbortSignal
 ): Promise<{ url: string; aspect: 'tall' | 'square'; posterUrl?: string } | null> {
   if (!isTauriDesktopRuntime()) return null;
   const cleanTitle = cleanAppleSearchTitle(track.title);
@@ -306,7 +331,8 @@ async function lookupAppleMotionDirectDesktop(
   const fetchSongCountry = async (country: string): Promise<string[]> => {
     const data = await fetchJsonDirect<{ results?: AppleMusicSearchItem[] }>(
       `${ITUNES_SEARCH_BASE_URL}?term=${encodeURIComponent(term)}&entity=song&limit=8&country=${country}`,
-      ITUNES_STOREFRONT_TIMEOUT_MS
+      ITUNES_STOREFRONT_TIMEOUT_MS,
+      parentSignal
     );
     const list = Array.isArray(data?.results) ? data.results : [];
     return rankAppleAlbumUrls(list, cleanArtist, cleanTitle, false, 3, cleanAlbum);
@@ -314,7 +340,7 @@ async function lookupAppleMotionDirectDesktop(
 
   const [usUrls, gbUrls] = await Promise.all([fetchSongCountry('US'), fetchSongCountry('GB')]);
   const deduped = Array.from(new Set([...usUrls, ...gbUrls])).slice(0, 3);
-  if (deduped.length === 0) return null;
+  if (deduped.length === 0 || parentSignal?.aborted) return null;
 
   const checks = await Promise.all(
     deduped.map((u) => withTimeout(fetchDesktopAppleMotionForAlbumUrl(u), 2_400, null))
@@ -325,12 +351,16 @@ async function lookupAppleMotionDirectDesktop(
   return hits.find((h) => h.aspect === 'tall') || hits[0] || null;
 }
 
-async function lookupPipedYouTubeCandidatesDirect(track: Track): Promise<CanvasVideoCandidate[]> {
+async function lookupPipedYouTubeCandidatesDirect(
+  track: Track,
+  parentSignal?: AbortSignal
+): Promise<CanvasVideoCandidate[]> {
   const q = buildCanvasVideoQuery(track);
   if (!q) return [];
   const data = await fetchJsonDirect<{ items?: unknown[] }>(
     `${PIPED_SEARCH_BASE_URL}?q=${encodeURIComponent(q)}&filter=videos`,
-    PIPED_SEARCH_TIMEOUT_MS
+    PIPED_SEARCH_TIMEOUT_MS,
+    parentSignal
   );
   if (!data?.items || !Array.isArray(data.items)) return [];
   return parsePipedCanvasCandidates(track, data.items, 6);
@@ -353,6 +383,7 @@ async function lookupTrackCanvasClipsDirectClient(
     youtubeCandidates: [],
     fetchedAt: Date.now(),
   };
+  const directAbort = new AbortController();
 
   let settledAll = false;
   const emitPartial = () => {
@@ -383,7 +414,7 @@ async function lookupTrackCanvasClipsDirectClient(
   });
 
   const appleMotionPromise = withTimeout(
-    lookupAppleMotionDirectDesktop(track),
+    lookupAppleMotionDirectDesktop(track, directAbort.signal),
     DIRECT_PROVIDER_TIMEOUT_MS + 600,
     null
   ).then((hit) => {
@@ -397,7 +428,7 @@ async function lookupTrackCanvasClipsDirectClient(
   });
 
   const appleVideoPromise = withTimeout(
-    lookupAppleMusicVideoDirect(track),
+    lookupAppleMusicVideoDirect(track, directAbort.signal),
     DIRECT_PROVIDER_TIMEOUT_MS + 600,
     null
   ).then((hit) => {
@@ -410,7 +441,7 @@ async function lookupTrackCanvasClipsDirectClient(
   });
 
   const pipedPromise = withTimeout(
-    lookupPipedYouTubeCandidatesDirect(track),
+    lookupPipedYouTubeCandidatesDirect(track, directAbort.signal),
     PIPED_SEARCH_TIMEOUT_MS + 300,
     [] as CanvasVideoCandidate[]
   ).then((cands) => {
@@ -425,6 +456,7 @@ async function lookupTrackCanvasClipsDirectClient(
 
   await withTimeout<unknown>(allDone, DIRECT_LOOKUP_CAP_MS, null);
   settledAll = true;
+  directAbort.abort();
 
   const hasDirectVideoHit = Boolean(
     partial.spotifyCanvasUrl ||
@@ -478,7 +510,11 @@ async function lookupTrackCanvasClipsDirectClient(
 export async function lookupTrackCanvasClips(
   track: Track,
   signal?: AbortSignal,
-  options?: { forceRefresh?: boolean; onPartial?: (partial: CanvasLookupResult) => void }
+  options?: {
+    forceRefresh?: boolean;
+    backgroundRefresh?: boolean;
+    onPartial?: (partial: CanvasLookupResult) => void;
+  }
 ): Promise<CanvasLookupResult | null> {
   if (!track || track.isLive || !track.title) return null;
 
@@ -489,9 +525,9 @@ export async function lookupTrackCanvasClips(
     memCache.delete(cacheKey);
     inFlight.delete(cacheKey);
     inFlightPartialListeners.delete(cacheKey);
-  } else {
+  } else if (!options?.backgroundRefresh) {
     const cached = readCachedLookup(cacheKey);
-    if (cached) return cached;
+    if (cached && !shouldRefreshCachedCanvasForSpotifyAuth(cached)) return cached;
   }
 
   const listener = options?.onPartial;
@@ -596,6 +632,7 @@ export async function lookupTrackCanvasClips(
                 stockMp4Url?: unknown;
                 stockProvider?: unknown;
                 stockAttribution?: unknown;
+                spotifyAuthActive?: unknown;
                 degraded?: unknown;
               };
 
@@ -653,6 +690,11 @@ export async function lookupTrackCanvasClips(
                 typeof data.stockAttribution === 'string' && data.stockAttribution.trim()
                   ? data.stockAttribution.trim().slice(0, 80)
                   : undefined;
+              const spotifyAuthActive =
+                typeof data.spotifyAuthActive === 'boolean' ? data.spotifyAuthActive : undefined;
+              if (spotifyAuthActive !== undefined) {
+                knownServerSpotifyAuthActive = spotifyAuthActive;
+              }
               const degraded = data.degraded === true;
 
               serverResult = {
@@ -665,6 +707,7 @@ export async function lookupTrackCanvasClips(
                 stockMp4Url,
                 stockProvider,
                 stockAttribution,
+                ...(spotifyAuthActive !== undefined ? { spotifyAuthActive } : {}),
                 ...(degraded ? { degraded: true } : {}),
                 fetchedAt: Date.now(),
               };
@@ -693,14 +736,24 @@ export async function lookupTrackCanvasClips(
           ? serverResult!
           : await startDirect();
 
-        // Preserve server ambient loop proxy URL if direct lookup only returned degraded fallback
+        // Preserve server ambient loop proxy URL + auth status if direct lookup only returned degraded fallback
         const mergedResult: CanvasLookupResult =
-          serverResult?.stockMp4Url && finalResult.degraded && !finalResult.appleVideoUrl && !finalResult.spotifyCanvasUrl && !finalResult.appleMotionUrl && finalResult.youtubeCandidates.length === 0
+          serverResult &&
+          !hasRichServerHit &&
+          serverResult.stockMp4Url &&
+          finalResult.degraded &&
+          !finalResult.appleVideoUrl &&
+          !finalResult.spotifyCanvasUrl &&
+          !finalResult.appleMotionUrl &&
+          finalResult.youtubeCandidates.length === 0
             ? {
                 ...finalResult,
                 stockMp4Url: serverResult.stockMp4Url,
                 stockProvider: serverResult.stockProvider,
                 stockAttribution: serverResult.stockAttribution,
+                ...(serverResult.spotifyAuthActive !== undefined
+                  ? { spotifyAuthActive: serverResult.spotifyAuthActive }
+                  : {}),
               }
             : finalResult;
 

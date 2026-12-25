@@ -347,10 +347,24 @@ export function buildPartyInviteUrl(origin: string, code: string): string {
   const cleanCode = normalizeRoomCode(code);
   try {
     const url = new URL(origin);
-    url.searchParams.set('party', cleanCode);
+    url.pathname = `/j/${encodeURIComponent(cleanCode)}`;
+    url.search = '';
+    url.hash = '';
     return url.toString();
   } catch {
-    return `${origin}?party=${encodeURIComponent(cleanCode)}`;
+    const cleanBase = String(origin || '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+    return `${cleanBase}/j/${encodeURIComponent(cleanCode)}`;
+  }
+}
+
+export function extractPartyCodeFromPath(pathname: string): string | null {
+  try {
+    const match = String(pathname || '').match(/^\/(?:j|party)\/([A-Za-z0-9-]+)\/?$/);
+    if (!match) return null;
+    const code = normalizeRoomCode(match[1]);
+    return /^[A-Z0-9]{4,8}$/.test(code) ? code : null;
+  } catch {
+    return null;
   }
 }
 
@@ -364,6 +378,13 @@ export function extractPartyCodeFromSearch(search: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function extractPartyCodeFromLocation(loc: { pathname?: string; search?: string }): string | null {
+  return (
+    extractPartyCodeFromPath(loc.pathname || '') ||
+    extractPartyCodeFromSearch(loc.search || '')
+  );
 }
 
 export function loadPartyDisplayName(): string {

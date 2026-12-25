@@ -19,12 +19,15 @@ type DesktopCanvasResource =
   | 'apple_music_video_page';
 
 let cachedAppleDevToken: { token: string; expiresAt: number } | null = null;
+let appleDevTokenInFlight: Promise<string | null> | null = null;
+let appleDevTokenRetryAfterMs = 0;
 const desktopAlbumMotionCache = new Map<
   string,
   { url?: string; aspect?: 'tall' | 'square'; posterUrl?: string; expiresAt: number }
 >();
 
 const ALBUM_CACHE_TTL_MS = 1000 * 60 * 60 * 6;
+const TOKEN_FAIL_COOLDOWN_MS = 1000 * 60;
 
 async function invokeCanvasFetch(
   resource: DesktopCanvasResource,
@@ -46,23 +49,55 @@ async function getDesktopAppleDevToken(): Promise<string | null> {
   if (cachedAppleDevToken && Date.now() < cachedAppleDevToken.expiresAt) {
     return cachedAppleDevToken.token;
   }
-  try {
-    const browseResp = await invokeCanvasFetch('apple_browse', '');
-    if (browseResp.status < 200 || browseResp.status >= 300) return null;
-    const jsMatch = browseResp.body.match(/\/assets\/(index~[A-Za-z0-9._-]+\.js)/);
-    if (!jsMatch) return null;
-    const jsResp = await invokeCanvasFetch('apple_asset_js', jsMatch[1]);
-    if (jsResp.status < 200 || jsResp.status >= 300) return null;
-    const jwtMatch = jsResp.body.match(/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/);
-    if (!jwtMatch) return null;
-    cachedAppleDevToken = {
-      token: jwtMatch[0],
-      expiresAt: Date.now() + ALBUM_CACHE_TTL_MS,
-    };
-    return jwtMatch[0];
-  } catch {
+  if (Date.now() < appleDevTokenRetryAfterMs) {
     return null;
   }
+  if (!appleDevTokenInFlight) {
+    appleDevTokenInFlight = (async () => {
+      try {
+        const browseResp = await invokeCanvasFetch('apple_browse', '');
+        if (browseResp.status < 200 || browseResp.status >= 300) {
+          appleDevTokenRetryAfterMs = Date.now() + TOKEN_FAIL_COOLDOWN_MS;
+          return null;
+        }
+        const jsMatch = browseResp.body.match(/\/assets\/(index~[A-Za-z0-9._-]+\.js)/);
+        if (!jsMatch) {
+          appleDevTokenRetryAfterMs = Date.now() + TOKEN_FAIL_COOLDOWN_MS;
+          return null;
+        }
+        const jsResp = await invokeCanvasFetch('apple_asset_js', jsMatch[1]);
+        if (jsResp.status < 200 || jsResp.status >= 300) {
+          appleDevTokenRetryAfterMs = Date.now() + TOKEN_FAIL_COOLDOWN_MS;
+          return null;
+        }
+        const jwtMatch = jsResp.body.match(/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/);
+        if (!jwtMatch) {
+          appleDevTokenRetryAfterMs = Date.now() + TOKEN_FAIL_COOLDOWN_MS;
+          return null;
+        }
+        cachedAppleDevToken = {
+          token: jwtMatch[0],
+          expiresAt: Date.now() + ALBUM_CACHE_TTL_MS,
+        };
+        appleDevTokenRetryAfterMs = 0;
+        return jwtMatch[0];
+      } catch {
+        appleDevTokenRetryAfterMs = Date.now() + TOKEN_FAIL_COOLDOWN_MS;
+        return null;
+      } finally {
+        appleDevTokenInFlight = null;
+      }
+    })();
+  }
+  return appleDevTokenInFlight;
+}
+
+/** Pre-warm the public Apple Music web developer JWT on Tauri desktop so Motion Art resolves quickly. */
+export function warmDesktopAppleMotionToken(): void {
+  if (!isTauriDesktopRuntime()) return;
+  if (cachedAppleDevToken && Date.now() < cachedAppleDevToken.expiresAt) return;
+  if (Date.now() < appleDevTokenRetryAfterMs) return;
+  void getDesktopAppleDevToken();
 }
 
 /**

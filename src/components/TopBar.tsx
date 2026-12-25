@@ -12,6 +12,7 @@ import {
   Menu,
   Search,
   Settings,
+  Shield,
   User,
   Users,
   WifiOff,
@@ -29,11 +30,14 @@ interface TopBarProps {
   isHomeActive?: boolean;
   isExploreActive?: boolean;
   isLabsActive?: boolean;
+  isAppOwner?: boolean;
+  isOwnerDashboardActive?: boolean;
   onGoBack: () => void;
   onGoForward: () => void;
   onGoHome?: () => void;
   onGoExplore?: () => void;
   onOpenLabs?: () => void;
+  onOpenOwnerDashboard?: () => void;
   onSearchChange: (q: string) => void;
   onSearchSubmit: (q: string) => void;
   onSearchFocus?: () => void;
@@ -70,11 +74,14 @@ export const TopBar = memo(function TopBar({
   isHomeActive = false,
   isExploreActive = false,
   isLabsActive = false,
+  isAppOwner = false,
+  isOwnerDashboardActive = false,
   onGoBack,
   onGoForward,
   onGoHome,
   onGoExplore,
   onOpenLabs,
+  onOpenOwnerDashboard,
   onSearchChange,
   onSearchSubmit,
   onSearchFocus,
@@ -562,6 +569,40 @@ export const TopBar = memo(function TopBar({
                       <span>Labs</span>
                     </span>
                     {isLabsActive && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#F06078]" aria-hidden="true" />
+                    )}
+                  </button>
+                </>
+              )}
+
+              {/* Owner Dashboard (strictly hidden from non-owners & guests) */}
+              {isAppOwner && onOpenOwnerDashboard && (
+                <>
+                  <div className="my-1 border-t border-white/[0.07]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="profile-menu-owner"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onOpenOwnerDashboard();
+                    }}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] font-medium transition-colors ${
+                      isOwnerDashboardActive
+                        ? 'bg-[#D01840]/20 text-[#FCFCFC]'
+                        : 'text-[#FCFCFC] hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Shield
+                        className={`h-4 w-4 shrink-0 ${
+                          isOwnerDashboardActive ? 'text-[#F06078]' : 'text-[#F06078]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>Owner Dashboard</span>
+                    </span>
+                    {isOwnerDashboardActive && (
                       <span className="h-1.5 w-1.5 rounded-full bg-[#F06078]" aria-hidden="true" />
                     )}
                   </button>

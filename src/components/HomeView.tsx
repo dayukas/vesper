@@ -1179,11 +1179,11 @@ export const HomeView = memo(function HomeView({
           onMouseLeave={() => setHeroPaused(false)}
           onFocusCapture={() => setHeroPaused(true)}
           onBlurCapture={() => setHeroPaused(false)}
-          className="group relative -mx-4 cursor-pointer overflow-hidden px-4 pt-5 pb-6 sm:-mx-5 sm:px-5 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
+          className="vesper-spotlight-card group relative -mx-4 cursor-pointer overflow-hidden px-4 pt-5 pb-6 sm:-mx-5 sm:px-5 sm:pt-6 sm:pb-6 xl:-mx-6 xl:px-6"
         >
           {/* Soft atmospheric wash from playlist cover bleeding cleanly into #070709 */}
           {activeSpotlightCoverUrl && (
-            <div className="pointer-events-none absolute inset-0 overflow-hidden opacity-25" aria-hidden="true">
+            <div className="vesper-spotlight-bleed pointer-events-none absolute inset-0 overflow-hidden opacity-25" aria-hidden="true">
               <ResilientCoverImg
                 key={activeSpotlightPlaylist.id}
                 src={activeSpotlightCoverUrl}
@@ -1196,7 +1196,7 @@ export const HomeView = memo(function HomeView({
             </div>
           )}
           <div
-            className="pointer-events-none absolute inset-0"
+            className="vesper-home-hero-glow pointer-events-none absolute inset-0"
             style={{
               background:
                 'radial-gradient(ellipse 70% 80% at 18% 25%, rgba(var(--vesper-ambient-rgb, 208, 24, 64), 0.22) 0%, transparent 65%), linear-gradient(180deg, rgba(7,7,9,0.28) 0%, rgba(7,7,9,0.62) 60%, #070709 100%)',

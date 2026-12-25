@@ -1234,6 +1234,7 @@ async function createApp() {
   const shareWriteLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 20 });
   const audioDownloadLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 40 });
   const audioStreamLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 120 });
+  const canvasLookupLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 120 });
   const artworkProxyLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 300 });
   const generalApiLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 240 });
 
@@ -1264,10 +1265,15 @@ async function createApp() {
     } else if (pathName === '/audio/download') {
       limiter = audioDownloadLimiter;
       bucketPrefix = 'dl';
+    } else if (pathName === '/canvas/lookup') {
+      limiter = canvasLookupLimiter;
+      bucketPrefix = 'canvas';
     } else if (
       pathName === '/audio/stream' ||
       pathName === '/ccmixter/stream' ||
-      pathName.startsWith('/jamendo/stream/')
+      pathName.startsWith('/jamendo/stream/') ||
+      pathName.startsWith('/canvas/ambient-loop/') ||
+      pathName === '/canvas/hls-proxy'
     ) {
       limiter = audioStreamLimiter;
       bucketPrefix = 'stream';
@@ -1310,6 +1316,15 @@ async function createApp() {
       wikimedia: true,
       phishin: true,
       listenBrainz: true,
+      spotifyCanvasConfigured: Boolean(getSecret('SPOTIFY_SP_DC') || getSecret('SPOTIFY_ACCESS_TOKEN')),
+      spotifyCanvasTokenOk: Boolean(
+        getSecret('SPOTIFY_ACCESS_TOKEN') ||
+          (cachedSpotifyUserToken && Date.now() < cachedSpotifyUserToken.expiresAt)
+      ),
+      spotifyCanvasStatus:
+        getSecret('SPOTIFY_SP_DC') || getSecret('SPOTIFY_ACCESS_TOKEN')
+          ? spotifyCanvasLastErrorKind
+          : 'missing_secret',
     });
   });
 
@@ -1624,7 +1639,7 @@ async function createApp() {
   // Gently pre-warm a few tiny (~230KB) ambient VJ loops sequentially so archive.org never throttles parallel startup fetches
   setTimeout(() => {
     void (async () => {
-      for (const f of ['011_512kb.mp4', '007_512kb.mp4', '013_512kb.mp4']) {
+      for (const f of ['011_512kb.mp4', '007_512kb.mp4', '015_512kb.mp4']) {
         await fetchAmbientLoopBuffer(f);
       }
     })();
@@ -1679,6 +1694,12 @@ async function createApp() {
   let cachedSpotifyTotpSecrets: { entries: Array<{ ver: string; bytes: number[] }>; expiresAt: number } | null = null;
   let cachedSpotifyUserToken: { token: string; fp: string; expiresAt: number } | null = null;
   let cachedSpotifyAnonToken: { token: string; expiresAt: number } | null = null;
+  let spotifyCanvasLastErrorKind:
+    | 'none'
+    | 'missing_secret'
+    | 'totp_rejected'
+    | 'cookie_expired_or_anon'
+    | 'network' = 'none';
 
   const MAX_APPLE_HTML_BYTES = 1_600_000;
 
@@ -1994,53 +2015,79 @@ async function createApp() {
     const clientTimeSec = Math.floor(Date.now() / 1000);
 
     // Try newest secret versions first so an expired intermediate version never blocks exchange
+    const reasons: ReadonlyArray<'init' | 'transport'> = spDc ? ['init', 'transport'] : ['init'];
+    let sawTotpReject = false;
+    let sawAnonWhenAuthed = false;
     for (const secret of secrets.slice(0, 3)) {
       const totp = generateSpotifyTotp(secret.bytes, serverTimeMs);
-      const tokenUrl =
-        `https://open.spotify.com/api/token?reason=init&productType=web-player` +
-        `&totp=${totp}&totpServer=${totp}&totpVer=${encodeURIComponent(secret.ver)}` +
-        `&sTime=${serverTimeSec}&cTime=${clientTimeSec}`;
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 3500);
-      try {
-        const headers: Record<string, string> = {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36',
-          Accept: 'application/json',
-          Origin: 'https://open.spotify.com',
-          Referer: 'https://open.spotify.com/',
-          'App-Platform': 'WebPlayer',
-        };
-        if (spDc) {
-          headers.Cookie = `sp_dc=${spDc}`;
+      for (const reason of reasons) {
+        const tokenUrl =
+          `https://open.spotify.com/api/token?reason=${reason}&productType=web-player` +
+          `&totp=${totp}&totpServer=${totp}&totpVer=${encodeURIComponent(secret.ver)}` +
+          `&sTime=${serverTimeSec}&cTime=${clientTimeSec}`;
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 3500);
+        try {
+          const headers: Record<string, string> = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36',
+            Accept: 'application/json',
+            Origin: 'https://open.spotify.com',
+            Referer: 'https://open.spotify.com/',
+            'App-Platform': 'WebPlayer',
+          };
+          if (spDc) {
+            headers.Cookie = `sp_dc=${spDc}`;
+          }
+          const resp = await fetch(tokenUrl, { headers, signal: ctrl.signal });
+          if (resp.status === 400 || resp.status === 403) {
+            sawTotpReject = true;
+            // Expired/rejected TOTP version; break reason loop and try next version in dict
+            break;
+          }
+          if (!resp.ok) {
+            if (spDc) spotifyCanvasLastErrorKind = 'network';
+            return null;
+          }
+          const json = (await resp.json()) as {
+            accessToken?: string;
+            accessTokenExpirationTimestampMs?: number;
+            isAnonymous?: boolean;
+          };
+          if (!json?.accessToken || typeof json.accessToken !== 'string') {
+            if (spDc) spotifyCanvasLastErrorKind = 'network';
+            return null;
+          }
+          if (spDc && json.isAnonymous) {
+            sawAnonWhenAuthed = true;
+            // Try reason=transport next before failing
+            continue;
+          }
+          const expiresAt = Math.min(
+            json.accessTokenExpirationTimestampMs
+              ? json.accessTokenExpirationTimestampMs - 30_000
+              : Date.now() + 1800_000,
+            Date.now() + 1800_000
+          );
+          if (spDc) spotifyCanvasLastErrorKind = 'none';
+          return {
+            accessToken: json.accessToken,
+            expiresAt,
+            isAnonymous: Boolean(json.isAnonymous),
+          };
+        } catch {
+          if (spDc) spotifyCanvasLastErrorKind = 'network';
+          return null;
+        } finally {
+          clearTimeout(tid);
         }
-        const resp = await fetch(tokenUrl, { headers, signal: ctrl.signal });
-        if (resp.status === 400) {
-          // Expired/rejected TOTP version; try next version in dict
-          continue;
-        }
-        if (!resp.ok) return null;
-        const json = (await resp.json()) as {
-          accessToken?: string;
-          accessTokenExpirationTimestampMs?: number;
-          isAnonymous?: boolean;
-        };
-        if (!json?.accessToken || typeof json.accessToken !== 'string') return null;
-        const expiresAt = Math.min(
-          json.accessTokenExpirationTimestampMs
-            ? json.accessTokenExpirationTimestampMs - 30_000
-            : Date.now() + 1800_000,
-          Date.now() + 1800_000
-        );
-        return {
-          accessToken: json.accessToken,
-          expiresAt,
-          isAnonymous: Boolean(json.isAnonymous),
-        };
-      } catch {
-        return null;
-      } finally {
-        clearTimeout(tid);
       }
+    }
+    if (spDc) {
+      spotifyCanvasLastErrorKind = sawAnonWhenAuthed
+        ? 'cookie_expired_or_anon'
+        : sawTotpReject
+        ? 'totp_rejected'
+        : 'network';
     }
     return null;
   }
@@ -2127,7 +2174,7 @@ async function createApp() {
           variables: {
             searchTerm,
             offset: 0,
-            limit: 5,
+            limit: 8,
             numberOfTopResults: 3,
             includeAudiobooks: false,
           },
@@ -2145,7 +2192,7 @@ async function createApp() {
         data?: { searchV2?: { tracksV2?: { items?: unknown[] } } };
       };
       const items = json?.data?.searchV2?.tracksV2?.items ?? [];
-      const uris = pickMatchingSpotifyTrackUris(items, artist, title, 2);
+      const uris = pickMatchingSpotifyTrackUris(items, artist, title, 4);
       if (uris.length > 0) spotifyTrackUriCache.set(cacheKey, uris);
       return uris;
     } catch {
@@ -2155,22 +2202,24 @@ async function createApp() {
     }
   }
 
-  async function fetchSpotifyCanvasForUri(
+  async function fetchSpotifyCanvasForUris(
     accessToken: string,
     clientToken: string | null,
-    trackUri: string
+    trackUris: ReadonlyArray<string>
   ): Promise<{ url: string; uri?: string } | null> {
-    // Try official spclient canvaz-cache protobuf first
+    const uniqueUris = Array.from(new Set(trackUris.filter(Boolean))).slice(0, 4);
+    if (uniqueUris.length === 0) return null;
+
+    // Batch all candidate editions into one official spclient canvaz-cache protobuf POST
     const spCtrl = new AbortController();
-    const spTid = setTimeout(() => spCtrl.abort(), 3000);
+    const spTid = setTimeout(() => spCtrl.abort(), 3200);
     try {
-      const bodyBytes = encodeSpotifyCanvasRequest([trackUri]);
+      const bodyBytes = encodeSpotifyCanvasRequest(uniqueUris);
       const spHeaders: Record<string, string> = {
         Accept: 'application/protobuf',
         'Content-Type': 'application/x-protobuf',
         Authorization: `Bearer ${accessToken}`,
         'User-Agent': 'Spotify/8.9.76 iOS/17.5 (iPhone15,2)',
-        'App-Platform': 'WebPlayer',
       };
       if (clientToken) {
         spHeaders['client-token'] = clientToken;
@@ -2185,7 +2234,7 @@ async function createApp() {
         cachedSpotifyUserToken = null;
       } else if (spResp.ok) {
         const buf = new Uint8Array(await spResp.arrayBuffer());
-        const decoded = decodeSpotifyCanvasResponse(buf, trackUri);
+        const decoded = decodeSpotifyCanvasResponse(buf, uniqueUris);
         if (decoded) return decoded;
       }
     } catch {
@@ -2195,52 +2244,56 @@ async function createApp() {
     }
 
     if (clientToken) {
-      const controller = new AbortController();
-      const tid = setTimeout(() => controller.abort(), 2800);
-      try {
-        const resp = await fetch(SPOTIFY_PATHFINDER_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-            'client-token': clientToken,
-            'App-Platform': 'WebPlayer',
-            Origin: 'https://open.spotify.com',
-            Referer: 'https://open.spotify.com/',
-          },
-          body: JSON.stringify({
-            operationName: 'canvas',
-            variables: { trackUri },
-            extensions: {
-              persistedQuery: {
-                version: 1,
-                sha256Hash: SPOTIFY_CANVAS_QUERY_HASH,
-              },
+      for (const trackUri of uniqueUris.slice(0, 2)) {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), 2400);
+        try {
+          const resp = await fetch(SPOTIFY_PATHFINDER_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+              'client-token': clientToken,
+              'App-Platform': 'WebPlayer',
+              Origin: 'https://open.spotify.com',
+              Referer: 'https://open.spotify.com/',
             },
-          }),
-          signal: controller.signal,
-        });
-        if (resp.status === 401) {
-          cachedSpotifyUserToken = null;
-        } else if (resp.ok) {
-          const json = (await resp.json()) as {
-            data?: { trackUnion?: { canvas?: { url?: string; uri?: string } } };
-          };
-          const canvas = json?.data?.trackUnion?.canvas;
-          if (canvas?.url && isAllowedSpotifyCanvasUrl(canvas.url)) {
-            return {
-              url: canvas.url.trim(),
-              uri: typeof canvas.uri === 'string' && canvas.uri.startsWith('spotify:canvas:')
-                ? canvas.uri.trim()
-                : undefined,
+            body: JSON.stringify({
+              operationName: 'canvas',
+              variables: { trackUri },
+              extensions: {
+                persistedQuery: {
+                  version: 1,
+                  sha256Hash: SPOTIFY_CANVAS_QUERY_HASH,
+                },
+              },
+            }),
+            signal: controller.signal,
+          });
+          if (resp.status === 401) {
+            cachedSpotifyUserToken = null;
+            break;
+          } else if (resp.ok) {
+            const json = (await resp.json()) as {
+              data?: { trackUnion?: { canvas?: { url?: string; uri?: string } } };
             };
+            const canvas = json?.data?.trackUnion?.canvas;
+            if (canvas?.url && isAllowedSpotifyCanvasUrl(canvas.url)) {
+              return {
+                url: canvas.url.trim(),
+                uri:
+                  typeof canvas.uri === 'string' && canvas.uri.startsWith('spotify:canvas:')
+                    ? canvas.uri.trim()
+                    : undefined,
+              };
+            }
           }
+        } catch {
+          // Optional fallback below
+        } finally {
+          clearTimeout(tid);
         }
-      } catch {
-        // Optional fallback below
-      } finally {
-        clearTimeout(tid);
       }
     }
 
@@ -2250,7 +2303,7 @@ async function createApp() {
   /**
    * Fetch an official Spotify Canvas looping .mp4 via:
    * 1) spclient protobuf / Pathfinder GraphQL (using SPOTIFY_SP_DC TOTP exchange or SPOTIFY_ACCESS_TOKEN)
-   *    — automatically resolves spotify:track:<id> via Pathfinder searchTracks when no URI is supplied.
+   *    — batches up to 4 candidate track editions (explicit/clean/single/album) in one spclient call.
    * 2) Keyless community Canvas archive fallback (matches by exact URI or artist + title).
    *    When no URI is provided, resolves a candidate URI via anonymous Pathfinder search so archive URI hits work too.
    */
@@ -2272,26 +2325,20 @@ async function createApp() {
 
     let resolvedTrackUri = trackUri;
     if (accessToken) {
-      const seenUris = new Set<string>();
-      const tryUri = async (uri: string) => {
-        if (!uri || seenUris.has(uri)) return null;
-        seenUris.add(uri);
-        return fetchSpotifyCanvasForUri(accessToken, clientToken, uri);
-      };
+      const candidateUris: string[] = [];
+      if (trackUri) candidateUris.push(trackUri);
 
-      if (trackUri) {
-        const directHit = await tryUri(trackUri);
-        if (directHit) return directHit;
-      }
-      // Also search Pathfinder by title + artist in case an imported playlist URI points
-      // to a re-issue/regional release without a Canvas while another edition has one.
-      if (clientToken && title && seenUris.size < 2) {
+      if (clientToken && title) {
         const searched = await searchSpotifyTrackUrisPathfinder(accessToken, clientToken, title, artist);
         if (!resolvedTrackUri && searched[0]) resolvedTrackUri = searched[0];
-        for (const uri of searched.slice(0, 2)) {
-          const hit = await tryUri(uri);
-          if (hit) return hit;
+        for (const uri of searched) {
+          if (!candidateUris.includes(uri)) candidateUris.push(uri);
         }
+      }
+
+      if (candidateUris.length > 0) {
+        const hit = await fetchSpotifyCanvasForUris(accessToken, clientToken, candidateUris);
+        if (hit) return hit;
       }
     }
 
@@ -2320,6 +2367,23 @@ async function createApp() {
     }
     return null;
   }
+
+  // Non-blocking startup warm-up for Spotify Canvas auth helpers (zero secrets logged)
+  setTimeout(() => {
+    void (async () => {
+      try {
+        const spDc = getSecret('SPOTIFY_SP_DC');
+        await Promise.all([
+          getSpotifyCanvasArchive(),
+          getSpotifyTotpSecrets(),
+          getSpotifyClientToken(),
+          ...(spDc ? [getSpotifyUserAccessTokenFromSpDc(spDc)] : []),
+        ]);
+      } catch {
+        // Optional startup warmup
+      }
+    })();
+  }, 800).unref();
 
   async function lookupDailymotionClip(
     trackTitle: string,
@@ -2676,7 +2740,11 @@ async function createApp() {
         );
       });
 
-    const spotifyCanvasPromise = withCap(lookupSpotifyCanvas(spotifyUri, title, artist), 2600, null);
+    const spotifyCanvasPromise = withCap(
+      lookupSpotifyCanvas(spotifyUri, title, artist),
+      hasSpotifyAuth ? 4000 : 2600,
+      null
+    );
     const applePromise = withCap(lookupAppleMotionArtwork(title, artist, album), 3200, {
       result: null,
       failed: true,
@@ -2915,6 +2983,7 @@ async function createApp() {
 
     await new Promise<void>((resolve) => {
       let finished = 0;
+      let spotifySettled = false;
       let resolved = false;
       let graceTimer: ReturnType<typeof setTimeout> | null = null;
       const done = () => {
@@ -2924,9 +2993,14 @@ async function createApp() {
         resolve();
       };
       const maybeScheduleGrace = () => {
+        if (graceTimer) return;
+        // When live Spotify Canvas auth is active, wait for spotifyCanvasPromise to settle
+        // so faster Apple Music responses cannot cut off a genuine Spotify Canvas lookup.
+        if (hasSpotifyAuth && !spotifySettled) return;
         if (
-          !graceTimer &&
-          (canvasOutcome.spotifyCanvas || canvasOutcome.appleOutcome.result || canvasOutcome.appleVideo)
+          canvasOutcome.spotifyCanvas ||
+          canvasOutcome.appleOutcome.result ||
+          canvasOutcome.appleVideo
         ) {
           graceTimer = setTimeout(done, 650);
         }
@@ -2937,6 +3011,7 @@ async function createApp() {
         else maybeScheduleGrace();
       };
       spotifyCanvasPromise.then((v) => {
+        spotifySettled = true;
         canvasOutcome.spotifyCanvas = v;
         onSettled();
       });
@@ -3054,9 +3129,12 @@ async function createApp() {
       ...(spotifyCanvas
         ? {
             spotifyCanvasUrl: spotifyCanvas.url,
-            ...(spotifyCanvas.uri ? { spotifyCanvasUri: spotifyCanvas.uri } : {}),
+            ...(spotifyCanvas.uri && spotifyCanvas.uri.startsWith('spotify:canvas:')
+              ? { spotifyCanvasUri: spotifyCanvas.uri }
+              : {}),
           }
         : {}),
+      spotifyAuthActive: hasSpotifyAuth,
       ...(appleMotion
         ? {
             appleMotionUrl: appleMotion.url,

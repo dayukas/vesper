@@ -141,8 +141,18 @@ export function normalizeCollabInviteCode(raw?: string | null): string | null {
 export function buildCollabInviteUrl(inviteCode: string, origin: string = COLLAB_WEB_ORIGIN): string {
   const normalized = normalizeCollabInviteCode(inviteCode) || '';
   if (!normalized) return origin;
-  const base = origin.replace(/\/+$/, '');
-  return `${base}/?collab=${encodeURIComponent(normalized)}`;
+  const base = origin.replace(/[?#].*$/, '').replace(/\/+$/, '');
+  return `${base}/c/${encodeURIComponent(normalized)}`;
+}
+
+export function extractCollabCodeFromPath(pathname: string): string | null {
+  try {
+    const match = String(pathname || '').match(/^\/(?:c|collab)\/([A-Za-z0-9-]+)\/?$/);
+    if (!match) return null;
+    return normalizeCollabInviteCode(match[1]);
+  } catch {
+    return null;
+  }
 }
 
 export function extractCollabCodeFromSearch(search: string): string | null {
@@ -155,12 +165,21 @@ export function extractCollabCodeFromSearch(search: string): string | null {
   }
 }
 
+export function extractCollabCodeFromLocation(loc: { pathname?: string; search?: string }): string | null {
+  return (
+    extractCollabCodeFromPath(loc.pathname || '') ||
+    extractCollabCodeFromSearch(loc.search || '')
+  );
+}
+
 export function extractCollabCodeFromInput(rawInput?: string | null): string | null {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) return null;
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed);
+      const fromPath = extractCollabCodeFromPath(url.pathname);
+      if (fromPath) return fromPath;
       const fromQuery = extractCollabCodeFromSearch(url.search);
       if (fromQuery) return fromQuery;
       const lastSeg = url.pathname.split('/').filter(Boolean).pop();

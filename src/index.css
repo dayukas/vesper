@@ -462,10 +462,19 @@ html[data-theme="black"] aside,
 html[data-theme="black"] header:not([data-fullscreen-chrome="true"]),
 html[data-theme="black"] .vesper-ambient-bar,
 html[data-theme="black"] .vesper-mobile-nav,
-html[data-theme="black"] .vesper-home-hero-glow {
+html[data-theme="black"] .vesper-home-hero-glow,
+html[data-theme="black"] .vesper-spotlight-card {
   background: #000000 !important;
   background-color: #000000 !important;
   background-image: none !important;
+}
+
+html[data-theme="black"] .vesper-spotlight-bleed {
+  display: none !important;
+}
+
+html[data-theme="black"] .vesper-spotlight-card {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 html[data-theme="black"] aside,

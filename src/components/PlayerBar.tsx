@@ -39,6 +39,10 @@ import { ArtistLinks } from './ArtistLinks';
 import { Artwork } from './Artwork';
 import { EqualizerPopover } from './EqualizerPopover';
 import { PlaybackToolsPopover } from './PlaybackToolsPopover';
+import {
+  shouldSuppressClickAfterDrag,
+  startPointerDragCandidate,
+} from '../utils/pointerDrag';
 
 interface PlayerBarProps {
   currentTrack: Track | null;
@@ -282,6 +286,19 @@ export const PlayerBar = memo(function PlayerBar({
 
   const trackCenterCapsule = layout === 'track-center';
 
+  const startCurrentTrackDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (!currentTrack || currentTrack.isLive) return;
+    startPointerDragCandidate(e, {
+      kind: 'track',
+      trackId: currentTrack.id,
+      source: 'player',
+      index: 0,
+      label: formatDisplayTitle(currentTrack.title, currentTrack.artist),
+      sublabel: formatDisplayArtist(currentTrack.artist),
+      imageUrl: currentTrack.artwork?.imageUrl,
+    });
+  };
+
   const trackZone = (
     <div
       className={`flex min-w-0 flex-1 items-center gap-2.5 md:gap-3 ${
@@ -297,10 +314,22 @@ export const PlayerBar = memo(function PlayerBar({
           {showAlbumArt && (
             <button
               type="button"
-              onClick={() => onOpenFullscreenLyrics?.()}
+              draggable={false}
+              onDragStart={(e) => e.preventDefault()}
+              onPointerDown={startCurrentTrackDrag}
+              onClick={() => {
+                if (shouldSuppressClickAfterDrag()) return;
+                onOpenFullscreenLyrics?.();
+              }}
               aria-label="Open fullscreen now playing"
-              title="Fullscreen Now Playing & Lyrics"
-              className="group relative shrink-0 overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078]"
+              title={
+                currentTrack.isLive
+                  ? 'Fullscreen Now Playing & Lyrics'
+                  : 'Fullscreen Now Playing · Drag to a playlist, Liked Songs, or Offline'
+              }
+              className={`group relative shrink-0 select-none overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F06078] ${
+                currentTrack.isLive ? '' : 'cursor-grab active:cursor-grabbing'
+              }`}
             >
               <Artwork
                 artwork={currentTrack.artwork}
@@ -332,9 +361,15 @@ export const PlayerBar = memo(function PlayerBar({
           {/* Mobile: tap title/artist strip directly opens Fullscreen Now Playing */}
           <button
             type="button"
-            onClick={() => onOpenFullscreenLyrics?.()}
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
+            onPointerDown={startCurrentTrackDrag}
+            onClick={() => {
+              if (shouldSuppressClickAfterDrag()) return;
+              onOpenFullscreenLyrics?.();
+            }}
             aria-label={`Open now playing for ${formatDisplayTitle(currentTrack.title, currentTrack.artist)}`}
-            className="min-w-0 flex-1 text-left md:hidden"
+            className="min-w-0 flex-1 select-none text-left md:hidden"
           >
             <p className="truncate font-display text-[13.5px] font-semibold leading-tight text-[#FCFCFC]">
               {formatDisplayTitle(currentTrack.title, currentTrack.artist)}
@@ -344,8 +379,20 @@ export const PlayerBar = memo(function PlayerBar({
             </p>
           </button>
 
-          {/* Desktop: title + interactive artist links */}
-          <div className={`hidden min-w-0 flex-1 md:block ${trackCenterCapsule ? 'text-center' : ''}`}>
+          {/* Desktop: title + interactive artist links (drag title/blank area to add to any playlist) */}
+          <div
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
+            onPointerDown={startCurrentTrackDrag}
+            title={
+              currentTrack.isLive
+                ? undefined
+                : 'Drag to a playlist, Liked Songs, or Offline'
+            }
+            className={`hidden min-w-0 flex-1 select-none md:block ${
+              trackCenterCapsule ? 'text-center' : ''
+            } ${currentTrack.isLive ? '' : 'cursor-grab active:cursor-grabbing'}`}
+          >
             <div className={`flex items-center gap-2 ${trackCenterCapsule ? 'justify-center' : ''}`}>
               <p className="truncate font-display text-[13.5px] font-semibold text-[#FCFCFC] lg:text-[14px]">
                 {formatDisplayTitle(currentTrack.title, currentTrack.artist)}

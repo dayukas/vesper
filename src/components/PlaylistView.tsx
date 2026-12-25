@@ -1,7 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpDown,
   Check,
   CheckCircle2,
+  Copy,
+  Crown,
   Download,
   Globe,
   HardDriveDownload,
@@ -22,6 +25,7 @@ import {
   Sparkles,
   Trash2,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import type { ArtworkVariant, Playlist, Track } from '../types/music';
@@ -35,6 +39,7 @@ import {
 import { formatPlaylistSpotlightSubtitle } from '../utils/taste';
 import { filterHiddenTracks, findDuplicateTrackIndices } from '../utils/playbackTools';
 import { formatLastSyncedLabel, isSpotifyPlaylistSourceUrl } from '../utils/playlistSync';
+import type { PlaylistSortDirection, PlaylistSortKey } from '../utils/playlistLogic';
 import { Artwork } from './Artwork';
 import { PlaylistBuilderModal, type PlaylistPickerTab } from './PlaylistBuilderModal';
 import { ResilientCoverImg } from './ResilientCoverImg';
@@ -73,6 +78,9 @@ interface PlaylistViewProps {
   onDeletePlaylist: (playlistId: string) => void;
   onExportCsv: (playlist: Playlist) => void;
   onRemoveDuplicates?: (playlistId: string) => void;
+  onDuplicatePlaylist?: (playlistId: string) => void;
+  onSortPlaylist?: (playlistId: string, sortBy: PlaylistSortKey, direction?: PlaylistSortDirection) => void;
+  onRepairPlaylist?: (playlistId: string) => void;
   autoMatchProgress?: { running: boolean; done: number; total: number };
   onAutoMatchTracks?: (targets: Track[]) => void;
   onSaveTrackOffline?: (track: Track) => void;
@@ -111,6 +119,7 @@ interface PlaylistViewProps {
   isPublicCommunity?: boolean;
   communityOwnerName?: string;
   communityOwnerPhotoUrl?: string;
+  communityOwnerBadge?: 'owner' | '';
   communityGenre?: string;
   isCommunityOwner?: boolean;
   isPublishedInCommunity?: boolean;
@@ -143,6 +152,9 @@ export const PlaylistView = memo(function PlaylistView({
   onDeletePlaylist,
   onExportCsv,
   onRemoveDuplicates,
+  onDuplicatePlaylist,
+  onSortPlaylist,
+  onRepairPlaylist,
   autoMatchProgress,
   onAutoMatchTracks,
   onSaveTrackOffline,
@@ -181,6 +193,7 @@ export const PlaylistView = memo(function PlaylistView({
   isPublicCommunity = false,
   communityOwnerName,
   communityOwnerPhotoUrl,
+  communityOwnerBadge,
   communityGenre,
   isCommunityOwner = false,
   isPublishedInCommunity = false,
@@ -287,6 +300,11 @@ export const PlaylistView = memo(function PlaylistView({
         activeBlockedTrackKeys
       ),
     [rawOrderedTracks, activeBlockedTrackIds, activeBlockedArtistKeys, activeBlockedTrackKeys]
+  );
+
+  const missingRefsCount = useMemo(
+    () => playlist.trackIds.reduce((count, id) => (trackById.has(id) ? count : count + 1), 0),
+    [playlist.trackIds, trackById]
   );
 
   const hiddenCount = Math.max(0, rawOrderedTracks.length - orderedTracks.length);
@@ -429,6 +447,15 @@ export const PlaylistView = memo(function PlaylistView({
                   ? 'Curated Playlist'
                   : 'Personal Playlist'}
               </span>
+              {isPublicCommunity && communityOwnerBadge === 'owner' && (
+                <span
+                  title="Published by a verified Vesper Owner"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#f0c05a]/40 bg-[#f0c05a]/14 px-2 py-0.5 text-[11px] font-semibold tracking-[0.02em] text-[#f5d07a]"
+                >
+                  <Crown className="h-3 w-3 fill-[#f0c05a]/25 text-[#f0c05a]" aria-hidden="true" />
+                  <span>Official</span>
+                </span>
+              )}
               {isPublicCommunity && communityGenre && (
                 <span className="text-[#a8a8b6]">{communityGenre}</span>
               )}
@@ -507,16 +534,22 @@ export const PlaylistView = memo(function PlaylistView({
               {isPublicCommunity && communityOwnerName && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1.5 text-[#D0D0D8]">
+                  <span className={`inline-flex items-center gap-1.5 ${communityOwnerBadge === 'owner' ? 'font-medium text-[#f5d07a]' : 'text-[#D0D0D8]'}`}>
                     <UserAvatar
                       photoUrl={communityOwnerPhotoUrl}
                       displayName={communityOwnerName}
                       sizeClass="h-5 w-5"
                       textClass="text-[9px]"
                       iconClass="h-3 w-3"
-                      className="ring-[#070709]"
+                      className={communityOwnerBadge === 'owner' ? 'ring-1 ring-[#f0c05a]/70' : 'ring-[#070709]'}
                     />
                     <span>by {communityOwnerName}</span>
+                    {communityOwnerBadge === 'owner' && (
+                      <Crown
+                        className="h-3.5 w-3.5 fill-[#f0c05a]/25 text-[#f0c05a]"
+                        aria-label="Official Vesper Owner"
+                      />
+                    )}
                   </span>
                 </>
               )}
@@ -898,6 +931,70 @@ export const PlaylistView = memo(function PlaylistView({
                           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Remove duplicates ({duplicateCount})</span>
                         </button>
+                      )}
+
+                      {!isCollab && onRepairPlaylist && missingRefsCount > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onRepairPlaylist(playlist.id);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#f5ab5a] transition-colors hover:bg-[#f5ab5a]/12"
+                        >
+                          <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Clean missing refs ({missingRefsCount})</span>
+                        </button>
+                      )}
+
+                      {!isCollab && onDuplicatePlaylist && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onDuplicatePlaylist(playlist.id);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] text-[#FCFCFC] transition-colors hover:bg-white/[0.08]"
+                        >
+                          <Copy className="h-3.5 w-3.5 text-[#9898a6]" aria-hidden="true" />
+                          <span>Duplicate playlist</span>
+                        </button>
+                      )}
+
+                      {!isCollab && onSortPlaylist && orderedTracks.length > 1 && (
+                        <div className="my-1 border-t border-white/[0.06] pt-1">
+                          <div className="flex items-center gap-2 px-3 py-1 text-[10.5px] font-semibold tracking-wider text-[#848494] uppercase">
+                            <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                            <span>Sort tracks</span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-0.5 px-1">
+                            {(
+                              [
+                                ['title', 'Title', 'asc'],
+                                ['artist', 'Artist', 'asc'],
+                                ['duration', 'Shortest', 'asc'],
+                                ['duration', 'Longest', 'desc'],
+                                ['year', 'Newest', 'desc'],
+                                ['plays', 'Most played', 'desc'],
+                              ] as const
+                            ).map(([key, label, dir]) => (
+                              <button
+                                key={`${key}-${dir}`}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  onSortPlaylist(playlist.id, key, dir);
+                                  setMoreMenuOpen(false);
+                                }}
+                                className="rounded-md px-2 py-1.5 text-left text-[11.5px] text-[#D0D0DC] transition-colors hover:bg-white/[0.08] hover:text-[#FCFCFC]"
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       )}
 
                       {isSpotifySyncedPlaylist && onCheckPlaylistUpdates && (

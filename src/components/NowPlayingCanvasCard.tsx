@@ -29,6 +29,7 @@ import {
   isAllowedAppleVideoUrl,
   isAllowedDailymotionProxyUrl,
   isAllowedSpotifyCanvasUrl,
+  isLowQualityCachedCanvasLookup,
   loadCanvasPreferences,
   resolveActiveCanvasSource,
   saveCanvasPreferences,
@@ -43,6 +44,7 @@ import { resolveApiUrl } from '../utils/apiBase';
 import {
   lookupTrackCanvasClips,
   peekCachedCanvasLookup,
+  shouldRefreshCachedCanvasForSpotifyAuth,
   warmSpotifyCanvasArchive,
 } from '../services/canvasClipService';
 import { loadYouTubeIframeApi, type YTPlayerInstance } from '../services/youtubePlayerService';
@@ -115,6 +117,7 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
   const [lookupDone, setLookupDone] = useState<boolean>(() => Boolean(peekCachedCanvasLookup(track)));
   const [lookupRetryNonce, setLookupRetryNonce] = useState(0);
   const [clipReady, setClipReady] = useState(false);
+  const [clipPlaying, setClipPlaying] = useState(false);
   const [spotifyFailedUrl, setSpotifyFailedUrl] = useState<string | null>(null);
   const [appleFailedUrl, setAppleFailedUrl] = useState<string | null>(null);
   const [appleVideoFailedUrl, setAppleVideoFailedUrl] = useState<string | null>(null);
@@ -199,6 +202,7 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
     setLookupRetryNonce(0);
     setMenuOpen(false);
     setClipReady(false);
+    setClipPlaying(false);
     setSpotifyFailedUrl(null);
     setAppleFailedUrl(null);
     setAppleVideoFailedUrl(null);
@@ -235,20 +239,39 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
   const activeLookupRef = useRef<CanvasLookupResult | null>(null);
   activeLookupRef.current = activeLookupMatchesSong ? lookup : null;
 
-  // Fetch Spotify Canvas + Apple Motion + official MV candidates in parallel when in 'clip' mode
+  const trackRef = useRef(track);
+  trackRef.current = track;
+  const spotifyUpgradeAttemptedRef = useRef<string | null>(null);
+
+  // Fetch Spotify Canvas + Apple Motion + official MV candidates in parallel when in 'clip' mode.
+  // Keyed on songIdentity (not trackKey/track.spotifyUri) so preview->full-track upgrades never abort
+  // an in-flight lookup or reset the safety timer / flash "Finding clip...".
   useEffect(() => {
-    if (!canvasEnabled || effectiveMode !== 'clip' || reduceMotion || track.isLive) {
+    const activeTrack = trackRef.current;
+    if (!canvasEnabled || effectiveMode !== 'clip' || reduceMotion || activeTrack.isLive) {
       setLookup(null);
       setLookupDone(false);
       return;
     }
 
-    const cached = lookupRetryNonce === 0 ? peekCachedCanvasLookup(track) : null;
-    if (cached) {
+    if (lookupRetryNonce > 0) {
+      spotifyUpgradeAttemptedRef.current = null;
+    }
+
+    const cached = lookupRetryNonce === 0 ? peekCachedCanvasLookup(activeTrack) : null;
+    const needsBackgroundRefresh = Boolean(
+      cached &&
+        (isLowQualityCachedCanvasLookup(cached) || shouldRefreshCachedCanvasForSpotifyAuth(cached))
+    );
+    if (cached && !needsBackgroundRefresh) {
       lookupSongIdentityRef.current = songIdentity;
       setLookup(cached);
       setLookupDone(true);
       return;
+    }
+    if (cached) {
+      lookupSongIdentityRef.current = songIdentity;
+      setLookup(cached);
     }
 
     const alreadyHasSpotifyCanvas = Boolean(
@@ -261,6 +284,7 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
     }
 
     const controller = new AbortController();
+    const initialSpotifyUri = activeTrack.spotifyUri || '';
     const alreadyHasClip = Boolean(
       activeLookupRef.current?.spotifyCanvasUrl ||
         activeLookupRef.current?.appleMotionUrl ||
@@ -294,34 +318,37 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
         if (!controller.signal.aborted) {
           setLookupDone(true);
         }
-      }, 3_500);
+      }, 3_800);
 
-      void lookupTrackCanvasClips(track, controller.signal, {
+      const handlePartial = (partial: CanvasLookupResult) => {
+        if (controller.signal.aborted) return;
+        const wasSameSong = lookupSongIdentityRef.current === songIdentity;
+        lookupSongIdentityRef.current = songIdentity;
+        setLookup((prev) => {
+          if (!prev || (!wasSameSong && prev.trackKey !== partial.trackKey)) {
+            return partial;
+          }
+          return {
+            ...prev,
+            ...partial,
+            spotifyCanvasUrl: partial.spotifyCanvasUrl ?? prev.spotifyCanvasUrl,
+            spotifyCanvasUri: partial.spotifyCanvasUri ?? prev.spotifyCanvasUri,
+            appleMotionUrl: partial.appleMotionUrl ?? prev.appleMotionUrl,
+            appleMotionAspect: partial.appleMotionAspect ?? prev.appleMotionAspect,
+            appleMotionPosterUrl: partial.appleMotionPosterUrl ?? prev.appleMotionPosterUrl,
+            appleVideoUrl: partial.appleVideoUrl ?? prev.appleVideoUrl,
+            appleVideoPosterUrl: partial.appleVideoPosterUrl ?? prev.appleVideoPosterUrl,
+            dailymotionHlsUrl: partial.dailymotionHlsUrl ?? prev.dailymotionHlsUrl,
+            youtubeCandidates:
+              partial.youtubeCandidates.length > 0 ? partial.youtubeCandidates : prev.youtubeCandidates,
+          };
+        });
+      };
+
+      void lookupTrackCanvasClips(trackRef.current, controller.signal, {
         forceRefresh: lookupRetryNonce > 0,
-        onPartial: (partial) => {
-          if (controller.signal.aborted) return;
-          const wasSameSong = lookupSongIdentityRef.current === songIdentity;
-          lookupSongIdentityRef.current = songIdentity;
-          setLookup((prev) => {
-            if (!prev || (!wasSameSong && prev.trackKey !== partial.trackKey)) {
-              return partial;
-            }
-            return {
-              ...prev,
-              ...partial,
-              spotifyCanvasUrl: partial.spotifyCanvasUrl ?? prev.spotifyCanvasUrl,
-              spotifyCanvasUri: partial.spotifyCanvasUri ?? prev.spotifyCanvasUri,
-              appleMotionUrl: partial.appleMotionUrl ?? prev.appleMotionUrl,
-              appleMotionAspect: partial.appleMotionAspect ?? prev.appleMotionAspect,
-              appleMotionPosterUrl: partial.appleMotionPosterUrl ?? prev.appleMotionPosterUrl,
-              appleVideoUrl: partial.appleVideoUrl ?? prev.appleVideoUrl,
-              appleVideoPosterUrl: partial.appleVideoPosterUrl ?? prev.appleVideoPosterUrl,
-              dailymotionHlsUrl: partial.dailymotionHlsUrl ?? prev.dailymotionHlsUrl,
-              youtubeCandidates:
-                partial.youtubeCandidates.length > 0 ? partial.youtubeCandidates : prev.youtubeCandidates,
-            };
-          });
-        },
+        backgroundRefresh: lookupRetryNonce === 0 && needsBackgroundRefresh,
+        onPartial: handlePartial,
       }).then((res) => {
         if (!controller.signal.aborted) {
           if (uiSafetyTimer !== null) window.clearTimeout(uiSafetyTimer);
@@ -339,6 +366,27 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
             setLookup(res);
           }
           setLookupDone(true);
+
+          // If a Spotify URI arrived while this lookup was in flight and we still have no Spotify Canvas,
+          // do one silent background upgrade without flashing "Finding clip...".
+          const latestTrack = trackRef.current;
+          if (
+            latestTrack.spotifyUri &&
+            latestTrack.spotifyUri !== initialSpotifyUri &&
+            !res?.spotifyCanvasUrl &&
+            spotifyUpgradeAttemptedRef.current !== `${songIdentity}:${latestTrack.spotifyUri}`
+          ) {
+            spotifyUpgradeAttemptedRef.current = `${songIdentity}:${latestTrack.spotifyUri}`;
+            void lookupTrackCanvasClips(latestTrack, controller.signal, {
+              backgroundRefresh: true,
+              onPartial: handlePartial,
+            }).then((upgraded) => {
+              if (!controller.signal.aborted && upgraded?.spotifyCanvasUrl) {
+                lookupSongIdentityRef.current = songIdentity;
+                setLookup(upgraded);
+              }
+            });
+          }
         }
       });
     }, settleDelayMs);
@@ -348,7 +396,7 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
       if (uiSafetyTimer !== null) window.clearTimeout(uiSafetyTimer);
       controller.abort();
     };
-  }, [canvasEnabled, effectiveMode, reduceMotion, trackKey, songIdentity, track.spotifyUri, track.isLive, lookupRetryNonce]);
+  }, [canvasEnabled, effectiveMode, reduceMotion, songIdentity, track.isLive, lookupRetryNonce]);
 
   const activeLookup = activeLookupMatchesSong ? lookup : null;
 
@@ -522,7 +570,10 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
         enableWorker: true,
         lowLatencyMode: false,
         startLevel: -1,
-        capLevelToPlayerSize: true,
+        capLevelToPlayerSize: false,
+        capLevelOnFPSDrop: true,
+        maxBufferLength: 10,
+        maxMaxBufferLength: 20,
         manifestLoadingMaxRetry: 2,
         levelLoadingMaxRetry: 2,
         fragLoadingMaxRetry: 2,
@@ -782,13 +833,32 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
     };
   }, [resolvedSource.sourceKind, resolvedSource.videoUrl]);
 
-  // Pause video elements when the tab is hidden or when pauseWhenTrackPaused is enabled and audio is paused
+  // Pause video elements when the tab is hidden or when pauseWhenTrackPaused is enabled and audio is paused.
+  // Also retry playback on the next user pointer/key gesture if autoplay was blocked so clips never stay frozen.
   const shouldPauseVisual = pageHidden || (prefs.pauseWhenTrackPaused && !isPlaying);
   useEffect(() => {
+    const kickPlayback = () => {
+      const vid = videoRef.current;
+      if (vid && !shouldPauseVisual && vid.paused) {
+        vid.muted = true;
+        void vid.play().catch(() => {});
+      }
+      const p = ytPlayerRef.current;
+      if (p && resolvedSource.sourceKind === 'youtube_clip' && !shouldPauseVisual) {
+        try {
+          p.mute();
+          p.playVideo();
+        } catch {
+          // Ignore if not ready
+        }
+      }
+    };
+
     const vid = videoRef.current;
     if (vid) {
       if (shouldPauseVisual) {
         vid.pause();
+        setClipPlaying(false);
       } else {
         vid.muted = true;
         void vid.play().catch(() => {});
@@ -797,8 +867,10 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
     const p = ytPlayerRef.current;
     if (p && resolvedSource.sourceKind === 'youtube_clip') {
       try {
-        if (shouldPauseVisual) p.pauseVideo();
-        else {
+        if (shouldPauseVisual) {
+          p.pauseVideo();
+          setClipPlaying(false);
+        } else {
           p.mute();
           p.playVideo();
         }
@@ -806,6 +878,15 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
         // Ignore if not ready
       }
     }
+
+    if (shouldPauseVisual) return;
+    const onGesture = () => kickPlayback();
+    window.addEventListener('pointerdown', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
   }, [shouldPauseVisual, resolvedSource.sourceKind, resolvedSource.videoUrl]);
 
   const updateOverride = (patch: TrackCanvasOverride) => {
@@ -1014,6 +1095,7 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
         data-canvas-mode={effectiveMode}
         data-canvas-source={resolvedSource.sourceKind}
         data-canvas-clip-ready={clipReady ? 'true' : 'false'}
+        data-canvas-clip-playing={clipPlaying ? 'true' : 'false'}
         className="group relative aspect-[3/4.05] w-full overflow-hidden rounded-xl bg-[#0e0e13] shadow-[0_22px_48px_-16px_rgba(0,0,0,0.92)] ring-1 ring-white/[0.06]"
       >
         {/* Layer 1: Instant Ambient Motion Artwork (pauses animation once active video covers it) */}
@@ -1042,8 +1124,8 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
             preload="auto"
             aria-hidden="true"
             onLoadedMetadata={(e) => {
-              // Let official Spotify Canvas and Apple Motion loops play natively without seek cuts
-              if (isAppleMotionActive || isSpotifyCanvasActive) return;
+              // Let official Spotify Canvas, Apple Motion, and short ambient loops play natively without seek cuts
+              if (isAppleMotionActive || isSpotifyCanvasActive || resolvedSource.sourceKind === 'stock_mp4') return;
               const d = e.currentTarget.duration;
               if (Number.isFinite(d) && d > 2) {
                 setVideoDurationSec(Math.round(d));
@@ -1057,11 +1139,41 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
                 }
               }
             }}
-            onLoadedData={() => setClipReady(true)}
-            onCanPlay={() => setClipReady(true)}
-            onPlaying={() => setClipReady(true)}
+            onLoadedData={(e) => {
+              const v = e.currentTarget;
+              if (!shouldPauseVisual && v.paused) {
+                v.muted = true;
+                void v.play().catch(() => {});
+              } else if (shouldPauseVisual) {
+                setClipReady(true);
+              }
+            }}
+            onCanPlay={(e) => {
+              const v = e.currentTarget;
+              if (!shouldPauseVisual && v.paused) {
+                v.muted = true;
+                void v.play().catch(() => {});
+              } else if (shouldPauseVisual) {
+                setClipReady(true);
+              }
+            }}
+            onPlaying={() => {
+              setClipReady(true);
+              setClipPlaying(true);
+            }}
+            onPause={() => {
+              setClipPlaying(false);
+            }}
+            onEnded={(e) => {
+              const v = e.currentTarget;
+              v.currentTime = 0;
+              if (!shouldPauseVisual) {
+                v.muted = true;
+                void v.play().catch(() => {});
+              }
+            }}
             onTimeUpdate={(e) => {
-              if (isAppleMotionActive || isSpotifyCanvasActive) return;
+              if (isAppleMotionActive || isSpotifyCanvasActive || resolvedSource.sourceKind === 'stock_mp4') return;
               const v = e.currentTarget;
               const d = v.duration;
               if (Number.isFinite(d) && d > loopWindow.durationSec + 1.5) {
@@ -1072,6 +1184,7 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
             }}
             onError={() => {
               setClipReady(false);
+              setClipPlaying(false);
               if (isSpotifyCanvasActive) {
                 setSpotifyFailedUrl(resolvedSource.videoUrl ?? null);
               } else if (isAppleMotionActive) {
@@ -1275,7 +1388,8 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
                     </span>
                   )}
                 </p>
-                {lookupDone && resolvedSource.sourceKind === 'artwork' && (
+                {lookupDone &&
+                  (resolvedSource.sourceKind === 'artwork' || resolvedSource.sourceKind === 'stock_mp4') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1286,6 +1400,7 @@ export const NowPlayingCanvasCard = memo(function NowPlayingCanvasCard({
                       setYtFailedIds([]);
                       setVideoFailedUrl(null);
                       setClipReady(false);
+                      setClipPlaying(false);
                       setLookupRetryNonce((n) => n + 1);
                     }}
                     className="shrink-0 text-[10.5px] font-semibold text-[#F06078] transition-colors hover:text-white"

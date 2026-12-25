@@ -786,3 +786,115 @@ Last updated: 2026-12-22
   - Unit tests: **233/233 passed**.
   - `compile_applet`, `lint_applet`, and web production build passed successfully.
   - Live Playwright browser verification (`1440×900` & `780×720` viewports): confirmed zero overlap/clipping, clean reflow, and lag-free rapid track skipping.
+
+## 50. Spotify Canvas Playback Recovery, Auth Diagnostics & HD Clip Polish (2026-12-25)
+
+- **Root Causes**:
+  - **Frozen/Static Clip State**: `<video>` revealed clips (`clipReady = true`) on `onLoadedData`/`onCanPlay` even while paused/blocked instead of waiting for `onPlaying`, lacked manual loop/autoplay-block recovery listeners, and called seeks inside `onLoadedMetadata`/`onTimeUpdate` on range-sensitive `archive.org` ambient loops.
+  - **Low-Quality Apple Motion & Stale Cache**: `hls.js` used `capLevelToPlayerSize: true` (selecting soft `408×408` streams), Apple poster regexes left literal `{w}x{h}bb.jpg` un-interpolated, `013_512kb.mp4` contained baked-in `"slowbeats three"` text, and ambient-only fallback lookups cached for 12h instead of refreshing in the background.
+  - **Spotify Canvas Server Pipeline**: The iOS protobuf `spclient.wg.spotify.com/canvaz-cache/v0/canvases` call sent a contradictory `'App-Platform': 'WebPlayer'` header; TOTP exchange didn't retry alternate versions on `400`/`403` or fall back from `reason=init` to `reason=transport` when `sp_dc` yielded `isAnonymous: true`; `spotifyCanvasPromise` timed out at `2600ms` (too tight for cold auth); `/api/canvas/lookup` emitted non-canvas URIs under `spotifyCanvasUri` and omitted `spotifyAuthActive`; and `/api/providers/status` didn't expose non-secret Canvas auth diagnostics.
+- **Fixes Applied**:
+  - **`/src/utils/canvasClip.ts`**: Added `spotifyAuthActive?: boolean` (preserved in `validateCachedCanvasLookup`), expanded `SPOTIFY_CANVAS_MP4_RE` to allow `canvaz.spotifycdn.com`, fixed Apple poster `{w}x{h}bb.(?:{f}|jpg|png|webp)` replacement, removed watermarked `013_512kb.mp4` from `ARCHIVE_SLOWBEATS_LOOPS`, and added `isLowQualityCachedCanvasLookup`.
+  - **`/src/services/canvasClipService.ts`**: Bumped `CANVAS_CACHE_KEY` to `vesper_canvas_lookup_cache_v9`, raised `CANVAS_FETCH_TIMEOUT_MS` to `5_000`, and propagated `spotifyAuthActive`.
+  - **`/src/components/NowPlayingCanvasCard.tsx`**: Added `clipPlaying` state + `data-canvas-clip-playing` attribute, revealed active clips on `onPlaying` with `onPause`/`onEnded` restart loops and `pointerdown`/`keydown` autoplay-block recovery, removed seeks on `stock_mp4`, switched `hls.js` to `capLevelToPlayerSize: false` / `capLevelOnFPSDrop: true` (`maxBufferLength: 10`, `maxMaxBufferLength: 20`), refreshed ambient-only cache hits in the background, raised UI lookup safety timeout to `5_200`, and enabled popover Retry for `artwork` and `stock_mp4`.
+  - **`/server.ts`**: Removed `'App-Platform': 'WebPlayer'` from the iOS protobuf `spclient` call, added non-secret `spotifyCanvasLastErrorKind` surfaced on `GET /api/providers/status` (`spotifyCanvasConfigured`, `spotifyCanvasTokenOk`, `spotifyCanvasStatus`), added TOTP version retry + `reason=transport` fallback + Chrome 131 User-Agent, added non-blocking startup warm-up (`.unref()`), raised authenticated `spotifyCanvasPromise` cap to `4000ms`, gated `spotifyCanvasUri` to `spotify:canvas:` URIs, emitted `spotifyAuthActive`, and replaced `013_512kb.mp4` with `015_512kb.mp4` in pre-warm.
+  - **`/src/utils/logic.test.ts`**: Added tests #234–235 covering `canvaz.spotifycdn.com`, Apple poster `.jpg` normalization, `013_512kb.mp4` exclusion, `spotifyAuthActive` cache preservation, and `isLowQualityCachedCanvasLookup`.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **235/235 passed**.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `TAURI_ENV_PLATFORM=windows npx vite build`, `TAURI_ENV_PLATFORM=android npx vite build`, and `npm run build:web` all passed.
+  - Live `curl` checks after `restart_dev_server`:
+    - `/api/providers/status` returned `spotifyCanvasConfigured: false`, `spotifyCanvasTokenOk: false`, `spotifyCanvasStatus: "missing_secret"` (no secret exposed).
+    - `/api/canvas/lookup?title=Blinding%20Lights&artist=The%20Weeknd` returned Apple MV `720w.h264lc.U.p.m4v` with normalized `1776x918mv.jpg` poster URL and `spotifyAuthActive: false`.
+    - `/api/canvas/lookup?title=bad%20guy&artist=Billie%20Eilish` returned keyless `canvaz.scdn.co` `.cnvs.mp4` with no bogus `spotifyCanvasUri`.
+  - Live `playwright-cli` (`1440×900`):
+    - `Daily Mix 01` (`Can't Feel My Face` — The Weeknd): `apple_video` `853×480`, `clipReady: "true"`, `clipPlaying: "true"`, `paused: false`, `readyState: 4`, `currentTime` advanced `7.24s → 9.446s` in 2.2s, `cacheKeys: ["vesper_canvas_lookup_cache_v9"]`.
+    - Search → `bad guy` (Billie Eilish): live `canvaz.scdn.co` `.cnvs.mp4` `720×1280` vertical Spotify Canvas, `clipReady: "true"`, `clipPlaying: "true"`, `paused: false`, `readyState: 4`, `currentTime` advanced `0.222s → 2.426s` in 2.2s.
+    - Cleaned up `.playwright-cli/`.
+- **Live `SPOTIFY_SP_DC` Recheck & Additional Fixes Applied (Same Day)**:
+  - `SPOTIFY_SP_DC` is now active in the running backend (`/api/providers/status` returns `spotifyCanvasConfigured: true`, `spotifyCanvasTokenOk: true`, `spotifyCanvasStatus: "none"`).
+  - **Race Bug Fixed (`server.ts`)**: Previously `maybeScheduleGrace()` fired a `650ms` abort timer as soon as Apple Music returned faster than Spotify, cutting off live authenticated `spclient` Canvas lookups. When `hasSpotifyAuth` is `true`, the server now waits for `spotifyCanvasPromise` to settle before scheduling the `650ms` grace timer.
+  - **Batched `spclient` Lookup (`server.ts` & `src/utils/canvasClip.ts`)**: Expanded Pathfinder track search from `limit: 5` / `2` URIs to `limit: 8` / `4` URIs, updated `decodeSpotifyCanvasResponse` to accept priority-ordered URI arrays, and batched all candidate editions into a single `spclient` protobuf POST (dropping latencies ~20–38%: `BLUE LOVE` `1035ms → 643ms`, `GOLDWING` `1086ms → 778ms`, `Last Christmas` `1112ms → 890ms`).
+  - **Stale Cache Upgrade Fixed (`src/services/canvasClipService.ts` & `src/components/NowPlayingCanvasCard.tsx`)**: Previously `lookupTrackCanvasClips` returned cached hits immediately even when `NowPlayingCanvasCard` requested a refresh (unless `forceRefresh: true`). Added `backgroundRefresh` option plus session-level `knownServerSpotifyAuthActive` / `shouldRefreshCachedCanvasForSpotifyAuth` so ambient-only or pre-auth cached entries seamlessly upgrade in the background once live Spotify auth is active without flashing `"Finding clip..."`.
+  - **Unit Tests**: Added test **#236** covering priority-ordered batched `decodeSpotifyCanvasResponse`; **`236/236` tests passed**, `compile_applet`, `lint_applet` (`tsc --noEmit`), and all 3 platform builds (`windows`, `android`, `web`) succeeded.
+  - **Live Verified Spotify Canvases (`canvaz.scdn.co` `720×1280` vertical)**: `GOLDWING`, `Therefore I Am`, `thank u, next`, `drivers license`, `DIPLOMATICO` (`ElGrandeToto`), `BLUE LOVE` (`ElGrandeToto`), `Last Christmas` (`Wham!`), `Whisper My Name` (`Drake`), `Levitating` (`Dua Lipa`). Confirmed via live `spclient` lookup (even after waiting full settlement across up to 4 editions) that `Blinding Lights`, `Can't Feel My Face`, `Starboy`, and `Save Your Tears` return no Spotify Canvas and cleanly fall back to Apple Motion / Apple Music Video.
+  - **Live Browser Verification**: `playwright-cli` (`1440×900`) confirmed `GOLDWING`, `DIPLOMATICO`, and `BLUE LOVE` rendered crisp `720×1280` vertical Spotify Canvas clips with `clipReady: "true"`, `clipPlaying: "true"`, `paused: false`, `readyState: 4`, and smoothly advancing `currentTime` (`0.292s → 2.096s`, `3.872s → 5.877s`, `3.999s → 6.004s`). Cleaned up `.playwright-cli/`.
+- **Important Setup & Security Notes**:
+  - Keep `SPOTIFY_SP_DC` strictly in server-side `process.env.SPOTIFY_SP_DC` (never commit it or place it in `.env.example`/frontend code). If the cookie was previously shared in chat, still rotate it when convenient.
+  - Desktop Tauri builds default `VITE_API_BASE_URL` to Cloudflare static assets (`https://vesper.ds-yukas.workers.dev`); live authenticated Spotify Canvas requires pointing `VITE_API_BASE_URL` at a running Express (`server.ts`) backend with `SPOTIFY_SP_DC` set server-side.
+  - Minor pre-existing observation (not modified in this task): searching `"bad guy Billie Eilish"` or `"Last Christmas Wham"` can rank a cover/30s preview as the Top Result card above the original artist release.
+
+## 51. Canvas `"Finding clip..."` Root-Cause Investigation & Hardening
+- **Root Causes Diagnosed**:
+  1. **Static SPA Host Gap (Desktop / Hosted Web)**: `https://vesper.ds-yukas.workers.dev` returns `200 text/html` for `/api/canvas/lookup` and `/api/providers/status` (no Express backend / no `SPOTIFY_SP_DC`), so desktop Tauri builds fall back to `lookupTrackCanvasClipsDirectClient`.
+  2. **Cold Desktop Apple Motion Token Timeout**: `getDesktopAppleDevToken()` performed two sequential `curl.exe` calls inside the `2800ms` direct cap without pre-warming, deduplication, or failure cooldown.
+  3. **Express Rate-Limit Starvation**: Playing `Daily Mix 01` triggered burst metadata/artwork enrichment calls that exhausted shared `generalApiLimiter` (`240 req/min`), causing HTTP `429` risk for `/api/canvas/lookup`.
+  4. **Mid-Flight Lookup Resets**: `NowPlayingCanvasCard` keyed its lookup `useEffect` on `trackKey` and `track.spotifyUri`, which could abort an active lookup and reset the `"Finding clip..."` safety timer when a track upgraded (`sp-* -> yt-*`) for the same `songIdentity`.
+  5. **Single-Word Substring False Positive**: `rankAppleAlbumUrls` allowed `"Angel"` (The Weeknd, *Beauty Behind The Madness*) to match `"Every Angel Is Terrifying"` (*Dawn FM*). Also confirmed via live `SPOTIFY_SP_DC` backend + Apple Music `amp-api` that *Beauty Behind The Madness* genuinely has 0/14 Spotify Canvases and no Apple Motion Art (only official H.264 Music Video previews); *After Hours*, *Dawn FM*, and *Hurry Up Tomorrow* do have 3:4 tall Apple Motion Art.
+- **Fixes Applied**:
+  - **`/src/utils/canvasClip.ts`**: Tightened `rankAppleAlbumUrls` tokenized matching and rejected 1-word title matches against 3+-word tracks (removed redundant duplicate `if` check).
+  - **`/src/services/desktopCanvasService.ts`**: Added `appleDevTokenInFlight` deduplication, 60s negative cooldown, and exported `warmDesktopAppleMotionToken()`.
+  - **`/src/services/canvasClipService.ts`**: Pre-warmed `warmDesktopAppleMotionToken()` inside `warmSpotifyCanvasArchive()`, and threaded an `AbortSignal` into `fetchJsonDirect` so timed-out direct lookups abort cleanly at `DIRECT_LOOKUP_CAP_MS`.
+  - **`/src/components/NowPlayingCanvasCard.tsx`**: Keyed lookup `useEffect` on `songIdentity` (reading latest `track` via `trackRef`), added one silent background Spotify URI upgrade without flashing `"Finding clip..."`, and tightened `uiSafetyTimer` from `5_200ms` to `3_800ms`.
+  - **`/server.ts`**: Added dedicated `canvasLookupLimiter` (`120 req/min`) for `/api/canvas/lookup` and routed `/api/canvas/ambient-loop/*` and `/api/canvas/hls-proxy` to `audioStreamLimiter`.
+  - **`/src/utils/logic.test.ts`**: Added test **#237** verifying single-word false-positive rejection in `rankAppleAlbumUrls` and fast static-SPA `200 text/html` recovery in `lookupTrackCanvasClips`.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **237/237 passed**.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `TAURI_ENV_PLATFORM=windows npx vite build`, `TAURI_ENV_PLATFORM=android npx vite build`, and `npm run build:web` all passed.
+  - Live API checks after `restart_dev_server`: `Angel` (*Beauty Behind The Madness*) returned `am: false, av: true, ytCount: 6` (fixed false match); `Blinding Lights` (*After Hours*) returned `am: true (tall), av: true, dm: true`; `Anti-Hero` (*Midnights*) returned `spCanvas: true, am: true (tall)`.
+  - Live `playwright-cli` (`1440×900`, 0 console errors):
+    - Live backend (`Daily Mix 01` → `GOLDWING`): **`total429s: 0`**, `/api/canvas/lookup` returned `200 application/json`, transitioned to `source: "spotify_canvas"`, `ready: "true"`, `playing: "true"`, `currentTime` advanced `0.2s → 2.22s`.
+    - Simulated static SPA (`200 text/html` on `/api/canvas/lookup`, `Daily Mix 01` → `Can't Feel My Face`): transitioned cleanly to `source: "apple_video"`, `ready: "true"`, `playing: "true"`, `currentTime` advanced `7.02s → 7.93s`, popover displayed `Clip | Motion | Cover`, `Source: Music video`, `Hook | Chorus`, `Upload clip`.
+    - Visually inspected both screenshots before deleting `.playwright-cli/`.
+
+
+
+
+## 52. Private Owner Dashboard & Enhanced Playlist Logic
+- **Owner Dashboard (Strictly Gated & Hidden from Non-Owners)**:
+  - **Allowlist**: Verified Firebase Auth emails strictly restricted to `fykemy7685@gmail.com` and `kariboroto338@gmail.com` (`emailVerified === true` required in both client and `firestore.rules`). Zero dashboard links, emails, or UI elements render for guests or non-owner accounts; route `'owner'` is never persisted in `workspaceState.ts`, redirects to Home when unauthorized, and lazy-loads as a separate Vite chunk (`OwnerDashboardView`).
+  - **New Files**:
+    - `/src/utils/ownerAccess.ts`: `APP_OWNER_EMAILS`, `isVerifiedAppOwner`, `sanitizeGlobalAppConfig`, `buildOwnerAuditLogPayload`.
+    - `/src/services/ownerDashboardService.ts`: bounded Firestore reads (`limit`), `handleFirestoreError`, community moderation (`hide`/`restore`/`delete`), `appConfig/global` read/write, immutable `ownerAuditLogs` creation/listing, and `/api/providers/status` diagnostics.
+    - `/src/components/OwnerDashboardView.tsx`: 5-tab obsidian/crimson dashboard (**Overview**, **Community** moderation with search/filter/inline delete confirm, **Controls** for global announcement banner & feature flags, **Playlist Health** scanner with 1-click Repair/Repair All, and **Audit Log**).
+  - **Blueprint & Security Rules**:
+    - Added `AppConfig` (`/appConfig/{configId}`) and `OwnerAuditLog` (`/ownerAuditLogs/{logId}`) to `/firebase-blueprint.json` and `/firestore.rules`.
+    - Added `isAppOwner()` helper (checks `isEmailVerified()` + lowercased email allowlist) and granted owner moderation permissions on `/publicPlaylists/{publicId}` (+ `/tracks/{trackId}`).
+    - `npx eslint firestore.rules` passed with zero errors/warnings.
+    - **Pending manual deploy**: Both `DeployRules` RPC and `deploy_firebase` returned `The caller does not have permission` in this environment — deploy the updated `/firestore.rules` from the Firebase Console or an owner-authorized CLI session.
+- **Enhanced Playlist Logic**:
+  - Added `/src/utils/playlistLogic.ts`: `createSafePlaylistId`, `dedupePlaylistTrackIds`, `computePlaylistHealth`, `sanitizeAndRepairPlaylist`, `sortPlaylistTrackIds`, `createDuplicatePlaylistName`, `duplicatePlaylistRecord`, `removeTrackAtIndex`, and `restoreTrackAtIndex`.
+  - Fixed React StrictMode/state bugs in `/src/App.tsx`:
+    - `handleCreatePlaylist`: collision-safe ID, deduplicated/clamped track IDs, trimmed metadata.
+    - `handleAddToPlaylist` & `handleAddTracksToPlaylist`: compute duplicate/added/skipped counts outside `setPlaylists` updaters + enforce `BLUEPRINT_LIMITS.playlistTrackIdsMax`.
+    - `handleRemovePlaylistTrack`: updates `updatedAt` and shows an Undo toast restoring the track at its exact original index.
+    - `handleCheckPlaylistUpdates`: switched to per-playlist `syncingPlaylistIdsRef` Set lock + deleted-playlist guard.
+  - Added **Duplicate playlist**, **Sort tracks** (Title, Artist, Shortest, Longest, Newest, Most played), and **Clean missing refs** (counted against `trackById`, ignoring blocked/hidden tracks) in `/src/components/PlaylistView.tsx`.
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **239/239 passed** (new tests #238–239).
+  - `npx eslint firestore.rules`: exited 0 with no issues.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `TAURI_ENV_PLATFORM=windows npx vite build`, `TAURI_ENV_PLATFORM=android npx vite build`, and `npm run build:web` all passed.
+  - Live `playwright-cli` (`1440×900`, 0 console errors/warnings): confirmed guest Profile menu shows zero trace of Owner Dashboard, verified overflow menu displays `Duplicate playlist` + `Sort tracks`, and confirmed duplicating `Daily Mix 01` created `Daily Mix 01 (Copy)` with 50 tracks and toast feedback. Inspected screenshots and removed `.playwright-cli/`.
+
+## 53. Pure Black Spotlight, Compact & PlayerBar Drag, Owner Darbe Flair, and Clean Short Share Links
+- **Pure Black (`data-theme="black"`) Spotlight Card Fix (`/src/components/HomeView.tsx`, `/src/index.css`)**:
+  - Removed the ambient reddish glow bleed (`.vesper-spotlight-bleed` hidden on Pure Black) and forced `.vesper-spotlight-card` background to true `#000000` with a subtle `rgba(255, 255, 255, 0.08)` bottom hairline border when `data-theme="black"` is active, leaving Obsidian and other themes unchanged.
+- **Compact Sidebar Playlist Drag & PlayerBar Track Drag (`/src/components/Sidebar.tsx`, `/src/components/PlayerBar.tsx`, `/src/components/Artwork.tsx`, `/src/components/ResilientCoverImg.tsx`, `/src/utils/pointerDrag.ts`)**:
+  - Disabled native HTML5 `draggable` on nested artwork `<img>` and drag handles inside compact sidebar tiles and PlayerBar artwork/track info so the browser never hijacks custom pointer drags.
+  - Added pointer-drag support (`startPointerDragCandidate` + `shouldSuppressClickAfterDrag`) on the currently playing track in `PlayerBar` so users can drag it onto any expanded or collapsed sidebar playlist, Liked Songs, or Offline drop zone without triggering fullscreen lyrics on release.
+- **Special Verified Owner Flair on Published `Darbe` Playlists (`/firebase-blueprint.json`, `/firestore.rules`, `/src/utils/communityPlaylist.ts`, `/src/services/communityPlaylistService.ts`, `/src/components/DiscoveryShelves.tsx`, `/src/components/PlaylistView.tsx`, `/src/components/CommunityPublishModal.tsx`)**:
+  - Added non-PII `ownerBadge: 'owner' | ''` to `PublicPlaylist` (strictly validated in `firestore.rules` via `isAppOwner()` against `fykemy7685@gmail.com` and `kariboroto338@gmail.com` with `emailVerified == true`), with automatic client fallback retrying without `ownerBadge` if remote `firestore.rules` have not yet been deployed.
+  - Rendered a gold-crimson ring and `"Official"` Crown badge on `Darbe` cards, community playlist headers, and the Community Publish modal preview for verified app owners.
+- **Clean Short Share & Invite URLs (100% Backward Compatible)**:
+  - Switched generated links to short root paths across `/src/utils/playlistShare.ts`, `/src/utils/collabPlaylist.ts`, `/src/utils/listenAlong.ts`, and `/src/utils/partySync.ts`: tracks `/t/<code>`, playlists `/p/<code>`, collab `/c/<code>`, listen-along `/l/<code>`, party `/j/<code>`, plus clean origin root `/#st=` / `/#sp=` for inline fallback hashes via `buildHashShareUrl`.
+  - Preserved full backward-compatible parsing in `extract*FromLocation` / `extract*FromPath` for all legacy query/path links (`?sharedTrack=`, `?sharedPlaylist=`, `?playlistShare=`, `/shared-playlist/`, `?collab=`, `/collab/`, `?la=`, `/listen/`, `?party=`, `/party/`).
+- **Verification**:
+  - `npx --yes tsx --test src/utils/logic.test.ts`: **240/240 passed** (including new tests covering `buildPublicPlaylistPayload({ ..., isAppOwner })`, `isOfficialOwnerCommunityDoc`, clean short share/invite paths, legacy URL compatibility, and stale-path clearing on inline hashes).
+  - `npx eslint firestore.rules`: exited `0` with 0 errors/warnings.
+  - `compile_applet`, `lint_applet` (`tsc --noEmit`), `TAURI_ENV_PLATFORM=windows npx vite build`, `TAURI_ENV_PLATFORM=android npx vite build`, and `npm run build:web` all passed cleanly.
+  - Live `playwright-cli` (`1440×900`, 0 console errors):
+    - Created share link `/t/vt_qAhqhZjs` -> rendered `"Shared Song"` (`Starboy` — The Weeknd) and closed back cleanly to `/`.
+    - Switched to Pure Black (`data-theme="black"`): verified `.vesper-spotlight-card` computed `backgroundColor === "rgb(0, 0, 0)"`, `borderBottomColor === "rgba(255, 255, 255, 0.08)"`, zero reddish bleed.
+    - Collapsed sidebar into compact icon rail: pointer-dragged `Chill Vibes` below `Night Drive` (order updated cleanly to `[Night Drive, Chill Vibes]`), then pointer-dragged currently playing track from `PlayerBar` onto compact `Night Drive` (`0 tracks` -> `1 tracks`, `"Added to Night Drive."` toast, `fullscreenLyricsOpen: false`).
+    - Inspected screenshots visually and deleted `.playwright-cli/`.
+  - **Pending manual deploy**: Updated `/firestore.rules` (owner moderation + `ownerBadge` validation) should be published via Firebase Console or an owner-authorized Firebase CLI session.
+

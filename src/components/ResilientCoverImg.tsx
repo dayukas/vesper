@@ -205,6 +205,7 @@ export function ResilientCoverImg({
           aria-hidden={decorative ? true : undefined}
           referrerPolicy="no-referrer"
           decoding="async"
+          draggable={false}
           className={className}
         />
         <img
@@ -216,6 +217,7 @@ export function ResilientCoverImg({
           loading={priority || isArtworkUrlLoaded(activeSrc) ? 'eager' : 'lazy'}
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
+          draggable={false}
           onLoad={(e) => {
             const img = e.currentTarget;
             if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
@@ -246,6 +248,7 @@ export function ResilientCoverImg({
       loading={priority || showImmediately ? 'eager' : 'lazy'}
       decoding="async"
       fetchPriority={priority ? 'high' : 'auto'}
+      draggable={false}
       onLoad={(e) => {
         const img = e.currentTarget;
         if (isYouTubePlaceholderImage(singleSrc, img.naturalWidth, img.naturalHeight)) {

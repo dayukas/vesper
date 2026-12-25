@@ -63,6 +63,8 @@ export interface PublicPlaylistDoc {
   ownerName: string;
   ownerUsername: string;
   ownerPhotoUrl: string;
+  /** Non-PII badge enforced by Firestore rules strictly for verified app owners. */
+  ownerBadge?: 'owner' | '';
   name: string;
   description: string;
   genre: string;
@@ -75,6 +77,12 @@ export interface PublicPlaylistDoc {
   isPublic: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export function isOfficialOwnerCommunityDoc(
+  doc: Pick<PublicPlaylistDoc, 'ownerBadge'> | null | undefined
+): boolean {
+  return doc?.ownerBadge === 'owner';
 }
 
 export interface PublicPlaylistTrackDoc {
@@ -272,6 +280,7 @@ export function buildPublicPlaylistPayload(params: {
   ownerName: string;
   ownerUsername?: string;
   ownerPhotoUrl?: string;
+  isAppOwner?: boolean;
   name: string;
   description?: string;
   genre?: string;
@@ -309,6 +318,7 @@ export function buildPublicPlaylistPayload(params: {
     ownerName: safeOwnerName,
     ownerUsername: safeUsername,
     ownerPhotoUrl: safeOwnerPhotoUrl,
+    ownerBadge: params.isAppOwner ? 'owner' : '',
     name: safeName,
     description: safeDescription,
     genre: safeGenre,

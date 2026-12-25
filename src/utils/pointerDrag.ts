@@ -9,7 +9,7 @@ export type PointerDragPayload =
   | {
       kind: 'track';
       trackId: string;
-      source: 'table' | 'queue';
+      source: 'table' | 'queue' | 'player';
       index: number;
       listId?: string;
       label: string;

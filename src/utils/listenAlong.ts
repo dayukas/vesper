@@ -133,6 +133,17 @@ export function generateListenSessionId(length = 8): string {
   return out;
 }
 
+export function extractListenSessionIdFromPath(pathname: string): string | null {
+  try {
+    const match = String(pathname || '').match(/^\/(?:l|listen)\/([A-Za-z0-9-]+)\/?$/);
+    if (!match) return null;
+    const normalized = normalizeListenSessionId(match[1]);
+    return LISTEN_ID_REGEX.test(normalized) ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
 export function extractListenSessionIdFromSearch(search: string): string | null {
   try {
     const params = new URLSearchParams(search);
@@ -143,6 +154,13 @@ export function extractListenSessionIdFromSearch(search: string): string | null 
   } catch {
     return null;
   }
+}
+
+export function extractListenSessionIdFromLocation(loc: { pathname?: string; search?: string }): string | null {
+  return (
+    extractListenSessionIdFromPath(loc.pathname || '') ||
+    extractListenSessionIdFromSearch(loc.search || '')
+  );
 }
 
 export function trackToListenSessionTrack(track: Track | null | undefined): ListenSessionTrack | null {
@@ -306,7 +324,7 @@ export function isListenSessionStale(
 
 export function buildListenAlongInviteUrl(
   sessionId: string,
-  track?: Track | null,
+  _track?: Track | null,
   options?: {
     baseUrl?: string;
     isPlaying?: boolean;
@@ -316,45 +334,8 @@ export function buildListenAlongInviteUrl(
 ): string | null {
   const code = normalizeListenSessionId(sessionId);
   if (!LISTEN_ID_REGEX.test(code)) return null;
-  const base = (options?.baseUrl || VESPER_DISCORD_WEB_URL).replace(/\/+$/, '');
-  const nowSec = Number.isFinite(options?.nowSec) ? Number(options?.nowSec) : Math.floor(Date.now() / 1000);
-
-  const params = new URLSearchParams();
-  params.set('la', code);
-  params.set('listen', '1');
-
-  if (track?.youtubeVideoId && YT_ID_REGEX.test(track.youtubeVideoId.trim())) {
-    params.set('v', track.youtubeVideoId.trim());
-    const ti = track.title.trim().slice(0, 60);
-    const ar = track.artist.trim().slice(0, 48);
-    if (ti) params.set('ti', ti);
-    if (ar) params.set('ar', ar);
-    if (Number.isFinite(track.durationSec) && track.durationSec > 0) {
-      params.set('du', String(Math.round(track.durationSec)));
-    }
-  } else if (track?.title) {
-    params.set('ti', track.title.trim().slice(0, 60));
-    if (track.artist) params.set('ar', track.artist.trim().slice(0, 48));
-  }
-
-  const pos = Number.isFinite(options?.positionSec) ? Math.max(0, Math.round(Number(options?.positionSec))) : 0;
-  if (options?.isPlaying) {
-    params.set('at', String(Math.max(1, Math.round(nowSec) - pos)));
-  } else if (pos > 0) {
-    params.set('t', String(pos));
-  }
-
-  const candidate = `${base}/?${params.toString()}`;
-  if (candidate.length <= 512) return candidate;
-
-  // Compact fallback strictly preserving la= and v=
-  const minimal = new URLSearchParams();
-  minimal.set('la', code);
-  minimal.set('listen', '1');
-  if (track?.youtubeVideoId && YT_ID_REGEX.test(track.youtubeVideoId.trim())) {
-    minimal.set('v', track.youtubeVideoId.trim());
-  }
-  return `${base}/?${minimal.toString()}`;
+  const base = (options?.baseUrl || VESPER_DISCORD_WEB_URL).replace(/[?#].*$/, '').replace(/\/+$/, '');
+  return `${base}/l/${encodeURIComponent(code)}`;
 }
 
 export function sanitizeIncomingListenSession(raw: unknown): ListenSessionDoc | null {

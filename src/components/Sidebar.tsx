@@ -560,8 +560,10 @@ export const Sidebar = memo(function Sidebar({
             const dropIndicatorLine = (position: 'before' | 'after') => (
               <span
                 aria-hidden="true"
-                className={`pointer-events-none absolute inset-x-2 z-20 h-[2px] rounded-full bg-[#F06078] shadow-[0_0_8px_rgba(240,96,120,0.9)] ${
-                  position === 'before' ? '-top-[1px]' : '-bottom-[1px]'
+                className={`pointer-events-none absolute ${
+                  collapsed ? 'inset-x-0.5' : 'inset-x-2'
+                } z-20 h-[2px] rounded-full bg-[#F06078] shadow-[0_0_8px_rgba(240,96,120,0.9)] ${
+                  position === 'before' ? '-top-[2px]' : '-bottom-[2px]'
                 }`}
               >
                 <span className="absolute -top-[3px] left-0 h-2 w-2 rounded-full bg-[#F06078]" />
@@ -581,6 +583,8 @@ export const Sidebar = memo(function Sidebar({
                   {showDropAfter && dropIndicatorLine('after')}
                   <button
                     type="button"
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
                     onPointerDown={(e) =>
                       startPointerDragCandidate(e, {
                         kind: 'library-item',
@@ -599,7 +603,7 @@ export const Sidebar = memo(function Sidebar({
                     aria-current={isFavoritesActive ? 'page' : undefined}
                     title={`Liked Songs · ${likedCount} ${likedCount === 1 ? 'song' : 'songs'} · Drag to reorder`}
                     aria-label={`Liked Songs ${likedCount}`}
-                    className={`group/pl relative flex cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
+                    className={`group/pl relative flex select-none cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
                       collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
                     } ${
                       isHighlighted
@@ -651,6 +655,8 @@ export const Sidebar = memo(function Sidebar({
                   {showDropAfter && dropIndicatorLine('after')}
                   <button
                     type="button"
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
                     onPointerDown={(e) =>
                       startPointerDragCandidate(e, {
                         kind: 'library-item',
@@ -669,7 +675,7 @@ export const Sidebar = memo(function Sidebar({
                     aria-current={isOfflineActive ? 'page' : undefined}
                     title={`Offline · ${offlineCount} ${offlineCount === 1 ? 'song' : 'songs'} · Drag to reorder`}
                     aria-label={`Offline ${offlineCount}`}
-                    className={`group/pl relative flex cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
+                    className={`group/pl relative flex select-none cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
                       collapsed ? 'justify-center p-1' : 'w-full gap-3 px-2 py-1.5 text-left'
                     } ${
                       isHighlighted
@@ -748,6 +754,8 @@ export const Sidebar = memo(function Sidebar({
                 {showDropAfter && dropIndicatorLine('after')}
                 <button
                   type="button"
+                  draggable={false}
+                  onDragStart={(e) => e.preventDefault()}
                   onPointerDown={(e) =>
                     startPointerDragCandidate(e, {
                       kind: 'library-item',
@@ -773,7 +781,7 @@ export const Sidebar = memo(function Sidebar({
                       : ''
                   } · Drag to reorder`}
                   aria-label={pl.name}
-                  className={`relative flex cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
+                  className={`relative flex select-none cursor-pointer items-center rounded-lg transition-all duration-150 focus-visible:outline-offset-[-2px] active:cursor-grabbing ${
                     collapsed
                       ? 'justify-center p-1'
                       : `w-full gap-3 py-1.5 pl-2 text-left ${

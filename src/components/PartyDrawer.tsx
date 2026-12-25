@@ -295,7 +295,7 @@ export function PartyDrawer({
 
   const copyInviteLink = async () => {
     if (!room) return;
-    const inviteUrl = buildPartyInviteUrl(window.location.origin + window.location.pathname, room.code);
+    const inviteUrl = buildPartyInviteUrl(window.location.origin, room.code);
     try {
       await navigator.clipboard.writeText(inviteUrl);
       setCopied(true);

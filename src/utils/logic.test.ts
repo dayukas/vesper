@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildOwnerAuditLogPayload,
+  isVerifiedAppOwner,
+  OWNER_CONFIG_LIMITS,
+  sanitizeGlobalAppConfig,
+} from './ownerAccess';
+import {
+  computePlaylistHealth,
+  createDuplicatePlaylistName,
+  createSafePlaylistId,
+  dedupePlaylistTrackIds,
+  duplicatePlaylistRecord,
+  removeTrackAtIndex,
+  restoreTrackAtIndex,
+  sanitizeAndRepairPlaylist,
+  sortPlaylistTrackIds,
+} from './playlistLogic';
+import type { Playlist } from '../types/music';
+import {
   buildSpotifyMetadataFromResponses,
   extractSpotifyEmbedEntity,
 } from './spotifyEmbed';
@@ -21,6 +39,7 @@ import {
   formatCommunityMetaLine,
   getPublishAuthStatus,
   isCommunityPlaylistOwner,
+  isOfficialOwnerCommunityDoc,
   publicPlaylistDocToPlaylist,
   publicPlaylistTrackDocToTrack,
   rankCommunityPlaylistsForTaste,
@@ -146,6 +165,8 @@ import {
   buildListenAlongInviteUrl,
   buildListenSessionHostPayload,
   computeListenSessionPosition,
+  extractListenSessionIdFromLocation,
+  extractListenSessionIdFromPath,
   extractListenSessionIdFromSearch,
   generateListenSessionId,
   isListenSessionStale,
@@ -183,6 +204,8 @@ import {
   collabPlaylistToPlaylist,
   collabTrackToTrack,
   extractCollabCodeFromInput,
+  extractCollabCodeFromLocation,
+  extractCollabCodeFromPath,
   extractCollabCodeFromSearch,
   formatCollabExpiryLabel,
   generateCollabInviteCode,
@@ -484,6 +507,8 @@ import {
   computeExpectedPartyPosition,
   computeSkipVoteThreshold,
   filterAppendablePartyTracks,
+  extractPartyCodeFromLocation,
+  extractPartyCodeFromPath,
   extractPartyCodeFromSearch,
   isValidRoomCode,
   normalizeRoomCode,
@@ -505,9 +530,13 @@ import {
   extractInlineSharedPlaylistFromInput,
   extractInlineSharedTrackFromInput,
   extractSharedPlaylistIdFromInput,
+  extractSharedPlaylistIdFromLocation,
+  extractSharedPlaylistIdFromPath,
   extractSharedPlaylistIdFromSearch,
   extractSharedPlaylistPayloadFromHash,
   extractSharedTrackIdFromInput,
+  extractSharedTrackIdFromLocation,
+  extractSharedTrackIdFromPath,
   extractSharedTrackIdFromSearch,
   extractSharedTrackPayloadFromHash,
   formatShareErrorMessage,
@@ -2944,9 +2973,13 @@ test('partySync helpers validate room codes, compute synced positions, filter un
   assert.equal(roundTrip.youtubeVideoId, 'sVx1mJDeUjY');
   assert.equal(roundTrip.playable, true);
 
-  const invite = buildPartyInviteUrl('https://vesper.example.com/', 'k7m9p2');
-  assert.equal(invite, 'https://vesper.example.com/?party=K7M9P2');
+  const invite = buildPartyInviteUrl('https://vesper.example.com/library?party=OLD123#hash', 'k7m9p2');
+  assert.equal(invite, 'https://vesper.example.com/j/K7M9P2');
+  assert.equal(extractPartyCodeFromPath('/j/k7m9p2'), 'K7M9P2');
+  assert.equal(extractPartyCodeFromPath('/party/k7m9p2'), 'K7M9P2');
   assert.equal(extractPartyCodeFromSearch('?party=k7m9p2'), 'K7M9P2');
+  assert.equal(extractPartyCodeFromLocation({ pathname: '/j/K7M9P2', search: '' }), 'K7M9P2');
+  assert.equal(extractPartyCodeFromLocation({ pathname: '/', search: '?party=k7m9p2' }), 'K7M9P2');
   assert.equal(extractPartyCodeFromSearch('?other=1'), null);
 });
 
@@ -3362,12 +3395,17 @@ test('buildMergedOfflineTrack upgrades a 30s preview track when full offline aud
   assert.equal(fallbackMerged.source, 'youtube');
 });
 
-test('playlistShare builds URLs, extracts share IDs, sanitizes local/unsafe tracks, and materializes playlists', () => {
-  const shareUrl = buildSharedPlaylistUrl('https://vesper.example/?party=ABCD12', 'vp_abc123XYZ');
-  assert.equal(shareUrl, 'https://vesper.example/?sharedPlaylist=vp_abc123XYZ');
+test('playlistShare builds clean short URLs, extracts share IDs from paths & legacy queries, sanitizes local/unsafe tracks, and materializes playlists', () => {
+  const shareUrl = buildSharedPlaylistUrl('https://vesper.example/old?party=ABCD12#frag', 'vp_abc123XYZ');
+  assert.equal(shareUrl, 'https://vesper.example/p/vp_abc123XYZ');
+  assert.equal(extractSharedPlaylistIdFromPath('/p/vp_abc123XYZ'), 'vp_abc123XYZ');
+  assert.equal(extractSharedPlaylistIdFromPath('/shared-playlist/vp_abc123XYZ'), 'vp_abc123XYZ');
   assert.equal(extractSharedPlaylistIdFromSearch('?sharedPlaylist=vp_abc123XYZ'), 'vp_abc123XYZ');
   assert.equal(extractSharedPlaylistIdFromSearch('?sharedPlaylist=bad!id'), null);
+  assert.equal(extractSharedPlaylistIdFromLocation({ pathname: '/p/vp_abc123XYZ', search: '' }), 'vp_abc123XYZ');
+  assert.equal(extractSharedPlaylistIdFromLocation({ pathname: '/', search: '?sharedPlaylist=vp_abc123XYZ' }), 'vp_abc123XYZ');
   assert.equal(extractSharedPlaylistIdFromInput(shareUrl), 'vp_abc123XYZ');
+  assert.equal(extractSharedPlaylistIdFromInput('https://vesper.example/?sharedPlaylist=vp_abc123XYZ'), 'vp_abc123XYZ');
   assert.equal(extractSharedPlaylistIdFromInput('vp_abc123XYZ'), 'vp_abc123XYZ');
   assert.equal(extractSharedPlaylistIdFromInput('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M'), null);
 
@@ -4684,11 +4722,15 @@ test('labsMixer stereoWidth clamping and Auto-Mix queue, tempo sync, trigger, an
   assert.ok(endEcho.outgoingReverb > 0);
 });
 
-test('single-track sharing builds clean URLs, strips private local audio, and materializes safely', () => {
-  const url = buildSharedTrackUrl('https://vesper.app/library?party=ABCD12', 'vt_abcDEF12');
-  assert.equal(url, 'https://vesper.app/library?sharedTrack=vt_abcDEF12');
+test('single-track sharing builds clean short URLs, supports legacy queries, strips private local audio, and materializes safely', () => {
+  const url = buildSharedTrackUrl('https://vesper.app/library?party=ABCD12#frag', 'vt_abcDEF12');
+  assert.equal(url, 'https://vesper.app/t/vt_abcDEF12');
+  assert.equal(extractSharedTrackIdFromPath('/t/vt_abcDEF12'), 'vt_abcDEF12');
   assert.equal(extractSharedTrackIdFromSearch('?sharedTrack=vt_abcDEF12'), 'vt_abcDEF12');
+  assert.equal(extractSharedTrackIdFromLocation({ pathname: '/t/vt_abcDEF12', search: '' }), 'vt_abcDEF12');
+  assert.equal(extractSharedTrackIdFromLocation({ pathname: '/', search: '?sharedTrack=vt_abcDEF12' }), 'vt_abcDEF12');
   assert.equal(extractSharedTrackIdFromInput(url), 'vt_abcDEF12');
+  assert.equal(extractSharedTrackIdFromInput('https://vesper.app/?sharedTrack=vt_abcDEF12'), 'vt_abcDEF12');
   assert.equal(extractSharedTrackIdFromInput('vt_abcDEF12'), 'vt_abcDEF12');
   assert.equal(extractSharedTrackIdFromInput('bad-id'), null);
 
@@ -5839,6 +5881,10 @@ test('desktopShell persists Discord RPC preference, sanitizes artwork URLs, and 
     'https://vesper.ds-yukas.workers.dev/?q=After%20Dark'
   );
   assert.equal(
+    sanitizeDiscordButtonUrl('https://vesper.ds-yukas.workers.dev/j/ABCD12'),
+    'https://vesper.ds-yukas.workers.dev/j/ABCD12'
+  );
+  assert.equal(
     sanitizeDiscordButtonUrl('https://vesper.ds-yukas.workers.dev/?party=ABCD12'),
     'https://vesper.ds-yukas.workers.dev/?party=ABCD12'
   );
@@ -5858,7 +5904,7 @@ test('desktopShell persists Discord RPC preference, sanitizes artwork URLs, and 
   assert.equal(buildDiscordTrackUrl({ trackTitle: '   ', trackArtist: 'Artist' }), null);
 
   const partyUrl = buildDiscordPartyUrl('ab-cd12');
-  assert.equal(partyUrl, 'https://vesper.ds-yukas.workers.dev/?party=ABCD12');
+  assert.equal(partyUrl, 'https://vesper.ds-yukas.workers.dev/j/ABCD12');
   assert.equal(buildDiscordPartyUrl('ab'), null);
   assert.equal(buildDiscordPartyUrl(null), null);
 
@@ -7732,8 +7778,12 @@ test('collabPlaylist helpers generate/parse invite codes, expiry labels, and tra
   assert.equal(normalizeCollabInviteCode('bad'), null);
 
   const url = buildCollabInviteUrl(code);
-  assert.equal(url, `https://vesper.ds-yukas.workers.dev/?collab=${code}`);
+  assert.equal(url, `https://vesper.ds-yukas.workers.dev/c/${code}`);
+  assert.equal(extractCollabCodeFromPath(`/c/${code}`), code);
+  assert.equal(extractCollabCodeFromPath(`/collab/${code}`), code);
   assert.equal(extractCollabCodeFromSearch(`?collab=${code}`), code);
+  assert.equal(extractCollabCodeFromLocation({ pathname: `/c/${code}`, search: '' }), code);
+  assert.equal(extractCollabCodeFromLocation({ pathname: '/', search: `?collab=${code}` }), code);
   assert.equal(extractCollabCodeFromSearch('?collab=x'), null);
 
   const now = 1_700_000_000_000;
@@ -7892,6 +7942,10 @@ test('hide and restore helpers clear track and artist blocks cleanly across vari
 
 test('collabPlaylist code extraction, role permissions, and reorder updates', () => {
   assert.equal(extractCollabCodeFromInput('  ab12-cd34 '), 'AB12CD34');
+  assert.equal(
+    extractCollabCodeFromInput('https://vesper.ds-yukas.workers.dev/c/XY78ZW90'),
+    'XY78ZW90'
+  );
   assert.equal(
     extractCollabCodeFromInput('https://vesper.ds-yukas.workers.dev/?collab=xy78zw90'),
     'XY78ZW90'
@@ -9426,13 +9480,14 @@ test('listenAlong session helpers validate IDs, sanitize tracks, compute drift, 
   assert.equal(sanitizeIncomingListenSession({ ...payload, sessionId: 'no' }), null);
   assert.equal(sanitizeIncomingListenSession({ ...payload, track: { ...st, youtubeVideoId: '' } }), null);
 
-  // Invite URL contains la=, listen=1, v=, and <= 512 bytes
+  // Clean short Listen Along invite URL & backward-compatible path/query extraction
   const invite = buildListenAlongInviteUrl(generated, validYt, { isPlaying: true, positionSec: 40, nowSec: 1_766_522_200 });
-  assert.ok(invite);
-  assert.ok(invite.length <= 512);
-  assert.match(invite, new RegExp(`la=${generated}`));
-  assert.match(invite, /listen=1/);
-  assert.match(invite, /v=dQw4w9WgXcQ/);
+  assert.equal(invite, `https://vesper.ds-yukas.workers.dev/l/${generated}`);
+  assert.ok(invite && invite.length <= 512);
+  assert.equal(extractListenSessionIdFromPath(`/l/${generated}`), generated);
+  assert.equal(extractListenSessionIdFromPath(`/listen/${generated}`), generated);
+  assert.equal(extractListenSessionIdFromLocation({ pathname: `/l/${generated}`, search: '' }), generated);
+  assert.equal(extractListenSessionIdFromLocation({ pathname: '/', search: `?la=${generated}&listen=1` }), generated);
 });
 
 test('Discord presence formatting removes duplicate Vesper/album lines and uses live HTTPS logo URL', () => {
@@ -10059,6 +10114,7 @@ test('MiniPlayer Compact HUD switches tabs while preserving preferred tall heigh
 });
 
 import {
+  ALLOWED_AMBIENT_LOOP_FILES,
   buildCanvasVideoQuery,
   buildMoodLoopQuery,
   buildYouTubeCanvasPlayerVars,
@@ -10084,6 +10140,7 @@ import {
   isAllowedDailymotionHostUrl,
   isAllowedDailymotionProxyUrl,
   isAllowedSpotifyCanvasUrl,
+  isLowQualityCachedCanvasLookup,
   isSafeCanvasVideoUrl,
   isValidYouTubeVideoId,
   matchSpotifyCanvasArchive,
@@ -11525,6 +11582,415 @@ test('233: computeResponsiveWorkspaceLayout preserves expanded docked layout at 
   assert.equal(noSidebar.rightPanelMode, 'docked');
   assert.equal(noSidebar.effectiveRightPanelWidth, 360);
   assert.equal(noSidebar.estimatedMainWidth, 440);
+});
+
+test('234: canvasClip allows canvaz.spotifycdn.com, normalizes literal Apple poster extensions, and excludes watermarked 013_512kb.mp4', () => {
+  assert.equal(
+    isAllowedSpotifyCanvasUrl(
+      'https://canvaz.spotifycdn.com/upload/artist/6qqNVTkY8uBg9cP3Jd7DAH/video/b8802fce1e864996a64d6759cfc0d57c.cnvs.mp4'
+    ),
+    true
+  );
+  assert.equal(isAllowedSpotifyCanvasUrl('https://evil.example.com/clip.cnvs.mp4'), false);
+  assert.equal(ALLOWED_AMBIENT_LOOP_FILES.has('013_512kb.mp4'), false);
+  assert.equal(isAllowedAmbientLoopProxyUrl('/api/canvas/ambient-loop/013_512kb.mp4'), false);
+
+  const editorial = extractAppleMotionFromEditorialVideo({
+    motionDetailTall: {
+      video: 'https://mvod.itunes.apple.com/itunes-assets/HLSMusic126/v4/27/ba/32/27ba3284-7c11-0f1d-15ee-f09ec183a09e/P359475901_default.m3u8',
+      previewFrame: {
+        url: 'https://is1-ssl.mzstatic.com/image/thumb/Video125/v4/4e/c1/ed/frame/{w}x{h}bb.jpg',
+      },
+    },
+  });
+  assert.equal(editorial?.aspect, 'tall');
+  assert.equal(
+    editorial?.posterUrl,
+    'https://is1-ssl.mzstatic.com/image/thumb/Video125/v4/4e/c1/ed/frame/720x960bb.jpg'
+  );
+});
+
+test('235: validateCachedCanvasLookup preserves spotifyAuthActive and isLowQualityCachedCanvasLookup flags ambient-only hits', () => {
+  const now = Date.now();
+  const ambientOnly = validateCachedCanvasLookup(
+    {
+      trackKey: 'amb-1',
+      youtubeCandidates: [],
+      stockMp4Url: '/api/canvas/ambient-loop/015_512kb.mp4',
+      stockProvider: 'archive',
+      spotifyAuthActive: true,
+      fetchedAt: now - 1000,
+    },
+    60_000
+  );
+  assert.equal(ambientOnly?.spotifyAuthActive, true);
+  assert.equal(isLowQualityCachedCanvasLookup(ambientOnly), true);
+
+  const withSpotify = validateCachedCanvasLookup(
+    {
+      trackKey: 'sp-9',
+      spotifyCanvasUrl:
+        'https://canvaz.scdn.co/upload/artist/6qqNVTkY8uBg9cP3Jd7DAH/video/b8802fce1e864996a64d6759cfc0d57c.cnvs.mp4',
+      youtubeCandidates: [],
+      spotifyAuthActive: true,
+      fetchedAt: now - 1000,
+    },
+    60_000
+  );
+  assert.equal(isLowQualityCachedCanvasLookup(withSpotify), false);
+
+  const withAppleMotion = validateCachedCanvasLookup(
+    {
+      trackKey: 'am-1',
+      appleMotionUrl:
+        'https://mvod.itunes.apple.com/itunes-assets/HLSMusic126/v4/27/ba/32/27ba3284-7c11-0f1d-15ee-f09ec183a09e/P359475901_default.m3u8',
+      youtubeCandidates: [],
+      fetchedAt: now - 1000,
+    },
+    60_000
+  );
+  assert.equal(isLowQualityCachedCanvasLookup(withAppleMotion), false);
+});
+
+test('236: decodeSpotifyCanvasResponse respects priority-ordered candidate track URIs for batched spclient responses', () => {
+  const enc = new TextEncoder();
+  const varint = (v: number): number[] => {
+    const out: number[] = [];
+    let n = v >>> 0;
+    while (n >= 0x80) {
+      out.push((n & 0x7f) | 0x80);
+      n >>>= 7;
+    }
+    out.push(n);
+    return out;
+  };
+  const fieldBytes = (num: number, str: string): number[] => {
+    const b = enc.encode(str);
+    return [...varint((num << 3) | 2), ...varint(b.length), ...b];
+  };
+  const canvasMsg = (canvasUri: string, url: string, trackUri: string): number[] => {
+    const inner = [
+      ...fieldBytes(1, canvasUri),
+      ...fieldBytes(2, url),
+      ...fieldBytes(5, trackUri),
+    ];
+    return [...varint((1 << 3) | 2), ...varint(inner.length), ...inner];
+  };
+
+  const trackA = 'spotify:track:1111111111111111111111';
+  const trackB = 'spotify:track:2222222222222222222222';
+  const trackMissing = 'spotify:track:3333333333333333333333';
+  const urlA = 'https://canvaz.scdn.co/upload/artist/abc/video/aaa.cnvs.mp4';
+  const urlB = 'https://canvaz.spotifycdn.com/upload/artist/def/video/bbb.cnvs.mp4';
+  const cUriA = 'spotify:canvas:aaaaaaaaaaaaaaaaaaaaaa';
+  const cUriB = 'spotify:canvas:bbbbbbbbbbbbbbbbbbbbbb';
+
+  const payload = new Uint8Array([
+    ...canvasMsg(cUriA, urlA, trackA),
+    ...canvasMsg(cUriB, urlB, trackB),
+  ]);
+
+  // Prefers trackB when listed before trackA even though trackA came first on the wire
+  assert.deepEqual(decodeSpotifyCanvasResponse(payload, [trackB, trackA]), { url: urlB, uri: cUriB });
+  // Falls back to trackB when trackMissing has no Canvas record
+  assert.deepEqual(decodeSpotifyCanvasResponse(payload, [trackMissing, trackB]), { url: urlB, uri: cUriB });
+  // Falls back to first valid record when none of the requested URIs appear in trackUri
+  assert.deepEqual(decodeSpotifyCanvasResponse(payload, [trackMissing]), { url: urlA, uri: cUriA });
+});
+
+test('237: rankAppleAlbumUrls rejects single-word substring false positives and lookupTrackCanvasClips recovers quickly from static SPA HTML', async () => {
+  const rankedAngel = rankAppleAlbumUrls(
+    [
+      {
+        artistName: 'The Weeknd',
+        trackName: 'Every Angel Is Terrifying',
+        collectionName: 'Dawn FM',
+        collectionViewUrl: 'https://music.apple.com/us/album/every-angel-is-terrifying/1603171516?i=1603171842',
+      },
+      {
+        artistName: 'The Weeknd',
+        trackName: 'Angel',
+        collectionName: 'Beauty Behind The Madness',
+        collectionViewUrl: 'https://music.apple.com/us/album/angel/1440858094?i=1440858700',
+      },
+    ],
+    'The Weeknd',
+    'Angel',
+    false,
+    3,
+    'Beauty Behind The Madness'
+  );
+  assert.deepEqual(rankedAngel, [
+    'https://music.apple.com/us/album/angel/1440858094',
+  ]);
+
+  const rankedBlinding = rankAppleAlbumUrls(
+    [
+      {
+        artistName: 'The Weeknd',
+        trackName: 'Blinding Lights',
+        collectionName: 'After Hours',
+        collectionViewUrl: 'https://music.apple.com/us/album/blinding-lights/1499385848?i=1499385865',
+      },
+    ],
+    'The Weeknd',
+    'Blinding Lights',
+    false,
+    3,
+    'After Hours'
+  );
+  assert.deepEqual(rankedBlinding, [
+    'https://music.apple.com/us/album/blinding-lights/1499385848',
+  ]);
+
+  const origFetch = globalThis.fetch;
+  const origBackend = isBackendApiAvailable();
+  setBackendApiAvailable(null);
+  const sampleM4v =
+    'https://video-ssl.itunes.apple.com/itunes-assets/Video124/v4/11/22/33/11223344-8e49-8899-0876-babdd87b5423/mzvf_1234567890.720w.h264lc.U.p.m4v';
+
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const u = String(input);
+    if (u.includes('/api/canvas/lookup')) {
+      return new Response('<!doctype html><html><body>Static SPA</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (u.includes('raw.githubusercontent.com/kywagaha/spotify-canvases')) {
+      return new Response(JSON.stringify({ canvases: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.includes('itunes.apple.com/search') && u.includes('entity=musicVideo')) {
+      return new Response(
+        JSON.stringify({
+          resultCount: 1,
+          results: [
+            {
+              artistName: 'The Weeknd',
+              trackName: "Can't Feel My Face",
+              previewUrl: sampleM4v,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (u.includes('api.piped.private.coffee/search')) {
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const start = Date.now();
+    const res = await lookupTrackCanvasClips(
+      makeTrack({
+        id: 'spa-test-weeknd',
+        title: "Can't Feel My Face",
+        artist: 'The Weeknd',
+        album: 'Beauty Behind The Madness',
+        durationSec: 213,
+      }),
+      undefined,
+      { forceRefresh: true }
+    );
+    const elapsedMs = Date.now() - start;
+    assert.ok(elapsedMs < 1500, `expected fast static SPA fallback, got ${elapsedMs}ms`);
+    assert.equal(isBackendApiAvailable(), false);
+    assert.equal(res?.appleVideoUrl, sampleM4v);
+  } finally {
+    globalThis.fetch = origFetch;
+    setBackendApiAvailable(origBackend);
+  }
+});
+
+test('ownerAccess allows strictly verified fykemy7685 and kariboroto338 accounts and enforces blueprint bounds', () => {
+  assert.equal(
+    isVerifiedAppOwner({ email: 'fykemy7685@gmail.com', emailVerified: true }),
+    true
+  );
+  assert.equal(
+    isVerifiedAppOwner({ email: 'KARIBOROTO338@gmail.com ', emailVerified: true }),
+    true
+  );
+  // Reject unverified emails even if matching allowlist
+  assert.equal(
+    isVerifiedAppOwner({ email: 'fykemy7685@gmail.com', emailVerified: false }),
+    false
+  );
+  // Reject any other email or guest
+  assert.equal(
+    isVerifiedAppOwner({ email: 'emmaemail99op@gmail.com', emailVerified: true }),
+    false
+  );
+  assert.equal(
+    isVerifiedAppOwner({ email: 'random@example.com', emailVerified: true }),
+    false
+  );
+  assert.equal(isVerifiedAppOwner(null), false);
+
+  const sanitized = sanitizeGlobalAppConfig(
+    {
+      announcementEnabled: true,
+      announcementText: 'x'.repeat(400),
+      announcementLevel: 'warn',
+      communityPublishEnabled: false,
+      listenAlongEnabled: true,
+      canvasClipsDefault: false,
+    },
+    'ownerUid_1'
+  );
+  assert.equal(sanitized.configId, 'global');
+  assert.equal(sanitized.announcementText.length, OWNER_CONFIG_LIMITS.announcementTextMax);
+  assert.equal(sanitized.announcementLevel, 'warn');
+  assert.equal(sanitized.communityPublishEnabled, false);
+  assert.equal(sanitized.updatedByUid, 'ownerUid_1');
+
+  // Blank text forces announcementEnabled to false
+  const emptyBanner = sanitizeGlobalAppConfig({
+    announcementEnabled: true,
+    announcementText: '   ',
+  });
+  assert.equal(emptyBanner.announcementEnabled, false);
+
+  // Audit log strictly rejects non-owners and sanitizes target IDs
+  assert.equal(
+    buildOwnerAuditLogPayload({
+      actor: { uid: 'u1', email: 'other@example.com', emailVerified: true },
+      action: 'playlist_hide',
+      targetType: 'public_playlist',
+      targetId: 'pub_1',
+      summary: 'Attempt',
+    }),
+    null
+  );
+  const validLog = buildOwnerAuditLogPayload({
+    actor: { uid: 'owner_1', email: 'Fykemy7685@gmail.com', emailVerified: true },
+    action: 'playlist_hide',
+    targetType: 'public_playlist',
+    targetId: 'pub:1/test',
+    summary: '  Hidden   playlist  ',
+  });
+  assert.ok(validLog);
+  assert.equal(validLog.actorEmail, 'fykemy7685@gmail.com');
+  assert.equal(validLog.targetId, 'pub_1_test');
+  assert.equal(validLog.summary, 'Hidden playlist');
+});
+
+test('playlistLogic handles collision-safe IDs, dedupe, health scoring, repair, sorting, duplication, and exact-index Undo', () => {
+  const idA = createSafePlaylistId('pl', new Set(['pl-1']));
+  const idB = createSafePlaylistId('pl', new Set(['pl-1', idA]));
+  assert.notEqual(idA, idB);
+  assert.match(idA, /^[a-zA-Z0-9_-]+$/);
+
+  const t1 = makeTrack({ id: 't1', title: 'Alpha', artist: 'Zed', durationSec: 220, year: 2022, plays: 5 });
+  const t1Dup = makeTrack({ id: 't1-copy', title: 'Alpha', artist: 'Zed', durationSec: 220, year: 2022, plays: 2 });
+  const t2 = makeTrack({ id: 't2', title: 'Beta', artist: 'Amy', durationSec: 150, year: 2024, plays: 20, isPreview: true });
+  const t3 = makeTrack({ id: 't3', title: 'Gamma', artist: 'Moe', durationSec: 180, year: 2020, plays: 1, playable: false });
+  const map = new Map<string, Track>([
+    [t1.id, t1],
+    [t1Dup.id, t1Dup],
+    [t2.id, t2],
+    [t3.id, t3],
+  ]);
+
+  const deduped = dedupePlaylistTrackIds(['t1', 't1', 't1-copy', 't2'], map);
+  assert.deepEqual(deduped.trackIds, ['t1', 't2']);
+  assert.equal(deduped.removedDuplicates, 2);
+
+  const dirtyPl: Playlist = {
+    id: 'pl-dirty',
+    name: '  Mix Tape  ',
+    description: '  Desc  ',
+    trackIds: ['t1', 't1-copy', 'missing-id', 't2', 't3'],
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+    origin: 'user',
+    artwork: { palette: ['#070709', '#16161b', '#D01840'], motif: 'rings', monogram: 'MT' },
+  };
+
+  const health = computePlaylistHealth(dirtyPl, map);
+  assert.equal(health.danglingCount, 1);
+  assert.equal(health.duplicateCount, 1);
+  assert.equal(health.previewOnlyCount, 1);
+  assert.equal(health.unplayableCount, 1);
+  assert.equal(health.needsRepair, true);
+  assert.equal(health.status, 'broken');
+
+  const repaired = sanitizeAndRepairPlaylist(dirtyPl, map, '2026-12-25');
+  assert.equal(repaired.changed, true);
+  assert.equal(repaired.removedDangling, 1);
+  assert.equal(repaired.removedDuplicates, 1);
+  assert.equal(repaired.playlist.name, 'Mix Tape');
+  assert.equal(repaired.playlist.description, 'Desc');
+  assert.deepEqual(repaired.playlist.trackIds, ['t1', 't2', 't3']);
+
+  assert.deepEqual(sortPlaylistTrackIds(['t1', 't2', 't3'], map, 'artist', 'asc'), ['t2', 't3', 't1']);
+  assert.deepEqual(sortPlaylistTrackIds(['t1', 't2', 't3'], map, 'duration', 'asc'), ['t2', 't3', 't1']);
+  assert.deepEqual(sortPlaylistTrackIds(['t1', 't2', 't3'], map, 'year', 'desc'), ['t2', 't1', 't3']);
+  assert.deepEqual(sortPlaylistTrackIds(['t1', 't2', 't3'], map, 'plays', 'desc'), ['t2', 't1', 't3']);
+
+  assert.equal(createDuplicatePlaylistName('Night', ['Night', 'Night (Copy)']), 'Night (Copy 2)');
+  const dup = duplicatePlaylistRecord(repaired.playlist, [repaired.playlist], map, '2026-12-25');
+  assert.notEqual(dup.id, repaired.playlist.id);
+  assert.equal(dup.name, 'Mix Tape (Copy)');
+  assert.deepEqual(dup.trackIds, ['t1', 't2', 't3']);
+
+  const removed = removeTrackAtIndex(['t1', 't2', 't3'], 't2');
+  assert.deepEqual(removed.nextTrackIds, ['t1', 't3']);
+  assert.equal(removed.removedIndex, 1);
+  assert.deepEqual(restoreTrackAtIndex(removed.nextTrackIds, 't2', removed.removedIndex), ['t1', 't2', 't3']);
+  // Restoring an already-present track does not duplicate
+  assert.deepEqual(restoreTrackAtIndex(['t1', 't2', 't3'], 't2', 1), ['t1', 't2', 't3']);
+});
+
+test('community playlist ownerBadge sets "owner" only for verified app owners without PII and inline hash share resets stale paths', () => {
+  const track = makeTrack({
+    id: 'yt-badge-test',
+    title: 'Night Ride',
+    artist: 'Daft Punk',
+    source: 'youtube',
+    playable: true,
+    youtubeVideoId: 'dX3k_QDnzHE',
+  });
+
+  const ownerDoc = buildPublicPlaylistPayload({
+    publicId: 'pub_owner_1',
+    sourcePlaylistId: 'pl_1',
+    ownerId: 'uid_owner',
+    ownerName: 'Yukas',
+    ownerUsername: 'yukas',
+    isAppOwner: true,
+    name: 'Curated Classics',
+    publishableTracks: [track],
+  });
+  assert.equal(ownerDoc.ownerBadge, 'owner');
+  assert.equal(isOfficialOwnerCommunityDoc(ownerDoc), true);
+
+  const regularDoc = buildPublicPlaylistPayload({
+    publicId: 'pub_user_1',
+    sourcePlaylistId: 'pl_2',
+    ownerId: 'uid_user',
+    ownerName: 'Listener',
+    isAppOwner: false,
+    name: 'User Mix',
+    publishableTracks: [track],
+  });
+  assert.equal(regularDoc.ownerBadge, '');
+  assert.equal(isOfficialOwnerCommunityDoc(regularDoc), false);
+  assert.equal(isOfficialOwnerCommunityDoc(null), false);
+
+  const req = trackToShareRequest(track, 'Yukas');
+  assert.ok(req);
+  const cleanInline = buildInlineSharedTrackUrl('https://vesper.ds-yukas.workers.dev/t/old_id?party=ABCD12', req);
+  assert.ok(cleanInline);
+  assert.match(cleanInline, /^https:\/\/vesper\.ds-yukas\.workers\.dev\/#st=/);
 });
 
 

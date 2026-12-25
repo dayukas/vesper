@@ -329,7 +329,8 @@ export function Artwork({
           aria-hidden={loaded && Boolean(activeSrc) ? true : undefined}
           referrerPolicy="no-referrer"
           decoding="async"
-          className={`absolute inset-0 h-full w-full object-cover ${
+          draggable={false}
+          className={`absolute inset-0 h-full w-full select-none object-cover ${
             isLetterboxedYouTubeThumb(displayedSrc) ? 'scale-[1.38]' : ''
           }`}
         />
@@ -344,6 +345,7 @@ export function Artwork({
           loading={priority || isArtworkUrlLoaded(activeSrc) ? 'eager' : 'lazy'}
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
+          draggable={false}
           onLoad={(e) => {
             const img = e.currentTarget;
             if (isYouTubePlaceholderImage(activeSrc, img.naturalWidth, img.naturalHeight)) {
@@ -353,7 +355,7 @@ export function Artwork({
             markSuccess(activeSrc);
           }}
           onError={() => handleImageError(false)}
-          className={`absolute inset-0 h-full w-full object-cover ${
+          className={`absolute inset-0 h-full w-full select-none object-cover ${
             isLetterboxedYouTubeThumb(activeSrc) ? 'scale-[1.38]' : ''
           } ${
             loaded || displayedSrc === activeSrc

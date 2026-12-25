@@ -86,7 +86,8 @@ export type NavRoute =
   | { view: 'artist'; artistName: string }
   | { view: 'labs' }
   | { view: 'search'; query: string }
-  | { view: 'settings' };
+  | { view: 'settings' }
+  | { view: 'owner' };
 
 export type DiskCacheLimitMb = 500 | 1024 | 2048;
 

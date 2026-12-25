@@ -1,11 +1,12 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Globe, Loader2, LogIn, Pause, Play, Plus, RefreshCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Crown, Globe, Loader2, LogIn, Pause, Play, Plus, RefreshCw } from 'lucide-react';
 import type { CuratedMixCard, MoreLikeArtistShelf } from '../utils/discoveryEngine';
 import type { Track } from '../types/music';
 import {
   extractCommunityGenres,
   formatCommunityCreatorLabel,
   formatCommunityFreshness,
+  isOfficialOwnerCommunityDoc,
   publicPlaylistDocToPlaylist,
   rankCommunityPlaylistsForTaste,
   type CommunityTasteSignal,
@@ -1607,9 +1608,11 @@ export function MiniCommunityShelf({
             const previewPlaylist = publicPlaylistDocToPlaylist(item);
             const creatorLabel = formatCommunityCreatorLabel(item);
             const freshness = formatCommunityFreshness(item.updatedAt, item.createdAt);
+            const isOfficialOwner = isOfficialOwnerCommunityDoc(item);
             const hasCollage = !item.artworkImageUrl && item.coverUrls.length >= 2;
             const singleCover = item.artworkImageUrl || item.coverUrls[0] || '';
-            const secondaryLine = reason || (item.genre && item.genre !== 'Mix' ? item.genre : '') || freshness;
+            const secondaryLine =
+              reason || (item.genre && item.genre !== 'Mix' ? item.genre : '') || freshness;
 
             const fallbackArtwork = (
               <Artwork
@@ -1627,13 +1630,29 @@ export function MiniCommunityShelf({
                   expanded ? 'w-full' : 'w-[144px] shrink-0 sm:w-[160px]'
                 }`}
               >
-                <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-white/[0.06] bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)]">
+                <div
+                  className={`relative aspect-square w-full overflow-hidden rounded-xl bg-[#121218] shadow-[0_14px_30px_-16px_rgba(0,0,0,0.85)] ${
+                    isOfficialOwner
+                      ? 'border border-[#f0c05a]/45 ring-1 ring-[#D01840]/35'
+                      : 'border border-white/[0.06]'
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() => onOpenPlaylist(item)}
-                    aria-label={`Open ${item.name} by ${creatorLabel}`}
+                    aria-label={`Open ${item.name} by ${creatorLabel}${isOfficialOwner ? ' (Official Vesper Owner)' : ''}`}
                     className="absolute inset-0 z-10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#F06078]"
                   />
+
+                  {isOfficialOwner && (
+                    <span
+                      title="Official Vesper Owner playlist"
+                      className="pointer-events-none absolute top-2 left-2 z-20 inline-flex items-center gap-1 rounded-md border border-[#f0c05a]/40 bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold tracking-[0.02em] text-[#f5d07a] backdrop-blur-md"
+                    >
+                      <Crown className="h-2.5 w-2.5 fill-[#f0c05a]/25 text-[#f0c05a]" aria-hidden="true" />
+                      <span>Official</span>
+                    </span>
+                  )}
 
                   {hasCollage ? (
                     <div className="pointer-events-none grid h-full w-full grid-cols-2 grid-rows-2">
@@ -1679,7 +1698,11 @@ export function MiniCommunityShelf({
                 <button
                   type="button"
                   onClick={() => onOpenPlaylist(item)}
-                  className="mt-2 truncate text-left font-display text-[13.5px] font-bold text-[#FCFCFC] transition-colors hover:text-[#F06078]"
+                  className={`mt-2 truncate text-left font-display text-[13.5px] font-bold transition-colors ${
+                    isOfficialOwner
+                      ? 'text-[#fff7e2] hover:text-[#f5d07a]'
+                      : 'text-[#FCFCFC] hover:text-[#F06078]'
+                  }`}
                 >
                   {item.name}
                 </button>
@@ -1690,16 +1713,29 @@ export function MiniCommunityShelf({
                     sizeClass="h-4 w-4 shrink-0"
                     textClass="text-[8px]"
                     iconClass="h-2.5 w-2.5"
-                    className="ring-0"
+                    className={isOfficialOwner ? 'ring-1 ring-[#f0c05a]/70' : 'ring-0'}
                   />
-                  <span className="truncate">
-                    {creatorLabel} · {item.trackCount} {item.trackCount === 1 ? 'track' : 'tracks'}
+                  <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                    <span className={`truncate ${isOfficialOwner ? 'font-medium text-[#f5d07a]' : ''}`}>
+                      {creatorLabel}
+                    </span>
+                    {isOfficialOwner && (
+                      <Crown
+                        className="h-3 w-3 shrink-0 fill-[#f0c05a]/25 text-[#f0c05a]"
+                        aria-label="Official Vesper Owner"
+                      />
+                    )}
+                    <span className="shrink-0">
+                      · {item.trackCount} {item.trackCount === 1 ? 'track' : 'tracks'}
+                    </span>
                   </span>
                 </div>
                 {secondaryLine && (
                   <p
                     className={`mt-0.5 truncate text-[11px] ${
-                      reason === 'Your playlist' || reason.startsWith('Matches ')
+                      isOfficialOwner && !reason
+                        ? 'text-[#f0c05a]/85'
+                        : reason === 'Your playlist' || reason.startsWith('Matches ')
                         ? 'text-[#F06078]/90'
                         : 'text-[#737382]'
                     }`}

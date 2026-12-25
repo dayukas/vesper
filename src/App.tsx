@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Ghost } from 'lucide-react';
 import type {
   AppSettings,
@@ -261,6 +261,7 @@ import {
 import {
   buildListenAlongInviteUrl,
   computeListenSessionPosition,
+  extractListenSessionIdFromLocation,
   isListenSessionStale,
   listenSessionTrackToTrack,
   shouldSeekForListenSync,
@@ -356,6 +357,7 @@ import {
   canMemberRemoveCollabTrack,
   collabPlaylistToPlaylist,
   collabTrackToTrack,
+  extractCollabCodeFromLocation,
   extractCollabCodeFromSearch,
   isCollabOwner,
   isCollabShareableTrack,
@@ -422,11 +424,31 @@ import {
   shouldPreferDirectKeylessApi,
 } from './utils/apiBase';
 import {
+  BLUEPRINT_LIMITS,
   buildCloudLibraryStatePayload,
   formatCloudSyncError,
   mergeCloudAndLocalIds,
   type CloudUserInfo,
 } from './utils/cloudSync';
+import {
+  DEFAULT_GLOBAL_APP_CONFIG,
+  isVerifiedAppOwner,
+  type GlobalAppConfig,
+} from './utils/ownerAccess';
+import {
+  createSafePlaylistId,
+  dedupePlaylistTrackIds,
+  duplicatePlaylistRecord,
+  removeTrackAtIndex,
+  restoreTrackAtIndex,
+  sanitizeAndRepairPlaylist,
+  sortPlaylistTrackIds,
+  type PlaylistSortDirection,
+  type PlaylistSortKey,
+} from './utils/playlistLogic';
+import { fetchGlobalAppConfig } from './services/ownerDashboardService';
+
+const OwnerDashboardView = lazy(() => import('./components/OwnerDashboardView'));
 import {
   isPlaylistDueForOpenRecheck,
   isPlaylistDueForSync,
@@ -442,8 +464,10 @@ import {
   buildSharedTrackUrl,
   extractInlineSharedPlaylistFromInput,
   extractSharedPlaylistIdFromInput,
+  extractSharedPlaylistIdFromLocation,
   extractSharedPlaylistIdFromSearch,
   extractSharedPlaylistPayloadFromHash,
+  extractSharedTrackIdFromLocation,
   extractSharedTrackIdFromSearch,
   extractSharedTrackPayloadFromHash,
   formatShareErrorMessage,
@@ -477,6 +501,7 @@ import {
 } from './utils/libraryManage';
 import {
   computeExpectedPartyPosition,
+  extractPartyCodeFromLocation,
   extractPartyCodeFromSearch,
   loadPartyDisplayName,
   partyTrackToTrack,
@@ -534,7 +559,8 @@ export default function App() {
   const [history, setHistory] = useState<NavRoute[]>(() => {
     const savedRoute = initialWorkspaceRef.current?.lastRoute;
     const hasInvite =
-      typeof window !== 'undefined' && Boolean(extractPartyCodeFromSearch(window.location.search));
+      typeof window !== 'undefined' &&
+      Boolean(extractPartyCodeFromLocation(window.location));
     if (!hasInvite && savedRoute && savedRoute.view !== 'playlist') {
       return [savedRoute];
     }
@@ -754,7 +780,7 @@ export default function App() {
     error: null,
   });
   const [syncingPlaylistId, setSyncingPlaylistId] = useState<string | null>(null);
-  const syncingPlaylistRef = useRef<string | null>(null);
+  const syncingPlaylistIdsRef = useRef<Set<string>>(new Set());
   const playlistSyncBackoffRef = useRef<Map<string, number>>(new Map());
   const lastOpenSyncCheckRef = useRef<Map<string, number>>(new Map());
   const [clearOfflineConfirmTarget, setClearOfflineConfirmTarget] = useState<
@@ -782,6 +808,11 @@ export default function App() {
   const playlistDownloadAbortRef = useRef<AbortController | null>(null);
   const [user, setUser] = useState<CloudUserInfo | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [globalAppConfig, setGlobalAppConfig] = useState<GlobalAppConfig>({
+    ...DEFAULT_GLOBAL_APP_CONFIG,
+  });
+  const [bannerDismissedText, setBannerDismissedText] = useState<string | null>(null);
+  const isAppOwnerUser = useMemo(() => isVerifiedAppOwner(user), [user]);
   const [authBusy, setAuthBusy] = useState(false);
   const [desktopAuthModalOpen, setDesktopAuthModalOpen] = useState(false);
   const [desktopAuthPhase, setDesktopAuthPhase] = useState<DesktopAuthModalPhase>('opening');
@@ -964,6 +995,18 @@ export default function App() {
       lastRoute: lastPersistableRouteRef.current,
     });
   }, [hydrated, rightPanelOpen, rightPanelTab, currentRoute]);
+
+  // One-time global non-PII announcement/feature config fetch on boot/online
+  useEffect(() => {
+    if (!hydrated || !isOnline || settings.offlineMode) return;
+    let cancelled = false;
+    void fetchGlobalAppConfig().then((cfg) => {
+      if (!cancelled) setGlobalAppConfig(cfg);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, isOnline, settings.offlineMode]);
 
   const showToast = useCallback(
     (message: string, action?: { label: string; onClick: () => void }) => {
@@ -1227,7 +1270,8 @@ export default function App() {
       setPlaylists(initial.playlists);
       const savedRoute = initialWorkspaceRef.current?.lastRoute;
       const hasInvite =
-        typeof window !== 'undefined' && Boolean(extractPartyCodeFromSearch(window.location.search));
+        typeof window !== 'undefined' &&
+        Boolean(extractPartyCodeFromLocation(window.location));
       if (!hasInvite && savedRoute && savedRoute.view === 'playlist') {
         const validPlaylistRoute = resolveRestoredPlaylistRoute(savedRoute, initial.playlists);
         if (validPlaylistRoute) {
@@ -4364,10 +4408,12 @@ export default function App() {
       const nextHash = stripShareParamsFromHash(url.hash, [SHARED_PLAYLIST_HASH_PARAM]);
       const queryChanged =
         url.searchParams.has(SHARED_PLAYLIST_QUERY_PARAM) || url.searchParams.has('playlistShare');
-      if (queryChanged || nextHash !== url.hash) {
+      const pathChanged = /^\/(?:p|shared-playlist)\/[a-zA-Z0-9_-]{6,32}\/?$/.test(url.pathname);
+      if (queryChanged || pathChanged || nextHash !== url.hash) {
         url.searchParams.delete(SHARED_PLAYLIST_QUERY_PARAM);
         url.searchParams.delete('playlistShare');
-        window.history.replaceState({}, '', `${url.pathname}${url.search}${nextHash}`);
+        const nextPath = pathChanged ? '/' : url.pathname;
+        window.history.replaceState({}, '', `${nextPath}${url.search}${nextHash}`);
       }
     } catch {
       // Ignore history errors
@@ -4379,9 +4425,11 @@ export default function App() {
       const url = new URL(window.location.href);
       const nextHash = stripShareParamsFromHash(url.hash, [SHARED_TRACK_HASH_PARAM]);
       const queryChanged = url.searchParams.has(SHARED_TRACK_QUERY_PARAM);
-      if (queryChanged || nextHash !== url.hash) {
+      const pathChanged = /^\/t\/[a-zA-Z0-9_-]{6,32}\/?$/.test(url.pathname);
+      if (queryChanged || pathChanged || nextHash !== url.hash) {
         url.searchParams.delete(SHARED_TRACK_QUERY_PARAM);
-        window.history.replaceState({}, '', `${url.pathname}${url.search}${nextHash}`);
+        const nextPath = pathChanged ? '/' : url.pathname;
+        window.history.replaceState({}, '', `${nextPath}${url.search}${nextHash}`);
       }
     } catch {
       // Ignore history errors
@@ -4389,18 +4437,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const inviteCode = extractPartyCodeFromSearch(window.location.search);
+    const inviteCode = extractPartyCodeFromLocation(window.location);
     if (inviteCode) {
       setPartyInitialJoinCode(inviteCode);
       setPartyOpen(true);
+      try {
+        const nextUrl = new URL(window.location.href);
+        if (/^\/(?:j|party)\/[A-Za-z0-9-]+\/?$/.test(nextUrl.pathname)) {
+          nextUrl.pathname = '/';
+          window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+        }
+      } catch {
+        // Ignore history errors
+      }
     }
 
-    const collabInviteCode = extractCollabCodeFromSearch(window.location.search);
+    const collabInviteCode = extractCollabCodeFromLocation(window.location);
     if (collabInviteCode) {
       setIncomingCollabState({ open: true, loading: true, invite: null, error: null, joining: false });
       try {
         const nextUrl = new URL(window.location.href);
         nextUrl.searchParams.delete('collab');
+        if (/^\/(?:c|collab)\/[A-Za-z0-9-]+\/?$/.test(nextUrl.pathname)) {
+          nextUrl.pathname = '/';
+        }
         window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
       } catch {
         // Ignore history errors
@@ -4436,6 +4496,20 @@ export default function App() {
         });
     }
 
+    // Clean short Listen Along link (`/l/<code>`) — connects straight to live Firestore session.
+    const shortListenSessionId = extractListenSessionIdFromLocation(window.location);
+    if (shortListenSessionId && /^\/(?:l|listen)\/[A-Za-z0-9-]+\/?$/.test(window.location.pathname)) {
+      try {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.pathname = '/';
+        window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+      } catch {
+        // Ignore history errors
+      }
+      setListenFollowEnded(false);
+      setListenFollowSessionId(shortListenSessionId);
+    }
+
     // Support direct Discord Rich Presence links (`?v=<ytId>&ti=...&ar=...&du=...`,
     // `?s=<code>&su=<https>&...`, `?la=<sessionId>`, and legacy `?q=<song>`).
     // NEVER redirect to Search — play directly or resolve silently in the background.
@@ -4445,8 +4519,9 @@ export default function App() {
         deepLink &&
         !inviteCode &&
         !collabInviteCode &&
-        !extractSharedPlaylistIdFromSearch(window.location.search) &&
-        !extractSharedTrackIdFromSearch(window.location.search)
+        !shortListenSessionId &&
+        !extractSharedPlaylistIdFromLocation(window.location) &&
+        !extractSharedTrackIdFromLocation(window.location)
       ) {
         const nextUrl = new URL(window.location.href);
         ['q', 'v', 's', 'su', 'ti', 'ar', 'du', 'im', 'pv', 'la', 'at', 't', 'listen', 'autoplay'].forEach(
@@ -4578,7 +4653,7 @@ export default function App() {
         error: null,
       });
     } else {
-      const shareId = extractSharedPlaylistIdFromSearch(window.location.search);
+      const shareId = extractSharedPlaylistIdFromLocation(window.location);
       if (shareId) {
         setIncomingSharedState({ open: true, shared: null, loading: true, error: null });
         fetch(resolveApiUrl(`/api/playlists/share/${encodeURIComponent(shareId)}`), {
@@ -4625,7 +4700,7 @@ export default function App() {
         error: null,
       });
     } else {
-      const sharedTrackId = extractSharedTrackIdFromSearch(window.location.search);
+      const sharedTrackId = extractSharedTrackIdFromLocation(window.location);
       if (sharedTrackId) {
         setIncomingSharedTrackState({ open: true, shared: null, loading: true, error: null });
         fetch(resolveApiUrl(`/api/tracks/share/${encodeURIComponent(sharedTrackId)}`), {
@@ -4870,7 +4945,7 @@ export default function App() {
         baseUrl: VESPER_DISCORD_WEB_URL,
         isPlaying,
         positionSec: currentTimeSec,
-      }) || `${VESPER_DISCORD_WEB_URL}/?la=${listenHostSessionId}&listen=1`
+      }) || `${VESPER_DISCORD_WEB_URL}/l/${listenHostSessionId}`
     );
   }, [listenHostSessionId, currentTrack, isPlaying, currentTimeSec]);
 
@@ -5969,11 +6044,21 @@ export default function App() {
       handleAddOnlineTracks(payload.newTracks);
     }
     const now = new Date().toISOString().slice(0, 10);
+    const trackLookup = new Map(tracksRef.current.map((t) => [t.id, t]));
+    for (const nt of payload.newTracks) {
+      if (!trackLookup.has(nt.id)) trackLookup.set(nt.id, nt);
+    }
+    const existingIds = new Set(playlistsRef.current.map((p) => p.id));
+    const cleanedTrackIds = dedupePlaylistTrackIds(
+      payload.trackIds,
+      trackLookup,
+      BLUEPRINT_LIMITS.playlistTrackIdsMax
+    ).trackIds;
     const pl: Playlist = {
-      id: `pl-${Date.now().toString(36)}`,
-      name: payload.name,
-      description: payload.description,
-      trackIds: payload.trackIds,
+      id: createSafePlaylistId('pl', existingIds),
+      name: payload.name.trim().slice(0, BLUEPRINT_LIMITS.playlistNameMax) || 'Untitled Playlist',
+      description: payload.description.trim().slice(0, BLUEPRINT_LIMITS.playlistDescriptionMax),
+      trackIds: cleanedTrackIds,
       createdAt: now,
       updatedAt: now,
       origin: 'user',
@@ -6088,35 +6173,50 @@ export default function App() {
 
     const incoming = trackByIdRef.current.get(trackId);
     const incomingCore = incoming ? getCoreTrackKey(incoming) : '';
-    let duplicateFound = false;
+    const targetPl = playlistsRef.current.find((p) => p.id === playlistId);
+    const plName =
+      targetPl?.name ??
+      combinedPlaylistsRef.current.find((p) => p.id === playlistId)?.name ??
+      'playlist';
 
-    setPlaylists((prev) =>
-      prev.map((pl) => {
-        if (pl.id !== playlistId) return pl;
-        if (pl.trackIds.includes(trackId)) {
-          duplicateFound = true;
-          return pl;
-        }
-        if (
-          incomingCore &&
+    if (!targetPl) {
+      showToast(`Could not find ${plName}.`);
+      return;
+    }
+
+    const isDuplicate =
+      targetPl.trackIds.includes(trackId) ||
+      Boolean(
+        incomingCore &&
           incomingCore !== '::' &&
-          pl.trackIds.some((id) => {
+          targetPl.trackIds.some((id) => {
             const existing = trackByIdRef.current.get(id);
             return existing ? getCoreTrackKey(existing) === incomingCore : false;
           })
-        ) {
-          duplicateFound = true;
-          return pl;
-        }
+      );
+
+    if (isDuplicate) {
+      showToast(`Already in ${plName}.`);
+      return;
+    }
+
+    if (targetPl.trackIds.length >= BLUEPRINT_LIMITS.playlistTrackIdsMax) {
+      showToast(`${plName} has reached the maximum of ${BLUEPRINT_LIMITS.playlistTrackIdsMax} songs.`);
+      return;
+    }
+
+    const updatedAt = new Date().toISOString().slice(0, 10);
+    setPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== playlistId || pl.trackIds.includes(trackId)) return pl;
         return {
           ...pl,
-          trackIds: [...pl.trackIds, trackId],
-          updatedAt: new Date().toISOString().slice(0, 10),
+          trackIds: [...pl.trackIds, trackId].slice(0, BLUEPRINT_LIMITS.playlistTrackIdsMax),
+          updatedAt,
         };
       })
     );
-    const plName = combinedPlaylistsRef.current.find((p) => p.id === playlistId)?.name ?? 'playlist';
-    showToast(duplicateFound ? `Already in ${plName}.` : `Added to ${plName}.`);
+    showToast(`Added to ${plName}.`);
   }, [collabPlaylists, collabTracksById, user, showToast]);
 
   const handleSaveMixToLibrary = useCallback(
@@ -6551,29 +6651,35 @@ export default function App() {
         if (!lookup.has(t.id)) lookup.set(t.id, t);
       }
 
-      let addedCount = 0;
-      let skippedCount = 0;
-      let targetName = 'playlist';
+      const targetPl = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!targetPl) {
+        showToast('Playlist no longer exists.');
+        return;
+      }
 
-      setPlaylists((prev) =>
-        prev.map((pl) => {
-          if (pl.id !== playlistId) return pl;
-          targetName = pl.name;
-          const merged = mergeUniqueTrackIds(
-            pl.trackIds,
-            incomingTracks.map((t) => t.id),
-            lookup
-          );
-          addedCount = merged.addedIds.length;
-          skippedCount = merged.skippedCount;
-          if (addedCount === 0) return pl;
-          return {
-            ...pl,
-            trackIds: merged.mergedIds,
-            updatedAt: new Date().toISOString().slice(0, 10),
-          };
-        })
+      const merged = mergeUniqueTrackIds(
+        targetPl.trackIds,
+        incomingTracks.map((t) => t.id),
+        lookup
       );
+      const cappedIds = merged.mergedIds.slice(0, BLUEPRINT_LIMITS.playlistTrackIdsMax);
+      const addedCount = Math.max(0, cappedIds.length - targetPl.trackIds.length);
+      const skippedCount = merged.skippedCount;
+      const targetName = targetPl.name;
+
+      if (addedCount > 0) {
+        const updatedAt = new Date().toISOString().slice(0, 10);
+        setPlaylists((prev) =>
+          prev.map((pl) => {
+            if (pl.id !== playlistId) return pl;
+            return {
+              ...pl,
+              trackIds: cappedIds,
+              updatedAt,
+            };
+          })
+        );
+      }
 
       if (addedCount === 0) {
         showToast(`All selected songs are already in ${targetName}.`);
@@ -6598,14 +6704,135 @@ export default function App() {
         .catch(() => showToast('Only the sender or owner can remove this song.'));
       return;
     }
+    const targetPl = playlistsRef.current.find((p) => p.id === playlistId);
+    if (!targetPl) return;
+    const { nextTrackIds, removedIndex } = removeTrackAtIndex(targetPl.trackIds, trackId);
+    if (removedIndex === -1) return;
+
+    const removedTitle = trackByIdRef.current.get(trackId)?.title ?? 'Track';
+    const updatedAt = new Date().toISOString().slice(0, 10);
     setPlaylists((prev) =>
       prev.map((pl) =>
         pl.id === playlistId
-          ? { ...pl, trackIds: pl.trackIds.filter((id) => id !== trackId) }
+          ? { ...pl, trackIds: nextTrackIds, updatedAt }
           : pl
       )
     );
+    showToast(`Removed "${removedTitle}".`, {
+      label: 'Undo',
+      onClick: () => {
+        setPlaylists((prev) =>
+          prev.map((pl) =>
+            pl.id === playlistId
+              ? {
+                  ...pl,
+                  trackIds: restoreTrackAtIndex(pl.trackIds, trackId, removedIndex),
+                  updatedAt: new Date().toISOString().slice(0, 10),
+                }
+              : pl
+          )
+        );
+      },
+    });
   }, [collabPlaylists, showToast]);
+
+  const handleDuplicatePlaylist = useCallback(
+    (playlistId: string) => {
+      const source = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!source) return;
+      const copy = duplicatePlaylistRecord(
+        source,
+        playlistsRef.current,
+        trackByIdRef.current,
+        new Date().toISOString().slice(0, 10)
+      );
+      setPlaylists((prev) => [copy, ...prev]);
+      navigate({ view: 'playlist', playlistId: copy.id });
+      showToast(`Duplicated as "${copy.name}".`);
+    },
+    [navigate, showToast]
+  );
+
+  const handleSortPlaylist = useCallback(
+    (playlistId: string, sortBy: PlaylistSortKey, direction: PlaylistSortDirection = 'asc') => {
+      const target = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!target) return;
+      const sortedIds = sortPlaylistTrackIds(
+        target.trackIds,
+        trackByIdRef.current,
+        sortBy,
+        direction
+      );
+      const updatedAt = new Date().toISOString().slice(0, 10);
+      setPlaylists((prev) =>
+        prev.map((pl) =>
+          pl.id === playlistId ? { ...pl, trackIds: sortedIds, updatedAt } : pl
+        )
+      );
+      const label =
+        sortBy === 'duration'
+          ? direction === 'desc'
+            ? 'longest first'
+            : 'shortest first'
+          : sortBy === 'year'
+            ? 'newest first'
+            : sortBy === 'plays'
+              ? 'most played'
+              : sortBy;
+      showToast(`Sorted "${target.name}" by ${label}.`);
+    },
+    [showToast]
+  );
+
+  const handleRepairPlaylist = useCallback(
+    (playlistId: string) => {
+      const target = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!target) return;
+      const result = sanitizeAndRepairPlaylist(
+        target,
+        trackByIdRef.current,
+        new Date().toISOString().slice(0, 10)
+      );
+      if (!result.changed) {
+        showToast(`"${target.name}" is already clean.`);
+        return;
+      }
+      setPlaylists((prev) =>
+        prev.map((pl) => (pl.id === playlistId ? result.playlist : pl))
+      );
+      const parts: string[] = [];
+      if (result.removedDuplicates > 0) parts.push(`${result.removedDuplicates} duplicate${result.removedDuplicates === 1 ? '' : 's'}`);
+      if (result.removedDangling > 0) parts.push(`${result.removedDangling} missing ref${result.removedDangling === 1 ? '' : 's'}`);
+      if (result.trimmedOverflow > 0) parts.push(`${result.trimmedOverflow} overflow`);
+      showToast(
+        parts.length > 0
+          ? `Cleaned "${target.name}" (removed ${parts.join(', ')}).`
+          : `Cleaned "${target.name}".`
+      );
+    },
+    [showToast]
+  );
+
+  const handleRepairAllPlaylists = useCallback(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    let repairedCount = 0;
+    let totalRemoved = 0;
+    const next = playlistsRef.current.map((pl) => {
+      const res = sanitizeAndRepairPlaylist(pl, trackByIdRef.current, today);
+      if (!res.changed) return pl;
+      repairedCount += 1;
+      totalRemoved += res.removedDuplicates + res.removedDangling + res.trimmedOverflow;
+      return res.playlist;
+    });
+    if (repairedCount === 0) {
+      showToast('All playlists are already clean.');
+      return;
+    }
+    setPlaylists(next);
+    showToast(
+      `Repaired ${repairedCount} playlist${repairedCount === 1 ? '' : 's'} (${totalRemoved} issues removed).`
+    );
+  }, [showToast]);
 
   const handleRemovePlaylistDuplicates = useCallback(
     (playlistId: string) => {
@@ -6799,7 +7026,7 @@ export default function App() {
       }
       setSharePlaylistLoading(true);
       setSharePlaylistError(null);
-      const shareOrigin = getApiBaseUrl() || `${window.location.origin}${window.location.pathname}`;
+      const shareOrigin = getApiBaseUrl() || window.location.origin;
       const requestBody = playlistToShareRequest(playlist, orderedTracks, authorName);
       try {
         if (!shouldPreferDirectKeylessApi()) {
@@ -6897,7 +7124,7 @@ export default function App() {
       }
       setShareTrackLoading(true);
       setShareTrackError(null);
-      const shareOrigin = getApiBaseUrl() || `${window.location.origin}${window.location.pathname}`;
+      const shareOrigin = getApiBaseUrl() || window.location.origin;
       try {
         if (!shouldPreferDirectKeylessApi()) {
           try {
@@ -7114,14 +7341,14 @@ export default function App() {
 
   const handleCheckPlaylistUpdates = useCallback(
     async (playlistId: string, silent = false) => {
-      if (syncingPlaylistRef.current || effectiveOffline) return;
+      if (syncingPlaylistIdsRef.current.has(playlistId) || effectiveOffline) return;
       const target = playlistsRef.current.find((p) => p.id === playlistId);
       if (!target || !isSpotifyPlaylistSourceUrl(target.sourceUrl)) {
         if (!silent) showToast('This playlist has no Spotify source link to sync.');
         return;
       }
 
-      syncingPlaylistRef.current = playlistId;
+      syncingPlaylistIdsRef.current.add(playlistId);
       setSyncingPlaylistId(playlistId);
       try {
         const byId = new Map(tracksRef.current.map((t) => [t.id, t]));
@@ -7188,6 +7415,9 @@ export default function App() {
         const existingTrackIdSet = new Set(target.trackIds);
         const trulyAddedCount = addedTrackIds.filter((id) => !existingTrackIdSet.has(id)).length;
 
+        // Guard against the playlist being deleted while sync was in flight
+        if (!playlistsRef.current.some((p) => p.id === playlistId)) return;
+
         setPlaylists((prev) =>
           prev.map((pl) => {
             if (pl.id !== playlistId) return pl;
@@ -7222,8 +7452,12 @@ export default function App() {
           showToast(`"${target.name}" is up to date${preservedNote}.`);
         }
       } finally {
-        syncingPlaylistRef.current = null;
-        setSyncingPlaylistId(null);
+        syncingPlaylistIdsRef.current.delete(playlistId);
+        setSyncingPlaylistId((prev) => {
+          if (prev !== playlistId) return prev;
+          const nextIter = syncingPlaylistIdsRef.current.values().next();
+          return nextIter.done ? null : nextIter.value;
+        });
       }
     },
     [effectiveOffline, showToast]
@@ -7272,7 +7506,7 @@ export default function App() {
   useEffect(() => {
     if (!hydrated || effectiveOffline || settings.playlistSyncIntervalMin <= 0) return;
     const runDueCheck = () => {
-      if (syncingPlaylistRef.current) return;
+      if (syncingPlaylistIdsRef.current.size > 0) return;
       const nowMs = Date.now();
       const due = playlistsRef.current.find(
         (pl) =>
@@ -9908,6 +10142,17 @@ export default function App() {
   );
   const handleGoExplore = useCallback(() => navigate({ view: 'explore' }), [navigate]);
   const handleOpenLabs = useCallback(() => navigate({ view: 'labs' }), [navigate]);
+  const handleOpenOwnerDashboard = useCallback(() => {
+    if (!isAppOwnerUser) return;
+    navigate({ view: 'owner' });
+  }, [isAppOwnerUser, navigate]);
+
+  // Strict route guard: never leave an unauthorized user on the private owner route
+  useEffect(() => {
+    if (currentRoute.view === 'owner' && !isAppOwnerUser) {
+      navigate({ view: 'home' });
+    }
+  }, [currentRoute.view, isAppOwnerUser, navigate]);
   const handleOpenProfileEdit = useCallback(() => setProfileEditOpen(true), []);
   const handleSignOutCb = useCallback(() => void handleSignOutAccount(), [handleSignOutAccount]);
   const handleSidebarCompactChange = useCallback(
@@ -10374,6 +10619,9 @@ export default function App() {
               onGoHome={handleGoHome}
               onGoExplore={handleGoExplore}
               onOpenLabs={handleOpenLabs}
+              isAppOwner={isAppOwnerUser}
+              isOwnerDashboardActive={currentRoute.view === 'owner'}
+              onOpenOwnerDashboard={isAppOwnerUser ? handleOpenOwnerDashboard : undefined}
               onSearchChange={handleSearchChange}
               onSearchSubmit={handleSearchSubmit}
               onSearchFocus={handleSearchFocus}
@@ -10426,6 +10674,31 @@ export default function App() {
             offlineTrackCount={offlineTracks.length}
             onDisableOfflineMode={handleDisableOfflineMode}
           />
+
+          {globalAppConfig.announcementEnabled &&
+            globalAppConfig.announcementText.trim().length > 0 &&
+            bannerDismissedText !== globalAppConfig.announcementText && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`flex items-center justify-between gap-3 border-b px-4 py-2 text-[12.5px] font-medium ${
+                  globalAppConfig.announcementLevel === 'alert'
+                    ? 'border-[#F85038]/35 bg-[#F85038]/14 text-[#ffd9d2]'
+                    : globalAppConfig.announcementLevel === 'warn'
+                      ? 'border-[#f5ab5a]/35 bg-[#f5ab5a]/14 text-[#fde7ca]'
+                      : 'border-[#69b8ff]/30 bg-[#69b8ff]/12 text-[#d8ecff]'
+                }`}
+              >
+                <span className="min-w-0 truncate">{globalAppConfig.announcementText}</span>
+                <button
+                  type="button"
+                  onClick={() => setBannerDismissedText(globalAppConfig.announcementText)}
+                  className="shrink-0 cursor-pointer rounded px-2 py-0.5 text-[11px] font-semibold opacity-80 transition-opacity hover:opacity-100"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
           <main ref={mainScrollRef} className="vesper-ambient-canvas min-h-0 flex-1 overflow-y-auto">
             {currentRoute.view === 'home' && (
@@ -10642,6 +10915,9 @@ export default function App() {
                   onDeletePlaylist={requestDeletePlaylist}
                   onExportCsv={handleExportCsv}
                   onRemoveDuplicates={handleRemovePlaylistDuplicates}
+                  onDuplicatePlaylist={handleDuplicatePlaylist}
+                  onSortPlaylist={handleSortPlaylist}
+                  onRepairPlaylist={handleRepairPlaylist}
                   autoMatchProgress={autoMatchProgress}
                   onAutoMatchTracks={handleAutoMatchTracksCb}
                   onSaveTrackOffline={handleSaveTrackOfflineCb}
@@ -10679,6 +10955,7 @@ export default function App() {
                   isPublicCommunity={Boolean(activeCommunityDoc)}
                   communityOwnerName={activeCommunityDoc?.ownerName}
                   communityOwnerPhotoUrl={activeCommunityDoc?.ownerPhotoUrl}
+                  communityOwnerBadge={activeCommunityDoc?.ownerBadge}
                   communityGenre={activeCommunityDoc?.genre}
                   isCommunityOwner={
                     currentRoute.view === 'mix' &&
@@ -10815,6 +11092,27 @@ export default function App() {
                 onResetAllCustomization={handleResetAllCustomization}
               />
             )}
+
+            {currentRoute.view === 'owner' && isAppOwnerUser && (
+              <Suspense
+                fallback={
+                  <div className="flex min-h-[40vh] items-center justify-center text-[13px] text-[#9696a4]">
+                    Loading dashboard…
+                  </div>
+                }
+              >
+                <OwnerDashboardView
+                  user={user}
+                  playlists={playlists}
+                  tracks={tracks}
+                  onBack={() => (historyIndex > 0 ? goBack() : navigate({ view: 'home' }))}
+                  onRepairPlaylist={handleRepairPlaylist}
+                  onRepairAllPlaylists={handleRepairAllPlaylists}
+                  onAppConfigUpdated={setGlobalAppConfig}
+                  onToast={showToast}
+                />
+              </Suspense>
+            )}
           </main>
 
           {customization.topBarPosition === 'below' && (
@@ -10838,6 +11136,9 @@ export default function App() {
               onGoHome={handleGoHome}
               onGoExplore={() => navigate({ view: 'explore' })}
               onOpenLabs={() => navigate({ view: 'labs' })}
+              isAppOwner={isAppOwnerUser}
+              isOwnerDashboardActive={currentRoute.view === 'owner'}
+              onOpenOwnerDashboard={isAppOwnerUser ? handleOpenOwnerDashboard : undefined}
               onSearchChange={handleSearchChange}
               onSearchSubmit={handleSearchSubmit}
               onSearchFocus={handleSearchFocus}
@@ -11544,6 +11845,7 @@ export default function App() {
               ? user.displayName || (user.username ? `@${user.username}` : 'Vesper Listener')
               : 'Vesper Listener'
           }
+          isAppOwner={isAppOwnerUser}
           onSignIn={() => void handleSignInWithGoogle()}
           onPublish={handlePublishCommunityPlaylist}
           onUnpublish={handleUnpublishCommunityPlaylist}

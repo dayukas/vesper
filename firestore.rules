@@ -36,6 +36,16 @@ service cloud.firestore {
       return isOwner(userId) && isEmailVerified();
     }
 
+    // Strict verified application owner allowlist (synchronized with src/utils/ownerAccess.ts)
+    function isAppOwner() {
+      return isEmailVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'fykemy7685@gmail.com',
+          'kariboroto338@gmail.com'
+        ];
+    }
+
     // Master Gate helper verifying parent user doc ownership
     function hasOwnedUserRoot(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
@@ -690,6 +700,12 @@ service cloud.firestore {
         && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 600 && listVal[0].matches('^https://.+')));
     }
 
+    function isValidOptionalOwnerBadge(data) {
+      return !('ownerBadge' in data)
+        || data.ownerBadge == ''
+        || (data.ownerBadge == 'owner' && isAppOwner());
+    }
+
     function isValidPublicPlaylist(data, publicId) {
       return data.keys().hasAll([
         'publicId', 'sourcePlaylistId', 'ownerId', 'ownerName', 'ownerUsername',
@@ -699,7 +715,7 @@ service cloud.firestore {
       ])
         && data.keys().hasOnly([
           'publicId', 'sourcePlaylistId', 'ownerId', 'ownerName', 'ownerUsername',
-          'ownerPhotoUrl', 'name', 'description', 'genre', 'artworkImageUrl',
+          'ownerPhotoUrl', 'ownerBadge', 'name', 'description', 'genre', 'artworkImageUrl',
           'coverUrls', 'artworkPalette', 'artworkMotif', 'artworkMonogram',
           'trackCount', 'isPublic', 'createdAt', 'updatedAt'
         ])
@@ -711,6 +727,7 @@ service cloud.firestore {
         && data.ownerUsername is string
         && (data.ownerUsername == '' || (data.ownerUsername.size() >= 3 && data.ownerUsername.size() <= 24 && data.ownerUsername.matches('^[a-z0-9_.]+$')))
         && isSafeAvatarUrl(data.ownerPhotoUrl)
+        && isValidOptionalOwnerBadge(data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.description is string && data.description.size() <= 500
         && data.genre is string && data.genre.size() <= 40
@@ -771,6 +788,7 @@ service cloud.firestore {
         && (
           get(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.isPublic == true
           || (isSignedIn() && get(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.ownerId == request.auth.uid)
+          || isAppOwner()
         );
     }
 
@@ -780,14 +798,14 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.ownerId == request.auth.uid;
     }
 
-    // /publicPlaylists/{publicId}: Mini Community public shelf (non-PII, owner-managed)
+    // /publicPlaylists/{publicId}: Mini Community public shelf (non-PII, owner-managed + app-owner moderated)
     match /publicPlaylists/{publicId} {
       allow get: if isValidId(publicId)
         && (
           (resource == null && isSignedIn())
-          || (resource != null && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid)))
+          || (resource != null && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid) || isAppOwner()))
         );
-      allow list: if resource.data.isPublic == true;
+      allow list: if resource.data.isPublic == true || isAppOwner();
       allow create: if isEmailVerified()
         && isValidId(publicId)
         && isValidPublicPlaylist(incoming(), publicId)
@@ -795,23 +813,30 @@ service cloud.firestore {
         && incoming().isPublic == true
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isEmailVerified()
-        && isValidId(publicId)
+      allow update: if isValidId(publicId)
         && isValidPublicPlaylist(incoming(), publicId)
-        && existing().ownerId == request.auth.uid
         && incoming().ownerId == existing().ownerId
         && incoming().publicId == existing().publicId
         && incoming().sourcePlaylistId == existing().sourcePlaylistId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'ownerName', 'ownerUsername', 'ownerPhotoUrl', 'name', 'description',
-          'genre', 'artworkImageUrl', 'coverUrls', 'artworkPalette',
-          'artworkMotif', 'artworkMonogram', 'trackCount', 'isPublic', 'updatedAt'
-        ]);
-      allow delete: if isEmailVerified()
-        && isValidId(publicId)
-        && existing().ownerId == request.auth.uid;
+        && (
+          (
+            isEmailVerified()
+            && existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'ownerUsername', 'ownerPhotoUrl', 'ownerBadge', 'name', 'description',
+              'genre', 'artworkImageUrl', 'coverUrls', 'artworkPalette',
+              'artworkMotif', 'artworkMonogram', 'trackCount', 'isPublic', 'updatedAt'
+            ])
+          )
+          || (
+            isAppOwner()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isPublic', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(publicId)
+        && ((isEmailVerified() && existing().ownerId == request.auth.uid) || isAppOwner());
 
       // /publicPlaylists/{publicId}/tracks/{trackId}
       match /tracks/{trackId} {
@@ -831,11 +856,16 @@ service cloud.firestore {
           && incoming().trackId == existing().trackId
           && incoming().addedAt == existing().addedAt
           && isPublicPlaylistOwnerAfter(publicId);
-        allow delete: if isEmailVerified()
-          && isValidId(publicId)
+        allow delete: if isValidId(publicId)
           && isValidId(trackId)
-          && exists(/databases/$(database)/documents/publicPlaylists/$(publicId))
-          && get(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.ownerId == request.auth.uid;
+          && (
+            (
+              isEmailVerified()
+              && exists(/databases/$(database)/documents/publicPlaylists/$(publicId))
+              && get(/databases/$(database)/documents/publicPlaylists/$(publicId)).data.ownerId == request.auth.uid
+            )
+            || isAppOwner()
+          );
       }
     }
 
@@ -969,6 +999,84 @@ service cloud.firestore {
             )
           );
       }
+    }
+
+    // Global App Configuration helpers (non-PII, public get, strictly verified app-owner writes)
+    function isValidAppConfig(data, configId) {
+      return data.keys().hasAll([
+        'configId', 'announcementEnabled', 'announcementText', 'announcementLevel',
+        'communityPublishEnabled', 'listenAlongEnabled', 'canvasClipsDefault',
+        'updatedByUid', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'configId', 'announcementEnabled', 'announcementText', 'announcementLevel',
+          'communityPublishEnabled', 'listenAlongEnabled', 'canvasClipsDefault',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.configId is string && data.configId == configId && data.configId == 'global'
+        && data.announcementEnabled is bool
+        && data.announcementText is string && data.announcementText.size() <= 240
+        && data.announcementLevel in ['info', 'warn', 'alert']
+        && data.communityPublishEnabled is bool
+        && data.listenAlongEnabled is bool
+        && data.canvasClipsDefault is bool
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    // /appConfig/{configId}: Global announcement & feature flags (no listing, no deletes)
+    match /appConfig/{configId} {
+      allow get: if configId == 'global';
+      allow list: if false;
+      allow create: if isAppOwner()
+        && configId == 'global'
+        && isValidAppConfig(incoming(), configId)
+        && incoming().updatedAt == request.time;
+      allow update: if isAppOwner()
+        && configId == 'global'
+        && isValidAppConfig(incoming(), configId)
+        && incoming().configId == existing().configId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'announcementEnabled', 'announcementText', 'announcementLevel',
+          'communityPublishEnabled', 'listenAlongEnabled', 'canvasClipsDefault',
+          'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Owner Audit Log helpers (strictly verified app-owner read/create only, immutable)
+    function isValidOwnerAuditLog(data, logId) {
+      return data.keys().hasAll([
+        'logId', 'actorUid', 'actorEmail', 'action',
+        'targetType', 'targetId', 'summary', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'logId', 'actorUid', 'actorEmail', 'action',
+          'targetType', 'targetId', 'summary', 'createdAt'
+        ])
+        && isValidId(data.logId) && data.logId.size() <= 64 && data.logId == logId
+        && isValidId(data.actorUid) && data.actorUid == request.auth.uid
+        && data.actorEmail is string && data.actorEmail.size() <= 160
+        && data.actorEmail == request.auth.token.email.lower()
+        && data.action in ['playlist_hide', 'playlist_restore', 'playlist_delete', 'config_update']
+        && data.targetType in ['public_playlist', 'app_config']
+        && isValidId(data.targetId)
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
+    // /ownerAuditLogs/{logId}: Immutable owner moderation & config audit trail (PII-isolated to owners)
+    match /ownerAuditLogs/{logId} {
+      allow get: if isAppOwner() && isValidId(logId);
+      allow list: if isAppOwner();
+      allow create: if isAppOwner()
+        && isValidId(logId)
+        && isValidOwnerAuditLog(incoming(), logId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

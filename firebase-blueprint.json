@@ -681,6 +681,11 @@
           "type": "string",
           "maxLength": 500
         },
+        "ownerBadge": {
+          "type": "string",
+          "enum": ["", "owner"],
+          "maxLength": 10
+        },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -985,6 +990,109 @@
         }
       },
       "required": ["uid", "displayName", "photoUrl", "joinedAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global non-PII application announcement and feature flag configuration managed exclusively by verified app owners.",
+      "type": "object",
+      "properties": {
+        "configId": {
+          "type": "string",
+          "pattern": "^global$"
+        },
+        "announcementEnabled": {
+          "type": "boolean"
+        },
+        "announcementText": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "announcementLevel": {
+          "type": "string",
+          "enum": ["info", "warn", "alert"]
+        },
+        "communityPublishEnabled": {
+          "type": "boolean"
+        },
+        "listenAlongEnabled": {
+          "type": "boolean"
+        },
+        "canvasClipsDefault": {
+          "type": "boolean"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "configId",
+        "announcementEnabled",
+        "announcementText",
+        "announcementLevel",
+        "communityPublishEnabled",
+        "listenAlongEnabled",
+        "canvasClipsDefault",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "OwnerAuditLog": {
+      "title": "OwnerAuditLog",
+      "description": "Immutable audit log of owner moderation and configuration actions (strictly owner-only read and create).",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "action": {
+          "type": "string",
+          "enum": ["playlist_hide", "playlist_restore", "playlist_delete", "config_update"]
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["public_playlist", "app_config"]
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "logId",
+        "actorUid",
+        "actorEmail",
+        "action",
+        "targetType",
+        "targetId",
+        "summary",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1065,6 +1173,18 @@
         "$ref": "#/entities/ListenSessionListener"
       },
       "description": "Active listener presence records visible to the session host."
+    },
+    "/appConfig/{configId}": {
+      "schema": {
+        "$ref": "#/entities/AppConfig"
+      },
+      "description": "Global non-PII announcement and feature controls (configId = global; public get, owner-only write)."
+    },
+    "/ownerAuditLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/OwnerAuditLog"
+      },
+      "description": "Immutable owner moderation and configuration audit history (strictly verified app-owner read/create only)."
     }
   }
 }

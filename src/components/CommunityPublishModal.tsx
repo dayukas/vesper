@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Globe, Loader2, LogIn, Trash2, X } from 'lucide-react';
+import { Crown, Globe, Loader2, LogIn, Trash2, X } from 'lucide-react';
 import type { Playlist, Track } from '../types/music';
 import {
   COMMUNITY_GENRE_OPTIONS,
@@ -20,6 +20,7 @@ interface CommunityPublishModalProps {
   initialPlaylistId?: string | null;
   existingBySourceId: Record<string, PublicPlaylistDoc>;
   creatorName: string;
+  isAppOwner?: boolean;
   onSignIn?: () => void;
   onPublish: (params: {
     playlist: Playlist;
@@ -42,6 +43,7 @@ export function CommunityPublishModal({
   initialPlaylistId = null,
   existingBySourceId,
   creatorName,
+  isAppOwner = false,
   onSignIn,
   onPublish,
   onUnpublish,
@@ -398,9 +400,20 @@ export function CommunityPublishModal({
                     <p className="truncate font-display text-[14px] font-bold text-[#FCFCFC]">
                       {name.trim() || selectedPlaylist.name}
                     </p>
-                    <p className="mt-0.5 truncate text-[12px] text-[#9898a6] tabular-nums">
-                      by {creatorName} · {filterSummary.tracks.length}{' '}
-                      {filterSummary.tracks.length === 1 ? 'track' : 'tracks'} ready
+                    <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-[#9898a6] tabular-nums">
+                      <span className="truncate">
+                        by {creatorName}
+                      </span>
+                      {isAppOwner && (
+                        <span className="inline-flex items-center gap-1 rounded border border-[#f0c05a]/40 bg-[#f0c05a]/14 px-1.5 py-px text-[10px] font-semibold text-[#f5d07a]">
+                          <Crown className="h-2.5 w-2.5 fill-[#f0c05a]/25 text-[#f0c05a]" aria-hidden="true" />
+                          <span>Official</span>
+                        </span>
+                      )}
+                      <span>
+                        · {filterSummary.tracks.length}{' '}
+                        {filterSummary.tracks.length === 1 ? 'track' : 'tracks'} ready
+                      </span>
                     </p>
                     {(filterSummary.skippedLocal > 0 ||
                       filterSummary.skippedUnplayable > 0 ||

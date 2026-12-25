@@ -53,6 +53,7 @@ export interface CanvasLookupResult {
   stockMp4Url?: string;
   stockProvider?: 'pexels' | 'pixabay' | 'archive';
   stockAttribution?: string;
+  spotifyAuthActive?: boolean;
   degraded?: boolean;
   fetchedAt: number;
 }
@@ -153,7 +154,7 @@ const APPLE_MOTION_M3U8_RE = /^https:\/\/mvod\.itunes\.apple\.com\/itunes-assets
 const APPLE_VIDEO_PREVIEW_RE =
   /^https:\/\/video-ssl\.itunes\.apple\.com\/itunes-assets\/[A-Za-z0-9/_.-]+\.(?:m4v|mp4)$/;
 const SPOTIFY_CANVAS_MP4_RE =
-  /^https:\/\/(?:canvaz\.scdn\.co|[a-z0-9.-]*\.spotifycdn\.com)\/[A-Za-z0-9/_.-]+\.mp4(?:\?.*)?$/i;
+  /^https:\/\/(?:canvaz\.scdn\.co|canvaz\.spotifycdn\.com|[a-z0-9.-]*\.spotifycdn\.com)\/[A-Za-z0-9/_.-]+\.mp4(?:\?.*)?$/i;
 const SPOTIFY_TRACK_URI_RE = /^(?:spotify:track:|https?:\/\/open\.spotify\.com\/track\/)([A-Za-z0-9]{15,30})/;
 
 /** Strictly allowlist official Apple Music Motion Artwork HLS streams. */
@@ -257,7 +258,7 @@ export function extractAppleMusicVideoPreviewFromHtml(
     /"url"\s*:\s*"(https:\/\/is\d+-ssl\.mzstatic\.com\/image\/thumb\/[^"]+)"/
   );
   const posterUrl = posterMatch
-    ? posterMatch[1].replace('{w}x{h}bb.{f}', '600x600bb.jpg')
+    ? posterMatch[1].replace(/\{w\}x\{h\}bb\.(?:\{f\}|jpg|png|webp)/i, '600x600bb.jpg')
     : undefined;
   return { url: m[0], posterUrl };
 }
@@ -281,7 +282,7 @@ export function extractAppleMotionFromHtml(
       /"url"\s*:\s*"(https:\/\/is\d+-ssl\.mzstatic\.com\/image\/thumb\/[^"]+)"/
     );
     const posterUrl = posterMatch
-      ? posterMatch[1].replace('{w}x{h}bb.{f}', isTall ? '720x960bb.jpg' : '720x720bb.jpg')
+      ? posterMatch[1].replace(/\{w\}x\{h\}bb\.(?:\{f\}|jpg|png|webp)/i, isTall ? '720x960bb.jpg' : '720x720bb.jpg')
       : undefined;
     return {
       url: vidMatch[1],
@@ -314,7 +315,7 @@ export function extractAppleMotionFromEditorialVideo(
     const rawPoster = entry.previewFrame?.url;
     const posterUrl =
       typeof rawPoster === 'string' && isSafeCanvasVideoUrl(rawPoster)
-        ? rawPoster.replace('{w}x{h}bb.{f}', aspect === 'tall' ? '720x960bb.jpg' : '720x720bb.jpg')
+        ? rawPoster.replace(/\{w\}x\{h\}bb\.(?:\{f\}|jpg|png|webp)/i, aspect === 'tall' ? '720x960bb.jpg' : '720x720bb.jpg')
         : undefined;
     return {
       url: entry.video.trim(),
@@ -614,7 +615,7 @@ export function encodeSpotifyCanvasRequest(trackUris: ReadonlyArray<string>): Ui
  */
 export function decodeSpotifyCanvasResponse(
   bytes: Uint8Array,
-  expectedTrackUri?: string
+  expectedTrackUri?: string | ReadonlyArray<string>
 ): { url: string; uri?: string } | null {
   const dec = new TextDecoder();
   const readVarint = (pos: number, limit: number): [number, number] | null => {
@@ -722,8 +723,20 @@ export function decodeSpotifyCanvasResponse(
   }
 
   if (records.length === 0) return null;
-  const expected = expectedTrackUri ? extractSpotifyTrackUri(expectedTrackUri) : null;
-  const picked = (expected ? records.find((r) => r.trackUri === expected) : null) ?? records[0];
+  const preferredList = Array.isArray(expectedTrackUri)
+    ? expectedTrackUri.map((u) => extractSpotifyTrackUri(u)).filter((u): u is string => Boolean(u))
+    : expectedTrackUri
+      ? [extractSpotifyTrackUri(expectedTrackUri)].filter((u): u is string => Boolean(u))
+      : [];
+  let picked: DecodedCanvasRecord | undefined;
+  for (const preferred of preferredList) {
+    const match = records.find((r) => r.trackUri === preferred);
+    if (match) {
+      picked = match;
+      break;
+    }
+  }
+  picked = picked ?? records[0];
   return picked.url ? { url: picked.url, uri: picked.uri } : null;
 }
 
@@ -804,7 +817,6 @@ const ARCHIVE_SLOWBEATS_LOOPS: ReadonlyArray<{ file: string; vibe: string }> = [
   { file: '010_512kb.mp4', vibe: 'electronic pulse' },
   { file: '011_512kb.mp4', vibe: 'deep ambient shimmer' },
   { file: '012_512kb.mp4', vibe: 'slow dark visual' },
-  { file: '013_512kb.mp4', vibe: 'concert stage haze' },
   { file: '014_512kb.mp4', vibe: 'urban skyline lights' },
   { file: '015_512kb.mp4', vibe: 'dreamy nocturnal glow' },
   { file: '016_512kb.mp4', vibe: 'hypnotic loop visual' },
@@ -1003,7 +1015,8 @@ export function rankAppleAlbumUrls(
 
       // Hard gate: never match a completely different artist
       if (targetArtistTokens.length > 0) {
-        const hits = targetArtistTokens.filter((a) => rArtist.includes(a)).length;
+        const rArtistTokSet = new Set(tokenizeAppleMatch(r.artistName || ''));
+        const hits = targetArtistTokens.filter((a) => rArtistTokSet.has(a) || rArtist.includes(a)).length;
         if (hits === 0) return { cleanUrl, score: -999 };
         score += hits === targetArtistTokens.length ? 30 : 16;
       }
@@ -1011,17 +1024,25 @@ export function rankAppleAlbumUrls(
       // Hard gate: require matching song title on song searches, or album/title match on album searches
       if (!isAlbumSearch) {
         if (targetTitleTokens.length > 0) {
-          const hits = targetTitleTokens.filter((t) => rTitle.includes(t)).length;
+          const rTrackTokens = tokenizeAppleMatch(cleanAppleSearchTitle(r.trackName || '') || r.trackName || '');
+          const rTrackTokSet = new Set(rTrackTokens);
+          const hits = targetTitleTokens.filter((t) => rTrackTokSet.has(t)).length;
           const ratio = hits / targetTitleTokens.length;
           if (hits === 0 || (targetTitleTokens.length >= 2 && ratio < 0.5)) {
             return { cleanUrl, score: -999 };
           }
-          score += ratio >= 0.99 ? 34 : 18;
+          // Prevent 1-word titles (e.g. "Angel") from matching longer unrelated tracks ("Every Angel Is Terrifying")
+          if (targetTitleTokens.length === 1 && rTrackTokens.length >= 3) {
+            return { cleanUrl, score: -999 };
+          }
+          const extraRatio = rTrackTokens.length / targetTitleTokens.length;
+          score += ratio >= 0.99 ? (extraRatio <= 1.5 ? 34 : 20) : 18;
         }
       } else {
         const matchTokens = targetAlbumTokens.length > 0 ? targetAlbumTokens : targetTitleTokens;
         if (matchTokens.length > 0) {
-          const hits = matchTokens.filter((t) => rAlbum.includes(t)).length;
+          const rAlbumTokSet = new Set(tokenizeAppleMatch(r.collectionName || ''));
+          const hits = matchTokens.filter((t) => rAlbumTokSet.has(t) || rAlbum.includes(t)).length;
           const ratio = hits / matchTokens.length;
           if (hits === 0 || (matchTokens.length >= 2 && ratio < 0.5)) {
             return { cleanUrl, score: -999 };
@@ -1307,8 +1328,28 @@ export function validateCachedCanvasLookup(raw: unknown, maxAgeMs: number): Canv
           stockAttribution: typeof obj.stockAttribution === 'string' ? obj.stockAttribution.slice(0, 80) : undefined,
         }
       : {}),
+    ...(typeof obj.spotifyAuthActive === 'boolean' ? { spotifyAuthActive: obj.spotifyAuthActive } : {}),
     fetchedAt: obj.fetchedAt,
   };
+}
+
+/**
+ * Returns true when a lookup only contains a generic ambient loop backup (no track-specific
+ * Spotify Canvas, Apple Motion, Apple MV, Dailymotion MV, or YouTube MV candidate).
+ * Lets the UI show the loop immediately while silently retrying for a real track visual.
+ */
+export function isLowQualityCachedCanvasLookup(
+  entry: CanvasLookupResult | null | undefined
+): boolean {
+  if (!entry) return true;
+  if (entry.spotifyCanvasUrl && isAllowedSpotifyCanvasUrl(entry.spotifyCanvasUrl)) return false;
+  if (entry.appleMotionUrl && isAllowedAppleMotionUrl(entry.appleMotionUrl)) return false;
+  if (entry.appleVideoUrl && isAllowedAppleVideoUrl(entry.appleVideoUrl)) return false;
+  if (entry.dailymotionHlsUrl && isAllowedDailymotionProxyUrl(entry.dailymotionHlsUrl)) return false;
+  if (Array.isArray(entry.youtubeCandidates) && entry.youtubeCandidates.some((c) => c.score >= 10)) {
+    return false;
+  }
+  return true;
 }
 
 /**
