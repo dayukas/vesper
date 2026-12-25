@@ -4777,6 +4777,10 @@ async function createApp() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: {
+          server: httpServer,
+          path: '/__vite_hmr',
+        },
         watch: null,
       },
       appType: 'spa',

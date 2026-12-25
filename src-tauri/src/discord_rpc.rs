@@ -324,53 +324,14 @@ fn should_clear_activity(payload: &PresencePayload) -> bool {
     !payload.is_playing && payload.clear_on_pause && payload.track_title.is_some()
 }
 
-fn build_buttons(
-    payload: &PresencePayload,
-    has_track: bool,
-    timestamps: Option<(i64, Option<i64>)>,
-) -> Vec<serde_json::Value> {
-    let mut buttons = Vec::with_capacity(2);
-    let safe_track_url = if has_track {
-        sanitize_button_url(payload.track_url.as_deref())
-    } else {
-        None
-    };
-
-    if let Some(ref url) = safe_track_url {
-        buttons.push(serde_json::json!({
-            "label": clean_button_label("Play Track"),
-            "url": append_button_params(url, "autoplay=1")
-        }));
+fn build_buttons(has_track: bool) -> Vec<serde_json::Value> {
+    if has_track {
+        return Vec::new();
     }
-
-    if let Some(party_url) = sanitize_button_url(payload.party_url.as_deref()) {
-        buttons.push(serde_json::json!({
-            "label": clean_button_label("Listen Along"),
-            "url": party_url
-        }));
-    } else if let Some(ref url) = safe_track_url {
-        // Without a manual party, anchor the Listen Along link to the constant start
-        // epoch second while playing (zero per-second IPC spam) or the paused position.
-        let sync_url = if let Some((start, _)) = timestamps {
-            append_button_params(url, &format!("at={}&listen=1", start))
-        } else {
-            let pos = compute_paused_pos_sec(payload);
-            append_button_params(url, &format!("t={}&listen=1", pos))
-        };
-        buttons.push(serde_json::json!({
-            "label": clean_button_label("Listen Along"),
-            "url": sync_url
-        }));
-    } else {
-        buttons.push(serde_json::json!({
-            "label": clean_button_label("Explore Music"),
-            "url": VESPER_WEB_URL
-        }));
-    }
-
-    // Strictly enforce Discord's 2-button limit.
-    buttons.truncate(2);
-    buttons
+    vec![serde_json::json!({
+        "label": clean_button_label("Explore Music"),
+        "url": VESPER_WEB_URL
+    })]
 }
 
 fn compute_timestamps(payload: &PresencePayload) -> Option<(i64, Option<i64>)> {
@@ -570,19 +531,6 @@ fn build_activity_json(
             activity.insert("timestamps".to_string(), serde_json::Value::Object(ts));
         }
 
-        let small_text = match (payload.is_playing, safe_listener.as_deref()) {
-            (true, Some(listener)) => {
-                let combined = format!("Vesper · {}", listener.trim());
-                clean_text(Some(&combined)).unwrap_or_else(|| "Vesper".to_string())
-            }
-            (false, Some(listener)) => {
-                let combined = format!("Paused · {} · {}", paused_stamp, listener.trim());
-                clean_text(Some(&combined)).unwrap_or_else(|| format!("Paused · {}", paused_stamp))
-            }
-            (true, None) => "Vesper".to_string(),
-            (false, None) => format!("Paused · {}", paused_stamp),
-        };
-
         let mut assets_map = serde_json::Map::new();
         if let Some(url) = artwork {
             assets_map.insert("large_image".to_string(), serde_json::json!(url));
@@ -593,9 +541,6 @@ fn build_activity_json(
                     assets_map.insert("large_text".to_string(), serde_json::json!(al));
                 }
             }
-            assets_map.insert("small_image".to_string(), serde_json::json!(VESPER_LOGO_URL));
-            assets_map.insert("small_text".to_string(), serde_json::json!(small_text));
-            assets_map.insert("small_url".to_string(), serde_json::json!(VESPER_WEB_URL));
         } else {
             assets_map.insert("large_image".to_string(), serde_json::json!(VESPER_LOGO_URL));
             if let Some(al) = meaningful_album {
@@ -648,7 +593,7 @@ fn build_activity_json(
         }
     }
 
-    let buttons = build_buttons(payload, has_track, timestamps);
+    let buttons = build_buttons(has_track);
     if !buttons.is_empty() {
         activity.insert("buttons".to_string(), serde_json::Value::Array(buttons));
     }

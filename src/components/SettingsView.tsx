@@ -1616,7 +1616,7 @@ export function SettingsView({
                     title="Live Listen Along"
                     description={
                       listenAlongHosting
-                        ? `Live (${listenAlongHosting.sessionId}) · ${listenAlongHosting.listenerCount} listening. Discord's Listen Along button syncs friends live.`
+                        ? `Live (${listenAlongHosting.sessionId}) · ${listenAlongHosting.listenerCount} listening. Share the link to sync friends live.`
                         : listenAlongStatusMessage ||
                           'Broadcast live play, pause, seek, and skips across Web, Desktop, and Discord.'
                     }
